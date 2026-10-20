@@ -5,7 +5,7 @@ x-agent: &agent
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
-  tmpfs: [/tmp:rw,nosuid,noexec,size=64m]
+  tmpfs: ["/tmp:rw,nosuid,noexec,size=64m"]
   mem_limit: 512m
   cpus: 1.0
   volumes: [audio:/app/data/audio]
