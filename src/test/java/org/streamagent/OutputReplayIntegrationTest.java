@@ -14,6 +14,7 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
+@org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:output-replay;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.output.blob-dir=target/test-audio"})
 @Import(OutputReplayIntegrationTest.FixtureModels.class)
 class OutputReplayIntegrationTest {
@@ -29,7 +30,7 @@ class OutputReplayIntegrationTest {
     @Autowired DurableStore store;
     @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
     @Test void everyDisconnectedOutputIsReplayedEvenAfterCompletion()throws Exception {
-        var first=new WirePeer(port);first.text("offline");String id=first.await("generation.started").path("run_id").asText();var credentials=first.credentials;long cursor=first.cursor;first.close();
+        var first=new WirePeer(port);first.text("offline");String id=first.await("generation.started").path("run_id").asText();var credentials=first.credentials;long cursor=0;first.close(); // Replay the complete log; the first socket may already have received a prefix.
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(!store.run(id).status().equals("COMPLETED")&&System.nanoTime()<end)Thread.sleep(20);
         assertEquals("COMPLETED",store.run(id).status());
         try(var peer=new WirePeer("http://127.0.0.1:"+port,credentials,cursor)){

@@ -37,7 +37,7 @@ public final class DockerSandbox {
         try {
             long duration=Math.min(settings.timeoutMs(),context.remainingMs());
             var command=new ArrayList<>(List.of(settings.dockerBinary(),"run","--interactive","--rm","--name",name,"--label","stream-agent.sandbox=1","--network","none","--read-only","--pids-limit","64","--memory","128m","--memory-swap","128m","--cpus","0.5","--user","65534:65534","--cap-drop","ALL","--security-opt","no-new-privileges:true","--log-driver","none","--tmpfs","/tmp:rw,noexec,nosuid,size=16m","--workdir","/tmp"));
-            for(String variable:List.of("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY","http_proxy","https_proxy","all_proxy","no_proxy"))command.addAll(List.of("--env",variable+"="));
+            for(String variable:List.of("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY","FTP_PROXY","http_proxy","https_proxy","all_proxy","no_proxy","ftp_proxy"))command.addAll(List.of("--env",variable+"="));
             command.addAll(List.of("--env","HOME=/tmp"));
             if(!settings.runtime().isBlank())command.addAll(List.of("--runtime",settings.runtime()));
             command.addAll(List.of(settings.image(),"python","-I","-B","-c",SUPERVISOR,String.valueOf(duration/1000.0)));

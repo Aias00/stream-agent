@@ -19,6 +19,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
+@org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"agent.grpc.port=0", "spring.datasource.url=jdbc:h2:mem:compatible;MODE=MySQL;DB_CLOSE_DELAY=-1", "agent.models.mode=compatible", "agent.models.chat-model=fixture-chat", "agent.models.asr-model=fixture-asr", "agent.models.tts-model=fixture-tts", "agent.models.tts-enabled=true", "agent.models.api-key=fixture-secret"})
 class CompatibleTransportIntegrationTest {
     static final ObjectMapper JSON = new ObjectMapper();

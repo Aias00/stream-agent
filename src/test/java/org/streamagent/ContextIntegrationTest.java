@@ -13,6 +13,7 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
+@org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:context-integration;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.context.max-characters=6000"})
 @Import(ContextIntegrationTest.Capture.class)
 class ContextIntegrationTest {

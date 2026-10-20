@@ -75,7 +75,7 @@ jobs:
           python3 - <<'PYCI'
           import json, pathlib
           root=pathlib.Path.cwd()
-          (root/'target/observability-ci/prometheus.yml').write_text('global:\n  scrape_interval: 5s\nscrape_configs:\n  - job_name: stream-agent\n    metrics_path: /actuator/prometheus\n    static_configs:\n      - targets: [gateway:8081, runtime:8081, worker:8081]\n')
+          (root/'target/observability-ci/prometheus.yml').write_text('global:\n  scrape_interval: 5s\nscrape_configs:\n  - job_name: stream-agent\n    metrics_path: /actuator/prometheus\n    dns_sd_configs:\n      - names: [gateway, runtime, worker]\n        type: A\n        port: 8081\n        refresh_interval: 5s\n')
           override={'services':{'tempo':{'ports':['127.0.0.1:3200:3200']},'prometheus':{'volumes':[str(root/'target/observability-ci/prometheus.yml')+':/etc/prometheus/prometheus.yml:ro']}}}
           (root/'target/observability-ci/override.json').write_text(json.dumps(override))
           PYCI

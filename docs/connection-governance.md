@@ -12,7 +12,7 @@ Gateway / Runtime 连续 45 秒没有上行消息也会关闭连接；Runtime �
 
 内部 gRPC 的客户端、服务端都配置 HTTP/2 PING：keepalive 30 秒，响应超时 10 秒。客户端仅在存在活动 RPC 时发送；服务端仅允许活动 RPC 的探测，允许的最小间隔与客户端一致。HTTP/2 PING 证明传输可达，业务 pong 证明 Runtime 能处理请求，两者都不证明客户端已经保存输出。长会话不套短 unary deadline；建连、空闲、ACK 与单轮模型请求分别计时。
 
-当前 gRPC 仍绑定 loopback，与 Gateway 同一 JVM。后续独立部署需同时配置两端 keepalive、TLS、代理和负载均衡，代理 idle timeout 建议超过 75 秒，并实际验证 GOAWAY / 网络分区行为；本轮没有验证跨主机故障。
+默认 all 模式使用同 JVM / loopback gRPC；也已支持独立 Gateway / Runtime / Worker、mTLS、服务密钥及 round_robin，见 [分布式部署](distributed-deployment.md)。代理 idle timeout 建议超过 75 秒；跨主机 GOAWAY / 网络分区和目标平台仍需实际验证。
 
 ## 双向流控
 

@@ -256,4 +256,4 @@ Kafka 初始 6 个分区作为开发压测起点，生产按峰值事件率、�
 
 ## 当前连接治理实现
 
-Gateway 与 Runtime 当前同 JVM、loopback gRPC 部署。双向业务心跳、HTTP/2 keepalive、手动 request 流控、ACK 窗口、超时、字节预算、每进程连接限额、每连接命令限流和客户端重连退避已落地，准确默认值及边界见 [连接治理](connection-governance.md)。前文跨主机路由、推理服务和观测平台仍属于目标架构，不能当作已经部署的能力。
+默认 all 模式同 JVM / loopback，也已支持 Gateway、Runtime、Worker 独立进程，共享数据库与输出日志。心跳、keepalive、流控和限额见 [连接治理](connection-governance.md)，mTLS、就绪、Compose / K8s 模板与故障语义见 [分布式部署](distributed-deployment.md)。执行 trace / 持久指标、RAG / Memory、受控工具 / MCP / 容器 Sandbox 均有代码、配置及相应验证，见 [实施计划](enterprise-roadmap.md)。前文实时 ASR partial、业务平台账号多租户、跨云容量和完整平台观测等目标条件仍需单独验收，不能将模板当作已在用户云上部署。

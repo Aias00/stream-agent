@@ -36,7 +36,7 @@ HTTP / WSS 在反向代理终止 TLS 时，配置 AGENT_GATEWAY_ALLOWED_ORIGINS 
 
 ## 关闭与故障语义
 
-Worker 关闭时先停止领取，在 AGENT_WORKER_DRAIN_MS（默认 10 秒，最多 90 秒）内等待现有任务，并主动续租，随后协作取消尚未完成的任务。不会中断 JDBC 所在线程。编排器终止宽限时间必须大于 drain 加上 HTTP / RPC 清理时间。实例强杀、超过 drain 的长任务或模型网络中断，仍可能进入 RECOVERY_REQUIRED；这不是模型请求的精确续流。
+Worker 以最高 SmartLifecycle 停止阶段先 drain，再允许 HTTP / Reactor 网络资源销毁；真实 HTTP SSE 停机测试验证该顺序。Worker 关闭时先停止领取，在 AGENT_WORKER_DRAIN_MS（默认 10 秒，最多 90 秒）内等待现有任务，并主动续租，随后协作取消尚未完成的任务。不会中断 JDBC 所在线程。编排器终止宽限时间必须大于 drain 加上 HTTP / RPC 清理时间。实例强杀、超过 drain 的长任务或模型网络中断，仍可能进入 RECOVERY_REQUIRED；这不是模型请求的精确续流。
 
 | 故障 | 已接受任务与输出 |
 |---|---|
@@ -71,7 +71,7 @@ docker compose --env-file deploy/distributed/.env -f deploy/distributed/compose.
 
 所需 Secret（不在仓库提交真实值）：agent-database 的 password / redis-password，agent-rpc 的 key，agent-rpc-runtime-tls 与 agent-rpc-gateway-tls 的 tls.crt / tls.key / ca.crt，以及 Ingress 的 agent-ingress-tls。可选 agent-model.api-key、agent-admin.key。TLS 证书应由平台 CA 签发，Gateway 与 Runtime 使用各自证书；不使用测试自签证书作为生产身份。
 
-先检查 `kubectl kustomize deploy/kubernetes`，再在配置完 Secret / 基础设施后应用。Ingress 只路由前端资源、/ws、/api/config 与 /api/sessions；不依赖危险的 ingress-nginx server-snippet 功能。探针使用内部 8081 端口，Prometheus 从各角色 metrics Service 抓取；共享数据库快照按 [可观测性](observability.md) 的 max 规则聚合。
+先检查 `kubectl kustomize deploy/kubernetes`，再在配置完 Secret / 基础设施后应用。Ingress 只路由前端资源、/ws、/api/config 与 /api/sessions；不依赖危险的 ingress-nginx server-snippet 功能。探针使用内部 8081 端口，Prometheus 按 [逐 Pod 发现示例](../deploy/observability/prometheus-kubernetes.example.yml) 抓取各实例，配套只读 [RBAC 示例](../deploy/kubernetes/monitoring-rbac.example.yml) 按实际 ServiceAccount 调整；不能只抓负载均衡 Service 后将计数器求和；共享数据库快照按 [可观测性](observability.md) 的 max 规则聚合。
 
 模板不包含云厂商数据库高可用、备份恢复、证书自动轮换、平台 OIDC、Alertmanager 通知或自动扩容策略。没有实际应用到用户集群，不能把清单构建检查当作真实 K8s 部署验收。
 

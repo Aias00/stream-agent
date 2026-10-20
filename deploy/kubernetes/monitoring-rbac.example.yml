@@ -1,0 +1,30 @@
+# Optional: adapt this ServiceAccount to the Prometheus instance you operate.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus-agent-reader
+  namespace: monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agent-pod-discovery
+  namespace: stream-agent
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prometheus-agent-reader
+  namespace: stream-agent
+subjects:
+  - kind: ServiceAccount
+    name: prometheus-agent-reader
+    namespace: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agent-pod-discovery

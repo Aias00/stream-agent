@@ -49,12 +49,13 @@ class DistributedDeploymentTest {
                 .redirectErrorStream(true).redirectOutput(directory.resolve("certificate.log").toFile()).start();
             assertTrue(cert.waitFor(20,TimeUnit.SECONDS));assertEquals(0,cert.exitValue());
         }
-        void start(String name,String role,int http,int grpc,String target)throws Exception {
+        void start(String name,String role,int http,int grpc,String target,String... modelOverrides)throws Exception {
             var args=new ArrayList<>(List.of(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-Xmx192m","-cp",System.getProperty("surefire.test.class.path",System.getProperty("java.class.path")),"org.streamagent.Application",
                 "--agent.deployment.role="+role,"--server.port="+http,"--agent.grpc.port="+grpc,"--agent.grpc.target="+target,
                 "--agent.grpc.service-key=cluster-fixture-key","--agent.grpc.tls-enabled=true","--agent.grpc.certificate="+directory.resolve("cert.pem"),"--agent.grpc.private-key="+directory.resolve("key.pem"),"--agent.grpc.trust-certificate="+directory.resolve("cert.pem"),
                 "--spring.datasource.url="+url,"--spring.datasource.username="+user,"--spring.datasource.password="+password,"--agent.models.mode=fake","--agent.kafka.enabled=false",
                 "--agent.worker.id="+name,"--agent.worker.lease-ms=4000","--agent.worker.renew-ms=500","--agent.output.blob-dir="+directory.resolve("audio")));
+            if(modelOverrides.length>0){args.remove("--agent.models.mode=fake");args.addAll(List.of(modelOverrides));}
             String redis=System.getenv("REDIS_TEST_PORT");if(redis!=null)args.addAll(List.of("--agent.redis.enabled=true","--spring.data.redis.port="+redis,"--agent.redis.prefix=cluster-"+directory.getFileName()));
             Path logs=Path.of("target","distributed-process-logs");Files.createDirectories(logs);Path log=logs.resolve(directory.getFileName()+"-"+name+".log");
             var process=new ProcessBuilder(args).redirectErrorStream(true).redirectOutput(log.toFile()).start();nodes.put(name,process);

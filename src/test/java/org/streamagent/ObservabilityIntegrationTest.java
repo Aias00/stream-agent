@@ -19,6 +19,7 @@ import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.awaitility.Awaitility.await;
 
+@org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:observability;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.admin.key=integration-admin","management.prometheus.metrics.export.enabled=true"})
 @Import(ObservabilityIntegrationTest.Spans.class)
 class ObservabilityIntegrationTest {

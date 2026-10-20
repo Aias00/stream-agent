@@ -28,7 +28,7 @@ class SandboxIsolationTest {
                     pass
             assert not os.path.exists('/var/run/docker.sock')
             assert not os.environ.get('AGENT_MODELS_API_KEY')
-            assert not os.environ.get('HTTP_PROXY')
+            assert not any(os.environ.get(name) for name in ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'FTP_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'ftp_proxy'])
             assert os.listdir('/sys/class/net') == ['lo']
             print(6 * 7)
             """,invocation(UUID.randomUUID().toString()));

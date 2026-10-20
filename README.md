@@ -47,10 +47,10 @@ cp .env.example .env
 
 - 真实 WebSocket / gRPC 双向网络链路；持久 Session、Run、Step、Event，任务执行独立于连接。
 - 文字增量、最终结果、generation 取消；打断取消上游 HTTP 流，断连则继续执行已接受任务。
-- 从数据库恢复最近 10 个成功轮次、最多 16000 字符上下文；失败及取消不进入历史。
+- 从数据库恢复成功历史，与 RAG / Memory 共用默认 16000 字符上下文预算；失败及取消不进入历史。
 - AudioWorklet 采集 16 kHz PCM16，上传 20 ms 分片；结束录音后封装 WAV 请求 ASR。
 - LLM 稳定分句后串行调用 TTS，PCM 帧携带 generation / segment / chunk / pts；浏览器排队播放，打断即清空。
-- TTS 按音频时长节奏下发；HTTP 任意分块跨越 PCM sample 时重组，播放积压超过 2 秒终止本轮。
+- TTS 按音频时长节奏生产；HTTP 任意分块跨越 PCM sample 时重组，客户端约 1 秒窗口调度，积压正文保存在 IndexedDB。
 - IndexedDB 发件箱、client_seq、持久 command_id 去重；ACK 丢失原样重发，输入缺口和内容冲突明确拒绝。
 - 所有文字 / 音频输出先入可靠日志；事务内分配 server_seq / output_seq，界面、音频正文与游标在 IndexedDB 原子保存，刷新及断线补发。
 - Redis Streams 作为可重建重放缓存，缺项、过期或故障时回源数据库，支持网关跨节点读取。
@@ -126,7 +126,7 @@ export AGENT_REDIS_PORT=6379
 | `src/main/java/org/streamagent/model/` | 模拟及兼容接口适配器 |
 | `src/main/resources/static/` | IndexedDB 客户端、采集和 PCM 播放 |
 
-当前 ASR 是整段识别，还没有 partial、VAD 自动打断。工具与 RAG、账号多租户、S3 适配器及 Blob GC 尚未实现。目标系统见[架构方案](docs/architecture.md)，当前协议见[开发协议](docs/development.md)。
+当前 ASR 是整段识别，还没有 partial、VAD 自动打断。已实现工具 / MCP / 可选容器沙箱、Session 隔离的 RAG 与 Memory；平台账号多租户、S3 适配器及 Blob GC 尚未实现。目标系统见[架构方案](docs/architecture.md)，当前协议见[开发协议](docs/development.md)。
 
 连接存活和背压已补齐：双向心跳、gRPC keepalive、手动流控、32 条 ACK 窗口、连接 / 队列 / 命令限额和重连退避。配置及验证边界见 [连接治理](docs/connection-governance.md)。
 

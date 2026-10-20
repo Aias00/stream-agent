@@ -95,11 +95,11 @@ stateDiagram-v2
     CANCELLED --> [*]
 ```
 
-重试不会把旧终态改回 RUNNING，而是接受一个新的 run.retry 命令并创建新的 run_id / generation。失败、取消及恢复待处理的任务允许显式重试。已有成功 ASR 文本会复用，避免重复识别；否则复用持久 PCM。未实现业务写工具，因此此接口目前只重做模型链路。
+重试不会把旧终态改回 RUNNING，而是接受一个新的 run.retry 命令并创建新的 run_id / generation。失败、取消及恢复待处理的任务允许显式重试。已有成功 ASR 文本会复用，避免重复识别；否则复用持久 PCM。启用写工具后，新 Run 可能再次执行旧任务已完成的副作用；必须先检查工具台账并使用服务方幂等能力，不能把 retry 当作跨服务 exactly-once。
 
-Worker 默认每 100 ms 扫描 CREATED，本实例最多 16 个活动任务，使用虚拟线程执行。抢占、完成与恢复统一按 Session 行锁顺序执行，避免多个 Worker 同时提交同一 Session 的终态。RUNNING 默认租约 10 秒，每 2 秒续期；时间由数据库 CURRENT_TIMESTAMP 提供。
+Worker 默认每 100 ms 扫描 CREATED，本实例最多 16 个活动任务，使用虚拟线程执行。抢占、完成与恢复统一按 Session 行锁顺序执行，避免多个 Worker 同时提交同一 Session 的终态。RUNNING 默认租约 10 秒，每 2 秒续期；时间由数据库 CURRENT_TIMESTAMP(3) 提供。
 
-每次阶段更新、转写落库、最终完成或失败，都必须匹配 RUNNING、owner_id、execution_epoch 和未过期租约。取消和恢复会递增 epoch。旧进程即使恢复执行，也无法写入结果。续租失败或发现任务不再活跃时，Worker 取消本机 HTTP 流；本机收到 interrupt 后会立即触发检查。
+每次阶段更新、转写落库、最终完成或失败，都必须匹配 RUNNING、owner_id、execution_epoch 和未过期租约。取消和恢复会递增 epoch。旧进程即使恢复执行，也无法写入结果。续租失败或发现任务不再活跃时，Worker 取消本机 HTTP 流；收到 interrupt 命令后先持久化取消意图，Worker 定时和输出边界检查执行权；规划 / 外部调用受自己的有界超时约束，不通过中断 JDBC 线程取消任务。
 
 服务停止时保留在途任务记录，不将其误报为完成。新进程发现过期租约后，将任务及未完成阶段标成 RECOVERY_REQUIRED，并写入 run.recovery_required 事件。模型请求已经执行但结果未提交时，不自动重做，避免重复输出和额外计费。
 

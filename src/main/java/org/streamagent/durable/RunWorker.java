@@ -13,7 +13,7 @@ import java.util.stream.Stream;
 
 @Component
 @org.streamagent.deployment.EnabledRole("worker")
-public class RunWorker {
+public class RunWorker implements org.springframework.context.SmartLifecycle {
     private final DurableStore store;
     private final Models models;
     private final org.streamagent.output.AudioStorage blobs;
@@ -24,7 +24,7 @@ public class RunWorker {
     private final String owner;
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, Work> running = new ConcurrentHashMap<>();
-    private volatile boolean closed,draining;
+    private volatile boolean closed,draining,started;
     private final long drainMs;
     private final int maxActive;
     private static final class Work {
@@ -53,8 +53,8 @@ public class RunWorker {
         telemetry.gauge("agent.worker.active",v->running.size(),this);
     }
     @Scheduled(fixedDelayString="${agent.worker.poll-ms:100}")
-    public void poll() {
-        if(closed || draining)return;
+    public synchronized void poll() {
+        if(closed || draining || !started)return;
         store.recoverExpired();
         reconcile();
         for(String id:store.candidates()) {
@@ -136,7 +136,13 @@ public class RunWorker {
             store.step(work.run,key,step[1]);
         }
     }
-    @PreDestroy public void close() {
+    @Override public void start(){started=true;}
+    @Override public boolean isRunning(){return started && !closed;}
+    @Override public int getPhase(){return Integer.MAX_VALUE;}
+    @Override public void stop(){close();}
+    @Override public void stop(Runnable callback){try{close();}finally{callback.run();}}
+    @PreDestroy public synchronized void close() {
+        if(closed)return;
         draining=true;
         long end=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(drainMs),renewAt=0;
         while(!running.isEmpty() && System.nanoTime()<end) {

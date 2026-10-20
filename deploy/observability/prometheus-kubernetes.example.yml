@@ -1,0 +1,25 @@
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: stream-agent-pods
+    metrics_path: /actuator/prometheus
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [stream-agent]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        regex: stream-agent
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_container_port_name]
+        regex: metrics
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Running
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_label_component]
+        target_label: agent_role
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
