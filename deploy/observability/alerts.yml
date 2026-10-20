@@ -1,0 +1,23 @@
+groups:
+  - name: stream-agent
+    rules:
+      - alert: AgentScrapeUnavailable
+        expr: up{job="stream-agent"} == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Agent metrics scrape unavailable"}
+      - alert: AgentTaskFailures
+        expr: sum(rate(agent_operations_total{operation="agent.run",outcome="error"}[5m])) > 0.05
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Agent execution errors exceed 3 per minute"}
+      - alert: AgentAggregateStale
+        expr: time() - max(agent_tasks_aggregate_timestamp) > 30
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Durable task metric snapshot is stale"}
+      - alert: AgentDeliveryBacklog
+        expr: max(agent_delivery_unreceived) > 10000
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Unreceived durable output exceeds 10000 events"}

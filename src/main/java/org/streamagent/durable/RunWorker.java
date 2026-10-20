@@ -18,12 +18,15 @@ public class RunWorker {
     private final Models models;
     private final org.streamagent.output.AudioStorage blobs;
     private final long lease;
+    private final org.streamagent.observability.ExecutionTelemetry telemetry;
     private final String owner = UUID.randomUUID().toString();
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, Work> running = new ConcurrentHashMap<>();
     private volatile boolean closed;
     private static final class Work {
         final DurableStore.Run run;
+        final Map<String,org.streamagent.observability.ExecutionTelemetry.Scope> spans=new HashMap<>();
+        String traceParent;
         final Queue<String[]> steps=new ConcurrentLinkedQueue<>();
         volatile boolean cancelled;
         volatile Stream<ServerEvent> stream;
@@ -35,8 +38,9 @@ public class RunWorker {
             cancelled=true;var s=stream;if(s!=null)s.close();
         }
     }
-    public RunWorker(DurableStore store, Models models, org.streamagent.output.AudioStorage blobs, @Value("${agent.worker.lease-ms:10000}") long lease) {
-        this.store=store;this.models=models;this.blobs=blobs;this.lease=lease;
+    public RunWorker(DurableStore store, Models models, org.streamagent.output.AudioStorage blobs, @Value("${agent.worker.lease-ms:10000}") long lease, org.streamagent.observability.ExecutionTelemetry telemetry) {
+        this.store=store;this.models=models;this.blobs=blobs;this.lease=lease;this.telemetry=telemetry;
+        telemetry.gauge("agent.worker.active",v->running.size(),this);
     }
     @Scheduled(fixedDelayString="${agent.worker.poll-ms:100}")
     public void poll() {
@@ -60,19 +64,25 @@ public class RunWorker {
     public void reconcile() { for(var work:running.values())if(!store.active(work.run))work.cancel(); }
     private void execute(Work work) {
         var run=work.run;
+        var execution=telemetry.open("agent.run",store.traceParent(run.id()),Map.of("run.id",run.id(),"session.id",run.sessionId(),"execution.epoch",String.valueOf(run.epoch())));
+        work.traceParent=execution.parent();
         try {
             if(work.cancelled || closed)return;
             String text=run.text();
             if(text.isEmpty()) {
                 store.step(run,"ASR","RUNNING");
-                text=models.transcribe(run.audio()).block(Duration.ofSeconds(25));
+                try(var asr=telemetry.detached("agent.stage.asr",execution.parent(),Map.of("run.id",run.id(),"session.id",run.sessionId()))) {
+                    try{text=models.transcribe(run.audio()).block(Duration.ofSeconds(25));}
+                    catch(RuntimeException ex){asr.error("model_failed");throw ex;}
+                }
                 if(text==null || text.isBlank())throw new IllegalStateException("empty transcription");
                 store.transcript(run,text);store.step(run,"ASR","COMPLETED");
             }
             if(work.cancelled || closed || !store.active(run))return;
             var messages=new ArrayList<>(store.history(run.sessionId()));messages.add(new Models.Message("user",text));
             store.step(run,"LLM","RUNNING");
-            var output=new ModelPipeline(models).output(messages,(step,state)->work.steps.add(new String[]{step,state}))
+            work.steps.add(new String[]{"LLM","RUNNING",String.valueOf(System.currentTimeMillis())});
+            var output=new ModelPipeline(models).output(messages,(step,state)->work.steps.add(new String[]{step,state,String.valueOf(System.currentTimeMillis())}))
                 .timeout(Duration.ofSeconds(60))
                 .takeUntilOther(reactor.core.publisher.Mono.delay(Duration.ofSeconds(90)).flatMap(t->reactor.core.publisher.Mono.error(new IllegalStateException("generation deadline"))));
             StringBuilder answer=new StringBuilder();
@@ -94,12 +104,24 @@ public class RunWorker {
             if(answer.isEmpty())throw new IllegalStateException("empty answer");
             store.complete(run,answer.toString());
         }catch(Exception ex) {
+            execution.error("execution_failed");
             if(!closed && !work.cancelled && !Thread.currentThread().isInterrupted())store.fail(run,"Model request failed or timed out; verify endpoint, model names and credentials.");
-        }finally { running.remove(run.id(),work); }
+        }finally {
+            if(closed || work.cancelled)execution.cancelled();
+            for(var stage:work.spans.values()){stage.cancelled();stage.close();}
+            work.spans.clear();execution.close();running.remove(run.id(),work);
+        }
     }
     private void flushSteps(Work work) {
         // Reactor cancellation may interrupt scheduler threads. Keep all JDBC on the cooperative worker.
-        String[] step;while(!closed && !work.cancelled && (step=work.steps.poll())!=null)store.step(work.run,step[0],step[1]);
+        String[] step;while(!closed && !work.cancelled && (step=work.steps.poll())!=null) {
+            String key=step[0];
+            if(step[1].equals("RUNNING")) {
+                var previous=work.spans.remove(key);if(previous!=null){previous.cancelled();previous.close();}
+                work.spans.put(key,telemetry.detachedAt("agent.stage."+key.toLowerCase(Locale.ROOT),work.traceParent,Map.of("run.id",work.run.id(),"session.id",work.run.sessionId()),Long.parseLong(step[2])));
+            }else {var stage=work.spans.remove(key);if(stage!=null)stage.close();}
+            store.step(work.run,key,step[1]);
+        }
     }
     @PreDestroy public void close() {
         closed=true;running.values().forEach(Work::cancel);threads.shutdown();

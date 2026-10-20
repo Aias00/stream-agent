@@ -88,7 +88,11 @@ public class WebSocketConfig {
                 } catch (Exception ex) { throw new IllegalArgumentException("invalid websocket payload",ex); }
             }).concatMap(built -> Flux.interval(Duration.ZERO, Duration.ofMillis(5))
                         .filter(tick -> observer.call.isReady()).next().timeout(Duration.ofMillis(settings.readyTimeoutMs()))
-                        .doOnNext(tick -> input.onNext(built)).then(),1).then();
+                        .doOnNext(tick -> {
+                            if(built.hasText() || built.hasAudioEnd() || built.hasRetryRun() || built.hasInterruptGeneration()) {
+                                try(var span=transport.telemetry().open("agent.gateway.command","",Map.of())) {input.onNext(built.toBuilder().setTraceParent(span.parent()).build());}
+                            }else input.onNext(built);
+                        }).then(),1).then();
             return Mono.firstWithSignal(receive, session.send(events.asFlux().limitRate(1).map(e -> {
                     bufferedBytes.addAndGet(-e.getSerializedSize());
                     observer.call.request(1);

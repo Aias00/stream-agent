@@ -15,7 +15,9 @@ import java.util.function.Supplier;
 public class DurableStore {
     public record Credentials(String session_id, String resume_token, String client_stream_id) { }
     public record Binding(String sessionId, long epoch, long expected, long highWater, long floor) { }
-    public record Command(String id, long seq, String type, String text, String target, byte[] audio) { }
+    public record Command(String id, long seq, String type, String text, String target, byte[] audio, String traceParent) {
+        public Command(String id,long seq,String type,String text,String target,byte[] audio){this(id,seq,type,text,target,audio,"");}
+    }
     public record Accepted(String runId, long expected, boolean duplicate) { }
     public record Run(String id, String sessionId, String commandId, String status, String text, byte[] audio, String output,
                       long epoch, String owner, long lease) { }
@@ -28,7 +30,7 @@ public class DurableStore {
     private final ObjectMapper json;
     public DurableStore(JdbcTemplate db, TransactionTemplate tx, ObjectMapper json) { this.db = db; this.tx = tx; this.json = json; }
     public <T> T transaction(Supplier<T> work) { return tx.execute(status -> work.get()); }
-    public long now() { return db.queryForObject("SELECT CURRENT_TIMESTAMP", java.sql.Timestamp.class).getTime(); }
+    public long now() { return db.queryForObject("SELECT CURRENT_TIMESTAMP(3)", java.sql.Timestamp.class).getTime(); }
     public Credentials create(String stream) {
         if (stream == null || !stream.matches("[A-Za-z0-9_-]{1,64}")) throw new ProtocolException("invalid_client_stream", 0);
         String id = UUID.randomUUID().toString(), token = UUID.randomUUID() + "-" + UUID.randomUUID();
@@ -86,7 +88,7 @@ public class DurableStore {
                 if (text != null && text.length() > 4000 || audio != null && audio.length > 960000) throw new ProtocolException("input_too_large", expected);
                 for (var old : db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')", b.sessionId())) cancelRun(b.sessionId(), (String)old.get("run_id"), "superseded");
                 run = UUID.randomUUID().toString(); long at = now();
-                db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,input_audio,output_text,created_at,updated_at) VALUES(?,?,?,'CREATED',?,?, '',?,?)", run,b.sessionId(),c.id(),text == null ? "" : text,audio,at,at);
+                db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,input_audio,output_text,created_at,updated_at,trace_parent) VALUES(?,?,?,'CREATED',?,?, '',?,?,?)", run,b.sessionId(),c.id(),text == null ? "" : text,audio,at,at,org.streamagent.observability.ExecutionTelemetry.validParent(c.traceParent())?c.traceParent():"");
                 append(b.sessionId(), ServerEvent.newBuilder().setType("run.created").setGenerationId(run).setCommandId(c.id()).setText(text == null ? "" : text));
             }
             db.update("INSERT INTO agent_command(command_id,session_id,client_seq,fingerprint,run_id) VALUES(?,?,?,?,?)",c.id(),b.sessionId(),c.seq(),fingerprint,run);
@@ -95,9 +97,9 @@ public class DurableStore {
         });
     }
     private void cancelRun(String session, String id, String reason) {
-        int changed = db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,updated_at=? WHERE run_id=? AND session_id=? AND status IN ('CREATED','RUNNING')", now(),id,session);
+        int changed = db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND session_id=? AND status IN ('CREATED','RUNNING')", now(),now(),id,session);
         if (changed > 0) {
-            db.update("UPDATE agent_step SET status='CANCELLED',updated_at=? WHERE run_id=? AND status='RUNNING'",now(),id);
+            db.update("UPDATE agent_step SET status='CANCELLED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",now(),now(),id);
             append(session,ServerEvent.newBuilder().setType("generation.cancelled").setGenerationId(id).setText(reason));
         }
     }
@@ -128,7 +130,7 @@ public class DurableStore {
         }else throw new IllegalArgumentException("unsupported output type");
         return fenced(run,()-> {
             long seq=db.queryForObject("SELECT output_seq FROM agent_run WHERE run_id=?",Long.class,run.id())+1;
-            db.update("UPDATE agent_run SET output_seq=? WHERE run_id=?",seq,run.id());
+            db.update("UPDATE agent_run SET output_seq=?,first_output_at=CASE WHEN first_output_at=0 THEN ? ELSE first_output_at END,text_characters=text_characters+?,audio_bytes=audio_bytes+? WHERE run_id=?",seq,now(),event.getText().codePointCount(0,event.getText().length()),event.getAudioLength(),run.id());
             append(run.sessionId(),event.toBuilder().setGenerationId(run.id()).setOutputSeq(seq).setSeq(seq).setRequestId(run.commandId()));
         });
     }
@@ -190,13 +192,14 @@ public class DurableStore {
         var result = db.query("SELECT * FROM agent_run WHERE run_id=?",(r,i)->new Run(r.getString("run_id"),r.getString("session_id"),r.getString("command_id"),r.getString("status"),r.getString("input_text"),r.getBytes("input_audio"),r.getString("output_text"),r.getLong("execution_epoch"),r.getString("owner_id"),r.getLong("lease_until")),id);
         return result.isEmpty()?null:result.getFirst();
     }
+    public String traceParent(String id){return db.queryForObject("SELECT trace_parent FROM agent_run WHERE run_id=?",String.class,id);}
     public List<String> candidates() { return db.queryForList("SELECT run_id FROM agent_run WHERE status='CREATED' ORDER BY created_at LIMIT 32",String.class); }
     public Run claim(String id, String owner, long lease) {
         Run initial = run(id); if (initial == null) return null;
         return transaction(() -> {
             lock(initial.sessionId()); Run current = run(id);
             if (!current.status().equals("CREATED")) return null;
-            db.update("UPDATE agent_run SET status='RUNNING',owner_id=?,execution_epoch=execution_epoch+1,lease_until=?,updated_at=? WHERE run_id=?",owner,now()+lease,now(),id);
+            db.update("UPDATE agent_run SET status='RUNNING',owner_id=?,execution_epoch=execution_epoch+1,lease_until=?,started_at=?,updated_at=? WHERE run_id=?",owner,now()+lease,now(),now(),id);
             append(current.sessionId(),ServerEvent.newBuilder().setType("generation.started").setGenerationId(id).setRequestId(current.commandId()));
             return run(id);
         });
@@ -216,29 +219,29 @@ public class DurableStore {
     }
     public void step(Run run, String key, String status) {
         fenced(run,()-> {
-            if (db.update("UPDATE agent_step SET status=?,updated_at=? WHERE run_id=? AND step_key=?",status,now(),run.id(),key)==0)
-                db.update("INSERT INTO agent_step(run_id,step_key,status,updated_at) VALUES(?,?,?,?)",run.id(),key,status,now());
+            if (db.update("UPDATE agent_step SET status=?,updated_at=?,started_at=CASE WHEN started_at=0 THEN ? ELSE started_at END,finished_at=? WHERE run_id=? AND step_key=?",status,now(),now(),status.equals("RUNNING")?0:now(),run.id(),key)==0)
+                db.update("INSERT INTO agent_step(run_id,step_key,status,updated_at,started_at,finished_at) VALUES(?,?,?,?,?,?)",run.id(),key,status,now(),now(),status.equals("RUNNING")?0:now());
         });
     }
     public void complete(Run run, String text) {
         fenced(run,()-> {
-            db.update("UPDATE agent_run SET status='COMPLETED',output_text=?,updated_at=? WHERE run_id=?",text,now(),run.id());
+            db.update("UPDATE agent_run SET status='COMPLETED',output_text=?,finished_at=?,updated_at=? WHERE run_id=?",text,now(),now(),run.id());
             append(run.sessionId(),ServerEvent.newBuilder().setType("text.final").setGenerationId(run.id()).setText(text));
             append(run.sessionId(),ServerEvent.newBuilder().setType("generation.completed").setGenerationId(run.id()));
         });
     }
     public void fail(Run run, String reason) {
         fenced(run,()-> {
-            db.update("UPDATE agent_run SET status='FAILED',updated_at=? WHERE run_id=?",now(),run.id());
-            db.update("UPDATE agent_step SET status='FAILED',updated_at=? WHERE run_id=? AND status='RUNNING'",now(),run.id());
+            db.update("UPDATE agent_run SET status='FAILED',finished_at=?,updated_at=? WHERE run_id=?",now(),now(),run.id());
+            db.update("UPDATE agent_step SET status='FAILED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",now(),now(),run.id());
             append(run.sessionId(),ServerEvent.newBuilder().setType("generation.failed").setGenerationId(run.id()).setText(reason));
         });
     }
     public void recoverExpired() {
         for (var row : db.queryForList("SELECT run_id,session_id FROM agent_run WHERE status='RUNNING' AND lease_until<=?",now())) transaction(()-> {
             String session = (String)row.get("session_id"), id=(String)row.get("run_id"); lock(session);
-            int n=db.update("UPDATE agent_run SET status='RECOVERY_REQUIRED',execution_epoch=execution_epoch+1,updated_at=? WHERE run_id=? AND status='RUNNING' AND lease_until<=?",now(),id,now());
-            if(n>0) { db.update("UPDATE agent_step SET status='RECOVERY_REQUIRED',updated_at=? WHERE run_id=? AND status='RUNNING'",now(),id); append(session,ServerEvent.newBuilder().setType("run.recovery_required").setGenerationId(id).setText("Execution lease expired; retry explicitly with a new generation.")); }
+            int n=db.update("UPDATE agent_run SET status='RECOVERY_REQUIRED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING' AND lease_until<=?",now(),now(),id,now());
+            if(n>0) { db.update("UPDATE agent_step SET status='RECOVERY_REQUIRED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",now(),now(),id); append(session,ServerEvent.newBuilder().setType("run.recovery_required").setGenerationId(id).setText("Execution lease expired; retry explicitly with a new generation.")); }
             return null;
         });
     }
@@ -250,8 +253,8 @@ public class DurableStore {
     }
     public Map<String,Object> snapshot(String session) {
         return transaction(()-> { var row=lock(session); return Map.of("server_seq",number(row,"server_seq"),"expected_client_seq",number(row,"client_seq")+1,
-            "runs",db.query("SELECT r.run_id,r.status,r.input_text,r.output_text,r.execution_epoch,r.output_seq,r.played_output_seq FROM agent_run r JOIN agent_command c ON c.command_id=r.command_id WHERE r.session_id=? ORDER BY c.client_seq DESC LIMIT 20",
-                (r,i)->Map.of("run_id",r.getString(1),"status",r.getString(2),"input_text",r.getString(3),"output_text",r.getString(4),"execution_epoch",r.getLong(5),"output_seq",r.getLong(6),"played_output_seq",r.getLong(7)),session)); });
+            "runs",db.query("SELECT r.run_id,r.status,r.input_text,r.output_text,r.execution_epoch,r.output_seq,r.played_output_seq,r.trace_parent FROM agent_run r JOIN agent_command c ON c.command_id=r.command_id WHERE r.session_id=? ORDER BY c.client_seq DESC LIMIT 20",
+                (r,i)->Map.of("run_id",r.getString(1),"status",r.getString(2),"input_text",r.getString(3),"output_text",r.getString(4),"execution_epoch",r.getLong(5),"output_seq",r.getLong(6),"played_output_seq",r.getLong(7),"trace_parent",r.getString(8)),session)); });
     }
     public record Pending(String id, byte[] payload) { }
     public List<Pending> pendingOutbox(int limit) {

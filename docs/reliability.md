@@ -160,3 +160,7 @@ CI 使用 MySQL 8.4 额外执行同一套 Store 一致性测试；本地没有 M
 ## 连接治理补充
 
 [连接治理](connection-governance.md) 描述当前心跳、keepalive、手动流控、资源预算及重连行为。心跳不替代 event.ack；慢客户端或超额连接被关闭后，任务仍执行，已提交输出从可靠日志重放。ConnectionGovernanceTest 覆盖真实 WS / gRPC 的 ACK 窗口、慢消费者恢复、心跳、空闲、连接限额及命令限流；Chromium 增加保持连接打开但丢弃服务端消息的故障测试。
+
+## 任务观测与汇总
+
+V3 将 traceparent、任务生命周期时间、输出字符 / 字节数与状态写在同一持久任务记录中；输出计数在受 epoch fencing 的事务内更新，重放不累加。ObservabilityIntegrationTest 验证跨 Gateway / Runtime / Worker 的 trace 关联及鉴权，TaskMetricsStoreTest 在 H2 / MySQL 上检查回滚、旧执行者写入拒绝和重试后的汇总。Prometheus 共享数据库快照须按副本取 max；具体语义见 [可观测性](observability.md)。

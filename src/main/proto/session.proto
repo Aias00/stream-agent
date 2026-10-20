@@ -9,6 +9,7 @@ message ClientEvent {
   string request_id = 1;
   string command_id = 10;
   uint64 client_seq = 11;
+  string trace_parent = 15;
   oneof input {
     string text = 2;
     string interrupt_generation = 3;
