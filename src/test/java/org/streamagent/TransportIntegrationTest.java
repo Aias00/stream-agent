@@ -50,10 +50,10 @@ class TransportIntegrationTest {
             await("request.duplicate");
             ws.sendBinary(ByteBuffer.wrap(new byte[640]), true).join();
             send(ws, Map.of("type", "audio.end"));
-            assertTrue(await("transcript.final").path("text").asText().contains("640"));
             String next = await("generation.started").path("generation_id").asText();
+            assertTrue(await("transcript.final").path("text").asText().contains("640"));
             assertNotEquals(generation, next);
-            assertTrue(await("text.final").path("text").asText().contains("语音输入"));
+            assertTrue(await("text.final").path("text").asText().contains("模拟 ASR"));
             await("generation.completed");
         } finally { ws.abort(); }
     }

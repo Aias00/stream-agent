@@ -1,0 +1,16 @@
+package org.streamagent;
+
+import org.streamagent.model.Models;
+import org.streamagent.model.ModelSettings;
+import org.springframework.web.bind.annotation.*;
+import java.util.Map;
+
+@RestController
+public class ModelInfoController {
+    private final Models models;
+    private final ModelSettings settings;
+    public ModelInfoController(Models models, ModelSettings settings) { this.models = models; this.settings = settings; }
+    @GetMapping("/api/config") Map<String, Object> config() {
+        return Map.of("mode", models.mode(), "server_tts", models.mode().equals("compatible") && settings.isTtsEnabled(), "audio_sample_rate", 24000);
+    }
+}

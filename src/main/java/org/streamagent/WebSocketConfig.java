@@ -23,15 +23,13 @@ public class WebSocketConfig {
             String origin = session.getHandshakeInfo().getHeaders().getOrigin();
             String host = session.getHandshakeInfo().getHeaders().getFirst("Host");
             if (origin != null && !origin.equals("http://" + host)) return session.close(CloseStatus.POLICY_VIOLATION);
-            Sinks.Many<String> events = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(128));
+            Sinks.Many<ServerEvent> events = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(128));
             var observer = new ClientResponseObserver<ClientEvent, ServerEvent>() {
                 ClientCallStreamObserver<ClientEvent> call;
                 public void beforeStart(ClientCallStreamObserver<ClientEvent> stream) { call = stream; }
                 public void onNext(ServerEvent e) {
                     try {
-                        String json = mapper.writeValueAsString(Map.of("type", e.getType(), "generation_id", e.getGenerationId(),
-                            "seq", e.getSeq(), "text", e.getText(), "request_id", e.getRequestId()));
-                        if (events.tryEmitNext(json).isFailure()) call.cancel("slow websocket consumer", null);
+                        if (events.tryEmitNext(e).isFailure()) call.cancel("slow websocket consumer", null);
                     } catch (Exception ex) { call.cancel("serialization failure", ex); }
                 }
                 public void onError(Throwable t) { events.tryEmitError(t); }
@@ -62,7 +60,18 @@ public class WebSocketConfig {
                         .doOnNext(tick -> input.onNext(built)).then();
                 } catch (Exception ex) { return Mono.<Void>error(ex); }
             }).then();
-            return Mono.when(receive, session.send(events.asFlux().map(session::textMessage)))
+            return Mono.when(receive, session.send(events.asFlux().map(e -> {
+                    if (!e.getAudio().isEmpty()) {
+                        var id = UUID.fromString(e.getGenerationId());
+                        var packet = java.nio.ByteBuffer.allocate(40 + e.getAudio().size());
+                        packet.put((byte)1).put((byte)2).putShort((short)0).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits())
+                            .putInt(e.getSegmentSeq()).putInt(e.getChunkSeq()).putLong(e.getPtsMs()).putInt(e.getAudio().size()).put(e.getAudio().toByteArray());
+                        return session.binaryMessage(factory -> factory.wrap(packet.array()));
+                    }
+                    try { return session.textMessage(mapper.writeValueAsString(Map.of("type", e.getType(), "generation_id", e.getGenerationId(),
+                        "seq", e.getSeq(), "text", e.getText(), "request_id", e.getRequestId()))); }
+                    catch (Exception ex) { throw new IllegalStateException("serialization failure", ex); }
+                })))
                 .doFinally(signal -> observer.call.cancel("websocket closed", null));
         };
         return new SimpleUrlHandlerMapping(Map.of("/ws", handler), -1);

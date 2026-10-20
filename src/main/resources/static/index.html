@@ -6,10 +6,10 @@
 body{font:16px system-ui;max-width:850px;margin:40px auto;padding:0 20px;background:#f6f7f9;color:#182235}h1{font-size:28px}.note{color:#58657a}#log{background:white;border:1px solid #dce0e7;border-radius:12px;height:360px;overflow:auto;padding:20px;white-space:pre-wrap}form{display:flex;gap:8px;margin:18px 0}input{flex:1;padding:12px}button{padding:10px;cursor:pointer}#status{color:#52647c} .row{margin:16px 0}
 </style>
 <h1>实时语音文字 Agent</h1>
-<p class="note">本地基础演示：Java WebSocket + gRPC。ASR / LLM 为模拟实现；可选朗读由浏览器提供，并非服务端 TTS。</p>
+<p class="note">Java WebSocket + gRPC。支持模拟模式和 OpenAI 兼容 ASR / LLM / TTS；当前模式显示在连接状态中。</p>
 <p id="status">连接中…</p><div id="log" aria-live="polite"></div>
 <form id="chat"><input id="text" maxlength="4000" placeholder="输入文字" required><button>发送</button></form>
 <div class="row"><button id="record">开始录音</button> <button id="stop">打断回复</button> <label><input id="speak" type="checkbox">浏览器朗读最终回复</label></div>
-<p class="note">录音发送 16 kHz PCM16，最长 30 秒。当前仅显示收到的音频字节数，不进行真实语音识别。断线后可重新连接，但本阶段不恢复历史。</p>
+<p class="note">录音发送 16 kHz PCM16，最长 30 秒。兼容模式在结束录音后调用语音识别；模拟模式仅显示音频字节数。断线后可重新连接，但本阶段不恢复历史。</p>
 <script src="/app.js"></script>
 </html>

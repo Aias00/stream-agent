@@ -20,4 +20,8 @@ message ServerEvent {
   uint64 seq = 3;
   string text = 4;
   string request_id = 5;
+  bytes audio = 6;
+  uint32 segment_seq = 7;
+  uint32 chunk_seq = 8;
+  uint64 pts_ms = 9;
 }
