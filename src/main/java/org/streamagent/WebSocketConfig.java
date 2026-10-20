@@ -1,0 +1,70 @@
+package org.streamagent;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.ByteString;
+import io.grpc.stub.*;
+import org.streamagent.proto.*;
+import org.springframework.context.annotation.*;
+import org.springframework.web.reactive.HandlerMapping;
+import org.springframework.web.reactive.handler.SimpleUrlHandlerMapping;
+import org.springframework.web.reactive.socket.*;
+import org.springframework.web.reactive.socket.server.support.WebSocketHandlerAdapter;
+import reactor.core.publisher.*;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.ArrayBlockingQueue;
+
+@Configuration
+public class WebSocketConfig {
+    @Bean WebSocketHandlerAdapter handlerAdapter() { return new WebSocketHandlerAdapter(); }
+    @Bean HandlerMapping wsMapping(GrpcTransport transport, ObjectMapper mapper) {
+        WebSocketHandler handler = session -> {
+            // Demo binds HTTP to loopback; reject cross-origin browser connections.
+            String origin = session.getHandshakeInfo().getHeaders().getOrigin();
+            String host = session.getHandshakeInfo().getHeaders().getFirst("Host");
+            if (origin != null && !origin.equals("http://" + host)) return session.close(CloseStatus.POLICY_VIOLATION);
+            Sinks.Many<String> events = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(128));
+            var observer = new ClientResponseObserver<ClientEvent, ServerEvent>() {
+                ClientCallStreamObserver<ClientEvent> call;
+                public void beforeStart(ClientCallStreamObserver<ClientEvent> stream) { call = stream; }
+                public void onNext(ServerEvent e) {
+                    try {
+                        String json = mapper.writeValueAsString(Map.of("type", e.getType(), "generation_id", e.getGenerationId(),
+                            "seq", e.getSeq(), "text", e.getText(), "request_id", e.getRequestId()));
+                        if (events.tryEmitNext(json).isFailure()) call.cancel("slow websocket consumer", null);
+                    } catch (Exception ex) { call.cancel("serialization failure", ex); }
+                }
+                public void onError(Throwable t) { events.tryEmitError(t); }
+                public void onCompleted() { events.tryEmitComplete(); }
+            };
+            StreamObserver<ClientEvent> input = SessionServiceGrpc.newStub(transport.channel()).connect(observer);
+            Mono<Void> receive = session.receive().timeout(Duration.ofMinutes(2)).concatMap(msg -> {
+                try {
+                    ClientEvent.Builder event = ClientEvent.newBuilder();
+                    if (msg.getType() == WebSocketMessage.Type.BINARY) {
+                        if (msg.getPayload().readableByteCount() > 6400) throw new IllegalArgumentException("audio chunk too large");
+                        byte[] bytes = new byte[msg.getPayload().readableByteCount()]; msg.getPayload().read(bytes);
+                        event.setAudio(ByteString.copyFrom(bytes));
+                    } else {
+                        if (msg.getPayload().readableByteCount() > 16384) throw new IllegalArgumentException("message too large");
+                        var json = mapper.readTree(msg.getPayloadAsText());
+                        switch (json.path("type").asText()) {
+                            case "text.submit" -> event.setRequestId(json.path("request_id").asText()).setText(json.path("text").asText());
+                            case "interrupt" -> event.setInterruptGeneration(json.path("generation_id").asText());
+                            case "audio.end" -> event.setAudioEnd(true);
+                            case "heartbeat" -> { return Mono.empty(); }
+                            default -> throw new IllegalArgumentException("unsupported event");
+                        }
+                    }
+                    ClientEvent built = event.build();
+                    return Flux.interval(Duration.ZERO, Duration.ofMillis(5))
+                        .filter(tick -> observer.call.isReady()).next().timeout(Duration.ofSeconds(2))
+                        .doOnNext(tick -> input.onNext(built)).then();
+                } catch (Exception ex) { return Mono.<Void>error(ex); }
+            }).then();
+            return Mono.when(receive, session.send(events.asFlux().map(session::textMessage)))
+                .doFinally(signal -> observer.call.cancel("websocket closed", null));
+        };
+        return new SimpleUrlHandlerMapping(Map.of("/ws", handler), -1);
+    }
+}
