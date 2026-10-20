@@ -55,6 +55,28 @@ public final class CompatibleModels implements Models {
                 .concatWith(Flux.defer(() -> done[0] ? Flux.empty() : Flux.error(new IllegalStateException("chat stream ended without completion"))));
         });
     }
+    @Override public Mono<Plan> plan(List<Message> messages,List<ToolSpec> tools) {
+        return http.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(Map.of("model",settings.getChatModel(),"stream",false,"messages",messages,"tools",tools,"tool_choice","auto","parallel_tool_calls",false))
+            .retrieve().onStatus(HttpStatusCode::isError,r->r.releaseBody().thenReturn(new IllegalStateException("tool planning upstream HTTP "+r.statusCode().value())))
+            .bodyToMono(JsonNode.class).timeout(Duration.ofSeconds(10))
+            .switchIfEmpty(Mono.error(new IllegalStateException("empty tool plan")))
+            .map(node->{
+                var choice=node.path("choices").path(0);String reason=choice.path("finish_reason").asText();var message=choice.path("message");
+                if(node.has("error") || !Set.of("stop","tool_calls").contains(reason))throw new IllegalStateException("incomplete tool plan");
+                var calls=new ArrayList<ToolCall>();var values=message.path("tool_calls");
+                if(!values.isMissingNode() && !values.isArray())throw new IllegalStateException("invalid tool calls");
+                if(values.size()>4)throw new IllegalStateException("too many tool calls per turn");
+                for(var call:values) {
+                    String id=call.path("id").asText(),type=call.path("type").asText(),name=call.path("function").path("name").asText(),arguments=call.path("function").path("arguments").asText();
+                    if(!id.matches("[A-Za-z0-9_-]{1,128}") || !type.equals("function") || !name.matches("[A-Za-z0-9_-]{1,64}") || arguments.length()>16384)throw new IllegalStateException("invalid tool call metadata");
+                    calls.add(new ToolCall(id,type,new FunctionCall(name,arguments)));
+                }
+                if(reason.equals("tool_calls")!=!calls.isEmpty())throw new IllegalStateException("incomplete tool-call turn");
+                String content=message.path("content").asText("");if(content.length()>16000)throw new IllegalStateException("oversized tool plan");
+                return new Plan(content,List.copyOf(calls));
+            });
+    }
     public Mono<String> transcribe(byte[] pcm) {
         if (settings.getAsrModel().isBlank()) return Mono.error(new IllegalStateException("ASR model is not configured"));
         MultipartBodyBuilder body = new MultipartBodyBuilder();

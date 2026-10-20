@@ -18,7 +18,8 @@ public class ContextController {
     private final KnowledgeService knowledge;
     private final MemoryService memory;
     private final ContextService context;
-    public ContextController(DurableStore store,DatabaseTasks tasks,KnowledgeService knowledge,MemoryService memory,ContextService context){this.store=store;this.tasks=tasks;this.knowledge=knowledge;this.memory=memory;this.context=context;}
+    private final org.streamagent.tools.ToolLedger tools;
+    public ContextController(DurableStore store,DatabaseTasks tasks,KnowledgeService knowledge,MemoryService memory,ContextService context,org.streamagent.tools.ToolLedger tools){this.tools=tools;this.store=store;this.tasks=tasks;this.knowledge=knowledge;this.memory=memory;this.context=context;}
     private <T>Mono<T> authorized(String session,String token,String stream,Callable<T> work){return tasks.call(()-> {
         try{store.authenticate(session,token.replaceFirst("^Bearer ",""),stream);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}
         try{return work.call();}catch(IllegalArgumentException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"invalid context request");}
@@ -34,4 +35,6 @@ public class ContextController {
     @GetMapping("/memory") public Mono<List<MemoryService.Memory>> memories(@PathVariable String session,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->memory.list(session));}
     @DeleteMapping("/memory/{key}") public Mono<Map<String,Boolean>> forget(@PathVariable String session,@PathVariable String key,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->Map.of("deleted",memory.delete(session,key)));}
     @GetMapping("/runs/{run}/context") public Mono<Map<String,Object>> audit(@PathVariable String session,@PathVariable String run,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->context.audit(session,run));}
+    @GetMapping("/runs/{run}/tools") public Mono<List<Map<String,Object>>> toolCalls(@PathVariable String session,@PathVariable String run,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->tools.calls(session,run));}
+
 }

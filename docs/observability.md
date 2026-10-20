@@ -61,3 +61,7 @@ Grafana 为 http://127.0.0.1:3000，用户 admin，密码为上面环境变量�
 ObservabilityIntegrationTest 使用真实 WS / gRPC、数据库及 SDK SpanProcessor，检查三层 trace 关联、持久输出量 / 时间、重复命令汇总不变、指标标签和管理 / 会话鉴权。强杀重启测试继续验证 V3 迁移与已有恢复流程。
 
 当前开发机没有 Docker / Podman，观测栈配置尚未在本机启动；不以应用单元测试代替真实 Collector / Grafana 验证。跨主机追踪、存储容量和采样策略仍需在目标环境压测。后续分布式部署阶段会补充容器与多进程验收。
+
+## 工具阶段扩展
+
+工具、MCP、Sandbox 已接入相同 trace 体系，持久汇总包含 tool_groups 和 agent_tools_persisted 状态快照；台账包含去重请求，不等于实际外部副作用次数。详细语义及安全边界见 [工具执行](tools-mcp-sandbox.md)。

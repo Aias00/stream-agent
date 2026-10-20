@@ -1,0 +1,64 @@
+package org.streamagent;
+
+import org.junit.jupiter.api.*;
+import org.springframework.boot.test.context.*;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.*;
+import org.streamagent.model.Models;
+import org.streamagent.tools.*;
+import reactor.core.publisher.*;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import static org.junit.jupiter.api.Assertions.*;
+
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:tools-integration;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.tools.enabled=true","agent.tools.allow-writes=true","agent.tools.allowed=math_calculate,write_fixture","agent.tools.max-calls=3","agent.tools.max-rounds=3"})
+@Import(ToolExecutionIntegrationTest.Planning.class)
+class ToolExecutionIntegrationTest {
+    @TestConfiguration static class Planning {
+        @Bean @Primary Models planner(){return new Models(){
+            public Mono<Plan> plan(List<Message> messages,List<ToolSpec> tools) {
+                String query=messages.stream().filter(m->m.role().equals("user")).reduce((a,b)->b).orElseThrow().content();
+                long count=messages.stream().filter(m->m.role().equals("tool")).count();
+                if(count>0 && !query.equals("loop"))return Mono.just(new Plan("",List.of()));
+                String name=query.equals("write")?"write_fixture":query.equals("denied")?"memory_put":"math_calculate";
+                String arguments=query.equals("write")?"{}":query.equals("invalid")?"{\"expression\":\"2\",\"expression\":\"3\"}":"{\"expression\":\"6 * 7\"}";
+                return Mono.just(new Plan("",List.of(new ToolCall("call_"+count,"function",new FunctionCall(name,arguments)))));
+            }
+            public Flux<String> chat(List<Message> messages){return Flux.just("final answer");}
+            public Mono<String> transcribe(byte[] pcm){return Mono.just("text");}
+            public Flux<byte[]> synthesize(String text){return Flux.empty();}
+            public String mode(){return "test";}
+        };}
+    }
+    @LocalServerPort int port;
+    @Autowired ToolRegistry registry;
+    @Autowired ToolLedger ledger;
+    static final AtomicInteger effects=new AtomicInteger();
+    @BeforeEach void registerWrite()throws Exception {
+        effects.set(0);
+        if(!registry.snapshot().containsKey("write_fixture"))registry.register("write_fixture","Fixture uncertain write",new com.fasterxml.jackson.databind.ObjectMapper().readTree("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"),true,(context,args)->{effects.incrementAndGet();throw new java.io.IOException("do not expose upstream details");});
+    }
+    String run(WirePeer peer,String query)throws Exception {peer.text(query);return peer.await("generation.started").path("run_id").asText();}
+    @Test void invokesValidatedFunctionAndPreservesAudit()throws Exception {
+        try(var peer=new WirePeer(port)) {
+            String run=run(peer,"calculate");peer.await("generation.completed");var calls=ledger.calls(peer.credentials.path("session_id").asText(),run);
+            assertEquals(1,calls.size());assertEquals("COMPLETED",calls.getFirst().get("status"));assertTrue(calls.getFirst().get("result_json").toString().contains("42"));assertFalse(calls.getFirst().containsKey("arguments"));
+            assertTrue(ledger.calls("other-session",run).isEmpty());
+        }
+    }
+    @Test void rejectsUnlistedToolsAndDuplicateJsonArguments()throws Exception {
+        for(String query:List.of("denied","invalid"))try(var peer=new WirePeer(port)) {
+            String run=run(peer,query);peer.await("generation.completed");var calls=ledger.calls(peer.credentials.path("session_id").asText(),run);assertEquals("FAILED",calls.getFirst().get("status"));
+        }
+    }
+    @Test void haltsUncertainWritesAndLimitsPlanningLoops()throws Exception {
+        try(var peer=new WirePeer(port)) {
+            String run=run(peer,"write");var failed=peer.await("generation.failed");assertTrue(failed.path("text").asText().contains("uncertain"));assertFalse(failed.toString().contains("upstream details"));
+            assertEquals("UNKNOWN",ledger.calls(peer.credentials.path("session_id").asText(),run).getFirst().get("status"));assertEquals(1,effects.get());
+        }
+        try(var peer=new WirePeer(port)) {
+            String run=run(peer,"loop");peer.await("generation.failed");assertEquals(3,ledger.calls(peer.credentials.path("session_id").asText(),run).size());
+        }
+    }
+}

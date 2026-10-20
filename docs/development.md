@@ -101,3 +101,7 @@ WS / RPC 显式队列默认 128 项 / 4 MiB；Worker 本实例最多 16 个活�
 ## 7. RAG 与 Memory
 
 V4 增加 Session 隔离的知识文档 / 分块、长期事实与 Run context provenance。Worker 自动在 LLM 前构建有界上下文；文档与记忆读写使用会话凭证。协议、配额、TTL 与删除语义见 [RAG 与 Memory](rag-memory.md)。
+
+## 8. 工具执行
+
+工具默认关闭；启用后用有界 Chat Completions 规划和服务端允许列表执行，再生成最终流式回答。V5 保存调用台账，工具进度进入可靠事件日志。MCP 和容器 Sandbox 的开启条件、协议子集及副作用边界见 [工具 / MCP / Sandbox](tools-mcp-sandbox.md)。

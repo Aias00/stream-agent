@@ -164,3 +164,7 @@ CI 使用 MySQL 8.4 额外执行同一套 Store 一致性测试；本地没有 M
 ## 任务观测与汇总
 
 V3 将 traceparent、任务生命周期时间、输出字符 / 字节数与状态写在同一持久任务记录中；输出计数在受 epoch fencing 的事务内更新，重放不累加。ObservabilityIntegrationTest 验证跨 Gateway / Runtime / Worker 的 trace 关联及鉴权，TaskMetricsStoreTest 在 H2 / MySQL 上检查回滚、旧执行者写入拒绝和重试后的汇总。Prometheus 共享数据库快照须按副本取 max；具体语义见 [可观测性](observability.md)。
+
+## 工具执行的恢复边界
+
+工具开始前写调用台账，结果提交受 Run epoch 约束；任务取消或租约丢失后在途调用为 UNKNOWN，不静默重复外部写。进度进入同一可靠 Session 日志，同一 Run 的等价写参数可复用结果。显式 retry 是新 Run，不保证跨 Run 外部副作用去重；协议和验证见 [工具执行](tools-mcp-sandbox.md)。

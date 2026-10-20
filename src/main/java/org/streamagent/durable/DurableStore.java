@@ -100,6 +100,7 @@ public class DurableStore {
     private void cancelRun(String session, String id, String reason) {
         int changed = db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND session_id=? AND status IN ('CREATED','RUNNING')", now(),now(),id,session);
         if (changed > 0) {
+            db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='run_cancelled',finished_at=? WHERE run_id=? AND status='STARTED'",now(),id);
             db.update("UPDATE agent_step SET status='CANCELLED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",now(),now(),id);
             append(session,ServerEvent.newBuilder().setType("generation.cancelled").setGenerationId(id).setText(reason));
         }
@@ -233,16 +234,19 @@ public class DurableStore {
     }
     public void fail(Run run, String reason) {
         fenced(run,()-> {
+            db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='execution_failed',finished_at=? WHERE run_id=? AND status='STARTED'",now(),run.id());
             db.update("UPDATE agent_run SET status='FAILED',finished_at=?,updated_at=? WHERE run_id=?",now(),now(),run.id());
             db.update("UPDATE agent_step SET status='FAILED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",now(),now(),run.id());
-            append(run.sessionId(),ServerEvent.newBuilder().setType("generation.failed").setGenerationId(run.id()).setText(reason));
+            boolean writes=db.queryForObject("SELECT COUNT(*) FROM agent_tool_call WHERE run_id=? AND is_write=1 AND tool_name<>'sandbox_execute' AND status IN ('COMPLETED','UNKNOWN')",Integer.class,run.id())>0;
+            String message=writes && !reason.contains("uncertain")?"Execution failed after tool writes. Inspect tool history before retrying; earlier operations may have completed.":reason;
+            append(run.sessionId(),ServerEvent.newBuilder().setType("generation.failed").setGenerationId(run.id()).setText(message));
         });
     }
     public void recoverExpired() {
         for (var row : db.queryForList("SELECT run_id,session_id FROM agent_run WHERE status='RUNNING' AND lease_until<=?",now())) transaction(()-> {
             String session = (String)row.get("session_id"), id=(String)row.get("run_id"); lock(session);
             int n=db.update("UPDATE agent_run SET status='RECOVERY_REQUIRED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING' AND lease_until<=?",now(),now(),id,now());
-            if(n>0) { db.update("UPDATE agent_step SET status='RECOVERY_REQUIRED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",now(),now(),id); append(session,ServerEvent.newBuilder().setType("run.recovery_required").setGenerationId(id).setText("Execution lease expired; retry explicitly with a new generation.")); }
+            if(n>0) { db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='execution_lost',finished_at=? WHERE run_id=? AND status='STARTED'",now(),id);db.update("UPDATE agent_step SET status='RECOVERY_REQUIRED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",now(),now(),id); append(session,ServerEvent.newBuilder().setType("run.recovery_required").setGenerationId(id).setText("Execution lease expired; retry explicitly with a new generation.")); }
             return null;
         });
     }

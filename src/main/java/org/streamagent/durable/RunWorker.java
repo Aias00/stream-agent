@@ -18,6 +18,7 @@ public class RunWorker {
     private final Models models;
     private final org.streamagent.output.AudioStorage blobs;
     private final org.streamagent.context.ContextService context;
+    private final org.streamagent.tools.AgentTools agentTools;
     private final long lease;
     private final org.streamagent.observability.ExecutionTelemetry telemetry;
     private final String owner;
@@ -41,7 +42,8 @@ public class RunWorker {
             cancelled=true;var s=stream;if(s!=null)s.close();
         }
     }
-    public RunWorker(DurableStore store, Models models, org.streamagent.output.AudioStorage blobs, @Value("${agent.worker.lease-ms:10000}") long lease, org.streamagent.observability.ExecutionTelemetry telemetry,@Value("${agent.worker.id:}")String workerId,@Value("${agent.worker.drain-ms:10000}")long drainMs,@Value("${agent.worker.max-active:16}")int maxActive,org.streamagent.context.ContextService context) {
+    public RunWorker(DurableStore store, Models models, org.streamagent.output.AudioStorage blobs, @Value("${agent.worker.lease-ms:10000}") long lease, org.streamagent.observability.ExecutionTelemetry telemetry,@Value("${agent.worker.id:}")String workerId,@Value("${agent.worker.drain-ms:10000}")long drainMs,@Value("${agent.worker.max-active:16}")int maxActive,org.streamagent.context.ContextService context,org.streamagent.tools.AgentTools agentTools) {
+        this.agentTools=agentTools;
         this.context=context;
         if(drainMs<0 || drainMs>90000 || maxActive<1 || maxActive>256)throw new IllegalArgumentException("invalid worker drain or concurrency limits");
         this.drainMs=drainMs;this.maxActive=maxActive;
@@ -87,13 +89,15 @@ public class RunWorker {
                 store.transcript(run,text);store.step(run,"ASR","COMPLETED");
             }
             if(work.cancelled || closed || !store.active(run))return;
+            long generationStarted=System.nanoTime();
             var messages=context.prepare(run,text,execution.parent());
+            messages=agentTools.prepare(run,messages,execution.parent(),()->work.cancelled || closed);
             if(work.cancelled || closed || !store.active(run))return;
             store.step(run,"LLM","RUNNING");
             work.steps.add(new String[]{"LLM","RUNNING",String.valueOf(System.currentTimeMillis())});
             var output=new ModelPipeline(models).output(messages,(step,state)->work.steps.add(new String[]{step,state,String.valueOf(System.currentTimeMillis())}))
                 .timeout(Duration.ofSeconds(60))
-                .takeUntilOther(reactor.core.publisher.Mono.delay(Duration.ofSeconds(90)).flatMap(t->reactor.core.publisher.Mono.error(new IllegalStateException("generation deadline"))));
+                .takeUntilOther(reactor.core.publisher.Mono.delay(Duration.ofNanos(Math.max(1,TimeUnit.SECONDS.toNanos(90)-(System.nanoTime()-generationStarted)))).flatMap(t->reactor.core.publisher.Mono.error(new IllegalStateException("generation deadline"))));
             StringBuilder answer=new StringBuilder();
             try(Stream<ServerEvent> stream=output.toStream(1)) {
                 work.stream=stream;
@@ -114,7 +118,7 @@ public class RunWorker {
             store.complete(run,answer.toString());
         }catch(Exception ex) {
             execution.error("execution_failed");
-            if(!closed && !work.cancelled && !Thread.currentThread().isInterrupted())store.fail(run,"Model request failed or timed out; verify endpoint, model names and credentials.");
+            if(!closed && !work.cancelled && !Thread.currentThread().isInterrupted())store.fail(run,ex instanceof org.streamagent.tools.ToolEngine.UncertainOutcome?"A tool outcome is uncertain. Check tool history before retrying to avoid duplicate external effects.":"Model or tool execution failed or timed out; inspect task history and configuration.");
         }finally {
             if(closed || work.cancelled)execution.cancelled();
             for(var stage:work.spans.values()){stage.cancelled();stage.close();}

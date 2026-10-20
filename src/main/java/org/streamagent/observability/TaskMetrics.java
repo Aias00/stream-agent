@@ -12,10 +12,12 @@ public class TaskMetrics {
     public static final Set<String> STATUSES=Set.of("CREATED","RUNNING","COMPLETED","FAILED","CANCELLED","RECOVERY_REQUIRED");
     private final JdbcTemplate db;
     private volatile Map<String,Long> counts=Map.of();
+    private volatile Map<String,Long> toolCounts=Map.of();
     private volatile long collectedAt, pendingOutbox, unreceived;
     public TaskMetrics(JdbcTemplate db,MeterRegistry meters) {
         this.db=db;
         for(String status:STATUSES)Gauge.builder("agent.tasks.persisted",this,v->counts.getOrDefault(status,0L)).tag("status",status).register(meters);
+        for(String status:Set.of("STARTED","COMPLETED","FAILED","UNKNOWN"))Gauge.builder("agent.tools.persisted",this,v->toolCounts.getOrDefault(status,0L)).tag("status",status).register(meters);
         Gauge.builder("agent.tasks.aggregate.timestamp",this,v->collectedAt/1000.0).register(meters);
         Gauge.builder("agent.outbox.pending",this,v->pendingOutbox).register(meters);
         Gauge.builder("agent.delivery.unreceived",this,v->unreceived).register(meters);
@@ -36,7 +38,8 @@ public class TaskMetrics {
                 for(String name:List.of("tasks","text_characters","audio_bytes","queue_ms","started_tasks","first_output_ms","first_output_tasks","execution_ms","finished_tasks"))row.put(name,r.getLong(name));
                 return row;
             },args);
-        return Map.of("since",since,"until",until,"groups",rows,"source","durable_database","time_unit","milliseconds");
+        var toolGroups=db.query("SELECT t.status,COUNT(*) AS calls FROM agent_tool_call t JOIN agent_run r ON t.run_id=r.run_id WHERE r.created_at>=? AND r.created_at<?"+(session==null?"":" AND t.session_id=?")+" GROUP BY t.status ORDER BY t.status",(r,i)->Map.<String,Object>of("status",r.getString(1),"calls",r.getLong(2)),args);
+        return Map.of("since",since,"until",until,"groups",rows,"tool_groups",toolGroups,"source","durable_database","time_unit","milliseconds");
     }
     public List<Map<String,Object>> runs(String session) {
         return db.query("SELECT run_id,status,trace_parent,created_at,started_at,first_output_at,finished_at,text_characters,audio_bytes FROM agent_run WHERE session_id=? ORDER BY created_at DESC LIMIT 100",(r,i)-> {
@@ -50,6 +53,7 @@ public class TaskMetrics {
         db.query("SELECT status,COUNT(*) FROM agent_run GROUP BY status",r->{if(STATUSES.contains(r.getString(1)))next.put(r.getString(1),r.getLong(2));});
         pendingOutbox=db.queryForObject("SELECT COUNT(*) FROM agent_outbox WHERE published=0",Long.class);
         unreceived=db.queryForObject("SELECT COALESCE(SUM(server_seq-received_seq),0) FROM agent_session",Long.class);
+        var tools=new HashMap<String,Long>();db.query("SELECT status,COUNT(*) FROM agent_tool_call GROUP BY status",r->{if(Set.of("STARTED","COMPLETED","FAILED","UNKNOWN").contains(r.getString(1)))tools.put(r.getString(1),r.getLong(2));});toolCounts=Map.copyOf(tools);
         counts=Map.copyOf(next);collectedAt=System.currentTimeMillis();
     }
 }

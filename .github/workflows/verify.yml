@@ -29,6 +29,7 @@ jobs:
     env:
       REDIS_TEST_PORT: 6379
       MYSQL_TEST_URL: jdbc:mysql://127.0.0.1:3306/stream_agent
+      SANDBOX_TEST_ENABLED: "true"
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -52,6 +53,7 @@ jobs:
           AGENT_GRPC_SERVICE_KEY: ci-validation
         run: docker compose -f deploy/distributed/compose.yml config --quiet
       - run: kubectl kustomize deploy/kubernetes > /tmp/stream-agent-kubernetes.yml
+      - run: docker pull python:3.12-alpine
       - run: mvn -B verify
       - run: node --check src/main/resources/static/app.js
       - run: node --check src/main/resources/static/pcm-worklet.js
@@ -65,10 +67,25 @@ jobs:
           MYSQL_ROOT_PASSWORD: ci-validation-root
           AGENT_REDIS_PASSWORD: ci-validation-redis
           AGENT_GRPC_SERVICE_KEY: ci-validation-rpc
+          AGENT_TRACING_EXPORT_ENABLED: "true"
+          GRAFANA_ADMIN_PASSWORD: ci-observability-validation
+          SMOKE_OUTPUT_FILE: target/deployment-logs/smoke.json
         run: |
+          mkdir -p target/deployment-logs target/observability-ci
+          python3 - <<'PYCI'
+          import json, pathlib
+          root=pathlib.Path.cwd()
+          (root/'target/observability-ci/prometheus.yml').write_text('global:\n  scrape_interval: 5s\nscrape_configs:\n  - job_name: stream-agent\n    metrics_path: /actuator/prometheus\n    static_configs:\n      - targets: [gateway:8081, runtime:8081, worker:8081]\n')
+          override={'services':{'tempo':{'ports':['127.0.0.1:3200:3200']},'prometheus':{'volumes':[str(root/'target/observability-ci/prometheus.yml')+':/etc/prometheus/prometheus.yml:ro']}}}
+          (root/'target/observability-ci/override.json').write_text(json.dumps(override))
+          PYCI
+          docker compose -f deploy/observability/compose.yml -f target/observability-ci/override.json up -d
           docker build --target packaged -t stream-agent:local .
-          docker compose -f deploy/distributed/compose.yml up -d --no-build --wait --wait-timeout 180
+          docker compose -f deploy/distributed/compose.yml up -d --no-build --scale gateway=2 --scale runtime=2 --scale worker=2 --wait --wait-timeout 180
+          docker network connect --alias collector distributed_default "$(docker compose -f deploy/observability/compose.yml -f target/observability-ci/override.json ps -q collector)"
+          docker network connect distributed_default "$(docker compose -f deploy/observability/compose.yml -f target/observability-ci/override.json ps -q prometheus)"
           node scripts/smoke-distributed.mjs
+          node scripts/smoke-observability.mjs
       - name: Collect distributed container logs and clean up
         if: always()
         env:
@@ -76,9 +93,14 @@ jobs:
           MYSQL_ROOT_PASSWORD: ci-validation-root
           AGENT_REDIS_PASSWORD: ci-validation-redis
           AGENT_GRPC_SERVICE_KEY: ci-validation-rpc
+          GRAFANA_ADMIN_PASSWORD: ci-observability-validation
         run: |
           mkdir -p target/deployment-logs
           docker compose -f deploy/distributed/compose.yml logs --no-color > target/deployment-logs/compose.log 2>&1 || true
+          if [ -f target/observability-ci/override.json ]; then
+            docker compose -f deploy/observability/compose.yml -f target/observability-ci/override.json logs --no-color > target/deployment-logs/observability.log 2>&1 || true
+            docker compose -f deploy/observability/compose.yml -f target/observability-ci/override.json down -v --remove-orphans
+          fi
           docker compose -f deploy/distributed/compose.yml down -v --remove-orphans
       - uses: actions/upload-artifact@v4
         if: failure()

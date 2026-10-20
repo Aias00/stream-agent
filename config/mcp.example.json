@@ -1,0 +1,12 @@
+{
+  "servers": [
+    {
+      "name": "docs",
+      "url": "https://mcp.example.com/mcp",
+      "token_env": "DOCS_MCP_TOKEN",
+      "allowed_tools": ["search"],
+      "read_only_tools": ["search"],
+      "required": true
+    }
+  ]
+}

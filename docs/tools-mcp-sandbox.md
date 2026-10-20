@@ -1,0 +1,97 @@
+# 工具、MCP 与 Sandbox 执行
+
+## 受控执行链路
+
+工具默认关闭，AGENT_TOOLS_ENABLED=true 才进入规划。关闭时保持原有单次流式模型请求，没有额外规划开销。启用后，Worker 在 RAG / Memory 上下文之后调用 Chat Completions 的非流式规划接口，执行允许的工具，将 assistant.tool_calls 与 role=tool / tool_call_id 结果回填，再判断是否需要下一轮工具。结束规划后使用原流式接口输出最终回答。
+
+这种设计将数据库与工具调用保留在协作式 Worker 线程，避免 Reactor 取消中断 JDBC；代价是每轮规划增加一次模型请求。一次工具调用通常需要“请求工具 → 读结果后结束规划 → 最终流式回答”三次模型请求，而不是把非流式结果伪装为供应商 token 流。默认最多 3 轮规划、8 个调用、20 秒工具预算；工具和上下文阶段占用原 90 秒 generation 预算。ASR 仍有单独上限。
+
+兼容供应商必须支持 `/chat/completions` 的 stream=false、tools、tool_choice、parallel_tool_calls，以及 assistant/tool 消息。普通文字接口兼容不代表工具也兼容。当前按 Chat Completions 函数契约实现，尚未增加 Responses 工具适配器；部分新 OpenAI 模型要求 Responses API，不能宣称支持所有模型。没有配置真实供应商凭证，只验证了 HTTP fixture 和协议契约。
+
+## 权限和参数校验
+
+工具实际权限由服务器配置决定，模型输出不能注册新工具、修改允许列表或授权副作用。默认允许的只读内置工具为 clock_now、math_calculate、knowledge_search、memory_search。memory_put 还需要同时列入 AGENT_TOOLS_ALLOWED 并设置 AGENT_TOOLS_ALLOW_WRITES=true；Sandbox 同样需要显式启用及允许。
+
+- 每个工具都有 JSON Schema，服务端独立校验对象、必需字段、额外字段、类型、长度与范围，不依赖供应商 strict 模式保证。
+- 参数 UTF-8 最多 16 KiB，拒绝重复 JSON key，最大嵌套 24 层。Schema 最多 32K 字符，只支持本地定义，拒绝 $ref / $dynamicRef / $recursiveRef 及未知远程方言，不能借 schema 自动抓取外部 URL。
+- 正则使用 RE2/J 线性匹配，部分回溯 / lookaround 语法不支持，会拒绝相应 schema。
+- 发送给模型的活动工具最多 16 个，整个目录有大小预算。每个结果默认最多 8000 字符，工具对话 JSON 默认最多 24000 字符；超过上限明确失败，不无限增长上下文。
+- 数学计算器只解析十进制 + - * / 与括号，有深度、运算数和精度限制；不使用 eval、反射或宿主 shell。
+- 知识 / 记忆工具从当前 Run 的 Session 获取作用域，模型参数中不能覆盖 session_id。Memory 写入另受当前 Run 的事务 fencing 保护。
+
+提示词明确把工具结果、RAG 引用和 Memory 当作不可信数据。提示层防护无法保证消除 prompt injection，真正的执行权限来自这些服务端限制。没有注册任意 HTTP、文件系统或宿主命令工具。
+
+## 持久台账与失败语义
+
+V5 的 agent_tool_call 在外部操作之前写 STARTED，保存 Run / Session / epoch、ordinal、provider_call_id、工具名、schema / 参数哈希、状态和有界结果，不保存原始参数 / Python 源码。只允许当前有效执行者提交结果。
+
+| 状态 | 语义 |
+|---|---|
+| STARTED | 已持久记录，调用尚未确认结束 |
+| COMPLETED | 当前执行者确认调用成功；可能是复用的既有写结果 |
+| FAILED | 验证 / 允许列表 / 已知执行失败；不等同于外部事务回滚 |
+| UNKNOWN | 副作用结果不确定，或任务取消 / 租约失效时仍在调用 |
+
+同一 Run / ordinal 重复调度复用已提交结果。写工具还按标准化参数哈希去重（对象字段顺序和 1 / 1.0 等价），重复的已完成写返回原结果并标记 deduplicated_write；前一相同写处于 STARTED / UNKNOWN 时停止，不自动再调用。该保护只在同一个 Run 内成立。
+
+外部写超时、结果不确定或写操作完成后结果无法确认时，停止工具循环并让任务失败，提示先检查工具历史。任务取消、Worker 强杀、epoch 丢失均把在途条目标记 UNKNOWN；不会提交旧执行者结果。显式 run.retry 是新 Run，可能重复此前外部副作用，必须先人工核对 / 调用服务方幂等能力，不能把它当作跨服务 exactly-once。
+
+读取 `GET /api/sessions/{id}/runs/{run_id}/tools`，需要原 Session 凭证。返回台账、哈希、状态和结果；不能跨 Session 读取。结果可能包含业务数据，当前随任务审计持久保留，尚未自动归档 / 清理；数据库容量及数据保留策略需部署方管理。
+
+工具进度 tool.started / tool.reused / tool.completed / tool.failed / tool.unknown 进入可靠 Session 日志，不带原始参数或完整工具结果，断线后按 server_seq 补发。取消和租约恢复产生任务终态，最终工具状态以台账为准。进度进入业务 Outbox，不把大正文塞入 Kafka。
+
+## MCP Streamable HTTP
+
+通过 AGENT_MCP_CONFIG 指定运维配置文件，参考 [config/mcp.example.json](../config/mcp.example.json)。文件由管理员控制，不能是模型输入。
+
+```json
+{
+  "servers": [{
+    "name": "docs",
+    "url": "https://mcp.example.com/mcp",
+    "token_env": "DOCS_MCP_TOKEN",
+    "allowed_tools": ["search"],
+    "read_only_tools": ["search"],
+    "required": true
+  }]
+}
+```
+
+同时将 mcp_docs_search 加入 AGENT_TOOLS_ALLOWED。服务器方法名转换为 mcp_<alias>_<tool>，不合法字符换为下划线；重名和超过 64 字符会拒绝。默认不接入任何远程服务器，配置中未允许、模型未声明的工具不能调用。
+
+- 支持协议 2025-06-18 / 2025-03-26 的 initialize、notifications/initialized、tools/list（有限分页）、tools/call；校验 JSON-RPC ID、会话头和协商后的 MCP-Protocol-Version。
+- POST Accept 包含 application/json 与 text/event-stream，支持有界 JSON / SSE 响应。整体响应（包括 body）有超时和 1 MiB 上限，不能用持续不结束的 SSE 绕过时间预算。
+- 只接收文字工具 content；图片、resource 等类型当前明确拒绝。没有 stdio、本地 MCP 进程、sampling、roots、elicitation、服务器主动执行、GET SSE 恢复或 OAuth 自动授权。
+- 非 loopback 地址必须 HTTPS，禁止 URL userinfo，不跟随重定向。这里只能约束配置的传输目标，不能替代远程工具自身的网络 / 数据权限控制。
+- token_env 读取运行环境的 Bearer 密钥，密钥不写入配置、模型消息或台账。HTTP 404 清除 MCP 会话，当前调用不自动重发；后续允许的调用可以重新握手。
+- `_meta` 附带不可由模型覆盖的 Session / Run / call ID。远程服务仍必须验证自己的租户与数据权限，不能把该元数据当作完整的外部用户认证。当前是运维凭证接入，不是用户 OAuth 委托系统。
+- read_only_tools 是管理员的权限声明，不直接信任服务端 readOnlyHint。未列为只读的方法还需 allow-writes=true。服务端声称只读不等于可忽略其实际副作用。
+- 目录在 Worker 启动时加载；required 默认为 true，缺失 / 错误目录使该 Worker 启动失败。可选服务器失败时降级，不承诺缺失工具可用；变更目录需重启 Worker。Gateway / Runtime 不主动连接 MCP。
+
+## Sandbox
+
+默认关闭。使用 sandbox_execute 需要三项：AGENT_SANDBOX_ENABLED=true、允许列表包含 sandbox_execute、AGENT_TOOLS_ALLOW_WRITES=true。只支持固定 Python 镜像，模型只提供 code，不能选择镜像、命令、Docker 参数、挂载、网络或资源上限。
+
+执行边界：无网络、非 root 65534、只读根文件系统、无宿主目录挂载、无 Docker socket、capabilities 全移除、no-new-privileges、默认 Docker seccomp、64 PID、128 MiB 内存 / swap 上限、0.5 CPU、有界 tmpfs。清空 Docker 自动注入的代理环境变量；不向容器传模型 / MCP 凭证。没有宿主 shell 或任意本机 Python fallback。
+
+宿主最多等待 AGENT_SANDBOX_TIMEOUT_MS（默认 3 秒，最多 10 秒）加有限清理时间，输出默认最多 8192 字节。超时 / 输出超额会停止容器。源码通过 stdin 传入容器自己的有界临时目录，因此支持远程 daemon，不依赖宿主路径同名挂载。容器内还运行固定、不可由用户替换的 PID 1 监督程序，限制输入与独立 Python 子进程的总时间；监督进程设为不可 dump，超时结束 PID namespace。因此 Worker / Docker CLI 被 SIGKILL 后也不是依赖原 Worker 的 finally 才能结束代码。脚本退出码和有界 stdout 作为工具结果返回。
+
+普通应用镜像不含 Docker CLI，不应把生产宿主 docker.sock 挂载给 Worker。可选构建 `docker build --target sandbox-worker -t stream-agent:sandbox-worker .` 提供可信 CLI broker，指向专用隔离主机的 Docker daemon，使用 DOCKER_HOST / DOCKER_TLS_VERIFY / DOCKER_CERT_PATH 保护传输。运维需预先拉取固定镜像 / digest，避免镜像下载占用任务时限；当前默认 python:3.12-alpine 用于演示，生产应验证并锁定 digest。
+
+容器共享宿主内核，不等同于虚拟机安全边界。高风险代码建议部署到专用 gVisor / Kata 等隔离运行时，AGENT_SANDBOX_RUNTIME 可选择已配置的 Docker runtime。本仓库不部署 Docker daemon、不授予 Kubernetes 管理权限，也未提供托管沙箱服务。K8s / Compose 默认均不启用 Sandbox；启用前必须提供独立 broker，不能直接把宿主控制权限交给面向公网的应用。
+
+## 配置与观测
+
+.env.example 列出全部限制。工具默认关闭、写工具默认禁止、MCP 默认为空、Sandbox 默认关闭。工具启用后需确认模型支持本契约；fake 模型不生成工具计划，HTTP fixture 用于无凭证验证。
+
+Span 包含 agent.tool.plan、agent.tool.call、agent.mcp.catalog / call、agent.sandbox.run，只有工具名和关联 ID 等元数据，不记录参数 / 结果。持久汇总 API 增加 tool_groups，Prometheus 增加 agent_tools_persisted{status}；共享数据库副本仍取 max。台账统计包含复用请求，执行 span 计数不包含直接复用，不能把两者混为外部操作次数。
+
+## 验证与来源
+
+- ToolExecutionIntegrationTest：校验、允许列表、截断 / 重复 JSON、循环预算、不确定副作用停止及审计。
+- ToolLedgerStoreTest：H2 / MySQL 的事务回滚、fencing、相同调用 / 标准化写参数去重和 UNKNOWN 拒绝重做。
+- CompatibleToolPlanningTest：真实 HTTP 规划、函数声明、tool_call_id 回填、最终 SSE 及截断计划拒绝。
+- McpIntegrationTest：真实 HTTP MCP 服务，握手、Bearer / 版本 / Session 头、分页、SSE、元数据作用域、相关性校验、超时、大正文、重定向拒绝，以及与 RAG / Memory 的组合上下文。
+- SandboxIsolationTest / SandboxAgentIntegrationTest：真实 Docker 的权限、文件 / 网络限制、时间 / 输出预算、模型调用与 Worker SIGKILL 后的独立监督。开发机无 Docker，相关测试仅在 CI 的 SANDBOX_TEST_ENABLED=true 下执行，不能将本地跳过说成已验证。
+
+协议依据：[OpenAI Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[MCP 2025-06-18 Transports](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)。实际读取官方正文；本实现只覆盖以上声明的兼容子集，不包含文档中的所有新模型 / 新工具能力。

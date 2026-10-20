@@ -1,0 +1,33 @@
+package org.streamagent;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.boot.test.context.*;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.streamagent.model.Models;
+import org.streamagent.tools.ToolLedger;
+import reactor.core.publisher.*;
+import java.util.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+@EnabledIfEnvironmentVariable(named="SANDBOX_TEST_ENABLED",matches="true")
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:sandbox-agent;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.tools.enabled=true","agent.tools.allow-writes=true","agent.tools.allowed=sandbox_execute","agent.sandbox.enabled=true"})
+@Import(SandboxAgentIntegrationTest.Planner.class)
+class SandboxAgentIntegrationTest {
+    @TestConfiguration static class Planner {
+        @Bean @Primary Models sandboxPlanner(){return new Models(){
+            public Mono<Plan> plan(List<Message> messages,List<ToolSpec> tools){return Mono.just(messages.stream().anyMatch(m->m.role().equals("tool"))?new Plan("",List.of()):new Plan("",List.of(new ToolCall("call_python","function",new FunctionCall("sandbox_execute","{\"code\":\"print(6 * 7)\"}")))));}
+            public Flux<String> chat(List<Message> messages){assertTrue(messages.stream().anyMatch(m->m.role().equals("tool")&&m.content().contains("42")));return Flux.just("42");}
+            public Mono<String> transcribe(byte[] pcm){return Mono.just("text");}
+            public Flux<byte[]> synthesize(String text){return Flux.empty();}
+            public String mode(){return "test";}
+        };}
+    }
+    @LocalServerPort int port;
+    @Autowired ToolLedger ledger;
+    @Test void executesModelSandboxRequestAndAuditsResult()throws Exception {
+        try(var peer=new WirePeer(port)){peer.text("计算 6 * 7");String run=peer.await("generation.started").path("run_id").asText();assertEquals("42",peer.await("text.final").path("text").asText());peer.await("generation.completed");var calls=ledger.calls(peer.credentials.path("session_id").asText(),run);assertEquals("COMPLETED",calls.getFirst().get("status"));assertTrue(calls.getFirst().get("result_json").toString().contains("42"));}
+    }
+}
