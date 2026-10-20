@@ -9,6 +9,7 @@ async function enablePlayback() { if (!playbackContext) playbackContext = new Au
 function clearPlayback() { playbackEpoch++;for (const {source} of playing.values()) { source.stopped = true;try { source.stop(); } catch (_) {} } playing.clear();playAt = 0; }
 function render(state) {
   generation = state.runs.findLast(r => r.status === 'RUNNING' && !cancelled.has(r.id))?.id || '';
+  document.querySelector('#retry-pending').hidden=!(state.pending.length && client.halted);
   log.replaceChildren(); rows.clear();
   for (const run of state.runs) {
     const box = document.createElement('div'), input = document.createElement('p'), answer = document.createElement('p');
@@ -66,6 +67,7 @@ const client = new DurableClient({
     pumpPlayback();
   }
 });
+document.querySelector('#retry-pending').onclick=()=>{client.halted=false;render(client.state);if(client.ready)client.flush();else client.connect();};
 document.querySelector('#chat').onsubmit = async event => {
   event.preventDefault();
   try { if (modelConfig.server_tts) await enablePlayback(); await interrupt(); const input = document.querySelector('#text'); await client.enqueue('text.submit',{text:input.value}); input.value = ''; } catch(error) { report(error); }

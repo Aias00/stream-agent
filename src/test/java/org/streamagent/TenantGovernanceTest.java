@@ -1,0 +1,56 @@
+package org.streamagent;
+
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.streamagent.security.*;
+import org.streamagent.model.*;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.stream.Stream;
+import static org.junit.jupiter.api.Assertions.*;
+
+class TenantGovernanceTest {
+    static Stream<String> databases(){return DurableStoreTest.databases();}
+    @ParameterizedTest @MethodSource("databases") void serializesReservationsAcrossSessionsAndReopen(String backend)throws Exception {
+        try(var f=new DurableStoreTest.Fixture(backend)){
+            var tx=new TransactionTemplate(new DataSourceTransactionManager(f.db.getDataSource()));
+            var gov=new TenantGovernance(f.db,tx,true,2,100,150);
+            var a=f.store.create("stream_a");var b=f.store.create("stream_b");
+            f.db.update("UPDATE agent_session SET tenant_id='tenant-a' WHERE session_id IN (?,?)",a.session_id(),b.session_id());
+            gov.update("tenant-a",new TenantGovernance.Policy(2,100,150));
+            try(var threads=Executors.newVirtualThreadPerTaskExecutor()){
+                var gate=new CountDownLatch(1);var results=new ArrayList<Future<Boolean>>();
+                for(int i=0;i<12;i++){String session=i%2==0?a.session_id():b.session_id();results.add(threads.submit(()->{gate.await();try{gov.session(session,()->{gov.reserve(session,20,1704067200000L);return null;});return true;}catch(TenantGovernance.Limited ex){return false;}}));}
+                gate.countDown();int successes=0;for(var future:results)if(future.get(10,TimeUnit.SECONDS))successes++;assertEquals(5,successes);
+            }
+            assertEquals(200,f.db.queryForObject("SELECT SUM(reserved_tokens) FROM agent_tenant_usage",Integer.class));
+            var reopened=new TenantGovernance(f.db,tx,true,2,100,150);
+            reopened.session(a.session_id(),()->{reopened.reserve(a.session_id(),50,1704153600000L);return null;});
+            assertThrows(TenantGovernance.Limited.class,()->reopened.session(b.session_id(),()->{reopened.reserve(b.session_id(),1,1704240000000L);return null;}));
+            assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM agent_tenant_usage WHERE period_key='d:2024-01-03'",Integer.class));
+        }
+    }
+    @ParameterizedTest @MethodSource("databases") void admissionDeduplicationAndUserRevocation(String backend)throws Exception {
+        try(var f=new DurableStoreTest.Fixture(backend)){
+            var tx=new TransactionTemplate(new DataSourceTransactionManager(f.db.getDataSource()));var gov=new TenantGovernance(f.db,tx,true,1,1000,2000);
+            var security=new SessionSecurity(f.db,new ObjectMapper(),true,SessionSecurityTest.SECRET,"test-issuer","test-app");
+            ReflectionTestUtils.setField(f.store,"security",security);ReflectionTestUtils.setField(f.store,"governance",gov);
+            var alice=new SessionSecurity.Identity("tenant-a","alice",Set.of("runs:read","runs:execute"),Map.of(),System.currentTimeMillis()+60000);
+            var a=f.store.create("stream_a",alice);var b=f.store.create("stream_b",alice);
+            var c=f.store.create("stream_c",new SessionSecurity.Identity("tenant-b","bob",alice.permissions(),Map.of(),alice.expiresAt()));
+            var ba=f.store.attach(a.session_id(),a.resume_token(),a.client_stream_id(),0);var bb=f.store.attach(b.session_id(),b.resume_token(),b.client_stream_id(),0);var bc=f.store.attach(c.session_id(),c.resume_token(),c.client_stream_id(),0);
+            var command=DurableStoreTest.command(1,"first");var first=f.store.accept(ba,command);assertTrue(f.store.accept(ba,command).duplicate());
+            assertThrows(TenantGovernance.Limited.class,()->f.store.accept(bb,DurableStoreTest.command(1,"blocked")));
+            assertNotNull(f.store.accept(bc,DurableStoreTest.command(1,"other tenant")));
+            f.store.revoke(a.session_id());assertNotNull(f.store.accept(bb,DurableStoreTest.command(1,"released slot")));
+            gov.block("tenant-a","alice",true);assertFalse(f.store.owns(bb));assertEquals("CANCELLED",f.store.run(first.runId()).status());
+            assertThrows(org.streamagent.durable.DurableStore.ProtocolException.class,()->f.store.create("blocked_user",alice));
+            gov.block("tenant-a","alice",false);assertThrows(org.streamagent.durable.DurableStore.ProtocolException.class,()->security.identity(b.session_id()));assertNotNull(f.store.create("new_login",alice));
+            assertEquals(2,f.db.queryForObject("SELECT COUNT(*) FROM agent_admin_audit WHERE action_name LIKE 'identity_%'",Integer.class));
+        }
+    }
+}

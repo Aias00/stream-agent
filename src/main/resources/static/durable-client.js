@@ -19,7 +19,7 @@ export class DurableClient {
       });
       const config = await fetch('/api/config');
       if (!config.ok) throw new Error('读取连接配置失败');
-      const configuration=await config.json();
+      const configuration=await config.json();this.authRequired=configuration.auth_required;
       Object.assign(this.transport,configuration.transport || {});
       await this.change(s => s);
       if (!this.state.credentials) {
@@ -58,7 +58,27 @@ export class DurableClient {
     if (bytes > this.transport.max_frame_bytes || ws.bufferedAmount + bytes > 65536) throw new Error('发送队列已满或消息过大');
     ws.send(data);
   }
-  connect() {
+  async connect() {
+    if(this.stopped || this.identityCheck)return;
+    this.clearTimers();
+    if(this.authRequired){
+      this.identityCheck=true;
+      try {
+        const c=this.state.credentials;
+        const response=await fetch(`/api/sessions/${c.session_id}`,{headers:{Authorization:'Bearer '+c.resume_token,'X-Client-Stream':c.client_stream_id}});
+        if(response.status===401){
+          this.onStatus('登录已过期，请重新认证；未确认消息仍保留');
+          const token=await this.authenticate?.();if(!token)throw new Error('重新认证未完成，消息已保留');
+          const refreshed=await fetch(`/api/sessions/${c.session_id}/identity`,{method:'POST',headers:{Authorization:'Bearer '+token,'X-Session-Token':c.resume_token,'X-Client-Stream':c.client_stream_id}});
+          if(!refreshed.ok)throw new Error('重新认证失败：必须使用原租户和用户，已撤销会话不能恢复；消息已保留');
+          this.halted=false;
+        }else if(!response.ok)throw new Error('暂时无法验证会话，请稍后重试');
+      }catch(error){this.onError(error);this.onState(this.state);return;}
+      finally{this.identityCheck=false;}
+    }
+    this.openSocket();
+  }
+  openSocket() {
     if (this.stopped) return;
     this.clearTimers();
     const ws = this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
@@ -102,7 +122,7 @@ export class DurableClient {
           clearTimeout(this.ackTimer); this.onState(this.state); this.flush(); return;
         }
         if (event.type === 'recovery.error') { this.onError(new Error(event.text));this.reconnect(ws);return; }
-        if (event.type === 'command.nack') { this.halted = true; this.onError(new Error(`命令被拒绝：${event.text}，服务端期望序号 ${event.expected_client_seq}；未确认命令已保留`)); return; }
+        if (event.type === 'command.nack') { this.halted = true; this.onState(this.state); this.onError(new Error(`命令被拒绝：${event.text}，服务端期望序号 ${event.expected_client_seq}；未确认命令已保留`)); return; }
         if (event.type === 'recovery.gap') {
           await this.change(s => {
             if (s.cursor > event.state.server_seq) return s;

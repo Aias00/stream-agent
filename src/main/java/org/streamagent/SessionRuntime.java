@@ -61,6 +61,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
         void safe(Runnable action) {
             if(closed)return;
             try{action.run();}
+            catch(org.streamagent.security.TenantGovernance.Limited ex){send(ServerEvent.newBuilder().setType("command.nack").setText("tenant_quota_exceeded").build());}
             catch(DurableStore.ProtocolException ex) {
                 send(ServerEvent.newBuilder().setType("command.nack").setText(ex.code).setExpectedClientSeq(ex.expected).build());
             }catch(Exception ex){terminate("output storage or payload unavailable; reconnect to retry");}

@@ -51,6 +51,7 @@ class DistributedDeploymentTest {
         }
         void start(String name,String role,int http,int grpc,String target,String... modelOverrides)throws Exception {
             var args=new ArrayList<>(List.of(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-Xmx192m","-cp",System.getProperty("surefire.test.class.path",System.getProperty("java.class.path")),"org.streamagent.Application",
+                "--agent.auth.enabled=true","--agent.auth.jwt-secret="+SessionSecurityTest.SECRET,"--agent.auth.issuer=test-issuer","--agent.auth.audience=test-app",
                 "--agent.deployment.role="+role,"--server.port="+http,"--agent.grpc.port="+grpc,"--agent.grpc.target="+target,
                 "--agent.grpc.service-key=cluster-fixture-key","--agent.grpc.tls-enabled=true","--agent.grpc.certificate="+directory.resolve("cert.pem"),"--agent.grpc.private-key="+directory.resolve("key.pem"),"--agent.grpc.trust-certificate="+directory.resolve("cert.pem"),
                 "--spring.datasource.url="+url,"--spring.datasource.username="+user,"--spring.datasource.password="+password,"--agent.models.mode=fake","--agent.kafka.enabled=false",
@@ -105,7 +106,13 @@ class DistributedDeploymentTest {
             }finally{channel.shutdownNow();channel.awaitTermination(3,TimeUnit.SECONDS);}
             cluster.start("gateway1","gateway",gateway1,0,target);cluster.start("gateway2","gateway",gateway2,0,target);
             JsonNode credentials;String first;long cursor;
-            try(var peer=new WirePeer(gateway1)) {
+            var http=HttpClient.newHttpClient();
+            String jwt=SessionSecurityTest.token("cluster-tenant","cluster-user","runs:read runs:execute runs:cancel","test-issuer","test-app",System.currentTimeMillis()+600000);
+            var created=http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+gateway1+"/api/sessions")).header("Authorization",jwt).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString("{\"client_stream_id\":\"authenticated_cluster\"}")).build(),HttpResponse.BodyHandlers.ofString());
+            assertEquals(200,created.statusCode(),created.body());var authenticated=new com.fasterxml.jackson.databind.ObjectMapper().readTree(created.body());
+            assertEquals("cluster-tenant",cluster.db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,authenticated.path("session_id").asText()));
+            var deniedCreate=http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+gateway2+"/api/sessions")).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString("{\"client_stream_id\":\"anonymous\"}")).build(),HttpResponse.BodyHandlers.discarding());assertEquals(401,deniedCreate.statusCode());
+            try(var peer=new WirePeer("http://127.0.0.1:"+gateway1,authenticated,0)) {
                 credentials=peer.credentials;first=send(peer,"queued before workers");assertEquals("CREATED",cluster.store.run(first).status());cursor=peer.cursor;cluster.kill("gateway1");
             }
             try(var peer=new WirePeer("http://127.0.0.1:"+gateway2,credentials,cursor)) {

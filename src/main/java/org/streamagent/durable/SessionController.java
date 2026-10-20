@@ -17,6 +17,9 @@ public class SessionController {
     @PostMapping public Mono<DurableStore.Credentials> create(@RequestBody Map<String,String> body,@RequestHeader(value="Authorization",required=false)String authorization) {
         return tasks.call(()->{try{return store.create(body.get("client_stream_id"),security.verify(authorization));}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}});
     }
+    @PostMapping("/{id}/identity") public Mono<Map<String,Boolean>> refresh(@PathVariable String id,@RequestHeader("Authorization")String jwt,@RequestHeader("X-Session-Token")String token,@RequestHeader("X-Client-Stream")String stream) {
+        return tasks.call(()->{try{store.refreshIdentity(id,token,stream,security.verify(jwt));return Map.of("refreshed",true);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}});
+    }
     @DeleteMapping("/{id}") public Mono<Map<String,Boolean>> revoke(@PathVariable String id,@RequestHeader("Authorization")String bearer,@RequestHeader("X-Client-Stream")String stream) {
         return tasks.call(()->{try{store.authenticate(id,bearer.replaceFirst("^Bearer ",""),stream);store.revoke(id);return Map.of("revoked",true);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}});
     }

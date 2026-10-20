@@ -26,6 +26,7 @@ public class DurableStore {
         public ProtocolException(String code, long expected) { super(code); this.code = code; this.expected = expected; }
     }
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.SessionSecurity security;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.TenantGovernance governance;
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final ObjectMapper json;
@@ -34,7 +35,8 @@ public class DurableStore {
     public <T> T sessionTransaction(String session,Supplier<T> work){return transaction(()->{lock(session);return work.get();});}
     public long now() { return db.queryForObject("SELECT CURRENT_TIMESTAMP(3)", java.sql.Timestamp.class).getTime(); }
     public Credentials create(String stream,org.streamagent.security.SessionSecurity.Identity identity) {
-        return transaction(()->{var credentials=createSession(stream);if(security!=null)security.bind(credentials.session_id(),identity);return credentials;});
+        java.util.function.Supplier<Credentials> create=()->transaction(()->{var credentials=createSession(stream);if(security!=null)security.bind(credentials.session_id(),identity);return credentials;});
+        return governance!=null && security!=null && security.enabled()?governance.tenant(identity.tenant(),create):create.get();
     }
     public Credentials create(String stream) {
         if(security!=null && security.enabled())throw org.streamagent.security.SessionSecurity.denied();
@@ -60,9 +62,20 @@ public class DurableStore {
     private long number(Map<String,Object> row, String key) { return ((Number) row.get(key)).longValue(); }
     public void authenticate(String session, String token, String stream) {
         if(security!=null)security.identity(session);
+        authenticateCapability(session,token,stream);
+    }
+    private void authenticateCapability(String session,String token,String stream) {
         var rows = db.queryForList("SELECT token_hash,client_stream_id FROM agent_session WHERE session_id=?", session);
         if (rows.isEmpty() || !MessageDigest.isEqual(String.valueOf(rows.getFirst().get("token_hash")).getBytes(StandardCharsets.UTF_8), hash(token.getBytes(StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8))
             || !Objects.equals(stream, rows.getFirst().get("client_stream_id"))) throw new ProtocolException("unauthorized", 0);
+    }
+    public void refreshIdentity(String session,String token,String stream,org.streamagent.security.SessionSecurity.Identity identity) {
+        java.util.function.Supplier<Void> refresh=()->sessionTransaction(session,()->{
+            authenticateCapability(session,token,stream);var row=lock(session);
+            if(number(row,"identity_expires_at")<0 || !identity.tenant().equals(row.get("tenant_id")) || !identity.user().equals(row.get("user_id")))throw org.streamagent.security.SessionSecurity.denied();
+            security.bind(session,identity);db.update("UPDATE agent_session SET connection_epoch=connection_epoch+1 WHERE session_id=?",session);return null;
+        });
+        if(governance==null)refresh.get();else governance.session(session,refresh);
     }
     public Binding attach(String session, String token, String stream, long cursor) {
         return transaction(() -> {
@@ -81,7 +94,7 @@ public class DurableStore {
     }
     public Accepted accept(Binding b, Command c) {
         if (c.id() == null || !c.id().matches("[A-Za-z0-9_-]{1,64}") || c.seq() < 1) throw new ProtocolException("invalid_command", 0);
-        return transaction(() -> {
+        java.util.function.Supplier<Accepted> accept=()->transaction(() -> {
             var session = lock(b.sessionId()); long expected = number(session,"client_seq") + 1;
             if (number(session,"connection_epoch") != b.epoch()) throw new ProtocolException("stale_connection", expected);
             if(security!=null)security.require(b.sessionId(),c.type().equals("interrupt")?"runs:cancel":"runs:execute");
@@ -105,6 +118,7 @@ public class DurableStore {
                 } else if (!Set.of("text.submit","audio.end").contains(c.type())) throw new ProtocolException("invalid_command_type", expected);
                 if ((text == null || text.isBlank()) && (audio == null || audio.length == 0)) throw new ProtocolException("empty_input", expected);
                 if (text != null && text.length() > 4000 || audio != null && audio.length > 960000) throw new ProtocolException("input_too_large", expected);
+                if(governance!=null)governance.checkAdmission(b.sessionId());
                 for (var old : db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')", b.sessionId())) cancelRun(b.sessionId(), (String)old.get("run_id"), "superseded");
                 run = UUID.randomUUID().toString(); long at = now();
                 db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,input_audio,output_text,created_at,updated_at,trace_parent) VALUES(?,?,?,'CREATED',?,?, '',?,?,?)", run,b.sessionId(),c.id(),text == null ? "" : text,audio,at,at,org.streamagent.observability.ExecutionTelemetry.validParent(c.traceParent())?c.traceParent():"");
@@ -114,6 +128,7 @@ public class DurableStore {
             db.update("UPDATE agent_session SET client_seq=? WHERE session_id=?",c.seq(),b.sessionId());
             return new Accepted(run,expected+1,false);
         });
+        return governance==null?accept.get():governance.session(b.sessionId(),accept);
     }
     private void cancelRun(String session, String id, String reason) {
         int changed = db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND session_id=? AND status IN ('CREATED','RUNNING')", now(),now(),id,session);

@@ -18,7 +18,7 @@ import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 @org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:tenant-authorization;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.auth.enabled=true","agent.auth.jwt-secret="+SessionSecurityTest.SECRET,"agent.auth.issuer=test-issuer","agent.auth.audience=test-app","agent.tools.enabled=true","agent.tools.allowed=math_calculate,memory_put","agent.tools.allow-writes=true"})
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:tenant-authorization;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.admin.key=fixture-admin-key","agent.auth.enabled=true","agent.auth.jwt-secret="+SessionSecurityTest.SECRET,"agent.auth.issuer=test-issuer","agent.auth.audience=test-app","agent.tools.enabled=true","agent.tools.allowed=math_calculate,memory_put","agent.tools.allow-writes=true"})
 @Import(TenantAuthorizationIntegrationTest.Planning.class)
 class TenantAuthorizationIntegrationTest {
     static final List<List<Models.Message>> PROMPTS=new CopyOnWriteArrayList<>();
@@ -46,6 +46,18 @@ class TenantAuthorizationIntegrationTest {
     JsonNode create(String tenant,String user,String scopes)throws Exception {
         String token=SessionSecurityTest.token(tenant,user,scopes,"test-issuer","test-app",System.currentTimeMillis()+60000);
         var response=request("POST","/api/sessions",token,null,"{\"client_stream_id\":\""+UUID.randomUUID()+"\"}");assertEquals(200,response.statusCode(),response.body());return json.readTree(response.body());
+    }
+    @Test void identityRefreshRequiresSameOwnerAndRejectsRevokedCredentials()throws Exception {
+        var a=create("refresh-tenant","alice","runs:read runs:execute");String session=a.path("session_id").asText(),stream=a.path("client_stream_id").asText(),token=a.path("resume_token").asText();
+        var binding=store.attach(session,token,stream,0);
+        for(String user:List.of("bob","alice")){
+            String jwt=SessionSecurityTest.token("refresh-tenant",user,"runs:read","test-issuer","test-app",System.currentTimeMillis()+60000);
+            var req=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/sessions/"+session+"/identity")).header("Authorization",jwt).header("X-Session-Token",token).header("X-Client-Stream",stream).POST(HttpRequest.BodyPublishers.noBody()).build();
+            assertEquals(user.equals("alice")?200:401,http.send(req,HttpResponse.BodyHandlers.discarding()).statusCode());
+        }
+        assertFalse(store.owns(binding));assertThrows(DurableStore.ProtocolException.class,()->security.require(session,"runs:execute"));
+        store.revoke(session);
+        assertThrows(DurableStore.ProtocolException.class,()->store.refreshIdentity(session,token,stream,security.verify(SessionSecurityTest.token("refresh-tenant","alice","runs:read","test-issuer","test-app",System.currentTimeMillis()+60000))));
     }
     @Test void scopesPruneCatalogBindContextAndIsolateTenantResources()throws Exception {
         assertEquals(401,request("POST","/api/sessions",null,null,"{\"client_stream_id\":\"anonymous\"}").statusCode());

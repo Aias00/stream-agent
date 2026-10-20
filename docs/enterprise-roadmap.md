@@ -39,3 +39,5 @@ CI 的 Docker / 观测栈均为临时测试资源，验证后清理，不是部�
 2026-10-20 新增 [执行控制说明](execution-controls.md)：召回筛选 / 文档级 Precision@K、Recall@K、MRR，只读瞬态工具重试及 attempts，compatible 模型请求输出上限、持久预留与实际 usage 分离。V6 是追加迁移，未改动已发布的 V1–V5。
 
 本地完整 Maven verify 为 57 项、0 失败、0 错误、4 项 Docker 专项按环境跳过；浏览器 3 项通过。最终补充的输入拒绝、相对分数 / 文档去重及协议错误不重试检查后，执行控制、工具规划 / 重试、MCP、台账的 14 项针对性回归全部通过。Python 评测脚本的参数解析、去重 / 空结果指标也已检查。该版本 `8ffcfb6` 的 [GitHub Actions](https://github.com/Aias00/stream-agent/actions/runs/39501988774) 已成功：73 项后端执行、0 失败、0 跳过，3 项浏览器通过，包含真实 MySQL、Docker 沙箱、多实例容器与观测冒烟。
+
+7. **生产身份与租户治理（已实现，V7/V8）**：HTTPS JWKS / RS256、身份刷新、用户 / 租户撤权、跨 Session 活动任务和日 / 月 token 配额、管理员审计；生产 IdP 和组织管理仍需环境接入验收。

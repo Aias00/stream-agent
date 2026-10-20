@@ -12,6 +12,7 @@ public class ModelBudget {
     public static class Exceeded extends IllegalStateException {public Exceeded(String message){super(message);}}
     private static final ThreadLocal<Scope> CURRENT=new ThreadLocal<>();
     @org.springframework.beans.factory.annotation.Autowired(required=false) private io.micrometer.core.instrument.MeterRegistry meters;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.TenantGovernance governance;
     private final JdbcTemplate db;
     private final DurableStore store;
     private final ModelSettings settings;
@@ -38,11 +39,13 @@ public class ModelBudget {
         Scope(DurableStore.Run run){this.run=run;}
         Ticket reserve(int input,int output,String kind) {
             var ticket=new Ticket(UUID.randomUUID().toString());
-            boolean active=store.fenced(run,()-> {
+            java.util.function.Supplier<Boolean> reservation=()->store.fenced(run,()-> {
                 Long used=db.queryForObject("SELECT COALESCE(SUM(reserved_tokens),0) FROM agent_model_usage WHERE run_id=?",Long.class,run.id());
                 if(used+input+output>settings.getMaxRunTokens())throw new Exceeded("run token reservation budget exceeded");
+                if(governance!=null)governance.reserve(run.sessionId(),(long)input+output,store.now());
                 db.update("INSERT INTO agent_model_usage(call_id,run_id,session_id,execution_epoch,kind,estimated_input_tokens,reserved_tokens,created_at) VALUES(?,?,?,?,?,?,?,?)",ticket.id,run.id(),run.sessionId(),run.epoch(),kind,input,input+output,store.now());
             });
+            boolean active=governance==null?reservation.get():governance.session(run.sessionId(),reservation);
             if(!active)throw new java.util.concurrent.CancellationException("model budget fenced");
             if(meters!=null)meters.counter("agent.model.tokens","type","reserved","kind",kind).increment(input+output);
             tickets.add(ticket);return ticket;

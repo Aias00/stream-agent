@@ -1,0 +1,88 @@
+package org.streamagent.security;
+
+import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.streamagent.durable.DurableStore;
+import java.time.*;
+import java.util.*;
+import java.util.function.Supplier;
+
+/** Cross-session quotas serialized by a tenant row; lock order is tenant -> session. */
+@Component
+public class TenantGovernance {
+    public static class Limited extends RuntimeException {public Limited(){super("tenant quota exceeded");}}
+    public record Policy(int maxActiveRuns,long dailyTokens,long monthlyTokens) {
+        public Policy {if(maxActiveRuns<1 || maxActiveRuns>10000 || dailyTokens<1 || monthlyTokens<dailyTokens)throw new IllegalArgumentException("invalid tenant quota");}
+    }
+    private final JdbcTemplate db;
+    private final TransactionTemplate tx;
+    private final boolean enabled;
+    private final Policy defaults;
+    public TenantGovernance(JdbcTemplate db,TransactionTemplate tx,@Value("${agent.auth.enabled:false}")boolean enabled,
+        @Value("${agent.tenant.max-active-runs:16}")int active,@Value("${agent.tenant.daily-tokens:1000000}")long daily,@Value("${agent.tenant.monthly-tokens:20000000}")long monthly) {
+        this.db=db;this.tx=tx;this.enabled=enabled;defaults=new Policy(active,daily,monthly);
+    }
+    private void ensure(String tenant) {
+        // Insert outside the locked transaction: unique violation must not poison a MySQL transaction.
+        try{db.update("INSERT INTO agent_tenant_policy(tenant_id,max_active_runs,daily_tokens,monthly_tokens,updated_at) VALUES(?,?,?,?,?)",tenant,defaults.maxActiveRuns(),defaults.dailyTokens(),defaults.monthlyTokens(),System.currentTimeMillis());}
+        catch(org.springframework.dao.DuplicateKeyException ignored){}
+    }
+    public <T>T session(String session,Supplier<T> work) {
+        if(!enabled)return work.get();
+        var owners=db.queryForList("SELECT tenant_id FROM agent_session WHERE session_id=?",session);
+        if(owners.isEmpty())throw SessionSecurity.denied();return tenant((String)owners.getFirst().get("tenant_id"),work);
+    }
+    public <T>T tenant(String tenant,Supplier<T> work) {
+        if(!enabled)return work.get();validateId(tenant);ensure(tenant);
+        return tx.execute(status->{db.queryForList("SELECT tenant_id FROM agent_tenant_policy WHERE tenant_id=? FOR UPDATE",tenant);return work.get();});
+    }
+    public void checkAdmission(String session) {
+        if(!enabled)return;
+        String tenant=db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);
+        int limit=db.queryForObject("SELECT max_active_runs FROM agent_tenant_policy WHERE tenant_id=?",Integer.class,tenant);
+        int count=db.queryForObject("SELECT COUNT(*) FROM agent_run r JOIN agent_session s ON s.session_id=r.session_id WHERE s.tenant_id=? AND r.session_id<>? AND r.status IN ('CREATED','RUNNING')",Integer.class,tenant,session);
+        if(count>=limit)throw new Limited();
+    }
+    public void reserve(String session,long tokens,long now) {
+        if(!enabled)return;if(tokens<1)throw new IllegalArgumentException("invalid token reservation");
+        String tenant=db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);
+        var policy=policy(tenant);var date=Instant.ofEpochMilli(now).atZone(ZoneOffset.UTC).toLocalDate();
+        reservePeriod(tenant,"d:"+date,policy.dailyTokens(),tokens);
+        reservePeriod(tenant,"m:"+date.toString().substring(0,7),policy.monthlyTokens(),tokens);
+    }
+    private void reservePeriod(String tenant,String period,long limit,long tokens) {
+        var rows=db.queryForList("SELECT reserved_tokens FROM agent_tenant_usage WHERE tenant_id=? AND period_key=?",tenant,period);
+        long used=rows.isEmpty()?0:((Number)rows.getFirst().get("reserved_tokens")).longValue();
+        if(tokens>limit-used)throw new Limited();
+        if(rows.isEmpty())db.update("INSERT INTO agent_tenant_usage(tenant_id,period_key,reserved_tokens) VALUES(?,?,?)",tenant,period,tokens);
+        else db.update("UPDATE agent_tenant_usage SET reserved_tokens=reserved_tokens+? WHERE tenant_id=? AND period_key=?",tokens,tenant,period);
+    }
+    public Policy policy(String tenant) {return db.queryForObject("SELECT max_active_runs,daily_tokens,monthly_tokens FROM agent_tenant_policy WHERE tenant_id=?",(r,i)->new Policy(r.getInt(1),r.getLong(2),r.getLong(3)),tenant);}
+    public Map<String,Object> usage(String session) {
+        return session(session,()->{String tenant=db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);return Map.of("tenant_id",tenant,"policy",policy(tenant),"usage",db.queryForList("SELECT period_key,reserved_tokens FROM agent_tenant_usage WHERE tenant_id=? ORDER BY period_key DESC LIMIT 64",tenant));});
+    }
+    public void update(String tenant,Policy policy){tenant(tenant,()->{db.update("UPDATE agent_tenant_policy SET max_active_runs=?,daily_tokens=?,monthly_tokens=?,updated_at=? WHERE tenant_id=?",policy.maxActiveRuns(),policy.dailyTokens(),policy.monthlyTokens(),System.currentTimeMillis(),tenant);audit(tenant,"","quota_updated");return null;});}
+    public void block(String tenant,String user,boolean blocked) {
+        validateId(tenant);if(!user.isEmpty())validateId(user);
+        tenant(tenant,()-> {
+            db.update("DELETE FROM agent_identity_block WHERE tenant_id=? AND user_id=?",tenant,user);
+            if(blocked)db.update("INSERT INTO agent_identity_block(tenant_id,user_id,created_at) VALUES(?,?,?)",tenant,user,System.currentTimeMillis());
+            if(blocked){
+                var sessions=db.queryForList("SELECT session_id FROM agent_session WHERE tenant_id=? AND (?='' OR user_id=?) ORDER BY session_id",tenant,user,user);
+                for(var row:sessions){String session=(String)row.get("session_id");
+                    db.queryForList("SELECT session_id FROM agent_session WHERE session_id=? FOR UPDATE",session);
+                    long at=System.currentTimeMillis();
+                    db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='identity_revoked',finished_at=? WHERE session_id=? AND status='STARTED'",at,session);
+                    db.update("UPDATE agent_step SET status='CANCELLED',finished_at=?,updated_at=? WHERE run_id IN (SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING'))",at,at,session);
+                    db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE session_id=? AND status IN ('CREATED','RUNNING')",at,at,session);
+                    db.update("UPDATE agent_session SET token_hash='',identity_expires_at=-1,connection_epoch=connection_epoch+1 WHERE session_id=?",session);
+                }
+            }
+            audit(tenant,user,blocked?"identity_blocked":"identity_unblocked");return null;
+        });
+    }
+    private void audit(String tenant,String user,String action){db.update("INSERT INTO agent_admin_audit(audit_id,tenant_id,user_id,action_name,created_at) VALUES(?,?,?,?,?)",UUID.randomUUID().toString(),tenant,user,action,System.currentTimeMillis());}
+    public static void validateId(String value){if(value==null || !value.matches("[A-Za-z0-9_.:@-]{1,128}"))throw new IllegalArgumentException("invalid identity id");}
+}

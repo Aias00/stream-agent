@@ -121,7 +121,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             store.complete(run,answer.toString());
         }catch(Exception ex) {
             execution.error("execution_failed");
-            if(!closed && !work.cancelled && !Thread.currentThread().isInterrupted())store.fail(run,ex instanceof ModelBudget.Exceeded?"Token budget exceeded; reduce context or adjust model token limits.":ex instanceof org.streamagent.tools.ToolEngine.UncertainOutcome?"A tool outcome is uncertain. Check tool history before retrying to avoid duplicate external effects.":"Model or tool execution failed or timed out; inspect task history and configuration.");
+            if(!closed && !work.cancelled && !Thread.currentThread().isInterrupted())store.fail(run,ex instanceof org.streamagent.security.TenantGovernance.Limited?"Tenant token quota exceeded; inspect tenant usage and limits.":ex instanceof ModelBudget.Exceeded?"Token budget exceeded; reduce context or adjust model token limits.":ex instanceof org.streamagent.tools.ToolEngine.UncertainOutcome?"A tool outcome is uncertain. Check tool history before retrying to avoid duplicate external effects.":"Model or tool execution failed or timed out; inspect task history and configuration.");
         }finally {
             if(closed || work.cancelled)execution.cancelled();
             for(var stage:work.spans.values()){stage.cancelled();stage.close();}

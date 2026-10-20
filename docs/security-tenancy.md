@@ -83,3 +83,13 @@ schema 只能证明结构，不能证明外部事实正确、内容可信或没�
 ## 验证
 
 SessionSecurityTest 覆盖签名 / issuer / audience / exp、白名单 profile、持久身份及结果 schema。TenantAuthorizationIntegrationTest 运行真实 HTTP / WebSocket，覆盖跨租户凭据拒绝、读写权限、工具目录裁剪、绕过目录仍被执行器拒绝、上下文隔离及 Session 撤销。ToolExecutionIntegrationTest 验证非法结果只尝试一次、失败结果不含非法正文。迁移为追加 V7，不修改 V1–V6。
+
+## 生产身份源和租户治理补充
+
+生产建议配置 `AGENT_AUTH_JWK_SET_URI=https://idp.example/.well-known/jwks.json`，此时使用 RS256/JWKS，不能同时配置共享 HS256 密钥。JWKS 只允许 HTTPS（本地测试允许 loopback HTTP），远端连接超时 3 秒；Spring 的 JWKS 缓存和 key rotation 负责按 `kid` 更新公钥。`AGENT_AUTH_TENANT_CLAIM`、`AGENT_AUTH_SCOPE_CLAIM` 可映射现有 IdP claim，但 claim 名称来自配置，claim 值仍按服务端格式校验。JWT issuer、audience、exp、签名及 algorithm 都必须匹配。当前没有 OIDC 浏览器登录跳转，仍由上游登录系统签发 bearer token。
+
+每个租户首次出现时创建默认治理行，默认参数：`AGENT_TENANT_MAX_ACTIVE_RUNS=16`、`AGENT_TENANT_DAILY_TOKENS=1000000`、`AGENT_TENANT_MONTHLY_TOKENS=20000000`。提交任务前在租户锁下检查跨 Session 活跃任务数；每次模型请求在同一租户锁下预留输入估算 + 输出上限。预留不因请求失败返还，按 UTC 日 / 月累计；重放或 ACK 不重复计数。`PUT /api/admin/tenants/{tenant}/quota` 使用独立 `X-Admin-Key` 更新上限，`GET /api/sessions/{session}/tenant-usage` 需要 `tenant:usage` scope。超过上限返回 `tenant_quota_exceeded` 或任务失败，不会静默排队或突破预算。
+
+`PUT /api/admin/tenants/{tenant}/identity-block` 可阻断整个租户（user_id 为空）或单个用户。阻断会撤销其 Session token、递增连接 epoch、取消活动任务并把进行中的工具调用标为 UNKNOWN；审计写入 `agent_admin_audit`。解除阻断不会恢复旧 Session，用户需重新登录建立新 Session。管理员接口目前以部署级 `X-Admin-Key` 保护，未提供租户管理员委派和细粒度管理角色。
+
+Session 身份刷新接口 `POST /api/sessions/{id}/identity` 需要当前 resume token、client stream 和新的 JWT；新的 tenant_id / sub 必须与原 Session 一致，且原 Session 未撤销。这样 JWT 短期过期可更新权限和 profile，但不能换用户或跨租户接管 Session。撤权后的现有连接会在下一次 owns / heartbeat 检查断开；离线发件箱中的命令保留在客户端，重新登录后不会自动转交给另一身份。

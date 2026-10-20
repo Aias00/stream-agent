@@ -261,3 +261,5 @@ Kafka 初始 6 个分区作为开发压测起点，生产按峰值事件率、�
 当前已落地的召回过滤 / 评测、只读重试和持久化 Run token 预留见 [执行控制说明](execution-controls.md)；租户金额配额仍属于后续设计。
 
 JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户上下文见 [身份与租户隔离](security-tenancy.md)。
+
+租户治理在 Session 之上增加 tenant policy 锁、跨 Session 活跃任务上限和 UTC 日 / 月 token 预留；身份源可使用 HTTPS JWKS 的 RS256，Session 内只保存验证后的身份快照。管理员撤权会 fencing 连接和任务，并将未知副作用保留为 UNKNOWN。
