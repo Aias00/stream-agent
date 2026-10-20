@@ -1,6 +1,13 @@
+export function reconnectDelay(attempt, random = Math.random) {
+  const ceiling = Math.min(30000,1000 * 2 ** Math.min(attempt,5));
+  return Math.floor(ceiling / 2 + random() * ceiling / 2);
+}
+const encodedBytes = value => typeof value === 'string' ? new TextEncoder().encode(value).byteLength : value.byteLength;
 // A single IndexedDB transaction persists each command or applied event and its cursor.
 export class DurableClient {
-  constructor(handlers) { Object.assign(this, handlers); this.ready = false; this.inflight = null; this.halted = false; }
+  constructor(handlers) { Object.assign(this, handlers); this.ready = false; this.inflight = null; this.halted = false; this.retryAttempt = 0;
+    this.transport = {heartbeat_interval_ms:15000,heartbeat_timeout_ms:45000,connect_timeout_ms:10000,max_frame_bytes:32768,queue_events:128,queue_bytes:4194304};
+  }
   async start() {
     if (!navigator.locks) throw new Error('恢复协议需要支持 Web Locks 的浏览器');
     return navigator.locks.request('stream-agent-session-writer', {ifAvailable:true}, async lock => {
@@ -10,6 +17,9 @@ export class DurableClient {
         request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains('state')) request.result.createObjectStore('state'); if (!request.result.objectStoreNames.contains('audio')) request.result.createObjectStore('audio'); };
         request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
       });
+      const config = await fetch('/api/config');
+      if (!config.ok) throw new Error('读取连接配置失败');
+      Object.assign(this.transport,(await config.json()).transport || {});
       await this.change(s => s);
       if (!this.state.credentials) {
         const response = await fetch('/api/sessions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({client_stream_id:crypto.randomUUID()})});
@@ -18,7 +28,7 @@ export class DurableClient {
         await this.change(s => { s.credentials = credentials; return s; });
       }
       this.onState(this.state); this.connect();
-      await new Promise(resolve => { window.addEventListener('pagehide',() => { this.stopped = true; this.ws?.close(); clearInterval(this.heartbeat); resolve(); },{once:true}); });
+      await new Promise(resolve => { window.addEventListener('pagehide',() => { this.stopped = true; this.ws?.close(); this.clearTimers(); resolve(); },{once:true}); });
     });
   }
   change(update) {
@@ -30,27 +40,65 @@ export class DurableClient {
       tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error || new Error('本地持久化失败'));
     });
   }
+  clearTimers() {
+    clearInterval(this.heartbeat);clearTimeout(this.connectTimer);clearTimeout(this.stableTimer);clearTimeout(this.retryTimer);clearTimeout(this.ackTimer);
+  }
+  reconnect(ws) {
+    if (ws !== this.ws || this.stopped) return;
+    this.ws = null;this.ready = false;this.clearTimers();ws.close();
+    this.onDisconnect();this.onStatus('连接中断，任务继续执行；正在恢复');
+    this.retryTimer = setTimeout(() => this.connect(),reconnectDelay(this.retryAttempt++));
+  }
+  send(ws,data) {
+    const bytes = encodedBytes(data);
+    if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) throw new Error('连接已中断');
+    if (bytes > this.transport.max_frame_bytes || ws.bufferedAmount + bytes > 65536) throw new Error('发送队列已满或消息过大');
+    ws.send(data);
+  }
   connect() {
+    if (this.stopped) return;
+    this.clearTimers();
     const ws = this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
-    ws.binaryType = 'arraybuffer'; this.ready = false; this.inflight = null; this.chain = Promise.resolve();
+    ws.binaryType = 'arraybuffer';
+    let queuedEvents = 0, queuedBytes = 0, ping = null;
+    this.connectTimer = setTimeout(() => this.reconnect(ws),this.transport.connect_timeout_ms); this.ready = false; this.inflight = null; this.chain = Promise.resolve();
     ws.onopen = () => {
-      ws.send(JSON.stringify({type:'session.resume',...this.state.credentials,last_server_seq:this.state.cursor}));
-      clearInterval(this.heartbeat); this.heartbeat = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"heartbeat"}'); },15000);
+      try { this.send(ws,JSON.stringify({type:'session.resume',...this.state.credentials,last_server_seq:this.state.cursor})); }
+      catch (error) { this.onError(error);this.reconnect(ws);return; }
+      let nextPing = performance.now() + this.transport.heartbeat_interval_ms;
+      this.heartbeat = setInterval(() => {
+        if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) return;
+        const now = performance.now();
+        if (ping && now - ping.at >= this.transport.heartbeat_timeout_ms) { this.reconnect(ws);return; }
+        if (!ping && now >= nextPing) {
+          ping = {id:crypto.randomUUID(),at:now};nextPing = now + this.transport.heartbeat_interval_ms;
+          try { this.send(ws,JSON.stringify({type:'heartbeat',request_id:ping.id})); } catch (error) { this.onError(error);this.reconnect(ws); }
+        }
+      },Math.min(1000,this.transport.heartbeat_interval_ms));
     };
     ws.onmessage = ({data}) => {
+      if (ws !== this.ws) return;
+      let event;
+      try {
+        if (typeof data === 'string') event = JSON.parse(data);
+        if (event?.type === 'heartbeat.pong') { if (ping && event.request_id === ping.id) ping = null;return; }
+      } catch (error) { this.onError(error);this.reconnect(ws);return; }
+      const bytes = encodedBytes(data);queuedEvents++;queuedBytes += bytes;
+      if (queuedEvents > this.transport.queue_events || queuedBytes > this.transport.queue_bytes) { this.onError(new Error('接收队列已满，重连后补发'));this.reconnect(ws);return; }
       this.chain = this.chain.then(async () => {
         if (ws !== this.ws) return;
         if (data instanceof ArrayBuffer) { await this.receiveAudio(data); return; }
-        const event = JSON.parse(data);
+
         if (event.type === 'session.ready') {
-          this.expected = event.expected_client_seq; this.ready = true; this.onState(this.state); this.onStatus('已连接 · 历史已恢复'); this.ack(); for (const [id,seq] of Object.entries(this.state.played)) this.playAck(id,seq); for (const id of Object.keys(this.state.discarded)) this.discardAck(id); this.flush(); return;
+          this.expected = event.expected_client_seq; this.ready = true;clearTimeout(this.connectTimer);
+          this.stableTimer = setTimeout(() => { this.retryAttempt = 0; },30000); this.onState(this.state); this.onStatus('已连接 · 历史已恢复'); this.ack(); for (const [id,seq] of Object.entries(this.state.played)) this.playAck(id,seq); for (const id of Object.keys(this.state.discarded)) this.discardAck(id); this.flush(); return;
         }
         if (event.type === 'command.ack') {
           await this.change(s => { s.pending = s.pending.filter(c => c.command_id !== event.command_id); return s; });
           if (this.inflight === event.command_id) this.inflight = null;
           clearTimeout(this.ackTimer); this.onState(this.state); this.flush(); return;
         }
-        if (event.type === 'recovery.error') { this.onError(new Error(event.text));ws.close();return; }
+        if (event.type === 'recovery.error') { this.onError(new Error(event.text));this.reconnect(ws);return; }
         if (event.type === 'command.nack') { this.halted = true; this.onError(new Error(`命令被拒绝：${event.text}，服务端期望序号 ${event.expected_client_seq}；未确认命令已保留`)); return; }
         if (event.type === 'recovery.gap') {
           await this.change(s => {
@@ -87,14 +135,18 @@ export class DurableClient {
           this.ack();this.onState(this.state);
         }
         await this.onEvent(event);
-      }).catch(error => { this.onError(error); ws.close(); });
+      }).catch(error => { this.onError(error); this.reconnect(ws); }).finally(() => { queuedEvents--;queuedBytes -= bytes; });
     };
-    ws.onclose = () => { if (ws !== this.ws || this.stopped) return; this.ready = false; clearTimeout(this.ackTimer); this.onDisconnect(); this.onStatus('连接中断，任务继续执行；正在恢复'); setTimeout(() => this.connect(),1500); };
+    ws.onclose = () => this.reconnect(ws);
     ws.onerror = () => this.onStatus('连接错误，等待重连');
   }
-  ack() { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({type:'event.ack',server_seq:this.state.cursor})); }
-  playAck(id,seq) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({type:'playback.ack',generation_id:id,output_seq:seq})); }
-  discardAck(id) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({type:'playback.ack',generation_id:id,discarded:true})); }
+  control(body) {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    try { this.send(this.ws,JSON.stringify(body)); } catch (error) { this.onError(error);this.reconnect(this.ws); }
+  }
+  ack() { this.control({type:'event.ack',server_seq:this.state.cursor}); }
+  playAck(id,seq) { this.control({type:'playback.ack',generation_id:id,output_seq:seq}); }
+  discardAck(id) { this.control({type:'playback.ack',generation_id:id,discarded:true}); }
   async receiveAudio(data) {
     const view = new DataView(data);
     if (data.byteLength < 72 || view.getUint8(0) !== 2 || view.getUint8(1) !== 2) throw new Error('需要 v2 音频协议');
@@ -140,8 +192,10 @@ export class DurableClient {
     if (!this.db || !this.state?.credentials) throw new Error('会话尚未初始化');
     if (this.halted) throw new Error('命令冲突尚未处理，请保留本地数据');
     await this.change(s => {
-      if (s.pending.length >= 64 || s.pending.reduce((n,c) => n + (c.audio?.byteLength || 0),0) + (fields.audio?.byteLength || 0) > 5_000_000) throw new Error('本地未确认队列已满');
-      s.pending.push({type,...fields,command_id:crypto.randomUUID(),client_seq:s.next_seq++}); return s;
+      if (s.pending.length >= 64 || s.pending.reduce((n,c) => n + (c.audio?.byteLength || 0) + encodedBytes(JSON.stringify({...c,audio:undefined})),0) + (fields.audio?.byteLength || 0) + encodedBytes(JSON.stringify({...fields,audio:undefined})) > 5_000_000) throw new Error('本地未确认队列已满');
+      const command = {type,...fields,command_id:crypto.randomUUID(),client_seq:s.next_seq};
+      if (encodedBytes(JSON.stringify({...command,audio:undefined})) > this.transport.max_frame_bytes) throw new Error('文字消息过大');
+      s.next_seq++;s.pending.push(command); return s;
     });
     this.onState(this.state); this.flush();
   }
@@ -150,16 +204,16 @@ export class DurableClient {
     const ws = this.ws, command = this.state.pending[0]; this.inflight = command.command_id;
     try {
       if (command.audio) {
-        ws.send('{"type":"audio.start"}');
+        this.send(ws,'{"type":"audio.start"}');
         for (let i = 0; i < command.audio.byteLength; i += 640) {
           const deadline = Date.now() + 3000;
           while (ws.bufferedAmount > 32000) { if (Date.now() > deadline) throw new Error('音频上传积压'); await new Promise(r => setTimeout(r,10)); }
           if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) throw new Error('音频上传已中断');
-          ws.send(command.audio.slice(i,i+640));
+          this.send(ws,command.audio.slice(i,i+640));
         }
       }
-      const {audio,...body} = command; ws.send(JSON.stringify(body));
-      this.ackTimer = setTimeout(() => ws.close(),10000);
-    } catch(error) { this.onError(error); ws.close(); }
+      const {audio,...body} = command; this.send(ws,JSON.stringify(body));
+      this.ackTimer = setTimeout(() => this.reconnect(ws),10000);
+    } catch(error) { this.onError(error); this.reconnect(ws); }
   }
 }

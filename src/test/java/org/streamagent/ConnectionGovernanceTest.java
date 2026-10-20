@@ -1,0 +1,92 @@
+package org.streamagent;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.*;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.*;
+import org.streamagent.model.Models;
+import org.streamagent.durable.DurableStore;
+import reactor.core.publisher.*;
+import java.net.URI;
+import java.net.http.*;
+import java.util.*;
+import java.util.concurrent.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
+    "agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:governance;MODE=MySQL;DB_CLOSE_DELAY=-1",
+    "agent.transport.heartbeat-interval-ms=200","agent.transport.heartbeat-timeout-ms=3000",
+    "agent.transport.connect-timeout-ms=800","agent.transport.ack-timeout-ms=1500",
+    "agent.transport.max-connections=2","agent.transport.commands-per-second=1","agent.transport.command-burst=2"})
+@Import(ConnectionGovernanceTest.FastText.class)
+class ConnectionGovernanceTest {
+    @TestConfiguration static class FastText {
+        @Bean @Primary Models fastText(){return new Models(){
+            public Flux<String> chat(List<Message> messages){return Flux.range(0,80).map(i->"文字");}
+            public Mono<String> transcribe(byte[] pcm){return Mono.just("text");}
+            public Flux<byte[]> synthesize(String text){return Flux.empty();}
+            public String mode(){return "test";}
+        };}
+    }
+    @LocalServerPort int port;
+    @Autowired DurableStore store;
+    @Autowired GrpcTransport grpc;
+    @Test void heartbeatRoundTripDoesNotConsumeDurableSequencesAndIdleCloses()throws Exception {
+        try(var peer=new WirePeer(port)) {
+            peer.raw(Map.of("type","heartbeat","request_id","probe"));
+            var pong=peer.await("heartbeat.pong");assertEquals("probe",pong.path("request_id").asText());
+            assertEquals(0,pong.path("server_seq").asLong());assertEquals(0,peer.cursor);
+            assertNotNull(peer.closed.get(6,TimeUnit.SECONDS));
+        }
+    }
+    @Test void missingAckBoundsDeliveryButWorkerCompletesAndReplayRecoversEverything()throws Exception {
+        try(var peer=new WirePeer(port)) {
+            peer.autoAck=false;peer.text("slow client");
+            String id=peer.await("generation.started").path("run_id").asText();
+            peer.closed.get(5,TimeUnit.SECONDS);
+            assertEquals(32,peer.durable.size());assertEquals("COMPLETED",store.run(id).status());
+            try(var resumed=new WirePeer("http://127.0.0.1:"+port,peer.credentials,0)) {
+                if(resumed.durable.stream().noneMatch(e->e.path("type").asText().equals("generation.completed")))resumed.await("generation.completed");
+                long seq=1;for(var event:resumed.durable)assertEquals(seq++,event.path("server_seq").asLong());
+                assertEquals(80,resumed.durable.stream().filter(e->e.path("type").asText().equals("text.delta")).count());
+            }
+        }
+    }
+    @Test void commandFloodClosesWithoutAcceptingThirdCommand()throws Exception {
+        try(var peer=new WirePeer(port)) {
+            var command=peer.text("rate");peer.raw(command);peer.raw(command);
+            peer.closed.get(5,TimeUnit.SECONDS);
+            assertEquals(1,peer.snapshot().path("runs").size());
+        }
+    }
+    @Test void connectionLimitRejectsAndReleasesPermits()throws Exception {
+        try(var first=new WirePeer(port);var second=new WirePeer(port)) {
+            var closed=new CompletableFuture<Integer>();
+            var ws=HttpClient.newHttpClient().newWebSocketBuilder().buildAsync(URI.create("ws://127.0.0.1:"+port+"/ws"),new WebSocket.Listener(){
+                public void onOpen(WebSocket socket){socket.request(1);}
+                public CompletionStage<?> onClose(WebSocket socket,int code,String reason){closed.complete(code);return null;}
+            }).join();
+            try{assertEquals(1013,closed.get(3,TimeUnit.SECONDS));}finally{ws.abort();}
+            first.ws.sendClose(1000,"done").join();first.closed.get(3,TimeUnit.SECONDS);
+            try(var replacement=new WirePeer(port)){assertNotNull(replacement.credentials);}
+        }
+    }
+    @Test void oversizedUtf8FrameClosesBeforeAcceptingACommand()throws Exception {
+        try(var peer=new WirePeer(port)) {
+            peer.text("界".repeat(12000));
+            assertTrue(peer.closed.handle((code,error)->true).get(3,TimeUnit.SECONDS));
+            assertEquals(0,peer.snapshot().path("runs").size());
+        }
+    }
+    @Test void grpcClientWithoutResumeIsTimedOut()throws Exception {
+        var ended=new CompletableFuture<io.grpc.Status>();
+        var input=org.streamagent.proto.SessionServiceGrpc.newStub(grpc.channel()).connect(new io.grpc.stub.StreamObserver<org.streamagent.proto.ServerEvent>() {
+            public void onNext(org.streamagent.proto.ServerEvent event){}
+            public void onError(Throwable error){ended.complete(io.grpc.Status.fromThrowable(error));}
+            public void onCompleted(){ended.complete(io.grpc.Status.OK);}
+        });
+        assertEquals(io.grpc.Status.Code.FAILED_PRECONDITION,ended.get(3,TimeUnit.SECONDS).getCode());
+        input.onCompleted();
+    }
+}

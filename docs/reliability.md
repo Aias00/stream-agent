@@ -156,3 +156,7 @@ Broker ACK 后进程退出可能造成重复投递，event_id 保持不变。多
 CI 使用 MySQL 8.4 额外执行同一套 Store 一致性测试；本地没有 MYSQL_TEST_URL 时仅运行 H2 分支。数据库备份恢复、磁盘满、长时间积压与跨主机共享 AudioStorage 部署还需上线前演练。
 
 保留期清理默认关闭；启用后只清理符合确认条件的事件前缀。Blob GC 尚未实现，PCM 文件仍会持续占用空间。投产前需补齐对象回收、完整会话删除与容量监控。客户端 IndexedDB 同样不能把清除浏览器数据当成安全的常规恢复操作。
+
+## 连接治理补充
+
+[连接治理](connection-governance.md) 描述当前心跳、keepalive、手动流控、资源预算及重连行为。心跳不替代 event.ack；慢客户端或超额连接被关闭后，任务仍执行，已提交输出从可靠日志重放。ConnectionGovernanceTest 覆盖真实 WS / gRPC 的 ACK 窗口、慢消费者恢复、心跳、空闲、连接限额及命令限流；Chromium 增加保持连接打开但丢弃服务端消息的故障测试。

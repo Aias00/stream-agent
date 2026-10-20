@@ -8,9 +8,10 @@ import java.util.Map;
 @RestController
 public class ModelInfoController {
     private final Models models;
+    private final TransportSettings transport;
     private final ModelSettings settings;
-    public ModelInfoController(Models models, ModelSettings settings) { this.models = models; this.settings = settings; }
+    public ModelInfoController(Models models, ModelSettings settings, TransportSettings transport) { this.transport=transport; this.models = models; this.settings = settings; }
     @GetMapping("/api/config") Map<String, Object> config() {
-        return Map.of("mode", models.mode(), "server_tts", models.mode().equals("compatible") && settings.isTtsEnabled(), "audio_sample_rate", 24000, "audio_protocol_version", 2, "replay_enabled", true);
+        return Map.of("mode", models.mode(), "server_tts", models.mode().equals("compatible") && settings.isTtsEnabled(), "audio_sample_rate", 24000, "audio_protocol_version", 2, "replay_enabled", true, "transport",transport.clientConfig());
     }
 }

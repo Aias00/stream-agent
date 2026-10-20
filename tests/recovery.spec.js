@@ -60,3 +60,35 @@ test('IndexedDB outbox, lost ACK, browser reload and server hard restart',async 
   const second = await context.newPage();await second.goto(origin);await expect(second.locator('#log')).toContainText('另一个标签页');await second.close();
   await page.reload();await expect(page.locator('#status')).toContainText('已连接');expect(await page.locator('#log > div').count()).toBe(4);
 });
+
+test('heartbeat detects an open but silent connection and replays text without duplicate commands',async ({page}) => {
+  let connections = 0, blackhole = false, pongs = 0;
+  await page.route('**/api/config',async route => {
+    const response = await route.fetch();const config = await response.json();
+    config.transport = {...config.transport,heartbeat_interval_ms:200,heartbeat_timeout_ms:800,connect_timeout_ms:5000};
+    await route.fulfill({response,json:config});
+  });
+  await page.routeWebSocket('**/ws',route => {
+    connections++;
+    if (connections > 1) blackhole = false;
+    const server = route.connectToServer();
+    server.onMessage(message => {
+      if (typeof message === 'string' && JSON.parse(message).type === 'heartbeat.pong') pongs++;
+      if (!blackhole) route.send(message);
+    });
+  });
+  await page.goto(origin);await expect(page.locator('#status')).toContainText('已连接');
+  await expect.poll(() => pongs).toBeGreaterThan(0);
+  blackhole = true;
+  await page.locator('#text').fill('半开连接后补回的文字');await page.locator('#chat button').click();
+  await expect.poll(() => connections,{timeout:10000}).toBeGreaterThan(1);
+  await expect(page.locator('#pending')).toContainText('本地未确认命令 0');
+  await expect(page.locator('#log')).toContainText('COMPLETED');
+  expect(await page.locator('#log > div').count()).toBe(1);
+  await expect(page.locator('#log')).toContainText('半开连接后补回的文字');
+  const delays = await page.evaluate(async () => {
+    const {reconnectDelay} = await import('/durable-client.js');
+    return [reconnectDelay(0,() => 0),reconnectDelay(1,() => 1),reconnectDelay(100,() => 0),reconnectDelay(100,() => 1)];
+  });
+  expect(delays).toEqual([500,2000,15000,30000]);
+});

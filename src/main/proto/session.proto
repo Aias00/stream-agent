@@ -19,6 +19,7 @@ message ClientEvent {
     bool audio_start = 8;
     EventAck event_ack = 12;
     PlaybackAck playback_ack = 13;
+    string heartbeat = 14;
   }
 }
 message ServerEvent {

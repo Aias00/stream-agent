@@ -11,11 +11,17 @@ import java.util.concurrent.TimeUnit;
 public class GrpcTransport {
     private final Server server;
     private final ManagedChannel channel;
-    public GrpcTransport(@Value("${agent.grpc.port:9090}") int port, org.streamagent.durable.DurableStore store, org.streamagent.durable.RunWorker worker, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs) throws IOException {
+    public GrpcTransport(@Value("${agent.grpc.port:9090}") int port, org.streamagent.durable.DurableStore store, org.streamagent.durable.RunWorker worker, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs, TransportSettings settings) throws IOException {
         server = io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder
             .forAddress(new java.net.InetSocketAddress("127.0.0.1", port))
-            .maxInboundMessageSize(8192).addService(new SessionRuntime(store,worker,log,blobs)).build().start();
-        channel = ManagedChannelBuilder.forAddress("127.0.0.1", server.getPort()).usePlaintext().build();
+            .keepAliveTime(settings.grpcKeepaliveMs(), TimeUnit.MILLISECONDS)
+            .keepAliveTimeout(settings.grpcKeepaliveTimeoutMs(), TimeUnit.MILLISECONDS)
+            .permitKeepAliveTime(settings.grpcKeepaliveMs(), TimeUnit.MILLISECONDS).permitKeepAliveWithoutCalls(false)
+            .maxInboundMessageSize(66560).addService(new SessionRuntime(store,worker,log,blobs,settings)).build().start();
+        channel = ManagedChannelBuilder.forAddress("127.0.0.1", server.getPort()).usePlaintext()
+            .keepAliveTime(settings.grpcKeepaliveMs(), TimeUnit.MILLISECONDS)
+            .keepAliveTimeout(settings.grpcKeepaliveTimeoutMs(), TimeUnit.MILLISECONDS).keepAliveWithoutCalls(false)
+            .maxInboundMessageSize(settings.queueBytes()).build();
     }
     ManagedChannel channel() { return channel; }
     @PreDestroy void close() throws InterruptedException {

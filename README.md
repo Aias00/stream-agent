@@ -127,3 +127,5 @@ export AGENT_REDIS_PORT=6379
 | `src/main/resources/static/` | IndexedDB 客户端、采集和 PCM 播放 |
 
 当前 ASR 是整段识别，还没有 partial、VAD 自动打断。工具与 RAG、账号多租户、S3 适配器及 Blob GC 尚未实现。目标系统见[架构方案](docs/architecture.md)，当前协议见[开发协议](docs/development.md)。
+
+连接存活和背压已补齐：双向心跳、gRPC keepalive、手动流控、32 条 ACK 窗口、连接 / 队列 / 命令限额和重连退避。配置及验证边界见 [连接治理](docs/connection-governance.md)。

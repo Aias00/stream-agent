@@ -19,9 +19,11 @@ final class WirePeer implements AutoCloseable {
     private CompletableFuture<Void> outgoing=CompletableFuture.completedFuture(null);
     private synchronized CompletableFuture<Void> transmit(java.util.function.Supplier<CompletableFuture<WebSocket>> send){outgoing=outgoing.handle((v,e)->null).thenCompose(v->send.get()).thenApply(v->null);return outgoing;}
     void binary(byte[] bytes){transmit(()->ws.sendBinary(ByteBuffer.wrap(bytes),true)).join();}
-    void ack(WebSocket socket,long seq){transmit(()->socket.sendText("{\"type\":\"event.ack\",\"server_seq\":"+seq+"}",true));}
+    void ack(WebSocket socket,long seq){if(!autoAck)return;transmit(()->socket.sendText("{\"type\":\"event.ack\",\"server_seq\":"+seq+"}",true));}
     long next=1;
     volatile long cursor;
+    volatile boolean autoAck=true;
+    final CompletableFuture<Integer> closed=new CompletableFuture<>();
     WirePeer(int port)throws Exception {this("http://127.0.0.1:"+port,null,0);}
     WirePeer(String base,JsonNode credentials,long cursor)throws Exception {
         this.base=base;this.cursor=cursor;
@@ -29,6 +31,8 @@ final class WirePeer implements AutoCloseable {
         ws=HttpClient.newHttpClient().newWebSocketBuilder().buildAsync(URI.create(base.replace("http:","ws:")+"/ws"),new WebSocket.Listener(){
             final StringBuilder text=new StringBuilder();final java.io.ByteArrayOutputStream binary=new java.io.ByteArrayOutputStream();
             public void onOpen(WebSocket socket){socket.request(1);}
+            public CompletionStage<?> onClose(WebSocket socket,int code,String reason){closed.complete(code);return null;}
+            public void onError(WebSocket socket,Throwable error){closed.completeExceptionally(error);}
             public CompletionStage<?> onText(WebSocket socket,CharSequence data,boolean last){
                 text.append(data);if(last){try{
                     JsonNode event=JSON.readTree(text.toString());long seq=event.path("server_seq").asLong();

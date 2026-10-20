@@ -15,31 +15,46 @@ import java.util.*;
 import java.util.concurrent.ArrayBlockingQueue;
 
 @Configuration
+@org.springframework.boot.context.properties.EnableConfigurationProperties(TransportSettings.class)
 public class WebSocketConfig {
     @Bean WebSocketHandlerAdapter handlerAdapter() { return new WebSocketHandlerAdapter(); }
-    @Bean HandlerMapping wsMapping(GrpcTransport transport, ObjectMapper mapper) {
-        WebSocketHandler handler = session -> {
+    @Bean HandlerMapping wsMapping(GrpcTransport transport, ObjectMapper mapper, TransportSettings settings) {
+        var connections=new java.util.concurrent.Semaphore(settings.maxConnections());
+        WebSocketHandler handler = session -> Mono.defer(() -> {
+            if(!connections.tryAcquire())return session.close(new CloseStatus(1013,"connection limit"));
+            return handle(session,transport,mapper,settings).doFinally(signal -> connections.release());
+        });
+        return new SimpleUrlHandlerMapping(Map.of("/ws", handler), -1);
+    }
+    private Mono<Void> handle(WebSocketSession session, GrpcTransport transport, ObjectMapper mapper, TransportSettings settings) {
+        try {
             // Demo binds HTTP to loopback; reject cross-origin browser connections.
             String origin = session.getHandshakeInfo().getHeaders().getOrigin();
             String host = session.getHandshakeInfo().getHeaders().getFirst("Host");
             if (origin != null && !origin.equals("http://" + host)) return session.close(CloseStatus.POLICY_VIOLATION);
-            Sinks.Many<ServerEvent> events = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(128));
+            Sinks.Many<ServerEvent> events = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(settings.queueEvents()));
+            var bufferedBytes=new java.util.concurrent.atomic.AtomicLong();
             var observer = new ClientResponseObserver<ClientEvent, ServerEvent>() {
                 ClientCallStreamObserver<ClientEvent> call;
-                public void beforeStart(ClientCallStreamObserver<ClientEvent> stream) { call = stream; }
+                public void beforeStart(ClientCallStreamObserver<ClientEvent> stream) { call = stream; stream.disableAutoRequestWithInitial(1); }
                 public void onNext(ServerEvent e) {
                     try {
-                        if (events.tryEmitNext(e).isFailure()) call.cancel("slow websocket consumer", null);
+                        long bytes=bufferedBytes.addAndGet(e.getSerializedSize());
+                        if (bytes>settings.queueBytes() || events.tryEmitNext(e).isFailure()) {
+                            call.cancel("slow websocket consumer", null);events.tryEmitError(new IllegalStateException("response queue full"));
+                        }
                     } catch (Exception ex) { call.cancel("serialization failure", ex); }
                 }
                 public void onError(Throwable t) {
-                    events.tryEmitNext(ServerEvent.newBuilder().setType("recovery.error").setText("Output storage unavailable or connection superseded; reconnect to retry.").build());
+                    org.slf4j.LoggerFactory.getLogger(WebSocketConfig.class).debug("RPC ended: {}",io.grpc.Status.fromThrowable(t));
+                    onNext(ServerEvent.newBuilder().setType("recovery.error").setText("Connection interrupted, overloaded, or superseded; reconnect to replay committed output.").build());
                     events.tryEmitComplete();
                 }
                 public void onCompleted() { events.tryEmitComplete(); }
             };
             StreamObserver<ClientEvent> input = SessionServiceGrpc.newStub(transport.channel()).connect(observer);
-            Mono<Void> receive = session.receive().timeout(Duration.ofMinutes(2)).concatMap(msg -> {
+            // Decode before async waiting: Reactor Netty releases pooled WebSocket payloads after onNext.
+            Mono<Void> receive = session.receive().timeout(Duration.ofMillis(settings.heartbeatTimeoutMs())).map(msg -> {
                 try {
                     ClientEvent.Builder event = ClientEvent.newBuilder();
                     if (msg.getType() == WebSocketMessage.Type.BINARY) {
@@ -47,7 +62,7 @@ public class WebSocketConfig {
                         byte[] bytes = new byte[msg.getPayload().readableByteCount()]; msg.getPayload().read(bytes);
                         event.setAudio(ByteString.copyFrom(bytes));
                     } else {
-                        if (msg.getPayload().readableByteCount() > 32768) throw new IllegalArgumentException("message too large");
+                        if (msg.getPayload().readableByteCount() > settings.maxFrameBytes()) throw new IllegalArgumentException("message too large");
                         var json = mapper.readTree(msg.getPayloadAsText());
                         event.setCommandId(json.path("command_id").asText()).setClientSeq(json.path("client_seq").asLong());
                         switch (json.path("type").asText()) {
@@ -61,17 +76,22 @@ public class WebSocketConfig {
                             case "text.submit" -> event.setRequestId(json.path("request_id").asText()).setText(json.path("text").asText());
                             case "interrupt" -> event.setInterruptGeneration(json.path("generation_id").asText());
                             case "audio.end" -> event.setAudioEnd(true);
-                            case "heartbeat" -> { return Mono.empty(); }
+                            case "heartbeat" -> {
+                                String id=json.path("request_id").asText();
+                                if(id.length()>64)throw new IllegalArgumentException("heartbeat ID too long");
+                                event.setHeartbeat(id);
+                            }
                             default -> throw new IllegalArgumentException("unsupported event");
                         }
                     }
-                    ClientEvent built = event.build();
-                    return Flux.interval(Duration.ZERO, Duration.ofMillis(5))
-                        .filter(tick -> observer.call.isReady()).next().timeout(Duration.ofSeconds(2))
-                        .doOnNext(tick -> input.onNext(built)).then();
-                } catch (Exception ex) { return Mono.<Void>error(ex); }
-            }).then();
-            return Mono.firstWithSignal(receive, session.send(events.asFlux().map(e -> {
+                    return event.build();
+                } catch (Exception ex) { throw new IllegalArgumentException("invalid websocket payload",ex); }
+            }).concatMap(built -> Flux.interval(Duration.ZERO, Duration.ofMillis(5))
+                        .filter(tick -> observer.call.isReady()).next().timeout(Duration.ofMillis(settings.readyTimeoutMs()))
+                        .doOnNext(tick -> input.onNext(built)).then(),1).then();
+            return Mono.firstWithSignal(receive, session.send(events.asFlux().limitRate(1).map(e -> {
+                    bufferedBytes.addAndGet(-e.getSerializedSize());
+                    observer.call.request(1);
                     if (!e.getAudio().isEmpty()) {
                         var id = UUID.fromString(e.getGenerationId());
                         var packet = java.nio.ByteBuffer.allocate(72 + e.getAudio().size());
@@ -83,8 +103,8 @@ public class WebSocketConfig {
                     try { return session.textMessage(mapper.writeValueAsString(org.streamagent.durable.EventJson.fields(e))); }
                     catch (Exception ex) { throw new IllegalStateException("serialization failure", ex); }
                 })))
+                .doOnError(error -> org.slf4j.LoggerFactory.getLogger(WebSocketConfig.class).debug("WebSocket bridge failed",error))
                 .doFinally(signal -> observer.call.cancel("websocket closed", null));
-        };
-        return new SimpleUrlHandlerMapping(Map.of("/ws", handler), -1);
+        }catch(Exception ex){return Mono.error(ex);}
     }
 }

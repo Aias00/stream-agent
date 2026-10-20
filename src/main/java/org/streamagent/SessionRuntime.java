@@ -9,18 +9,28 @@ import java.util.concurrent.*;
 
 /** RPC owns a connection, not task execution. Durable events are always read in DB order. */
 public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
+    private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(SessionRuntime.class);
     private final DurableStore store;
     private final RunWorker worker;
     private final org.streamagent.output.OutputLog log;
     private final org.streamagent.output.AudioStorage blobs;
-    public SessionRuntime(DurableStore store, RunWorker worker, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs) {this.store=store;this.worker=worker;this.log=log;this.blobs=blobs;}
+    private final TransportSettings settings;
+    private final Semaphore connections;
+    public SessionRuntime(DurableStore store, RunWorker worker, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs, TransportSettings settings) {this.store=store;this.worker=worker;this.log=log;this.blobs=blobs;this.settings=settings;this.connections=new Semaphore(settings.maxConnections());}
     @Override public StreamObserver<ClientEvent> connect(StreamObserver<ServerEvent> response) {
+        var rpc=(ServerCallStreamObserver<ServerEvent>)response;
+        if(!connections.tryAcquire()) {
+            response.onError(Status.RESOURCE_EXHAUSTED.withDescription("connection limit").asRuntimeException());
+            return new StreamObserver<>() {public void onNext(ClientEvent e){} public void onError(Throwable t){} public void onCompleted(){}};
+        }
+        rpc.disableAutoRequest();
         var state=new Connection(response);
+        rpc.request(1);
         ((ServerCallStreamObserver<ServerEvent>)response).setOnCancelHandler(state::close);
         return new StreamObserver<>() {
-            public void onNext(ClientEvent event) {state.submit(()->state.handle(event));}
+            public void onNext(ClientEvent event) {state.submit(event.getSerializedSize(),()-> {try{state.handle(event);}finally{if(!state.closed)rpc.request(1);}});}
             public void onError(Throwable t) {state.close();}
-            public void onCompleted() {state.close();}
+            public void onCompleted() {synchronized(response){if(!state.closed){response.onCompleted();state.close();}}}
         };
     }
     private final class Connection {
@@ -29,6 +39,13 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
         final ByteArrayOutputStream audio=new ByteArrayOutputStream();
         DurableStore.Binding binding;
 
+        final java.util.ArrayDeque<ServerEvent> pending=new java.util.ArrayDeque<>();
+        int pendingBytes;
+        final java.util.concurrent.atomic.AtomicInteger inboundBytes=new java.util.concurrent.atomic.AtomicInteger();
+        final long openedAt=System.nanoTime();
+        long lastInput=openedAt, ackProgress=lastInput;
+        long rateAt=lastInput;
+        double tokens=settings.commandBurst();
         long cursor, received;
         boolean overrun, readySent;
         volatile boolean closed;
@@ -36,10 +53,10 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             this.out=out;loop.setRemoveOnCancelPolicy(true);
             loop.scheduleWithFixedDelay(()->safe(this::drain),100,100,TimeUnit.MILLISECONDS);
         }
-        void submit(Runnable action) {
+        void submit(int bytes, Runnable action) {
             if(closed)return;
-            if(loop.getQueue().size()>=128) {terminate("connection queue full");return;}
-            try{loop.execute(()->safe(action));}catch(RejectedExecutionException ignored){}
+            if(loop.getQueue().size()>=settings.queueEvents() || inboundBytes.addAndGet(bytes)>settings.queueBytes()) {terminate("connection queue full");return;}
+            try{loop.execute(()-> {try{safe(action);}finally{inboundBytes.addAndGet(-bytes);}});}catch(RejectedExecutionException ignored){}
         }
         void safe(Runnable action) {
             if(closed)return;
@@ -49,6 +66,8 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             }catch(Exception ex){terminate("output storage or payload unavailable; reconnect to retry");}
         }
         void handle(ClientEvent event) throws RuntimeException {
+            lastInput=System.nanoTime();
+            if(event.getSerializedSize()>settings.maxFrameBytes()+1024) {terminate("message too large");return;}
             if(event.hasResume()) {
                 if(binding!=null)throw new DurableStore.ProtocolException("already_attached",0);
                 var r=event.getResume();
@@ -64,8 +83,12 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             }
             if(binding==null)throw new DurableStore.ProtocolException("resume_required",0);
             if(!store.owns(binding)){terminate("stale connection");return;}
+            if(event.hasHeartbeat()) {
+                if(event.getHeartbeat().length()>64){terminate("heartbeat ID too long");return;}
+                send(ServerEvent.newBuilder().setType("heartbeat.pong").setRequestId(event.getHeartbeat()).build());return;
+            }
             if(event.hasEventAck()) {
-                long ack=event.getEventAck().getServerSeq();store.acknowledge(binding,ack,cursor);received=Math.max(received,ack);return;
+                long ack=event.getEventAck().getServerSeq();store.acknowledge(binding,ack,cursor);if(ack>received)ackProgress=System.nanoTime();received=Math.max(received,ack);return;
             }
             if(event.hasPlaybackAck()){if(event.getPlaybackAck().getDiscarded())store.discarded(binding,event.getPlaybackAck().getGenerationId());else store.played(binding,event.getPlaybackAck().getGenerationId(),event.getPlaybackAck().getOutputSeq());return;}
             if(event.hasAudioStart()){audio.reset();overrun=false;return;}
@@ -76,6 +99,8 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
                 if(audio.size()+count>960000){audio.reset();overrun=true;send(ServerEvent.newBuilder().setType("error").setText("audio.overrun").build());return;}
                 audio.writeBytes(event.getAudio().toByteArray());return;
             }
+            long at=System.nanoTime();tokens=Math.min(settings.commandBurst(),tokens+(at-rateAt)/1_000_000_000.0*settings.commandsPerSecond());rateAt=at;
+            if(tokens<1){terminate("command rate exceeded");return;}tokens--;
             String type=event.hasText()?"text.submit":event.hasInterruptGeneration()?"interrupt":event.hasRetryRun()?"run.retry":"audio.end";
             if(event.hasAudioEnd()&&overrun){overrun=false;audio.reset();throw new DurableStore.ProtocolException("audio_discarded",0);}
             byte[] pcm=event.hasAudioEnd()?audio.toByteArray():null;
@@ -86,7 +111,12 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             send(ServerEvent.newBuilder().setType("command.ack").setCommandId(event.getCommandId()).setGenerationId(result.runId()).setExpectedClientSeq(result.expected()).setText(result.duplicate()?"duplicate":"accepted").build());
         }
         void drain() {
-            if(binding==null||closed)return;
+            if(closed)return;
+            long at=System.nanoTime();
+            if(at-(binding==null?openedAt:lastInput)>TimeUnit.MILLISECONDS.toNanos(binding==null?settings.connectTimeoutMs():settings.heartbeatTimeoutMs())) {terminate("connection idle timeout");return;}
+            if(cursor>received && at-ackProgress>TimeUnit.MILLISECONDS.toNanos(settings.ackTimeoutMs())) {terminate("event ACK timeout");return;}
+            flush();
+            if(binding==null||!pending.isEmpty())return;
             if(!store.owns(binding)){terminate("stale connection");return;}
             for(int batch=0;batch<8;batch++) {
                 if(!((ServerCallStreamObserver<ServerEvent>)out).isReady())return;
@@ -95,7 +125,9 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
                 var events=log.read(binding.sessionId(),cursor,(int)Math.min(32,available));
                 if(events.isEmpty()){ready();return;}
                 for(var event:events) {
+                    if(!((ServerCallStreamObserver<ServerEvent>)out).isReady() || !pending.isEmpty())return;
                     if(event.getServerSeq()!=cursor+1){terminate("event sequence gap");return;}
+                    if(cursor==received)ackProgress=System.nanoTime();
                     send(blobs.hydrate(event));cursor=event.getServerSeq();if(closed)return;
                 }
                 ready();
@@ -108,18 +140,29 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             }
         }
         void send(ServerEvent event) {
-          synchronized(out) {
-            if(closed)return;
-            try{out.onNext(event.toBuilder().setSessionId(binding==null?"":binding.sessionId()).setConnectionEpoch(binding==null?0:binding.epoch()).build());}
-            catch(RuntimeException ex){close();}
-          }
+            synchronized(out) {
+                if(closed)return;
+                var built=event.toBuilder().setSessionId(binding==null?"":binding.sessionId()).setConnectionEpoch(binding==null?0:binding.epoch()).build();
+                if(pending.size()>=settings.queueEvents() || (long)pendingBytes+built.getSerializedSize()>settings.queueBytes()) {terminate("response queue full");return;}
+                pending.add(built);pendingBytes+=built.getSerializedSize();flush();
+            }
+        }
+        void flush() {
+            synchronized(out) {
+                try {
+                    while(!closed && !pending.isEmpty() && ((ServerCallStreamObserver<ServerEvent>)out).isReady()) {
+                        var event=pending.remove();pendingBytes-=event.getSerializedSize();out.onNext(event);
+                    }
+                }catch(RuntimeException ex){close();}
+            }
         }
         void terminate(String reason) {
           synchronized(out) {
             if(closed)return;
+            LOG.debug("Closing RPC: {}",reason);
             try{out.onError(Status.FAILED_PRECONDITION.withDescription(reason).asRuntimeException());}finally{close();}
           }
         }
-        void close(){closed=true;loop.shutdownNow();}
+        void close(){synchronized(out){if(closed)return;closed=true;loop.shutdownNow();pending.clear();connections.release();}}
     }
 }
