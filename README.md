@@ -52,12 +52,13 @@ cp .env.example .env
 - LLM 稳定分句后串行调用 TTS，PCM 帧携带 generation / segment / chunk / pts；浏览器排队播放，打断即清空。
 - TTS 按音频时长节奏下发；HTTP 任意分块跨越 PCM sample 时重组，播放积压超过 2 秒终止本轮。
 - IndexedDB 发件箱、client_seq、持久 command_id 去重；ACK 丢失原样重发，输入缺口和内容冲突明确拒绝。
-- 事务内分配 server_seq，界面状态与游标原子保存；刷新及断线补发持久事件。
+- 所有文字 / 音频输出先入可靠日志；事务内分配 server_seq / output_seq，界面、音频正文与游标在 IndexedDB 原子保存，刷新及断线补发。
+- Redis Streams 作为可重建重放缓存，缺项、过期或故障时回源数据库，支持网关跨节点读取。
 - Worker 租约和 execution_epoch 隔离旧执行者；CREATED 重启后继续，过期 RUNNING 标记为需要显式重试。
 - 同事务 Outbox，可选 Kafka relay，Broker ACK 后标记、失败重试；输入 / 输出及模型处理均有上限。
 - 不向页面暴露密钥、供应商错误正文或完整上游配置。
 
-模拟模式不识别真实语音，也不产生服务端语音。真实 TTS 使用页面的“启用语音播放”授权播放；重连不会重播旧音频。
+模拟模式不识别真实语音，也不产生服务端语音。真实 TTS 使用页面的“启用语音播放”授权播放；未播放音频会保留，刷新后点击启用可继续；已播放片段不会自动重播。
 
 ## 验证与代码
 
@@ -76,7 +77,7 @@ java -jar target/stream-agent-0.1.0-SNAPSHOT.jar
 
 集成测试使用真实 WS / gRPC 和 HTTP 模型 fixture；额外覆盖并发命令、事务回滚、任务抢占、旧执行者隔离、独立 JVM 强杀与文件数据库重开。Outbox 测试启动真实嵌入式 KRaft Kafka，模拟 ACK 后状态标记失败。Chromium 测试覆盖 IndexedDB、丢 ACK、浏览器刷新、服务重启和离线命令。
 
-CI 还启动 MySQL 8.4，运行同一套 Store 一致性用例。真实供应商语音质量、实际麦克风及性能指标仍需真实设备和凭据验证。
+CI 还启动 MySQL 8.4 和 Redis，运行 Store 一致性、缓存缺口 / 失效回源及音频重放用例。真实供应商语音质量、实际麦克风及性能指标仍需真实设备和凭据验证。
 
 ## 持久化与重启恢复
 
@@ -89,7 +90,7 @@ export AGENT_DB_PASSWORD='本机数据库密码'
 ./scripts/dev.sh
 ```
 
-需提前创建空数据库并授予建表及读写权限。Flyway 自动迁移。H2 文件用于单实例；共享 MySQL 的多实例部署还需要补齐跨节点瞬时音频 / delta 路由。
+需提前创建空数据库并授予建表及读写权限。Flyway 自动迁移。H2 文件用于单实例；跨节点部署需共享 MySQL 与 AudioStorage；Redis Streams 加速输出读取，不依赖原进程内推送。
 
 可选启用 Kafka：
 
@@ -99,11 +100,22 @@ export AGENT_KAFKA_BOOTSTRAP_SERVERS=localhost:9092
 ./scripts/dev.sh
 ```
 
-Topic 默认为 `agent.session.events.v1`，按生产环境策略提前创建。关闭 Kafka 不影响数据库任务恢复，Outbox 留存待发记录。数据保留期清理器尚未实现，需要监控数据库占用。
+Topic 默认为 `agent.session.events.v1`，按生产环境策略提前创建。关闭 Kafka 不影响数据库任务恢复，Outbox 留存待发记录。可靠事件默认不清理；可选清理只删除已接收、已终止且满足播放 / Outbox 确认条件的连续前缀。Blob GC 仍未实现，需要监控磁盘占用。
 
 浏览器首次创建 Session 并保存恢复凭据；同源只允许一个标签页写入。未确认命令保存在 IndexedDB，重连原样重发。已接受任务在断线后继续执行。服务重启后，中断的模型任务会进入 `RECOVERY_REQUIRED`，页面提供“重新执行（新任务）”；此操作创建新 generation，不伪装为续接旧流。
 
-完整事务边界、状态机、重放与故障矩阵见 [消息顺序与重启恢复](docs/reliability.md)。
+Redis 可选配置：
+
+```bash
+export AGENT_REDIS_ENABLED=true
+export AGENT_REDIS_HOST=127.0.0.1
+export AGENT_REDIS_PORT=6379
+./scripts/dev.sh
+```
+
+默认 `AGENT_AUDIO_BLOB_DIR=./data/audio`，该目录和数据库都需要保留。初版使用本地 / 共享持久卷，不是 S3。Redis 可停止或清空，可靠日志仍在数据库中。`AGENT_OUTPUT_RETENTION_MS=0` 默认不清理，Redis 自身的 TTL 不影响可靠日志。
+
+详见 [输出重放与 Redis Streams](docs/output-replay.md)。完整事务边界、状态机、重放与故障矩阵见 [消息顺序与重启恢复](docs/reliability.md)。
 
 | 路径 | 用途 |
 |---|---|
@@ -114,4 +126,4 @@ Topic 默认为 `agent.session.events.v1`，按生产环境策略提前创建。
 | `src/main/java/org/streamagent/model/` | 模拟及兼容接口适配器 |
 | `src/main/resources/static/` | IndexedDB 客户端、采集和 PCM 播放 |
 
-当前 ASR 是整段识别，还没有 partial、VAD 自动打断。工具与 RAG、保留窗口过期后的快照切换、账号多租户、跨节点瞬时推流尚未实现。目标系统见[架构方案](docs/architecture.md)，当前协议见[开发协议](docs/development.md)。
+当前 ASR 是整段识别，还没有 partial、VAD 自动打断。工具与 RAG、账号多租户、S3 适配器及 Blob GC 尚未实现。目标系统见[架构方案](docs/architecture.md)，当前协议见[开发协议](docs/development.md)。

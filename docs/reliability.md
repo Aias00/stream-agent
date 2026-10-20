@@ -2,7 +2,7 @@
 
 ## 1. 实现范围与保证
 
-本文对应当前代码的持久化协议。系统仍为单 Agent，但任务执行已经独立于 WebSocket：关闭页面或断线不会取消已接受的任务。模型能力和音频格式沿用架构方案。
+本文对应当前代码的持久化协议。逐片输出、Redis Streams、音频缓存与播放 ACK 的新增细节见 [可靠输出重放](output-replay.md)。系统仍为单 Agent，但任务执行已经独立于 WebSocket：关闭页面或断线不会取消已接受的任务。模型能力和音频格式沿用架构方案。
 
 保证成立的前提是客户端 IndexedDB 未被清除、服务端使用同一个可靠数据库、数据库提交和存储设备满足持久化配置。默认文件型 H2 使用 WRITE_DELAY=0；生产 MySQL 需持久卷、备份及合适的事务日志刷盘策略。主机磁盘损毁不能仅靠应用重启恢复。
 
@@ -10,13 +10,13 @@
 |---|---|---|
 | 客户端命令 | 保存后发送；按 client_seq 接受；同 command_id 幂等 | 浏览器数据被主动清理后的未确认命令恢复 |
 | ACK | 命令、任务 / 取消意图、事件、Outbox 同事务提交后发送 | ACK 不代表模型执行完成 |
-| 服务端事件 | Session 内连续 server_seq；最终结果和终态先落库再交付 | token、音频逐片精确重放 |
+| 服务端事件 | Session 内连续 server_seq；最终结果和终态先落库再交付 | 供应商未提交到日志的输出恢复 |
 | 断线 | 任务继续运行；重连补发持久事件 | 网络连接本身不断开 |
 | 服务重启 | CREATED 继续执行；过期 RUNNING 进入 RECOVERY_REQUIRED | 恢复供应商的在途 ASR / LLM / TTS 解码器 |
 | 执行隔离 | 单次抢占获胜者、租约续期、execution_epoch 条件写入 | 对未来外部写工具提供天然 exactly-once |
 | Kafka | Outbox、ACK 后标记、失败重试、稳定 event_id | 消费者业务副作用自动幂等 |
 
-默认运行是单应用实例：文件 H2 不能被多个独立进程同时打开。MySQL 可以共享任务和持久事件，但瞬时 delta / 音频的 LiveEvents 总线仍是进程内的；多实例跨节点实时推流还需要 owner 路由或专门的流式转发层。持久事件轮询补发不依赖该瞬时总线。
+默认运行是单应用实例：文件 H2 不能被多个独立进程同时打开。MySQL 可以共享任务和持久事件，输出已统一落日志并支持 Redis Streams，网关不再依赖进程内 LiveEvents。跨主机的音频正文还必须配置共享 AudioStorage；不能使用每个节点各自的本地目录。
 
 ## 2. 数据模型
 
@@ -123,11 +123,11 @@ CREATED 与输入在同一事务提交，因此“已 ACK 但尚未开始”的�
 
 持久事件包含：session_id、run_id / generation_id、event_id、server_seq、type、text。客户端严格应用最高连续序号；将界面状态和游标在同一 IndexedDB 事务保存。重放重复事件跳过，发现缺口则从已提交游标重连补发，不推进到更大的序号。
 
-server_seq 来自事务内 Session 行计数器，与事件一起回滚，不使用可能因回滚产生缺口的自增 ID。seq 则只是瞬时模型分片序号，两者不能混用。
+server_seq 来自事务内 Session 行计数器，与事件一起回滚，不使用可能因回滚产生缺口的自增 ID。output_seq 是 generation 内输出顺序，business_seq 是业务 Kafka 顺序，三者不可混用。
 
-run.created、generation.started、transcript.final、text.final、终态及恢复状态持久化。text.delta 和 PCM 音频不落事件库。下发瞬时内容前先补齐持久事件；若积压尚未清空或任务已终止，瞬时片段丢弃，以最终文本恢复。浏览器只播放当前 generation，清空断线前的播放队列，不自动重放旧音频。
+run.created、generation.started、transcript.final、text.final、终态及恢复状态持久化。text.delta 也进入事件日志；PCM 正文进入持久 Blob 存储，事件保存引用和校验信息。所有交付从统一输出日志按序读取，已完成任务的片段同样可以补发。客户端保存音频后才 ACK 接收；播放游标独立维护，刷新后可继续未播放音频，已播放或主动放弃的片段不重复调度。
 
-当前事件尚未设置清理策略，保留全部事件；因此没有“保留窗口过期后自动快照恢复”的分支。越界游标明确拒绝，发现库内缺口关闭连接，不假装连续。未来引入 retention 时必须同时实现 retention floor、recovery.gap 和快照切换。现有授权 GET /api/sessions/{id} 可查询一致性状态快照。
+默认保留全部事件。可配置保留期仅清理已确认的连续前缀；音频还须已播放或主动放弃，业务 Outbox 须已投递。客户端低于 retention floor 时收到 recovery.gap 和一致性快照，页面明确提示；Redis 缓存失效则回源数据库。授权 GET /api/sessions/{id} 也可查询状态快照。
 
 ## 6. Outbox 与 Kafka
 
@@ -140,7 +140,7 @@ run.created、generation.started、transcript.final、text.final、终态及恢�
 3. 生产者启用幂等与 acks=all；Broker ACK 后才标记 published。
 4. 发送失败或状态标记失败，5 秒后重试，后续同 Session 事件等待前序确认。
 
-Broker ACK 后进程退出可能造成重复投递，event_id 保持不变。多 relay 或网络超时还可能导致迟到重复，消费者必须按 event_id 去重、按 Session 序号检测缺口，不能把 Kafka Offset 当浏览器恢复游标。现阶段没有业务消费者 / Inbox、死信后台及运维补偿界面；这些是消费方落地时的必要工作。
+Broker ACK 后进程退出可能造成重复投递，event_id 保持不变。多 relay 或网络超时还可能导致迟到重复，消费者必须按 event_id 去重、按连续 business_seq 检测业务事件缺口，不能把 Kafka Offset 当浏览器恢复游标。现阶段没有业务消费者 / Inbox、死信后台及运维补偿界面；这些是消费方落地时的必要工作。
 
 ## 7. 验证与运维边界
 
@@ -153,6 +153,6 @@ Broker ACK 后进程退出可能造成重复投递，event_id 保持不变。多
 | OutboxRelayTest | 真实嵌入式 KRaft Kafka，模拟 Broker ACK 后标记失败，稳定 event_id 重投 |
 | tests/recovery.spec.js | Chromium、IndexedDB、刷新、丢 ACK、服务端强杀、离线发件箱、单标签页写入 |
 
-CI 使用 MySQL 8.4 额外执行同一套 Store 一致性测试；本地没有 MYSQL_TEST_URL 时仅运行 H2 分支。数据库备份恢复、磁盘满、长时间积压与跨节点瞬时流转发还需上线前演练。
+CI 使用 MySQL 8.4 额外执行同一套 Store 一致性测试；本地没有 MYSQL_TEST_URL 时仅运行 H2 分支。数据库备份恢复、磁盘满、长时间积压与跨主机共享 AudioStorage 部署还需上线前演练。
 
-当前没有保留期清理器；PCM、文本、事件和 Outbox 会持续占用数据库空间。投产前需按业务保留政策实施删除、归档、游标过期处理与容量监控。客户端 IndexedDB 同样需要完整会话生命周期 / 删除入口，不能把清除浏览器数据当成安全的常规恢复操作。
+保留期清理默认关闭；启用后只清理符合确认条件的事件前缀。Blob GC 尚未实现，PCM 文件仍会持续占用空间。投产前需补齐对象回收、完整会话删除与容量监控。客户端 IndexedDB 同样不能把清除浏览器数据当成安全的常规恢复操作。

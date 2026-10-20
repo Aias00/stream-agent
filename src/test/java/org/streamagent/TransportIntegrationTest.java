@@ -30,7 +30,7 @@ class TransportIntegrationTest {
             peer.text("新消息😀");assertEquals(old,peer.await("generation.cancelled").path("generation_id").asText());
             assertNotEquals(old,peer.await("generation.started").path("generation_id").asText());
             assertTrue(peer.await("text.final").path("text").asText().contains("新消息😀"));peer.await("generation.completed");
-            peer.ws.sendBinary(ByteBuffer.wrap(new byte[3]),true).join();assertTrue(peer.await("error").path("text").asText().contains("invalid PCM16"));
+            peer.binary(new byte[3]);assertTrue(peer.await("error").path("text").asText().contains("invalid PCM16"));
         }
     }
     @Test void detachedTaskCompletesAndReconnectReplaysOnlyMissingEvents()throws Exception {

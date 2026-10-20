@@ -2,7 +2,7 @@
 
 ## 1. 目标与设计依据
 
-面向浏览器实现文字聊天、实时语音输入、实时转写、流式文字回复、语音播放、多轮对话与用户随时打断。Agent 能按需检索知识及调用业务工具。本文描述目标架构；当前实现已包含模型兼容适配、持久任务、命令顺序和事件恢复。具体一致性协议、已验证范围和限制见 [消息顺序与重启恢复](reliability.md)。性能目标仍需真实模型压测验证。
+面向浏览器实现文字聊天、实时语音输入、实时转写、流式文字回复、语音播放、多轮对话与用户随时打断。Agent 能按需检索知识及调用业务工具。本文描述目标架构；当前实现已包含模型兼容适配、持久任务、命令顺序和事件恢复。具体一致性协议见 [消息顺序与重启恢复](reliability.md)，逐片可靠交付与 Redis 设计见 [输出重放](output-replay.md)。性能目标仍需真实模型压测验证。
 
 默认场景为中文网页助手或客服，单会话允许一个活动输入轮次，文字和语音共享历史；新输入可取消旧回复。第一阶段采用 ASR → LLM / 工具 → TTS 的级联架构，便于独立调试、供应商替换及故障降级。原生语音到语音模型作为后续适配方向。
 
@@ -136,7 +136,7 @@ WS JSON 控制包示例（schema_version 必须协商，未知可选字段允许
 | 下行 | generation.cancelled / generation.failed / generation.completed | 每个 generation 只有一个持久终态 |
 | 下行 | session.snapshot / recovery.gap / error | 明确可恢复性、错误码和下一步；不静默跳过缺口 |
 
-音频 Binary 消息使用固定头 + payload：`version:u8, kind:u8, flags:u16, generation_or_utterance_uuid:16B, segment_seq:u32, chunk_seq:u32, pts_ms:u64, payload_length:u32`，网络字节序，共 40 字节。输入 kind 使用 utterance UUID，输出使用 generation UUID；session / epoch 绑定当前连接，不能跨 epoch 复用。验证长度、格式、序号和最大消息大小后才解码。单条 WS 应用消息对应一个协议包，WS 自身分片由协议栈重组。
+音频 Binary 消息使用固定头 + payload：`version:u8, kind:u8, flags:u16, generation_or_utterance_uuid:16B, segment_seq:u32, chunk_seq:u32, pts_ms:u64, payload_length:u32`，网络字节序，再追加 server_seq:u64、output_seq:u64 和 event_id:16B，共 72 字节，version=2。输入 kind 使用 utterance UUID，输出使用 generation UUID；session / epoch 绑定当前连接，不能跨 epoch 复用。验证长度、格式、序号和最大消息大小后才解码。单条 WS 应用消息对应一个协议包，WS 自身分片由协议栈重组。
 
 首期输入 PCM16 单声道 16 kHz，20 ms 一片即 640 B；客户端用 AudioWorklet 重采样，不能假设 MediaRecorder 输出 PCM。输出采样率由 TTS 能力协商，播放器按实际采样率处理。后续加 Opus 时同时实现编解码和能力协商，不能只更改 codec 字段。
 
@@ -164,7 +164,7 @@ Netty `isWritable` / 出站水位反映下行压力；`isReadable` 不是发送�
 
 ## 6. Kafka、存储与一致性
 
-推荐表：`session`、`turn`、`message`、`session_event`、`outbox`、`tool_execution`、`consumer_inbox`。`session_event` 在 session 内分配连续 durable_seq，和业务状态、outbox 同事务提交；对 `(session_id, durable_seq)`、`event_id`、`(tenant_id, request_id)` 设置适用的唯一约束。token / 音频 / partial 是瞬时事件，不占 durable_seq。
+推荐表：`session`、`turn`、`message`、`session_event`、`outbox`、`tool_execution`、`consumer_inbox`。`session_event` 在 session 内分配连续 durable_seq，和业务状态、outbox 同事务提交；对 `(session_id, durable_seq)`、`event_id`、`(tenant_id, request_id)` 设置适用的唯一约束。当前实现将 durable_seq 命名为 server_seq，文字增量和音频引用也进入可靠日志。ASR partial 的修订语义单独处理；业务 Kafka 采用独立 business_seq，逐片输出不进入业务 Outbox。
 
 | Topic | Key | 消费组 | 内容与处理 |
 |---|---|---|---|
@@ -191,7 +191,7 @@ Redis 保存租约、gateway 路由及配额，不充当历史和事件正文唯
 
 重连步骤：重新鉴权 → 取得新 connection_epoch / owner_epoch → fencing 旧 owner → 读取会话状态及事件高水位 → 重放客户端 ACK 后的 durable_seq → 接续高水位之后的实时事件。客户端按 event_id 去重；实时订阅与历史读取衔接需在 Runtime 串行 mailbox 内建立屏障，避免切换窗口漏事件。
 
-游标超出保留窗口时返回 recovery.gap 和带高水位的 snapshot。瞬时 token 不逐条重放，以最终文本或当前快照恢复；运行进程存活时在途任务继续；执行进程重启后，过期 RUNNING 标记 RECOVERY_REQUIRED，显式重试创建新的 generation。音频不自动续播，用户可显式重新合成最终文本；未 final 的输入要求重新说。工具副作用重连后先查询原 tool_execution，禁止盲目重做。
+游标超出保留窗口时返回 recovery.gap 和带高水位的 snapshot。保留窗口内的文字增量和音频片段逐条重放，窗口之外明确恢复快照；运行进程存活时在途任务继续；执行进程重启后，过期 RUNNING 标记 RECOVERY_REQUIRED，显式重试创建新的 generation。音频可靠重放由输出日志提供；客户端从已保存但未播放的位置继续，刷新后遵循浏览器手动启用播放限制；未 final 的输入要求重新说。工具副作用重连后先查询原 tool_execution，禁止盲目重做。
 
 Gateway 故障会断开物理连接；目标是重连后恢复业务状态。Runtime 故障不承诺恢复 ASR 解码器或在途模型状态。当前实现让已接受任务在连接失活后继续执行，历史和持久事件暂不自动清理。保留期与空闲会话回收需在引入游标过期及快照恢复后共同上线。
 

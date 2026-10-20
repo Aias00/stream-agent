@@ -1,0 +1,10 @@
+ALTER TABLE agent_session ADD received_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_session ADD event_floor BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_run ADD output_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_run ADD played_output_seq BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_event ADD run_id VARCHAR(36);
+ALTER TABLE agent_event ADD output_seq BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX event_output ON agent_event(run_id, output_seq);
+ALTER TABLE agent_session ADD business_seq BIGINT NOT NULL DEFAULT 0;
+UPDATE agent_session SET business_seq=server_seq;
+ALTER TABLE agent_run ADD playback_discarded INT NOT NULL DEFAULT 0;

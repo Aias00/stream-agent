@@ -14,7 +14,7 @@ import java.util.function.Supplier;
 @Component
 public class DurableStore {
     public record Credentials(String session_id, String resume_token, String client_stream_id) { }
-    public record Binding(String sessionId, long epoch, long expected, long highWater) { }
+    public record Binding(String sessionId, long epoch, long expected, long highWater, long floor) { }
     public record Command(String id, long seq, String type, String text, String target, byte[] audio) { }
     public record Accepted(String runId, long expected, boolean duplicate) { }
     public record Run(String id, String sessionId, String commandId, String status, String text, byte[] audio, String output,
@@ -53,7 +53,7 @@ public class DurableStore {
             if (cursor < 0 || cursor > high) throw new ProtocolException("invalid_server_cursor", 0);
             long epoch = number(row,"connection_epoch") + 1;
             db.update("UPDATE agent_session SET connection_epoch=? WHERE session_id=?", epoch, session);
-            return new Binding(session, epoch, number(row,"client_seq") + 1, high);
+            return new Binding(session, epoch, number(row,"client_seq") + 1, high, number(row,"event_floor"));
         });
     }
     public boolean owns(Binding binding) {
@@ -105,16 +105,86 @@ public class DurableStore {
         // Caller holds session row lock and transaction; sequence rolls back with the event.
         long seq = db.queryForObject("SELECT server_seq FROM agent_session WHERE session_id=?",Long.class,session) + 1;
         String id = UUID.randomUUID().toString();
+        if (!Set.of("text.delta","audio.chunk").contains(event.getType())) {
+            long business=db.queryForObject("SELECT business_seq FROM agent_session WHERE session_id=?",Long.class,session)+1;
+            db.update("UPDATE agent_session SET business_seq=? WHERE session_id=?",business,session);event.setBusinessSeq(business);
+        }
         ServerEvent built = event.setSessionId(session).setServerSeq(seq).setEventId(id).build();
         db.update("UPDATE agent_session SET server_seq=? WHERE session_id=?",seq,session);
-        db.update("INSERT INTO agent_event(event_id,session_id,server_seq,event_payload,created_at) VALUES(?,?,?,?,?)",id,session,seq,built.toByteArray(),now());
-        db.update("INSERT INTO agent_outbox(event_id,session_id,server_seq) VALUES(?,?,?)",id,session,seq);
+        db.update("INSERT INTO agent_event(event_id,session_id,server_seq,event_payload,created_at,run_id,output_seq) VALUES(?,?,?,?,?,?,?)",id,session,seq,built.toByteArray(),now(),built.getGenerationId(),built.getOutputSeq());
+        if (!Set.of("text.delta","audio.chunk").contains(built.getType()))
+            db.update("INSERT INTO agent_outbox(event_id,session_id,server_seq) VALUES(?,?,?)",id,session,seq);
         return built;
     }
     public List<ServerEvent> events(String session, long after, int limit) {
         return db.query("SELECT event_payload FROM agent_event WHERE session_id=? AND server_seq>? ORDER BY server_seq LIMIT ?",(r,i)-> {
             try { return ServerEvent.parseFrom(r.getBytes(1)); } catch(Exception e) { throw new IllegalStateException(e); }
         },session,after,limit);
+    }
+    public boolean output(Run run, ServerEvent event) {
+        if(event.getType().equals("text.delta")) {if(event.getText().isEmpty())throw new IllegalArgumentException("empty text output");}
+        else if(event.getType().equals("audio.chunk")) {
+            if(!event.getAudio().isEmpty() || !event.getAudioSha256().matches("[a-f0-9]{64}") || !event.getAudioRef().equals(event.getAudioSha256()+".pcm") || event.getAudioLength()==0 || event.getAudioLength()>4800 || event.getAudioLength()%2!=0)throw new IllegalArgumentException("invalid audio reference");
+        }else throw new IllegalArgumentException("unsupported output type");
+        return fenced(run,()-> {
+            long seq=db.queryForObject("SELECT output_seq FROM agent_run WHERE run_id=?",Long.class,run.id())+1;
+            db.update("UPDATE agent_run SET output_seq=? WHERE run_id=?",seq,run.id());
+            append(run.sessionId(),event.toBuilder().setGenerationId(run.id()).setOutputSeq(seq).setSeq(seq).setRequestId(run.commandId()));
+        });
+    }
+    public void acknowledge(Binding binding,long received,long sent) {
+        transaction(()-> {
+            var row=lock(binding.sessionId());
+            if(number(row,"connection_epoch")!=binding.epoch())throw new ProtocolException("stale_connection",0);
+            if(received<0 || received>sent || received>number(row,"server_seq"))throw new ProtocolException("invalid_event_ack",0);
+            if(received>number(row,"received_seq"))db.update("UPDATE agent_session SET received_seq=? WHERE session_id=?",received,binding.sessionId());
+            return null;
+        });
+    }
+    public void played(Binding binding,String runId,long outputSeq) {
+        transaction(()-> {
+            var row=lock(binding.sessionId());
+            if(number(row,"connection_epoch")!=binding.epoch())throw new ProtocolException("stale_connection",0);
+            Run run=run(runId);if(run==null||!run.sessionId().equals(binding.sessionId()))throw new ProtocolException("invalid_playback_ack",0);
+            long previous=db.queryForObject("SELECT played_output_seq FROM agent_run WHERE run_id=?",Long.class,runId);
+            if(outputSeq<=previous)return null;
+            // Verify the target is a committed, received audio chunk; every earlier audio chunk is covered by this cumulative ACK.
+            boolean valid=false;
+            var found=db.query("SELECT event_payload FROM agent_event WHERE session_id=? AND run_id=? AND output_seq=?",(r,i)->r.getBytes(1),binding.sessionId(),runId,outputSeq);
+            if(!found.isEmpty())try{var event=ServerEvent.parseFrom(found.getFirst());valid=event.getType().equals("audio.chunk")&&event.getServerSeq()<=number(row,"received_seq");}catch(Exception ex){throw new IllegalStateException(ex);}
+            if(!valid)throw new ProtocolException("invalid_playback_ack",0);
+            db.update("UPDATE agent_run SET played_output_seq=? WHERE run_id=?",outputSeq,runId);
+            return null;
+        });
+    }
+    public void discarded(Binding binding,String runId) {
+        transaction(()-> {
+            var row=lock(binding.sessionId());if(number(row,"connection_epoch")!=binding.epoch())throw new ProtocolException("stale_connection",0);
+            if(db.update("UPDATE agent_run SET playback_discarded=1 WHERE session_id=? AND run_id=?",binding.sessionId(),runId)!=1)throw new ProtocolException("invalid_playback_ack",0);return null;
+        });
+    }
+    public List<String> sessions() {return db.queryForList("SELECT session_id FROM agent_session ORDER BY session_id",String.class);}
+    public long highWater(String session) {return db.queryForObject("SELECT server_seq FROM agent_session WHERE session_id=?",Long.class,session);}
+    public long floor(String session) {return db.queryForObject("SELECT event_floor FROM agent_session WHERE session_id=?",Long.class,session);}
+    public int trim(String session,long retentionMs) {
+        if(retentionMs<=0)return 0;
+        return transaction(()-> {
+            var row=lock(session);long floor=number(row,"event_floor"),received=number(row,"received_seq"),cutoff=now()-retentionMs;int count=0;
+            var candidates=db.query("SELECT event_payload,created_at FROM agent_event WHERE session_id=? AND server_seq>? ORDER BY server_seq LIMIT 128",(r,i)->new Object[]{r.getBytes(1),r.getLong(2)},session,floor);
+            for(var item:candidates) {
+                ServerEvent event;try{event=ServerEvent.parseFrom((byte[])item[0]);}catch(Exception ex){throw new IllegalStateException(ex);}
+                if(event.getServerSeq()!=floor+1 || event.getServerSeq()>received || (long)item[1]>cutoff)break;
+                Run run=event.getGenerationId().isEmpty()?null:run(event.getGenerationId());
+                if(run!=null && Set.of("CREATED","RUNNING").contains(run.status()))break;
+                if(run!=null && event.getType().equals("audio.chunk")&&!run.status().equals("CANCELLED")
+                    && db.queryForObject("SELECT playback_discarded FROM agent_run WHERE run_id=?",Integer.class,run.id())==0
+                    && db.queryForObject("SELECT played_output_seq FROM agent_run WHERE run_id=?",Long.class,run.id())<event.getOutputSeq())break;
+                if(db.queryForObject("SELECT COUNT(*) FROM agent_outbox WHERE event_id=? AND published=0",Integer.class,event.getEventId())>0)break;
+                db.update("DELETE FROM agent_outbox WHERE event_id=?",event.getEventId());db.update("DELETE FROM agent_event WHERE event_id=?",event.getEventId());
+                floor=event.getServerSeq();count++;
+            }
+            db.update("UPDATE agent_session SET event_floor=? WHERE session_id=?",floor,session);return count;
+        });
     }
     public Run run(String id) {
         var result = db.query("SELECT * FROM agent_run WHERE run_id=?",(r,i)->new Run(r.getString("run_id"),r.getString("session_id"),r.getString("command_id"),r.getString("status"),r.getString("input_text"),r.getBytes("input_audio"),r.getString("output_text"),r.getLong("execution_epoch"),r.getString("owner_id"),r.getLong("lease_until")),id);
@@ -180,8 +250,8 @@ public class DurableStore {
     }
     public Map<String,Object> snapshot(String session) {
         return transaction(()-> { var row=lock(session); return Map.of("server_seq",number(row,"server_seq"),"expected_client_seq",number(row,"client_seq")+1,
-            "runs",db.query("SELECT r.run_id,r.status,r.input_text,r.output_text,r.execution_epoch FROM agent_run r JOIN agent_command c ON c.command_id=r.command_id WHERE r.session_id=? ORDER BY c.client_seq DESC LIMIT 20",
-                (r,i)->Map.of("run_id",r.getString(1),"status",r.getString(2),"input_text",r.getString(3),"output_text",r.getString(4),"execution_epoch",r.getLong(5)),session)); });
+            "runs",db.query("SELECT r.run_id,r.status,r.input_text,r.output_text,r.execution_epoch,r.output_seq,r.played_output_seq FROM agent_run r JOIN agent_command c ON c.command_id=r.command_id WHERE r.session_id=? ORDER BY c.client_seq DESC LIMIT 20",
+                (r,i)->Map.of("run_id",r.getString(1),"status",r.getString(2),"input_text",r.getString(3),"output_text",r.getString(4),"execution_epoch",r.getLong(5),"output_seq",r.getLong(6),"played_output_seq",r.getLong(7)),session)); });
     }
     public record Pending(String id, byte[] payload) { }
     public List<Pending> pendingOutbox(int limit) {

@@ -32,7 +32,10 @@ public class WebSocketConfig {
                         if (events.tryEmitNext(e).isFailure()) call.cancel("slow websocket consumer", null);
                     } catch (Exception ex) { call.cancel("serialization failure", ex); }
                 }
-                public void onError(Throwable t) { events.tryEmitError(t); }
+                public void onError(Throwable t) {
+                    events.tryEmitNext(ServerEvent.newBuilder().setType("recovery.error").setText("Output storage unavailable or connection superseded; reconnect to retry.").build());
+                    events.tryEmitComplete();
+                }
                 public void onCompleted() { events.tryEmitComplete(); }
             };
             StreamObserver<ClientEvent> input = SessionServiceGrpc.newStub(transport.channel()).connect(observer);
@@ -51,6 +54,8 @@ public class WebSocketConfig {
                             case "session.resume" -> event.setResume(org.streamagent.proto.ResumeRequest.newBuilder()
                                 .setSessionId(json.path("session_id").asText()).setResumeToken(json.path("resume_token").asText())
                                 .setClientStreamId(json.path("client_stream_id").asText()).setLastServerSeq(json.path("last_server_seq").asLong()));
+                            case "event.ack" -> event.setEventAck(org.streamagent.proto.EventAck.newBuilder().setServerSeq(json.path("server_seq").asLong()));
+                            case "playback.ack" -> event.setPlaybackAck(org.streamagent.proto.PlaybackAck.newBuilder().setGenerationId(json.path("generation_id").asText()).setOutputSeq(json.path("output_seq").asLong()).setDiscarded(json.path("discarded").asBoolean()));
                             case "run.retry" -> event.setRetryRun(json.path("run_id").asText());
                             case "audio.start" -> event.setAudioStart(true);
                             case "text.submit" -> event.setRequestId(json.path("request_id").asText()).setText(json.path("text").asText());
@@ -66,12 +71,13 @@ public class WebSocketConfig {
                         .doOnNext(tick -> input.onNext(built)).then();
                 } catch (Exception ex) { return Mono.<Void>error(ex); }
             }).then();
-            return Mono.when(receive, session.send(events.asFlux().map(e -> {
+            return Mono.firstWithSignal(receive, session.send(events.asFlux().map(e -> {
                     if (!e.getAudio().isEmpty()) {
                         var id = UUID.fromString(e.getGenerationId());
-                        var packet = java.nio.ByteBuffer.allocate(40 + e.getAudio().size());
-                        packet.put((byte)1).put((byte)2).putShort((short)0).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits())
-                            .putInt(e.getSegmentSeq()).putInt(e.getChunkSeq()).putLong(e.getPtsMs()).putInt(e.getAudio().size()).put(e.getAudio().toByteArray());
+                        var packet = java.nio.ByteBuffer.allocate(72 + e.getAudio().size());
+                        packet.put((byte)2).put((byte)2).putShort((short)0).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits())
+                            .putInt(e.getSegmentSeq()).putInt(e.getChunkSeq()).putLong(e.getPtsMs()).putInt(e.getAudio().size()).putLong(e.getServerSeq()).putLong(e.getOutputSeq());
+                        var eventId=UUID.fromString(e.getEventId());packet.putLong(eventId.getMostSignificantBits()).putLong(eventId.getLeastSignificantBits()).put(e.getAudio().toByteArray());
                         return session.binaryMessage(factory -> factory.wrap(packet.array()));
                     }
                     try { return session.textMessage(mapper.writeValueAsString(org.streamagent.durable.EventJson.fields(e))); }

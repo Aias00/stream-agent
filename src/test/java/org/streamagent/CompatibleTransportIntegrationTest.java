@@ -74,10 +74,10 @@ class CompatibleTransportIntegrationTest {
             int total = 0;
             for (byte[] bytes : peer.audio) {
                 ByteBuffer frame = ByteBuffer.wrap(bytes);
-                assertEquals(1, frame.get()); assertEquals(2, frame.get()); frame.getShort();
+                assertEquals(2, frame.get()); assertEquals(2, frame.get()); frame.getShort();
                 assertEquals(UUID.fromString(id), new UUID(frame.getLong(), frame.getLong()));
                 int segment = frame.getInt(); int chunk = frame.getInt(); long pts = frame.getLong(); int length = frame.getInt();
-                assertTrue(segment >= 0 && chunk >= 0 && pts >= 0); assertEquals(bytes.length - 40, length); assertEquals(0, length % 2); total += length;
+                assertTrue(segment >= 0 && chunk >= 0 && pts >= 0); assertEquals(bytes.length - 72, length); assertEquals(0, length % 2); total += length;
             }
             assertEquals(1920, total);
             assertEquals(List.of("你好。", "第二句！"), speechRequests.stream().map(body -> { try { return JSON.readTree(body).path("input").asText(); } catch (Exception e) { throw new RuntimeException(e); } }).toList());

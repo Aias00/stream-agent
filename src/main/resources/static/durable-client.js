@@ -6,8 +6,8 @@ export class DurableClient {
     return navigator.locks.request('stream-agent-session-writer', {ifAvailable:true}, async lock => {
       if (!lock) throw new Error('当前会话已在另一个标签页打开，请只保留一个写入页面');
       this.db = await new Promise((resolve,reject) => {
-        const request = indexedDB.open('stream-agent-v2',1);
-        request.onupgradeneeded = () => request.result.createObjectStore('state');
+        const request = indexedDB.open('stream-agent-v2',2);
+        request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains('state')) request.result.createObjectStore('state'); if (!request.result.objectStoreNames.contains('audio')) request.result.createObjectStore('audio'); };
         request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
       });
       await this.change(s => s);
@@ -23,9 +23,9 @@ export class DurableClient {
   }
   change(update) {
     return new Promise((resolve,reject) => {
-      const tx = this.db.transaction('state','readwrite'); const store = tx.objectStore('state');
+      const tx = this.db.transaction(['state','audio'],'readwrite'); const store = tx.objectStore('state');
       const read = store.get('session'); let result;
-      read.onsuccess = () => { try { result = update(read.result || {next_seq:1,cursor:0,pending:[],runs:[]}); store.put(result,'session'); } catch(error) { tx.abort(); reject(error); } };
+      read.onsuccess = () => { try { const current = read.result || {next_seq:1,cursor:0,pending:[],runs:[]}; current.audio_pending ||= []; current.played ||= {}; current.discarded ||= {}; result = update(current,tx); store.put(result,'session'); } catch(error) { tx.abort(); reject(error); } };
       tx.oncomplete = () => { this.state = result; resolve(result); };
       tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error || new Error('本地持久化失败'));
     });
@@ -40,43 +40,101 @@ export class DurableClient {
     ws.onmessage = ({data}) => {
       this.chain = this.chain.then(async () => {
         if (ws !== this.ws) return;
-        if (data instanceof ArrayBuffer) { this.onAudio(data); return; }
+        if (data instanceof ArrayBuffer) { await this.receiveAudio(data); return; }
         const event = JSON.parse(data);
         if (event.type === 'session.ready') {
-          this.expected = event.expected_client_seq; this.ready = true; this.onState(this.state); this.onStatus('已连接 · 历史已恢复'); this.flush(); return;
+          this.expected = event.expected_client_seq; this.ready = true; this.onState(this.state); this.onStatus('已连接 · 历史已恢复'); this.ack(); for (const [id,seq] of Object.entries(this.state.played)) this.playAck(id,seq); for (const id of Object.keys(this.state.discarded)) this.discardAck(id); this.flush(); return;
         }
         if (event.type === 'command.ack') {
           await this.change(s => { s.pending = s.pending.filter(c => c.command_id !== event.command_id); return s; });
           if (this.inflight === event.command_id) this.inflight = null;
           clearTimeout(this.ackTimer); this.onState(this.state); this.flush(); return;
         }
+        if (event.type === 'recovery.error') { this.onError(new Error(event.text));ws.close();return; }
         if (event.type === 'command.nack') { this.halted = true; this.onError(new Error(`命令被拒绝：${event.text}，服务端期望序号 ${event.expected_client_seq}；未确认命令已保留`)); return; }
+        if (event.type === 'recovery.gap') {
+          await this.change(s => {
+            if (s.cursor > event.state.server_seq) return s;
+            s.cursor = event.state.server_seq;
+            const snapshot = event.state.runs.map(r => ({id:r.run_id,status:r.status,input:r.input_text,text:r.output_text,last_output_seq:r.output_seq || 0}));
+            s.runs = [...s.runs.filter(r => !snapshot.some(n => n.id === r.id) && s.audio_pending.some(a => a.generation === r.id)),...snapshot.reverse()];return s;
+          });
+          this.ack();this.onState(this.state);this.onError(new Error('历史逐片输出已超出保留期，已恢复任务快照'));return;
+        }
         if (event.server_seq > 0) {
-          if (event.server_seq <= this.state.cursor) return;
+          if (event.server_seq <= this.state.cursor) { this.ack(); return; }
           if (event.server_seq !== this.state.cursor + 1) throw new Error('事件有缺口，重新连接补发');
           await this.change(s => {
+            if (event.server_seq <= s.cursor) return s;
+            if (event.server_seq !== s.cursor + 1) throw new Error('事件事务游标有缺口');
             s.cursor = event.server_seq;
             let run = s.runs.find(r => r.id === event.run_id);
             if (!run && event.run_id) { run = {id:event.run_id,input:'',text:'',status:'CREATED'}; s.runs.push(run); }
             if (run) {
+              if (event.output_seq > 0) { if (event.output_seq !== (run.last_output_seq || 0) + 1) throw new Error('输出序号缺口'); run.last_output_seq = event.output_seq; }
+              if (event.type === 'text.delta') run.partial_text = (run.partial_text || '') + event.text;
               if (event.type === 'run.created') { run.input = event.text || s.pending.find(c => c.command_id === event.command_id)?.text || ''; }
               if (event.type === 'generation.started') run.status = 'RUNNING';
               if (event.type === 'transcript.final') run.input = event.text;
-              if (event.type === 'text.final') run.text = event.text;
+              if (event.type === 'text.final') { run.text = event.text; run.partial_text = ''; }
               if (event.type === 'generation.completed') run.status = 'COMPLETED';
               if (event.type === 'generation.cancelled') run.status = 'CANCELLED';
               if (event.type === 'generation.failed') { run.status = 'FAILED'; run.error = event.text; }
               if (event.type === 'run.recovery_required') run.status = 'RECOVERY_REQUIRED';
             }
-            s.runs = s.runs.slice(-50); return s;
+            s.runs = s.runs.filter((r,i) => i >= s.runs.length - 50 || s.audio_pending.some(a => a.generation === r.id)); return s;
           });
-          this.onState(this.state);
+          this.ack();this.onState(this.state);
         }
-        this.onEvent(event);
+        await this.onEvent(event);
       }).catch(error => { this.onError(error); ws.close(); });
     };
     ws.onclose = () => { if (ws !== this.ws || this.stopped) return; this.ready = false; clearTimeout(this.ackTimer); this.onDisconnect(); this.onStatus('连接中断，任务继续执行；正在恢复'); setTimeout(() => this.connect(),1500); };
     ws.onerror = () => this.onStatus('连接错误，等待重连');
+  }
+  ack() { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({type:'event.ack',server_seq:this.state.cursor})); }
+  playAck(id,seq) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({type:'playback.ack',generation_id:id,output_seq:seq})); }
+  discardAck(id) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({type:'playback.ack',generation_id:id,discarded:true})); }
+  async receiveAudio(data) {
+    const view = new DataView(data);
+    if (data.byteLength < 72 || view.getUint8(0) !== 2 || view.getUint8(1) !== 2) throw new Error('需要 v2 音频协议');
+    const uuid = offset => { const h = Array.from(new Uint8Array(data,offset,16),n => n.toString(16).padStart(2,'0')).join(''); return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`; };
+    const seq = Number(view.getBigUint64(40)), output = Number(view.getBigUint64(48)), length = view.getUint32(36), generation = uuid(4);
+    if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(output) || output < 1 || length === 0 || length > 4800 || length % 2 || data.byteLength !== length + 72) throw new Error('音频帧无效');
+    if (seq <= this.state.cursor) { this.ack();return; }
+    const meta = {seq,output_seq:output,generation,event_id:uuid(56),length,pts_ms:Number(view.getBigUint64(28))};
+    await this.change((s,tx) => {
+      if (seq <= s.cursor) return s;
+      if (seq !== s.cursor + 1) throw new Error('音频事件缺口');
+      const run = s.runs.find(r => r.id === generation); if (!run || output !== (run.last_output_seq || 0) + 1) throw new Error('音频输出序号缺口');
+      if (s.audio_pending.reduce((n,a) => n+a.length,0)+length > 16_000_000) throw new Error('未播放音频缓存已满，请先播放或主动丢弃');
+      if (!s.discarded[generation]) tx.objectStore('audio').put({...meta,bytes:data.slice(72)},seq);
+      run.last_output_seq = output;s.cursor = seq;
+      if (!s.discarded[generation]) s.audio_pending.push(meta);return s;
+    });
+    this.ack();this.onState(this.state);this.onAudio?.(meta);
+  }
+  audio(seq) {
+    return new Promise((resolve,reject) => { const tx = this.db.transaction('audio','readonly');const request = tx.objectStore('audio').get(seq);request.onsuccess = () => resolve(request.result);request.onerror = () => reject(request.error); });
+  }
+  played(meta) {
+    this.finished ||= new Set();this.finished.add(meta.seq);
+    this.playChain = (this.playChain || Promise.resolve()).then(async () => {
+      const updates = {}, consumed = [];
+      await this.change((s,tx) => {
+        while (s.audio_pending.length && this.finished.has(s.audio_pending[0].seq)) {
+          const current = s.audio_pending.shift();consumed.push(current.seq);
+          s.played[current.generation] = Math.max(s.played[current.generation] || 0,current.output_seq);
+          updates[current.generation] = s.played[current.generation];tx.objectStore('audio').delete(current.seq);
+        }return s;
+      });
+      for (const seq of consumed) this.finished.delete(seq);
+      for (const [id,seq] of Object.entries(updates)) this.playAck(id,seq);this.onState(this.state);
+    }).catch(this.onError);
+    return this.playChain;
+  }
+  async discardAudio(generation) {
+    await this.change((s,tx) => { for (const a of s.audio_pending.filter(a => a.generation === generation)) tx.objectStore('audio').delete(a.seq);s.audio_pending = s.audio_pending.filter(a => a.generation !== generation);s.discarded[generation] = true;return s; });this.discardAck(generation);this.onState(this.state);
   }
   async enqueue(type, fields = {}) {
     if (!this.db || !this.state?.credentials) throw new Error('会话尚未初始化');

@@ -11,6 +11,6 @@ public class ModelInfoController {
     private final ModelSettings settings;
     public ModelInfoController(Models models, ModelSettings settings) { this.models = models; this.settings = settings; }
     @GetMapping("/api/config") Map<String, Object> config() {
-        return Map.of("mode", models.mode(), "server_tts", models.mode().equals("compatible") && settings.isTtsEnabled(), "audio_sample_rate", 24000);
+        return Map.of("mode", models.mode(), "server_tts", models.mode().equals("compatible") && settings.isTtsEnabled(), "audio_sample_rate", 24000, "audio_protocol_version", 2, "replay_enabled", true);
     }
 }

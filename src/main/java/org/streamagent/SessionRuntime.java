@@ -11,8 +11,9 @@ import java.util.concurrent.*;
 public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
     private final DurableStore store;
     private final RunWorker worker;
-    private final LiveEvents live;
-    public SessionRuntime(DurableStore store, RunWorker worker, LiveEvents live) {this.store=store;this.worker=worker;this.live=live;}
+    private final org.streamagent.output.OutputLog log;
+    private final org.streamagent.output.AudioStorage blobs;
+    public SessionRuntime(DurableStore store, RunWorker worker, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs) {this.store=store;this.worker=worker;this.log=log;this.blobs=blobs;}
     @Override public StreamObserver<ClientEvent> connect(StreamObserver<ServerEvent> response) {
         var state=new Connection(response);
         ((ServerCallStreamObserver<ServerEvent>)response).setOnCancelHandler(state::close);
@@ -27,8 +28,8 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
         final ScheduledThreadPoolExecutor loop=new ScheduledThreadPoolExecutor(1);
         final ByteArrayOutputStream audio=new ByteArrayOutputStream();
         DurableStore.Binding binding;
-        AutoCloseable subscription;
-        long cursor;
+
+        long cursor, received;
         boolean overrun, readySent;
         volatile boolean closed;
         Connection(StreamObserver<ServerEvent> out) {
@@ -45,24 +46,28 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             try{action.run();}
             catch(DurableStore.ProtocolException ex) {
                 send(ServerEvent.newBuilder().setType("command.nack").setText(ex.code).setExpectedClientSeq(ex.expected).build());
-            }catch(Exception ex){terminate("connection storage or protocol failure");}
+            }catch(Exception ex){terminate("output storage or payload unavailable; reconnect to retry");}
         }
         void handle(ClientEvent event) throws RuntimeException {
             if(event.hasResume()) {
                 if(binding!=null)throw new DurableStore.ProtocolException("already_attached",0);
                 var r=event.getResume();
                 binding=store.attach(r.getSessionId(),r.getResumeToken(),r.getClientStreamId(),r.getLastServerSeq());cursor=r.getLastServerSeq();
-                subscription=live.subscribe(binding.sessionId(),e->submit(()-> {
-                    drain();
-                    var run=store.run(e.getGenerationId());
-                    if(!closed && run!=null && run.status().equals("RUNNING") && store.events(binding.sessionId(),cursor,1).isEmpty())send(e);
-                }));
+                received=cursor;
+                if(cursor<binding.floor()) {
+                    var snapshot=store.snapshot(binding.sessionId());cursor=((Number)snapshot.get("server_seq")).longValue();
+                    send(ServerEvent.newBuilder().setType("recovery.gap").setText("Output retention window expired; restored a snapshot.").setStateJson(store.json(snapshot)).build());
+                }
                 drain();
                 ready();
                 return;
             }
             if(binding==null)throw new DurableStore.ProtocolException("resume_required",0);
             if(!store.owns(binding)){terminate("stale connection");return;}
+            if(event.hasEventAck()) {
+                long ack=event.getEventAck().getServerSeq();store.acknowledge(binding,ack,cursor);received=Math.max(received,ack);return;
+            }
+            if(event.hasPlaybackAck()){if(event.getPlaybackAck().getDiscarded())store.discarded(binding,event.getPlaybackAck().getGenerationId());else store.played(binding,event.getPlaybackAck().getGenerationId(),event.getPlaybackAck().getOutputSeq());return;}
             if(event.hasAudioStart()){audio.reset();overrun=false;return;}
             if(event.hasAudio()) {
                 int count=event.getAudio().size();
@@ -85,13 +90,15 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             if(!store.owns(binding)){terminate("stale connection");return;}
             for(int batch=0;batch<8;batch++) {
                 if(!((ServerCallStreamObserver<ServerEvent>)out).isReady())return;
-                var events=store.events(binding.sessionId(),cursor,64);
+                long available=32-(cursor-received);
+                if(available<=0)return;
+                var events=log.read(binding.sessionId(),cursor,(int)Math.min(32,available));
                 if(events.isEmpty()){ready();return;}
                 for(var event:events) {
                     if(event.getServerSeq()!=cursor+1){terminate("event sequence gap");return;}
-                    send(event);cursor=event.getServerSeq();if(closed)return;
+                    send(blobs.hydrate(event));cursor=event.getServerSeq();if(closed)return;
                 }
-                if(events.size()<64){ready();return;}
+                ready();
             }
         }
         void ready() {
@@ -101,14 +108,18 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             }
         }
         void send(ServerEvent event) {
+          synchronized(out) {
             if(closed)return;
             try{out.onNext(event.toBuilder().setSessionId(binding==null?"":binding.sessionId()).setConnectionEpoch(binding==null?0:binding.epoch()).build());}
             catch(RuntimeException ex){close();}
+          }
         }
         void terminate(String reason) {
+          synchronized(out) {
             if(closed)return;
             try{out.onError(Status.FAILED_PRECONDITION.withDescription(reason).asRuntimeException());}finally{close();}
+          }
         }
-        void close(){closed=true;if(subscription!=null)try{subscription.close();}catch(Exception ignored){}loop.shutdownNow();}
+        void close(){closed=true;loop.shutdownNow();}
     }
 }

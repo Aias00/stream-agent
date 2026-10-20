@@ -16,7 +16,7 @@ import java.util.stream.Stream;
 public class RunWorker {
     private final DurableStore store;
     private final Models models;
-    private final LiveEvents live;
+    private final org.streamagent.output.AudioStorage blobs;
     private final long lease;
     private final String owner = UUID.randomUUID().toString();
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
@@ -29,8 +29,8 @@ public class RunWorker {
         Work(DurableStore.Run run) { this.run=run; }
         void cancel() { var s=stream;if(s!=null)s.close();var t=task;if(t!=null)t.cancel(true); }
     }
-    public RunWorker(DurableStore store, Models models, LiveEvents live, @Value("${agent.worker.lease-ms:10000}") long lease) {
-        this.store=store;this.models=models;this.live=live;this.lease=lease;
+    public RunWorker(DurableStore store, Models models, org.streamagent.output.AudioStorage blobs, @Value("${agent.worker.lease-ms:10000}") long lease) {
+        this.store=store;this.models=models;this.blobs=blobs;this.lease=lease;
     }
     @Scheduled(fixedDelayString="${agent.worker.poll-ms:100}")
     public void poll() {
@@ -68,7 +68,7 @@ public class RunWorker {
             var output=new ModelPipeline(models).output(messages,(step,state)->store.step(run,step,state))
                 .timeout(Duration.ofSeconds(60))
                 .takeUntilOther(reactor.core.publisher.Mono.delay(Duration.ofSeconds(90)).flatMap(t->reactor.core.publisher.Mono.error(new IllegalStateException("generation deadline"))));
-            StringBuilder answer=new StringBuilder(); long seq=0;
+            StringBuilder answer=new StringBuilder();
             try(Stream<ServerEvent> stream=output.toStream(1)) {
                 work.stream=stream;
                 var iterator=stream.iterator();
@@ -78,7 +78,7 @@ public class RunWorker {
                     if(event.getType().equals("text.delta"))answer.append(event.getText());
                     if(!event.getAudio().isEmpty())Thread.sleep(Math.max(1,event.getAudio().size()*1000L/48000));
                     if(!store.active(run))return;
-                    live.publish(run.sessionId(),event.toBuilder().setSessionId(run.sessionId()).setGenerationId(run.id()).setRequestId(run.commandId()).setSeq(++seq).build());
+                    if(!store.output(run,blobs.externalize(event)))return;
                 }
             }
             if(answer.isEmpty())throw new IllegalStateException("empty answer");

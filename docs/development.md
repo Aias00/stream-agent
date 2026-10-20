@@ -1,6 +1,6 @@
 # 当前开发协议
 
-消息顺序、事务及恢复机制见 [消息顺序与重启恢复](reliability.md)。本次升级需要客户端与服务端同步更新，不再接受旧的无会话 / 无序号命令。
+输出重放与 Redis 设计见 [可靠输出日志](output-replay.md)。消息顺序、事务及恢复机制见 [消息顺序与重启恢复](reliability.md)。本次升级需要客户端与服务端同步更新，不再接受旧的无会话 / 无序号命令。
 
 ## 1. 会话与连接
 
@@ -58,29 +58,33 @@
 
 兼容模式封装 WAV 后调用 `/audio/transcriptions`，暂不产生 partial；模拟模式只返回字节数。
 
-输出为 40 B 网络字节序头 + PCM payload：
+输出为 v2 的 72 B 网络字节序头 + PCM payload：
 
 | 字段 | 宽度 | 当前定义 |
 |---|---|---|
-| version / kind / flags | u8 / u8 / u16 | 1 / 2 / 0 |
+| version / kind / flags | u8 / u8 / u16 | 2 / 2 / 0 |
 | generation UUID | 16 B | 必须匹配当前播放任务 |
 | segment_seq / chunk_seq | u32 / u32 | 片段序号；chunk 每段从 0 开始 |
 | pts_ms | u64 | 当前 generation 累计音频时间 |
 | payload_length | u32 | PCM 字节数 |
+| server_seq / output_seq | u64 / u64 | Session 交付游标 / generation 输出序号 |
+| event_id | 16 B UUID | 重放时保持不变 |
 
-输出 PCM16 little-endian / mono / 24000 Hz，单帧最多 4800 B。HTTP 任意分块跨越 sample 时会补齐；结束仍有残缺 sample 则失败。分句按标点或 120 字符触发，串行合成并按音频时长节奏发送。尚未实现播放 ACK / credit 闭环，浏览器积压超过 2 秒终止本轮播放。
+输出 PCM16 little-endian / mono / 24000 Hz，单帧最多 4800 B。HTTP 任意分块跨越 sample 时会补齐；结束仍有残缺 sample 则失败。分句按标点或 120 字符触发，串行合成并按音频时长节奏发送。客户端保存后发送 event.ack，网关窗口为 32 条未确认事件；播放调度窗口约 1 秒，剩余音频保存在 IndexedDB。
 
-音频不持久重放，重连清空旧播放队列。恢复的最终文本可显示，旧音频不会自动续播。
+音频正文先保存 Blob 后写入可靠日志，重连补发尚未接收的帧。已接收但未播放的帧从 IndexedDB 恢复；刷新后需要用户点击启用音频。主动停止不会误报为已经播放。
 
 ## 4. 事件
 
-JSON 公共字段：type、session_id、run_id / generation_id、event_id、server_seq、seq、text、command_id、connection_epoch。seq 为瞬时分片序号；server_seq 为持久 Session 连续游标。
+JSON 公共字段：type、session_id、run_id / generation_id、event_id、server_seq、output_seq、business_seq、seq、text、command_id、connection_epoch。seq 为兼容字段，逐片输出与 output_seq 一致；server_seq 为持久 Session 连续游标，business_seq 为 Kafka 业务事件连续序号。
 
-持久事件：run.created、generation.started、transcript.final、text.final、generation.completed / cancelled / failed、run.recovery_required。text.delta 和音频为瞬时内容，server_seq=0。
+持久事件：run.created、generation.started、transcript.final、text.final、generation.completed / cancelled / failed、run.recovery_required。text.delta 和音频也是可靠日志内容，带有 server_seq / output_seq；控制包的 server_seq 为 0。
 
-客户端把事件应用和游标保存放入一个 IndexedDB 事务，重复事件跳过，缺口重新连接补发。当前持久事件保留全部，尚无 retention 后的自动快照分支。run.recovery_required 表示在途任务租约过期，不能精确续流；run.retry 会创建新任务。
+客户端把事件应用和游标保存放入一个 IndexedDB 事务，重复事件跳过，缺口重新连接补发。默认不清理可靠日志。启用保留期后仅清理已确认前缀，过期游标收到 recovery.gap 快照。run.recovery_required 表示在途任务租约过期，不能精确续流；run.retry 会创建新任务。
 
-`GET /api/config` 仅返回 mode、server_tts、audio_sample_rate，不返回模型密钥或 Base URL。
+确认包：`{"type":"event.ack","server_seq":108}`；正常播放完成：`{"type":"playback.ack","generation_id":"...","output_seq":12}`；主动放弃播放：`{"type":"playback.ack","generation_id":"...","discarded":true}`。确认包不占命令序号。服务端校验连接 epoch 和确认上界，播放与丢弃分开记录。
+
+`GET /api/config` 返回 mode、server_tts、audio_sample_rate、audio_protocol_version 和 replay_enabled，不返回模型密钥或 Base URL。
 
 ## 5. 模型、资源与验证
 

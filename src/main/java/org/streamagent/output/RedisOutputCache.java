@@ -1,0 +1,43 @@
+package org.streamagent.output;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.Range;
+import org.springframework.data.redis.connection.Limit;
+import org.springframework.data.redis.connection.stream.*;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.stereotype.Component;
+import org.streamagent.proto.ServerEvent;
+import java.util.*;
+
+@Component
+public class RedisOutputCache {
+    private final StringRedisTemplate redis;
+    private final boolean enabled;
+    private final String prefix;
+    private final long entries,ttl;
+    private static final DefaultRedisScript<Long> PUT=new DefaultRedisScript<>("""
+        local last=redis.call('XREVRANGE',KEYS[1],'+','-','COUNT',1)
+        if #last>0 and tonumber(string.match(last[1][1],'^(%d+)'))>=tonumber(ARGV[1]) then return 0 end
+        redis.call('XADD',KEYS[1],'MAXLEN','~',ARGV[3],ARGV[1]..'-0','payload',ARGV[2],'sha256',ARGV[5])
+        redis.call('EXPIRE',KEYS[1],ARGV[4])
+        return 1
+        """,Long.class);
+    public RedisOutputCache(StringRedisTemplate redis,@Value("${agent.redis.enabled:false}")boolean enabled,@Value("${agent.redis.prefix:stream-agent}")String prefix,
+        @Value("${agent.redis.cache-entries:10000}")long entries,@Value("${agent.redis.cache-ttl-seconds:86400}")long ttl){this.redis=redis;this.enabled=enabled;this.prefix=prefix;this.entries=entries;this.ttl=ttl;if(enabled&&(entries<1||ttl<1||prefix.isBlank()))throw new IllegalArgumentException("invalid Redis cache limits");}
+    private static String hash(byte[] bytes){try{return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));}catch(Exception ex){throw new IllegalStateException(ex);}}
+    public boolean enabled(){return enabled;}
+    public String key(String session){return prefix+":session:"+session;}
+    public void put(ServerEvent event){redis.execute(PUT,List.of(key(event.getSessionId())),Long.toString(event.getServerSeq()),Base64.getEncoder().encodeToString(event.toByteArray()),Long.toString(entries),Long.toString(ttl),hash(event.toByteArray()));}
+    public long last(String session){var result=redis.opsForStream().reverseRange(key(session),Range.unbounded(),Limit.limit().count(1));return result==null||result.isEmpty()?0:Long.parseLong(result.getFirst().getId().getValue().split("-")[0]);}
+    public List<ServerEvent> read(String session,long after,int count){
+        var records=redis.opsForStream().read(StreamReadOptions.empty().count(count),StreamOffset.create(key(session),ReadOffset.from(after+"-0")));
+        if(records==null)return List.of();
+        var result=new ArrayList<ServerEvent>();long expected=after+1;
+        for(var record:records){
+            try{byte[] bytes=Base64.getDecoder().decode(record.getValue().get("payload").toString());if(!hash(bytes).equals(record.getValue().get("sha256")))return List.of();var event=ServerEvent.parseFrom(bytes);
+                if(event.getServerSeq()!=expected++ || !event.getSessionId().equals(session) || !record.getId().getValue().equals(event.getServerSeq()+"-0"))return List.of();result.add(event);
+            }catch(Exception ex){return List.of();}
+        }return result;
+    }
+}

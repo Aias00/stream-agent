@@ -17,6 +17,8 @@ message ClientEvent {
     ResumeRequest resume = 6;
     string retry_run = 7;
     bool audio_start = 8;
+    EventAck event_ack = 12;
+    PlaybackAck playback_ack = 13;
   }
 }
 message ServerEvent {
@@ -36,6 +38,11 @@ message ServerEvent {
   uint64 expected_client_seq = 14;
   string command_id = 15;
   string state_json = 16;
+  uint64 output_seq = 17;
+  string audio_ref = 18;
+  string audio_sha256 = 19;
+  uint32 audio_length = 20;
+  uint64 business_seq = 21;
 }
 
 message ResumeRequest {
@@ -44,3 +51,6 @@ message ResumeRequest {
   string client_stream_id = 3;
   uint64 last_server_seq = 4;
 }
+
+message EventAck { uint64 server_seq = 1; }
+message PlaybackAck { string generation_id = 1; uint64 output_seq = 2; bool discarded = 3; }
