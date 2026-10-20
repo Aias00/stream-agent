@@ -60,6 +60,27 @@ class RestartRecoveryTest {
         }
         fail("Missing "+type+" for run "+id+"; snapshot="+peer.snapshot());
     }
+    JsonNode contextRequest(JsonNode credentials,String method,String path,String body)throws Exception {
+        var request=HttpRequest.newBuilder(URI.create(base+"/api/sessions/"+credentials.path("session_id").asText()+path))
+            .header("Authorization","Bearer "+credentials.path("resume_token").asText()).header("X-Client-Stream",credentials.path("client_stream_id").asText()).header("Content-Type","application/json")
+            .method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(body));
+        var response=HttpClient.newHttpClient().send(request.build(),HttpResponse.BodyHandlers.ofString());assertEquals(200,response.statusCode(),response.body());return WirePeer.JSON.readTree(response.body());
+    }
+    @Test void knowledgeAndMemorySurviveHardRestartAndAreUsedByTheWorker()throws Exception {
+        try {
+            start();JsonNode credentials;String document;
+            try(var peer=new WirePeer(base,null,0)) {
+                credentials=peer.credentials;
+                document=contextRequest(credentials,"POST","/knowledge","{\"title\":\"Redis recovery\",\"source\":\"manual://redis\",\"content\":\"Redis 断线重连通过持久游标重放消息。\"}").path("document_id").asText();
+                contextRequest(credentials,"PUT","/memory/language","{\"text\":\"简体中文\",\"ttl_seconds\":3600}");kill();
+            }
+            start();assertEquals(document,contextRequest(credentials,"GET","/knowledge",null).get(0).path("document_id").asText());assertEquals("简体中文",contextRequest(credentials,"GET","/memory",null).get(0).path("text").asText());
+            try(var peer=new WirePeer(base,credentials,0)) {
+                peer.text("Redis 断线重连");var ack=peer.acks.poll(5,TimeUnit.SECONDS);assertNotNull(ack);String run=ack.path("run_id").asText();awaitRun(peer,"generation.completed",run);
+                var audit=contextRequest(credentials,"GET","/runs/"+run+"/context",null);assertEquals(document,audit.path("provenance").path("knowledge").get(0).path("document_id").asText());assertEquals(1,audit.path("provenance").path("memory").size());
+            }
+        }finally{kill();}
+    }
     @Test void repeatedDisconnectAndCancellationKeepFileDatabaseUsable()throws Exception {
         try {
             start();JsonNode credentials=null;

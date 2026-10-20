@@ -1,0 +1,37 @@
+package org.streamagent.context;
+
+import org.springframework.web.bind.annotation.*;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+import org.streamagent.durable.*;
+import org.streamagent.deployment.EnabledRole;
+import reactor.core.publisher.Mono;
+import java.util.*;
+import java.util.concurrent.Callable;
+
+@RestController
+@EnabledRole("gateway")
+@RequestMapping("/api/sessions/{session}")
+public class ContextController {
+    private final DurableStore store;
+    private final DatabaseTasks tasks;
+    private final KnowledgeService knowledge;
+    private final MemoryService memory;
+    private final ContextService context;
+    public ContextController(DurableStore store,DatabaseTasks tasks,KnowledgeService knowledge,MemoryService memory,ContextService context){this.store=store;this.tasks=tasks;this.knowledge=knowledge;this.memory=memory;this.context=context;}
+    private <T>Mono<T> authorized(String session,String token,String stream,Callable<T> work){return tasks.call(()-> {
+        try{store.authenticate(session,token.replaceFirst("^Bearer ",""),stream);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}
+        try{return work.call();}catch(IllegalArgumentException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"invalid context request");}
+    });}
+    public record Document(String title,String source,String content){}
+    public record Search(String query,Integer top_k){}
+    public record Fact(String text,Double importance,Long ttl_seconds){}
+    @PostMapping("/knowledge") public Mono<Map<String,Object>> ingest(@PathVariable String session,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream,@RequestBody Document document){return authorized(session,token,stream,()->knowledge.ingest(session,document.title(),document.source()==null?"":document.source(),document.content()));}
+    @GetMapping("/knowledge") public Mono<List<Map<String,Object>>> documents(@PathVariable String session,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->knowledge.list(session));}
+    @DeleteMapping("/knowledge/{document}") public Mono<Map<String,Boolean>> deleteDocument(@PathVariable String session,@PathVariable String document,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->Map.of("deleted",knowledge.delete(session,document)));}
+    @PostMapping("/knowledge/search") public Mono<List<Retriever.Hit>> search(@PathVariable String session,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream,@RequestBody Search search){return authorized(session,token,stream,()->knowledge.retrieve(session,search.query(),search.top_k()==null?4:search.top_k(),4000));}
+    @PutMapping("/memory/{key}") public Mono<MemoryService.Memory> putMemory(@PathVariable String session,@PathVariable String key,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream,@RequestBody Fact fact){return authorized(session,token,stream,()->memory.put(session,key,fact.text(),fact.importance(),fact.ttl_seconds()));}
+    @GetMapping("/memory") public Mono<List<MemoryService.Memory>> memories(@PathVariable String session,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->memory.list(session));}
+    @DeleteMapping("/memory/{key}") public Mono<Map<String,Boolean>> forget(@PathVariable String session,@PathVariable String key,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->Map.of("deleted",memory.delete(session,key)));}
+    @GetMapping("/runs/{run}/context") public Mono<Map<String,Object>> audit(@PathVariable String session,@PathVariable String run,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->context.audit(session,run));}
+}

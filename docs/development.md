@@ -97,3 +97,7 @@ WS / RPC 显式队列默认 128 项 / 4 MiB；Worker 本实例最多 16 个活�
 ## 6. 可观测性
 
 新增 `/api/sessions/{id}/metrics` 会话指标接口与受管理密钥保护的 `/api/admin/tasks/summary`。Actuator 提供 health / prometheus，V3 迁移保存 traceparent 与任务时间和输出量。配置、指标聚合规则和本机观测栈见 [可观测性](observability.md)。
+
+## 7. RAG 与 Memory
+
+V4 增加 Session 隔离的知识文档 / 分块、长期事实与 Run context provenance。Worker 自动在 LLM 前构建有界上下文；文档与记忆读写使用会话凭证。协议、配额、TTL 与删除语义见 [RAG 与 Memory](rag-memory.md)。

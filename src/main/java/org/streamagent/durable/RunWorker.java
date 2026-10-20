@@ -17,6 +17,7 @@ public class RunWorker {
     private final DurableStore store;
     private final Models models;
     private final org.streamagent.output.AudioStorage blobs;
+    private final org.streamagent.context.ContextService context;
     private final long lease;
     private final org.streamagent.observability.ExecutionTelemetry telemetry;
     private final String owner;
@@ -40,7 +41,8 @@ public class RunWorker {
             cancelled=true;var s=stream;if(s!=null)s.close();
         }
     }
-    public RunWorker(DurableStore store, Models models, org.streamagent.output.AudioStorage blobs, @Value("${agent.worker.lease-ms:10000}") long lease, org.streamagent.observability.ExecutionTelemetry telemetry,@Value("${agent.worker.id:}")String workerId,@Value("${agent.worker.drain-ms:10000}")long drainMs,@Value("${agent.worker.max-active:16}")int maxActive) {
+    public RunWorker(DurableStore store, Models models, org.streamagent.output.AudioStorage blobs, @Value("${agent.worker.lease-ms:10000}") long lease, org.streamagent.observability.ExecutionTelemetry telemetry,@Value("${agent.worker.id:}")String workerId,@Value("${agent.worker.drain-ms:10000}")long drainMs,@Value("${agent.worker.max-active:16}")int maxActive,org.streamagent.context.ContextService context) {
+        this.context=context;
         if(drainMs<0 || drainMs>90000 || maxActive<1 || maxActive>256)throw new IllegalArgumentException("invalid worker drain or concurrency limits");
         this.drainMs=drainMs;this.maxActive=maxActive;
         this.owner=workerId.isBlank()?UUID.randomUUID().toString():workerId;
@@ -85,7 +87,8 @@ public class RunWorker {
                 store.transcript(run,text);store.step(run,"ASR","COMPLETED");
             }
             if(work.cancelled || closed || !store.active(run))return;
-            var messages=new ArrayList<>(store.history(run.sessionId()));messages.add(new Models.Message("user",text));
+            var messages=context.prepare(run,text,execution.parent());
+            if(work.cancelled || closed || !store.active(run))return;
             store.step(run,"LLM","RUNNING");
             work.steps.add(new String[]{"LLM","RUNNING",String.valueOf(System.currentTimeMillis())});
             var output=new ModelPipeline(models).output(messages,(step,state)->work.steps.add(new String[]{step,state,String.valueOf(System.currentTimeMillis())}))

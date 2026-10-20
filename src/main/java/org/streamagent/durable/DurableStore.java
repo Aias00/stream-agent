@@ -30,6 +30,7 @@ public class DurableStore {
     private final ObjectMapper json;
     public DurableStore(JdbcTemplate db, TransactionTemplate tx, ObjectMapper json) { this.db = db; this.tx = tx; this.json = json; }
     public <T> T transaction(Supplier<T> work) { return tx.execute(status -> work.get()); }
+    public <T> T sessionTransaction(String session,Supplier<T> work){return transaction(()->{lock(session);return work.get();});}
     public long now() { return db.queryForObject("SELECT CURRENT_TIMESTAMP(3)", java.sql.Timestamp.class).getTime(); }
     public Credentials create(String stream) {
         if (stream == null || !stream.matches("[A-Za-z0-9_-]{1,64}")) throw new ProtocolException("invalid_client_stream", 0);

@@ -133,3 +133,5 @@ export AGENT_REDIS_PORT=6379
 企业级演进的执行顺序见 [实施计划](docs/enterprise-roadmap.md)。执行 trace、持久任务指标、Prometheus 与观测栈配置见 [可观测性](docs/observability.md)；全局任务汇总默认关闭，启用需配置管理密钥。
 
 分布式运行支持 all / gateway / runtime / worker 角色，内部 RPC 可启用 mTLS。源码镜像、Compose、多副本 Kubernetes 模板及故障语义见 [分布式部署](docs/distributed-deployment.md)。
+
+知识与长期记忆按 Session 持久化，Worker 支持中英文 BM25 召回、有界上下文及来源追溯。API、配额、TTL 和能力边界见 [RAG 与 Memory](docs/rag-memory.md)。
