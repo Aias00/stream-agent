@@ -44,4 +44,4 @@ CI 的 Docker / 观测栈均为临时测试资源，验证后清理，不是部�
 
 新增 [身份与租户隔离](security-tenancy.md)：HS256 JWT 入口、持久租户 / 用户身份与过期时间、资源权限、模型工具目录裁剪、执行前二次授权、输出 schema 校验、用户 profile 白名单、会话撤销与浏览器凭据入口。追加 V7 迁移，已有迁移保持不变。
 
-本地完整 Maven verify：62 项、0 失败、0 错误、4 项 Docker 专项按环境跳过；Chromium 4 项全部通过，新增认证登录 / 刷新恢复 / JWT 不持久化测试。跨租户 HTTP / WebSocket、非法输出和绕过目录的直接执行拒绝均有集成测试。Compose / Kubernetes 更新认证和执行控制变量的传递；新版本真实 MySQL / Docker 运行证据以该提交的 CI 为准。
+本地完整 Maven verify：62 项、0 失败、0 错误、4 项 Docker 专项按环境跳过；Chromium 4 项全部通过，新增认证登录 / 刷新恢复 / JWT 不持久化测试。跨租户 HTTP / WebSocket、非法输出和绕过目录的直接执行拒绝均有集成测试。Compose / Kubernetes 更新认证和执行控制变量的传递；代码版本 `0d3982db679d4a1b16560ad75ab287746dca5248` 的 [GitHub Actions](https://github.com/Aias00/stream-agent/actions/runs/39511039733) 已全部成功：77 项后端执行、0 失败、0 错误、0 跳过，4 项 Chromium 通过，真实 MySQL / Docker 沙箱、多进程 mTLS、六副本 Compose 与 Prometheus / Tempo / Grafana 冒烟均通过。多租户授权测试使用单进程真实 HTTP / WebSocket；多实例部署冒烟保持匿名演示配置，不能据此宣称已验收生产 IdP 或外部 MCP 的租户授权。
