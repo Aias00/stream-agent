@@ -99,3 +99,5 @@ Span 包含 agent.tool.plan、agent.tool.call、agent.mcp.catalog / call、agent
 本版完整 CI 已通过全部 66 项后端测试，无跳过，包含真实 Docker 专项；最终版本和运行证据见 [验收记录](validation.md)。
 
 召回质量评测、只读工具重试及持久 token 预算的参数和边界见 [执行控制说明](execution-controls.md)。
+
+JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户上下文见 [身份与租户隔离](security-tenancy.md)。

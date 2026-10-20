@@ -132,7 +132,7 @@ export AGENT_REDIS_PORT=6379
 | `src/main/java/org/streamagent/model/` | 模拟及兼容接口适配器 |
 | `src/main/resources/static/` | IndexedDB 客户端、采集和 PCM 播放 |
 
-当前 ASR 是整段识别，还没有 partial、VAD 自动打断。已实现工具 / MCP / 可选容器沙箱、Session 隔离的 RAG 与 Memory；平台账号多租户、S3 适配器及 Blob GC 尚未实现。目标系统见[架构方案](docs/architecture.md)，当前协议见[开发协议](docs/development.md)。
+当前 ASR 是整段识别，还没有 partial、VAD 自动打断。已实现工具 / MCP / 可选容器沙箱、Session 隔离的 RAG 与 Memory；已支持 JWT 租户 / 用户身份和 Session 资源隔离；完整组织账号管理、租户共享知识库、S3 适配器及 Blob GC 尚未实现。目标系统见[架构方案](docs/architecture.md)，当前协议见[开发协议](docs/development.md)。
 
 连接存活和背压已补齐：双向心跳、gRPC keepalive、手动流控、32 条 ACK 窗口、连接 / 队列 / 命令限额和重连退避。配置及验证边界见 [连接治理](docs/connection-governance.md)。
 
@@ -145,3 +145,5 @@ export AGENT_REDIS_PORT=6379
 受控工具规划、持久调用台账、MCP Streamable HTTP 与可选 Python 容器沙箱见 [工具 / MCP / Sandbox](docs/tools-mcp-sandbox.md)。这些执行能力默认关闭，按服务器允许列表和预算开启；不会授予模型任意宿主执行权限。
 
 召回质量评测、只读工具重试及持久 token 预算的参数和边界见 [执行控制说明](docs/execution-controls.md)。
+
+JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户上下文见 [身份与租户隔离](docs/security-tenancy.md)。

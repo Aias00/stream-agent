@@ -38,4 +38,10 @@ CI 的 Docker / 观测栈均为临时测试资源，验证后清理，不是部�
 
 2026-10-20 新增 [执行控制说明](execution-controls.md)：召回筛选 / 文档级 Precision@K、Recall@K、MRR，只读瞬态工具重试及 attempts，compatible 模型请求输出上限、持久预留与实际 usage 分离。V6 是追加迁移，未改动已发布的 V1–V5。
 
-本地完整 Maven verify 为 57 项、0 失败、0 错误、4 项 Docker 专项按环境跳过；浏览器 3 项通过。最终补充的输入拒绝、相对分数 / 文档去重及协议错误不重试检查后，执行控制、工具规划 / 重试、MCP、台账的 14 项针对性回归全部通过。Python 评测脚本的参数解析、去重 / 空结果指标也已检查。新版本的容器与 MySQL 验证以该提交对应的 GitHub Actions 为准，尚不能用此前版本的 CI 作为新版本证据。
+本地完整 Maven verify 为 57 项、0 失败、0 错误、4 项 Docker 专项按环境跳过；浏览器 3 项通过。最终补充的输入拒绝、相对分数 / 文档去重及协议错误不重试检查后，执行控制、工具规划 / 重试、MCP、台账的 14 项针对性回归全部通过。Python 评测脚本的参数解析、去重 / 空结果指标也已检查。该版本 `8ffcfb6` 的 [GitHub Actions](https://github.com/Aias00/stream-agent/actions/runs/39501988774) 已成功：73 项后端执行、0 失败、0 跳过，3 项浏览器通过，包含真实 MySQL、Docker 沙箱、多实例容器与观测冒烟。
+
+## 身份与租户控制补充验证
+
+新增 [身份与租户隔离](security-tenancy.md)：HS256 JWT 入口、持久租户 / 用户身份与过期时间、资源权限、模型工具目录裁剪、执行前二次授权、输出 schema 校验、用户 profile 白名单、会话撤销与浏览器凭据入口。追加 V7 迁移，已有迁移保持不变。
+
+本地完整 Maven verify：62 项、0 失败、0 错误、4 项 Docker 专项按环境跳过；Chromium 4 项全部通过，新增认证登录 / 刷新恢复 / JWT 不持久化测试。跨租户 HTTP / WebSocket、非法输出和绕过目录的直接执行拒绝均有集成测试。Compose / Kubernetes 更新认证和执行控制变量的传递；新版本真实 MySQL / Docker 运行证据以该提交的 CI 为准。

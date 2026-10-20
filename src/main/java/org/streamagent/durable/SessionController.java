@@ -10,13 +10,17 @@ import java.util.Map;
 @RequestMapping("/api/sessions")
 @org.streamagent.deployment.EnabledRole("gateway")
 public class SessionController {
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.security.SessionSecurity security;
     private final DurableStore store;
     private final DatabaseTasks tasks;
     public SessionController(DurableStore store,DatabaseTasks tasks){this.store=store;this.tasks=tasks;}
-    @PostMapping public Mono<DurableStore.Credentials> create(@RequestBody Map<String,String> body) {
-        return tasks.call(()->store.create(body.get("client_stream_id")));
+    @PostMapping public Mono<DurableStore.Credentials> create(@RequestBody Map<String,String> body,@RequestHeader(value="Authorization",required=false)String authorization) {
+        return tasks.call(()->{try{return store.create(body.get("client_stream_id"),security.verify(authorization));}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}});
+    }
+    @DeleteMapping("/{id}") public Mono<Map<String,Boolean>> revoke(@PathVariable String id,@RequestHeader("Authorization")String bearer,@RequestHeader("X-Client-Stream")String stream) {
+        return tasks.call(()->{try{store.authenticate(id,bearer.replaceFirst("^Bearer ",""),stream);store.revoke(id);return Map.of("revoked",true);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}});
     }
     @GetMapping("/{id}") public Mono<Map<String,Object>> snapshot(@PathVariable String id,@RequestHeader("Authorization") String bearer,@RequestHeader("X-Client-Stream")String stream) {
-        return tasks.call(()->{try{store.authenticate(id,bearer.replaceFirst("^Bearer ",""),stream);return store.snapshot(id);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}});
+        return tasks.call(()->{try{store.authenticate(id,bearer.replaceFirst("^Bearer ",""),stream);security.require(id,"runs:read");return store.snapshot(id);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}});
     }
 }

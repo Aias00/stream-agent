@@ -19,10 +19,13 @@ export class DurableClient {
       });
       const config = await fetch('/api/config');
       if (!config.ok) throw new Error('读取连接配置失败');
-      Object.assign(this.transport,(await config.json()).transport || {});
+      const configuration=await config.json();
+      Object.assign(this.transport,configuration.transport || {});
       await this.change(s => s);
       if (!this.state.credentials) {
-        const response = await fetch('/api/sessions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({client_stream_id:crypto.randomUUID()})});
+        const headers={'Content-Type':'application/json'};
+        if(configuration.auth_required){const token=await this.authenticate?.();if(!token)throw new Error('需要登录凭证才能创建会话');headers.Authorization='Bearer '+token;}
+        const response = await fetch('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:crypto.randomUUID()})});
         if (!response.ok) throw new Error('创建会话失败');
         const credentials = await response.json();
         await this.change(s => { s.credentials = credentials; return s; });

@@ -25,6 +25,7 @@ public class DurableStore {
         public final String code; public final long expected;
         public ProtocolException(String code, long expected) { super(code); this.code = code; this.expected = expected; }
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.SessionSecurity security;
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final ObjectMapper json;
@@ -32,11 +33,24 @@ public class DurableStore {
     public <T> T transaction(Supplier<T> work) { return tx.execute(status -> work.get()); }
     public <T> T sessionTransaction(String session,Supplier<T> work){return transaction(()->{lock(session);return work.get();});}
     public long now() { return db.queryForObject("SELECT CURRENT_TIMESTAMP(3)", java.sql.Timestamp.class).getTime(); }
+    public Credentials create(String stream,org.streamagent.security.SessionSecurity.Identity identity) {
+        return transaction(()->{var credentials=createSession(stream);if(security!=null)security.bind(credentials.session_id(),identity);return credentials;});
+    }
     public Credentials create(String stream) {
+        if(security!=null && security.enabled())throw org.streamagent.security.SessionSecurity.denied();
+        return createSession(stream);
+    }
+    private Credentials createSession(String stream) {
         if (stream == null || !stream.matches("[A-Za-z0-9_-]{1,64}")) throw new ProtocolException("invalid_client_stream", 0);
         String id = UUID.randomUUID().toString(), token = UUID.randomUUID() + "-" + UUID.randomUUID();
         db.update("INSERT INTO agent_session(session_id,token_hash,client_stream_id,created_at) VALUES(?,?,?,?)", id, hash(token.getBytes(StandardCharsets.UTF_8)), stream, now());
         return new Credentials(id, token, stream);
+    }
+    public void revoke(String session) {
+        sessionTransaction(session,()-> {
+            for(var row:db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')",session))cancelRun(session,(String)row.get("run_id"),"session_revoked");
+            db.update("UPDATE agent_session SET identity_expires_at=-1,token_hash='',connection_epoch=connection_epoch+1 WHERE session_id=?",session);return null;
+        });
     }
     private Map<String,Object> lock(String session) {
         var rows = db.queryForList("SELECT * FROM agent_session WHERE session_id=? FOR UPDATE", session);
@@ -45,6 +59,7 @@ public class DurableStore {
     }
     private long number(Map<String,Object> row, String key) { return ((Number) row.get(key)).longValue(); }
     public void authenticate(String session, String token, String stream) {
+        if(security!=null)security.identity(session);
         var rows = db.queryForList("SELECT token_hash,client_stream_id FROM agent_session WHERE session_id=?", session);
         if (rows.isEmpty() || !MessageDigest.isEqual(String.valueOf(rows.getFirst().get("token_hash")).getBytes(StandardCharsets.UTF_8), hash(token.getBytes(StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8))
             || !Objects.equals(stream, rows.getFirst().get("client_stream_id"))) throw new ProtocolException("unauthorized", 0);
@@ -52,6 +67,7 @@ public class DurableStore {
     public Binding attach(String session, String token, String stream, long cursor) {
         return transaction(() -> {
             var row = lock(session); authenticate(session, token, stream);
+            if(security!=null)security.require(session,"runs:read");
             long high = number(row,"server_seq");
             if (cursor < 0 || cursor > high) throw new ProtocolException("invalid_server_cursor", 0);
             long epoch = number(row,"connection_epoch") + 1;
@@ -60,6 +76,7 @@ public class DurableStore {
         });
     }
     public boolean owns(Binding binding) {
+        if(security!=null && security.enabled()){try{security.require(binding.sessionId(),"runs:read");}catch(ProtocolException ex){return false;}}
         return db.queryForObject("SELECT connection_epoch FROM agent_session WHERE session_id=?", Long.class, binding.sessionId()) == binding.epoch();
     }
     public Accepted accept(Binding b, Command c) {
@@ -67,6 +84,7 @@ public class DurableStore {
         return transaction(() -> {
             var session = lock(b.sessionId()); long expected = number(session,"client_seq") + 1;
             if (number(session,"connection_epoch") != b.epoch()) throw new ProtocolException("stale_connection", expected);
+            if(security!=null)security.require(b.sessionId(),c.type().equals("interrupt")?"runs:cancel":"runs:execute");
             String fingerprint = fingerprint(c);
             var previous = db.queryForList("SELECT * FROM agent_command WHERE command_id=?", c.id());
             if (!previous.isEmpty()) {
@@ -207,9 +225,11 @@ public class DurableStore {
         });
     }
     public boolean active(Run run) {
+        if(security!=null && security.enabled()){try{security.identity(run.sessionId());}catch(ProtocolException ex){return false;}}
         return db.queryForObject("SELECT COUNT(*) FROM agent_run WHERE run_id=? AND status='RUNNING' AND execution_epoch=? AND owner_id=? AND lease_until>?",Integer.class,run.id(),run.epoch(),run.owner(),now()) == 1;
     }
     public boolean renew(Run run, long lease) {
+        if(!active(run))return false;
         long at = now();
         return db.update("UPDATE agent_run SET lease_until=? WHERE run_id=? AND status='RUNNING' AND execution_epoch=? AND owner_id=? AND lease_until>?",at+lease,run.id(),run.epoch(),run.owner(),at)==1;
     }

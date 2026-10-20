@@ -8,8 +8,9 @@ import com.networknt.schema.*;
 public final class ArgumentsValidator {
     private final ObjectMapper json=new ObjectMapper(JsonFactory.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build());
     private final JsonSchema schema;
-    public ArgumentsValidator(JsonNode definition) {
-        if(definition.toString().length()>32000 || !definition.path("type").asText().equals("object"))throw new IllegalArgumentException("tool schema must be a bounded object");
+    public ArgumentsValidator(JsonNode definition) {this(definition,true);}
+    ArgumentsValidator(JsonNode definition,boolean requireObject) {
+        if(definition.toString().length()>32000 || requireObject && !definition.path("type").asText().equals("object"))throw new IllegalArgumentException("tool schema must be a bounded object");
         if(!definition.findValues("$ref").isEmpty() || !definition.findValues("$dynamicRef").isEmpty() || !definition.findValues("$recursiveRef").isEmpty())throw new IllegalArgumentException("tool schema references are unsupported");
         var schemaId=definition.get("$schema");
         if(schemaId!=null && !java.util.Set.of("https://json-schema.org/draft/2020-12/schema","http://json-schema.org/draft-07/schema#").contains(schemaId.asText()))throw new IllegalArgumentException("unsupported tool schema dialect");

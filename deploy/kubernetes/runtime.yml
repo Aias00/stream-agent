@@ -35,6 +35,9 @@ spec:
           envFrom:
             - configMapRef: {name: agent-config}
           env:
+            - name: AGENT_AUTH_JWT_SECRET
+              valueFrom:
+                secretKeyRef: {name: agent-identity, key: jwt-secret, optional: true}
             - name: AGENT_ROLE
               value: "runtime"
             - name: AGENT_DB_PASSWORD

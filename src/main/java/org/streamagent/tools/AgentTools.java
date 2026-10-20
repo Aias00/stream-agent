@@ -21,7 +21,7 @@ public class AgentTools {
     private final ExecutionTelemetry telemetry;
     public AgentTools(Models models,ToolRegistry registry,ToolEngine engine,ToolSettings settings,DurableStore store,ExecutionTelemetry telemetry,McpTools mcp,SandboxTools sandbox){this.models=models;this.registry=registry;this.engine=engine;this.settings=settings;this.store=store;this.telemetry=telemetry;}
     public List<Models.Message> prepare(DurableStore.Run run,List<Models.Message> original,String traceParent,BooleanSupplier cancelled) {
-        var available=registry.snapshot();if(available.isEmpty())return original;
+        var available=registry.snapshot(run.sessionId());if(available.isEmpty())return original;
         long deadline=System.nanoTime()+Duration.ofMillis(settings.budgetMs()).toNanos();int ordinal=0;
         var messages=new ArrayList<>(original);var identifiers=new HashSet<String>();
         var specs=available.values().stream().map(ToolRegistry.Definition::spec).toList();

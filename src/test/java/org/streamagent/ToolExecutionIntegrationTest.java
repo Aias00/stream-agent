@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 @org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:tools-integration;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.tools.enabled=true","agent.tools.allow-writes=true","agent.tools.allowed=math_calculate,write_fixture,retry_fixture,permanent_fixture","agent.tools.max-calls=3","agent.tools.max-rounds=3"})
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:tools-integration;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.tools.enabled=true","agent.tools.allow-writes=true","agent.tools.allowed=math_calculate,write_fixture,retry_fixture,permanent_fixture,bad_result_fixture","agent.tools.max-calls=3","agent.tools.max-rounds=3"})
 @Import(ToolExecutionIntegrationTest.Planning.class)
 class ToolExecutionIntegrationTest {
     @TestConfiguration static class Planning {
@@ -22,8 +22,8 @@ class ToolExecutionIntegrationTest {
                 String query=messages.stream().filter(m->m.role().equals("user")).reduce((a,b)->b).orElseThrow().content();
                 long count=messages.stream().filter(m->m.role().equals("tool")).count();
                 if(count>0 && !query.equals("loop"))return Mono.just(new Plan("",List.of()));
-                String name=query.equals("retry")?"retry_fixture":query.equals("permanent")?"permanent_fixture":query.equals("write")?"write_fixture":query.equals("denied")?"memory_put":"math_calculate";
-                String arguments=Set.of("write","retry","permanent").contains(query)?"{}":query.equals("invalid")?"{\"expression\":\"2\",\"expression\":\"3\"}":"{\"expression\":\"6 * 7\"}";
+                String name=query.equals("bad-result")?"bad_result_fixture":query.equals("retry")?"retry_fixture":query.equals("permanent")?"permanent_fixture":query.equals("write")?"write_fixture":query.equals("denied")?"memory_put":"math_calculate";
+                String arguments=Set.of("write","retry","permanent","bad-result").contains(query)?"{}":query.equals("invalid")?"{\"expression\":\"2\",\"expression\":\"3\"}":"{\"expression\":\"6 * 7\"}";
                 return Mono.just(new Plan("",List.of(new ToolCall("call_"+count,"function",new FunctionCall(name,arguments)))));
             }
             public Flux<String> chat(List<Message> messages){return Flux.just("final answer");}
@@ -39,11 +39,18 @@ class ToolExecutionIntegrationTest {
     @BeforeEach void registerWrite()throws Exception {
         effects.set(0);attempts.set(0);
         var schema=new com.fasterxml.jackson.databind.ObjectMapper().readTree("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}");
+        if(!registry.snapshot().containsKey("bad_result_fixture"))registry.register("bad_result_fixture","Invalid result",schema,false,(context,args)->Map.of("count","wrong"),new com.fasterxml.jackson.databind.ObjectMapper().readTree("{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\"}},\"required\":[\"count\"]}"));
         if(!registry.snapshot().containsKey("retry_fixture"))registry.register("retry_fixture","Transient read",schema,false,(context,args)->{if(attempts.incrementAndGet()<3)throw new java.io.IOException();return 42;});
         if(!registry.snapshot().containsKey("permanent_fixture"))registry.register("permanent_fixture","Unavailable read",schema,false,(context,args)->{attempts.incrementAndGet();throw new java.io.IOException();});
         if(!registry.snapshot().containsKey("write_fixture"))registry.register("write_fixture","Fixture uncertain write",new com.fasterxml.jackson.databind.ObjectMapper().readTree("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"),true,(context,args)->{effects.incrementAndGet();throw new java.io.IOException("do not expose upstream details");});
     }
     String run(WirePeer peer,String query)throws Exception {peer.text(query);return peer.await("generation.started").path("run_id").asText();}
+    @Test void rejectsInvalidToolResultBeforeModelContext()throws Exception {
+        try(var peer=new WirePeer(port)){
+            String run=run(peer,"bad-result");peer.await("generation.completed");var call=ledger.calls(peer.credentials.path("session_id").asText(),run).getFirst();
+            assertEquals("FAILED",call.get("status"));assertEquals(1,call.get("attempts"));assertFalse(call.get("result_json").toString().contains("wrong"));
+        }
+    }
     @Test void retriesTransientReadsAndPersistsAttemptCount()throws Exception {
         for(String query:List.of("retry","permanent"))try(var peer=new WirePeer(port)) {
             attempts.set(0);String run=run(peer,query);peer.await("generation.completed");

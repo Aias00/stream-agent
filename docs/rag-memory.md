@@ -61,3 +61,5 @@ KnowledgeMemoryStoreTest 在 H2 / MySQL 上验证中英文召回、上传幂等�
 RestartRecoveryTest 真实强杀子 JVM、重开文件数据库后，验证知识 / Memory 仍存在，Worker 再次执行时使用原有来源并保存对应 provenance。分布式测试继续验证共享数据库场景，不依赖本地内存索引。
 
 召回质量评测、只读工具重试及持久 token 预算的参数和边界见 [执行控制说明](execution-controls.md)。
+
+JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户上下文见 [身份与租户隔离](security-tenancy.md)。

@@ -12,12 +12,14 @@ import java.util.*;
 @EnabledRole("worker")
 public class ToolRegistry {
     @FunctionalInterface public interface Invoker {Object invoke(Invocation context,JsonNode arguments)throws Exception;}
-    public record Invocation(DurableStore.Run run,String callId,long deadlineNanos,String traceParent) {
+    public record Invocation(DurableStore.Run run,String callId,long deadlineNanos,String traceParent,String tenantId,String userId) {
+        public Invocation(DurableStore.Run run,String callId,long deadlineNanos,String traceParent){this(run,callId,deadlineNanos,traceParent,"","");}
         public long remainingMs(){long remaining=(deadlineNanos-System.nanoTime())/1_000_000;if(remaining<1)throw new IllegalStateException("tool budget expired");return remaining;}
     }
-    public record Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator) {
+    public record Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator) {
         public Models.ToolSpec spec(){return new Models.ToolSpec("function",new Models.FunctionSpec(name,description,parameters));}
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.SessionSecurity security;
     private final Map<String,Definition> definitions=new LinkedHashMap<>();
     private final ToolSettings settings;
     public ToolRegistry(ToolSettings settings,DurableStore store,KnowledgeService knowledge,MemoryService memory,ObjectMapper json) {
@@ -36,8 +38,23 @@ public class ToolRegistry {
         try{return json.readTree("{\"type\":\"object\",\"properties\":"+properties+",\"required\":"+required+",\"additionalProperties\":false}");}catch(Exception ex){throw new IllegalStateException(ex);}
     }
     public synchronized void register(String name,String description,JsonNode parameters,boolean writes,Invoker invoker) {
+        String resultSchema=switch(name) {
+            case "clock_now" -> "{\"type\":\"object\",\"required\":[\"epoch_ms\"],\"properties\":{\"epoch_ms\":{\"type\":\"integer\"}},\"additionalProperties\":false}";
+            case "math_calculate" -> "{\"type\":\"object\",\"required\":[\"value\"],\"properties\":{\"value\":{\"type\":\"string\",\"pattern\":\"^-?[0-9]+([.][0-9]+)?$\"}},\"additionalProperties\":false}";
+            case "knowledge_search" -> "{\"type\":\"array\",\"maxItems\":10,\"items\":{\"type\":\"object\",\"required\":[\"chunk_id\",\"document_id\",\"score\",\"text\"]}}";
+            case "memory_search" -> "{\"type\":\"array\",\"maxItems\":8,\"items\":{\"type\":\"object\",\"required\":[\"memory_id\",\"version\",\"text\"]}}";
+            case "memory_put" -> "{\"type\":\"object\",\"required\":[\"memory_id\",\"version\",\"text\"]}";
+            default -> "";
+        };
+        try{register(name,description,parameters,writes,invoker,resultSchema.isEmpty()?null:new ObjectMapper().readTree(resultSchema));}
+        catch(java.io.IOException ex){throw new IllegalStateException(ex);}
+    }
+    public synchronized void register(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,JsonNode outputSchema) {
         if(!name.matches("[A-Za-z0-9_-]{1,64}") || description.length()>2000 || definitions.size()>=64 || definitions.containsKey(name))throw new IllegalArgumentException("invalid or duplicate registered tool");
-        definitions.put(name,new Definition(name,description,parameters.deepCopy(),writes,invoker,new ArgumentsValidator(parameters)));
+        definitions.put(name,new Definition(name,description,parameters.deepCopy(),writes,invoker,new ArgumentsValidator(parameters),outputSchema==null?null:new ResultValidator(outputSchema)));
+    }
+    public Map<String,Definition> snapshot(String session) {
+        var filtered=new LinkedHashMap<String,Definition>();snapshot().forEach((name,definition)->{if(security==null || security.allowsTool(session,name,definition.writes()))filtered.put(name,definition);});return Collections.unmodifiableMap(filtered);
     }
     public synchronized Map<String,Definition> snapshot() {
         if(!settings.enabled())return Map.of();

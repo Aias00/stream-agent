@@ -12,6 +12,7 @@ import java.security.MessageDigest;
 
 @RestController
 public class MetricsController {
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.security.SessionSecurity security;
     private final DurableStore store;
     private final DatabaseTasks tasks;
     private final TaskMetrics metrics;
@@ -19,7 +20,7 @@ public class MetricsController {
     public MetricsController(DurableStore store,DatabaseTasks tasks,TaskMetrics metrics,@Value("${agent.admin.key:}")String adminKey){this.store=store;this.tasks=tasks;this.metrics=metrics;this.adminKey=adminKey;}
     @GetMapping("/api/sessions/{id}/metrics") public Mono<Map<String,Object>> session(@PathVariable String id,@RequestHeader("Authorization")String bearer,@RequestHeader("X-Client-Stream")String stream) {
         return tasks.call(()-> {
-            try{store.authenticate(id,bearer.replaceFirst("^Bearer ",""),stream);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}
+            try{store.authenticate(id,bearer.replaceFirst("^Bearer ",""),stream);security.require(id,"runs:read");}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}
             return Map.of("summary",metrics.summary(id,0,Long.MAX_VALUE),"runs",metrics.runs(id));
         });
     }

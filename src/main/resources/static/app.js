@@ -49,6 +49,11 @@ async function interrupt() {
   for (const id of ids) { cancelled.add(id);await client.discardAudio(id);if (client.state.runs.find(r => r.id === id)?.status === 'RUNNING') await client.enqueue('interrupt',{generation_id:id}); }
 }
 const client = new DurableClient({
+  authenticate:() => new Promise(resolve => {
+    const form=document.querySelector('#identity-login');form.hidden=false;
+    status.textContent='请提供登录凭证';
+    form.onsubmit=event=>{event.preventDefault();const input=document.querySelector('#identity-token');const token=input.value.trim();input.value='';form.hidden=true;resolve(token);};
+  }),
   onState:render, onError:report,
   onStatus:text => { status.textContent = `${text} · ${modelConfig.mode === 'fake' ? '模拟模式' : 'OpenAI 兼容模式'}`; },
   onDisconnect:() => { clearPlayback(); generation = ''; },

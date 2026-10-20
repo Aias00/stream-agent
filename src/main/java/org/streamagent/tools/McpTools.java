@@ -31,9 +31,15 @@ public class McpTools {
                     var found=new HashSet<String>();
                     for(var tool:client.tools(5000)) {
                         String remote=tool.path("name").asText();if(!allowed.contains(remote))continue;String name=canonical(alias,remote);if(!settings.allowed().contains(name))continue;found.add(remote);
+                        var outputValidator=tool.has("outputSchema")?new ResultValidator(tool.get("outputSchema")):null;
                         registry.register(name,tool.path("description").asText("MCP tool").substring(0,Math.min(2000,tool.path("description").asText("MCP tool").length())),tool.path("inputSchema"),!readOnly.contains(remote),(context,args)-> {
                             try(var call=telemetry.detached("agent.mcp.call",context.traceParent(),Map.of("run.id",context.run().id(),"session.id",context.run().sessionId(),"mcp.server",alias))) {
-                                try{return client.call(remote,args,context);}catch(Exception ex){call.error("mcp_failed");throw ex;}
+                                try{var result=client.call(remote,args,context);
+                                    if(outputValidator!=null) {
+                                        if(!result.has("structuredContent"))throw new IllegalArgumentException("MCP structured output required");
+                                        outputValidator.validate(result.get("structuredContent"),json,settings.maxResultCharacters());
+                                    }
+                                    return result;}catch(Exception ex){call.error("mcp_failed");throw ex;}
                             }
                         });
                     }

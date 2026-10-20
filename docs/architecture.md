@@ -259,3 +259,5 @@ Kafka 初始 6 个分区作为开发压测起点，生产按峰值事件率、�
 默认 all 模式同 JVM / loopback，也已支持 Gateway、Runtime、Worker 独立进程，共享数据库与输出日志。心跳、keepalive、流控和限额见 [连接治理](connection-governance.md)，mTLS、就绪、Compose / K8s 模板与故障语义见 [分布式部署](distributed-deployment.md)。执行 trace / 持久指标、RAG / Memory、受控工具 / MCP / 容器 Sandbox 均有代码、配置及相应验证，见 [实施计划](enterprise-roadmap.md)。前文实时 ASR partial、业务平台账号多租户、跨云容量和完整平台观测等目标条件仍需单独验收，不能将模板当作已在用户云上部署。
 
 当前已落地的召回过滤 / 评测、只读重试和持久化 Run token 预留见 [执行控制说明](execution-controls.md)；租户金额配额仍属于后续设计。
+
+JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户上下文见 [身份与租户隔离](security-tenancy.md)。

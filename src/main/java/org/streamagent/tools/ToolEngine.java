@@ -17,6 +17,7 @@ public class ToolEngine {
     @org.springframework.beans.factory.annotation.Value("${agent.tools.max-retries:2}") private int maxRetries=2;
     @org.springframework.beans.factory.annotation.Value("${agent.tools.retry-backoff-ms:100}") private long backoffMs=100;
     @jakarta.annotation.PostConstruct void validateRetry(){if(maxRetries<0 || maxRetries>5 || backoffMs<1 || backoffMs>2000)throw new IllegalArgumentException("invalid tool retry policy");}
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.SessionSecurity security;
     private final ToolLedger ledger;
     private final DurableStore store;
     private final ToolSettings settings;
@@ -41,11 +42,15 @@ public class ToolEngine {
                 if(definition==null)throw new IllegalArgumentException("tool not allowed");
                 if(!store.active(run) || System.nanoTime()>=deadline)throw new CancellationException("tool deadline or execution fence");
                 var parsed=definition.validator().parse(arguments);
-                invoked=true;Object value=null;
+                Object value=null;
                 for(int attempt=1;;attempt++) {
                     if(!store.active(run) || System.nanoTime()>=deadline)throw new CancellationException("tool retry fenced or timed out");
+                    if(security!=null)security.requireTool(run.sessionId(),name,definition.writes());
                     ledger.attempt(run,started.id(),attempt);
-                    try {value=definition.invoker().invoke(new ToolRegistry.Invocation(run,started.id(),deadline,span.parent()),parsed);break;}
+                    try {
+                        var identity=security==null?null:security.identity(run.sessionId());
+                        invoked=true;value=definition.invoker().invoke(new ToolRegistry.Invocation(run,started.id(),deadline,span.parent(),identity==null?"":identity.tenant(),identity==null?"":identity.user()),parsed);break;
+                    }
                     catch(Exception failure) {
                         if(!retryable(definition.writes(),failure,attempt,maxRetries))throw failure;
                         telemetry.event("agent.tool.retry","scheduled");
@@ -60,11 +65,15 @@ public class ToolEngine {
                     }
                 }
                 if(!store.active(run))throw new CancellationException("tool result fenced");
+                if(value==null)throw new IllegalArgumentException("empty tool result");
+                var resultJson=new com.fasterxml.jackson.databind.ObjectMapper();
+                if(definition.resultValidator()!=null)definition.resultValidator().validate(value,resultJson,settings.maxResultCharacters());
+                else ResultValidator.depth(resultJson.valueToTree(value),0);
                 result=store.json(Map.of("ok",true,"value",value));
                 if(TextTerms.characters(result)>settings.maxResultCharacters())throw new IllegalArgumentException("tool result budget exceeded");
             }catch(CancellationException ex){span.cancelled();throw ex;}
             catch(Exception ex) {
-                error=ex instanceof ToolFailure failure?failure.code():ex instanceof IllegalArgumentException?"invalid_or_disallowed_tool":"tool_execution_failed";
+                error=ex instanceof DurableStore.ProtocolException?"tool_permission_denied":ex instanceof ToolFailure failure?failure.code():ex instanceof IllegalArgumentException?"invalid_or_disallowed_tool":"tool_execution_failed";
                 boolean uncertain=ex instanceof ToolFailure failure?failure.uncertain():definition!=null && definition.writes() && invoked;
                 status=uncertain?"UNKNOWN":"FAILED";
                 result=store.json(Map.of("ok",false,"error",error,"outcome_uncertain",status.equals("UNKNOWN")));span.error(error);
