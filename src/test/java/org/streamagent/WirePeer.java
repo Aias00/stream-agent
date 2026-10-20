@@ -50,10 +50,11 @@ final class WirePeer implements AutoCloseable {
     Map<String,Object> text(String text)throws Exception{return command("text.submit",Map.of("text",text));}
     void interrupt(String id)throws Exception{command("interrupt",Map.of("generation_id",id));}
     void audio(byte[] pcm)throws Exception{raw(Map.of("type","audio.start"));for(int i=0;i<pcm.length;i+=640)binary(Arrays.copyOfRange(pcm,i,Math.min(i+640,pcm.length)));command("audio.end",Map.of());}
-    JsonNode await(String type)throws Exception {
-        long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+    JsonNode await(String type)throws Exception {return await(type,10);}
+    JsonNode await(String type,long seconds)throws Exception {
+        long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(seconds);
         while(System.nanoTime()<end){var e=events.poll(100,TimeUnit.MILLISECONDS);if(e!=null&&e.path("type").asText().equals(type))return e;}
-        throw new AssertionError("Missing event: "+type);
+        throw new AssertionError("Missing event: "+type+"; received="+durable+"; controls="+controls+"; snapshot="+snapshot());
     }
     JsonNode snapshot()throws Exception{return JSON.readTree(HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(base+"/api/sessions/"+credentials.path("session_id").asText())).header("Authorization","Bearer "+credentials.path("resume_token").asText()).header("X-Client-Stream",credentials.path("client_stream_id").asText()).build(),HttpResponse.BodyHandlers.ofString()).body());}
     public void close(){ws.abort();}

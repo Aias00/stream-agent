@@ -15,6 +15,7 @@ class RestartRecoveryTest {
     @TempDir Path directory;
     Process process;
     String base;
+    // File database fsync and child JVM scheduling can pause for seconds on shared CI hosts.
     void start()throws Exception {start(100);}
     void start(long pollMs)throws Exception {
         int port;try(var socket=new java.net.ServerSocket(0)){port=socket.getLocalPort();}base="http://127.0.0.1:"+port;
@@ -22,7 +23,7 @@ class RestartRecoveryTest {
         String cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
         process=new ProcessBuilder(javaBinary,"-cp",cp,"org.streamagent.Application","--server.port="+port,"--agent.grpc.port=0","--agent.models.mode=fake",
             "--spring.datasource.url=jdbc:h2:file:"+directory.resolve("state")+";MODE=MySQL;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0",
-            "--agent.worker.poll-ms="+pollMs,"--agent.worker.lease-ms=1500","--agent.worker.renew-ms=300","--agent.kafka.enabled=false")
+            "--agent.worker.poll-ms="+pollMs,"--agent.worker.lease-ms=5000","--agent.worker.renew-ms=300","--agent.kafka.enabled=false")
             .redirectErrorStream(true).redirectOutput(directory.resolve("process-"+port+".log").toFile()).start();
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(25);
         while(System.nanoTime()<end){
@@ -63,7 +64,7 @@ class RestartRecoveryTest {
                 resumed.raw(command);var ack=resumed.acks.poll(3,TimeUnit.SECONDS);assertNotNull(ack);assertEquals("duplicate",ack.path("text").asText());assertEquals(id,ack.path("run_id").asText());
                 assertEquals(1,resumed.snapshot().path("runs").size());
                 resumed.command("run.retry",Map.of("run_id",id));String next=resumed.await("generation.started").path("run_id").asText();assertNotEquals(id,next);
-                resumed.await("generation.completed");assertEquals(2,resumed.snapshot().path("runs").size());
+                resumed.await("generation.completed",30);assertEquals(2,resumed.snapshot().path("runs").size());
                 long expected=1;for(var event:resumed.durable)assertEquals(expected++,event.path("server_seq").asLong());
                 assertTrue(resumed.cursor>cursor);
             }
