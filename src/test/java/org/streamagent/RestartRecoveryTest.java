@@ -24,14 +24,17 @@ class RestartRecoveryTest {
         process=new ProcessBuilder(javaBinary,"-cp",cp,"org.streamagent.Application","--server.port="+port,"--agent.grpc.port=0","--agent.models.mode=fake",
             "--spring.datasource.url=jdbc:h2:file:"+directory.resolve("state")+";MODE=MySQL;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0",
             "--agent.worker.poll-ms="+pollMs,"--agent.worker.lease-ms=5000","--agent.worker.renew-ms=300","--agent.kafka.enabled=false")
-            .redirectErrorStream(true).redirectOutput(directory.resolve("process-"+port+".log").toFile()).start();
+            .redirectErrorStream(true).redirectOutput(processLog(port).toFile()).start();
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(25);
         while(System.nanoTime()<end){
-            if(!process.isAlive())throw new AssertionError("child failed: "+Files.readString(directory.resolve("process-"+port+".log")));
+            if(!process.isAlive())throw new AssertionError("child failed: "+Files.readString(processLog(port)));
             try {if(HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(base+"/api/config")).timeout(java.time.Duration.ofSeconds(1)).build(),HttpResponse.BodyHandlers.discarding()).statusCode()==200)return;}catch(Exception ignored){}
             Thread.sleep(50);
         }
         throw new AssertionError("child startup timeout");
+    }
+    Path processLog(int port)throws Exception {
+        Path logs=Path.of("target","restart-process-logs");Files.createDirectories(logs);return logs.resolve("process-"+port+".log");
     }
     void kill()throws Exception {if(process!=null&&process.isAlive()){process.destroyForcibly();assertTrue(process.waitFor(10,TimeUnit.SECONDS));}}
     @Test void acceptedQueuedAudioSurvivesRestartAndExecutesAutomatically()throws Exception {
@@ -46,6 +49,22 @@ class RestartRecoveryTest {
                 if(resumed.durable.stream().noneMatch(e->e.path("type").asText().equals("generation.completed")))resumed.await("generation.completed");
                 assertTrue(resumed.durable.stream().anyMatch(e->e.path("type").asText().equals("transcript.final")&&e.path("text").asText().contains("640")));
                 assertEquals(1,resumed.snapshot().path("runs").size());assertEquals("COMPLETED",resumed.snapshot().path("runs").get(0).path("status").asText());
+            }
+        }finally{kill();}
+    }
+    @Test void repeatedDisconnectAndCancellationKeepFileDatabaseUsable()throws Exception {
+        try {
+            start();JsonNode credentials=null;
+            for(int i=0;i<6;i++) {
+                try(var peer=new WirePeer(base,credentials,0)) {
+                    credentials=peer.credentials;peer.text("切换连接与取消 "+i);peer.await("text.delta");
+                    assertFalse(peer.snapshot().has("error"));
+                }
+            }
+            try(var peer=new WirePeer(base,credentials,0)) {
+                peer.text("最终完成");peer.await("generation.completed",30);
+                assertEquals(7,peer.snapshot().path("runs").size());
+                assertEquals("COMPLETED",peer.snapshot().path("runs").get(0).path("status").asText());
             }
         }finally{kill();}
     }

@@ -163,6 +163,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             try{out.onError(Status.FAILED_PRECONDITION.withDescription(reason).asRuntimeException());}finally{close();}
           }
         }
-        void close(){synchronized(out){if(closed)return;closed=true;loop.shutdownNow();pending.clear();connections.release();}}
+        // Do not interrupt an in-flight JDBC operation when a transport disconnects.
+        void close(){synchronized(out){if(closed)return;closed=true;loop.shutdown();pending.clear();connections.release();}}
     }
 }

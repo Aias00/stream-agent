@@ -53,4 +53,5 @@ jobs:
           name: test-reports
           path: |
             target/surefire-reports/
+            target/restart-process-logs/
             test-results/

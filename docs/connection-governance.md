@@ -29,6 +29,7 @@ flowchart LR
 ```
 
 - WS 上行在 Netty 缓冲仍有效时先解码，随后 `concatMap(..., 1)` 顺序等待 gRPC 可写，最多等待 2 秒。不能把未保留的 pooled buffer 带入异步等待。
+- 连接关闭和 Worker 取消均使用协作式停止，不中断可能正在执行 JDBC 的线程；H2 文件通道可能因线程中断被关闭。流取消、连接取消和已接受任务的生命周期分开处理。
 - Runtime 关闭 gRPC 自动入站请求，每处理完一个 ClientEvent 才请求下一个，防止业务处理队列被网络输入无限灌入。
 - Gateway 关闭 gRPC 自动响应请求，初始请求 1 条，下游消费响应队列时再请求 1 条。Runtime 每次发送前检查 isReady，发送不就绪时暂停，100 ms 轮询恢复。
 - 持久事件另有固定 32 条 ACK 窗口。浏览器事务提交后才能 ACK；达到窗口即暂停读日志。心跳、命令 ACK 等控制包不占持久事件窗口，但仍受总队列预算和 HTTP/2 流控限制，没有绕过已排入 TCP 数据的专用通道。
@@ -65,4 +66,4 @@ Spring 属性均以 `agent.transport.` 开头，对应环境变量见 [.env.exam
 
 ## 验证
 
-`ConnectionGovernanceTest` 走真实 WebSocket / gRPC，验证心跳关联且不改变持久游标、空闲与未 resume 超时、命令突发限制、超大 UTF-8 输入拒绝、连接限额和释放，以及不 ACK 时只交付 32 条、Worker 仍完成、重连恢复全部文字。浏览器 recovery.spec.js 模拟 WebSocket 保持打开但服务端消息被丢弃，验证心跳触发重连、命令幂等重发及文字恢复。原有强杀重启、Redis 回源和音频恢复测试继续作为回归检查。
+`ConnectionGovernanceTest` 走真实 WebSocket / gRPC，验证心跳关联且不改变持久游标、空闲与未 resume 超时、命令突发限制、超大 UTF-8 输入拒绝、连接限额和释放，以及不 ACK 时只交付 32 条、Worker 仍完成、重连恢复全部文字。浏览器 recovery.spec.js 模拟 WebSocket 保持打开但服务端消息被丢弃，验证心跳触发重连、命令幂等重发及文字恢复。RestartRecoveryTest 额外覆盖文件数据库上的连续换连接和取消，失败时 CI 保留子进程日志。原有强杀重启、Redis 回源和音频恢复测试继续作为回归检查。
