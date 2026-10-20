@@ -1,0 +1,35 @@
+# 企业级能力首版验收记录
+
+验证日期：2026-10-20。代码版本：`c89861b10ad3aa48e7fde4449d600b43eff7baaa`。
+
+[GitHub Actions 完整记录](https://github.com/Aias00/stream-agent/actions/runs/39493199154) 结果为 success。
+
+| 项目 | 实际结果 |
+|---|---|
+| 后端 Maven verify | 66 项执行，0 失败，0 错误，0 跳过 |
+| Chromium | 3 项通过：刷新 / 丢 ACK / 强杀 / 离线发件箱、文字与音频恢复、半开连接检测 |
+| 数据库契约 | H2 与真实 MySQL 8.4 的事务、去重、fencing、指标、RAG / Memory、工具台账 |
+| 输出与消息 | Redis 缺口 / 过期 / 故障回源，硬重启、已完成任务逐片恢复、ACK 窗口 |
+| 分布式进程 | 五个独立 JVM、真实 gRPC mTLS / 内部鉴权、双 Gateway / 双 Worker、强杀恢复 |
+| 优雅停机 | 正常终止 Worker 后，正在执行的真实 HTTP SSE 模型流完成再释放网络资源 |
+| 工具与 MCP | HTTP 兼容规划、参数 / 预算 / 不确定副作用处理、MCP 握手 / JSON / SSE / 元数据及故障场景 |
+| 真实 Sandbox | 非 root、只读根、无宿主挂载 / 网络 / 凭证、时间 / 输出预算、模型执行及 Worker SIGKILL 后独立监督 |
+| 容器部署 | 构建实际镜像，启动 Gateway / Runtime / Worker 各 2 个副本、共享 MySQL / Redis，通过 Nginx 完成纯文字任务 |
+| 实际观测数据 | Collector → Tempo 含同一任务的 Gateway / Runtime / Worker spans；Prometheus 逐实例采集 6 个副本并查询持久任务指标；Grafana 仪表盘成功加载 |
+| 配置检查 | Prometheus 配置及告警规则、Compose 配置、Kubernetes kustomize 构建、前端 / 冒烟脚本语法 |
+
+CI 的 Docker / 观测栈均为临时测试资源，验证后清理，不是部署到用户生产基础设施。Kubernetes 只做清单构建，未实际应用到目标集群。
+
+本机无 Docker / Podman，容器隔离与观测栈运行证据来自 CI；本地 Maven 会按环境跳过 Docker 专项，不能用本地跳过结果冒充隔离验证。
+
+## 当前交付边界
+
+- 保留单 Agent 明确任务语义；新增的是有界工具规划循环，不是多 Agent 编排系统。
+- RAG 当前为中英文 BM25 词法召回；未接入 embedding / 向量服务，不宣称语义召回质量。
+- Memory 是 Session 隔离的显式长期事实与有界对话历史；未实现平台账号 / 用户 OAuth / 自动 LLM 记忆提取。
+- 工具、写工具、MCP、Sandbox 默认不获得执行权限；按运维允许列表、凭证与预算开启。Sandbox 是容器隔离，不是虚拟机或托管执行平台。
+- 已提交输出可恢复；崩溃前未提交的供应商 token、外部副作用和跨 Run exactly-once 不在保证范围。工具 UNKNOWN 必须核对，不能自动重复写。
+- 真实供应商凭据未配置，接口与载荷使用真实 HTTP fixture 验证；没有验证供应商质量、费用或特定新模型的可用性。
+- 尚未接入 S3 / Blob GC、平台身份体系、目标云数据库备份 / 灾备、真实 K8s 集群或容量压测。对应接口和模板不能当作已经完成生产部署。
+
+使用入口见 [README](../README.md)，实施内容见 [实施计划](enterprise-roadmap.md)。

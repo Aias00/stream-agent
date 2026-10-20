@@ -95,3 +95,5 @@ Span 包含 agent.tool.plan、agent.tool.call、agent.mcp.catalog / call、agent
 - SandboxIsolationTest / SandboxAgentIntegrationTest：真实 Docker 的权限、文件 / 网络限制、时间 / 输出预算、模型调用与 Worker SIGKILL 后的独立监督。开发机无 Docker，相关测试仅在 CI 的 SANDBOX_TEST_ENABLED=true 下执行，不能将本地跳过说成已验证。
 
 协议依据：[OpenAI Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[MCP 2025-06-18 Transports](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)。实际读取官方正文；本实现只覆盖以上声明的兼容子集，不包含文档中的所有新模型 / 新工具能力。
+
+本版完整 CI 已通过全部 66 项后端测试，无跳过，包含真实 Docker 专项；最终版本和运行证据见 [验收记录](validation.md)。

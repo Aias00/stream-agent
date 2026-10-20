@@ -43,6 +43,8 @@ cp .env.example .env
 
 兼容契约：`POST /chat/completions` 接收 SSE；`POST /audio/transcriptions` 接收 WAV multipart；`POST /audio/speech` 接收 JSON，并返回 PCM16 little-endian / mono / 24000 Hz 字节流。“兼容 Chat Completions”不自动表示供应商支持两个音频接口；仅文字时可不配置 ASR / TTS。接口适配已经通过本地 HTTP fixture 测试，尚未使用付费供应商凭据验证。
 
+企业级能力首版已完成，完整 CI 通过 **66 项后端、3 项浏览器测试**，并实际验证 6 个应用容器和观测栈。版本与边界见 [验收记录](docs/validation.md)。
+
 ## 已实现
 
 - 真实 WebSocket / gRPC 双向网络链路；持久 Session、Run、Step、Event，任务执行独立于连接。
@@ -56,6 +58,10 @@ cp .env.example .env
 - Redis Streams 作为可重建重放缓存，缺项、过期或故障时回源数据库，支持网关跨节点读取。
 - Worker 租约和 execution_epoch 隔离旧执行者；CREATED 重启后继续，过期 RUNNING 标记为需要显式重试。
 - 同事务 Outbox，可选 Kafka relay，Broker ACK 后标记、失败重试；输入 / 输出及模型处理均有上限。
+- Gateway / Runtime / Worker 可独立部署，内部 RPC 支持 mTLS、服务密钥、负载均衡和就绪检查。
+- 持久 trace context、阶段追踪、数据库权威任务 / 工具汇总、Prometheus / Tempo / Grafana 配置与实际采集验证。
+- Session 隔离的 BM25 知识召回、版本化 Memory、TTL / 删除、有界上下文及来源审计。
+- 默认关闭的受控工具循环、MCP HTTP 客户端、可选 Python 容器 Sandbox；调用台账与结果不确定性处理。
 - 不向页面暴露密钥、供应商错误正文或完整上游配置。
 
 模拟模式不识别真实语音，也不产生服务端语音。真实 TTS 使用页面的“启用语音播放”授权播放；未播放音频会保留，刷新后点击启用可继续；已播放片段不会自动重播。

@@ -67,3 +67,5 @@ ObservabilityIntegrationTest 使用真实 WS / gRPC、数据库及 SDK SpanProce
 工具、MCP、Sandbox 已接入相同 trace 体系，持久汇总包含 tool_groups 和 agent_tools_persisted 状态快照；台账包含去重请求，不等于实际外部副作用次数。详细语义及安全边界见 [工具执行](tools-mcp-sandbox.md)。
 
 多副本必须逐实例抓取运行指标，不能只抓一个负载均衡 Service。提供 [K8s Pod 发现](../deploy/observability/prometheus-kubernetes.example.yml) 与 [只读 RBAC](../deploy/kubernetes/monitoring-rbac.example.yml)，CI 使用 Docker DNS SD 验证 6 个应用副本均可采集。共享数据库状态指标仍按副本取 max，不能与本实例计数器混用。
+
+实际 Collector → Tempo、Prometheus 6 副本采集和 Grafana 仪表盘已在 CI 验证通过，具体版本与结果见 [验收记录](validation.md)。
