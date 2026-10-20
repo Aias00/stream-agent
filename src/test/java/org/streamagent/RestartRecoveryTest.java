@@ -52,17 +52,26 @@ class RestartRecoveryTest {
             }
         }finally{kill();}
     }
+    void awaitRun(WirePeer peer,String type,String id)throws Exception {
+        long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+        while(System.nanoTime()<end) {
+            var event=peer.events.poll(100,TimeUnit.MILLISECONDS);
+            if(event!=null && event.path("type").asText().equals(type) && event.path("run_id").asText().equals(id))return;
+        }
+        fail("Missing "+type+" for run "+id+"; snapshot="+peer.snapshot());
+    }
     @Test void repeatedDisconnectAndCancellationKeepFileDatabaseUsable()throws Exception {
         try {
             start();JsonNode credentials=null;
             for(int i=0;i<6;i++) {
                 try(var peer=new WirePeer(base,credentials,0)) {
-                    credentials=peer.credentials;peer.text("切换连接与取消 "+i);peer.await("text.delta");
+                    credentials=peer.credentials;peer.text("切换连接与取消 "+i);
+                    var ack=peer.acks.poll(5,TimeUnit.SECONDS);assertNotNull(ack);awaitRun(peer,"text.delta",ack.path("run_id").asText());
                     assertFalse(peer.snapshot().has("error"));
                 }
             }
             try(var peer=new WirePeer(base,credentials,0)) {
-                peer.text("最终完成");peer.await("generation.completed",30);
+                peer.text("最终完成");var ack=peer.acks.poll(5,TimeUnit.SECONDS);assertNotNull(ack);awaitRun(peer,"generation.completed",ack.path("run_id").asText());
                 assertEquals(7,peer.snapshot().path("runs").size());
                 assertEquals("COMPLETED",peer.snapshot().path("runs").get(0).path("status").asText());
             }
