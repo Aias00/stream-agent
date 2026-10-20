@@ -16,7 +16,7 @@ AGENT_AUTH_JWT_SECRET=...
 
 Compose 将认证变量传给全部角色；Kubernetes 在公共 ConfigMap 启用认证、配置 issuer / audience，并从 agent-identity Secret 的 jwt-secret 键读取密钥。未提供有效密钥时，开启认证会启动失败。
 
-JWT 使用标准库 Nimbus / Spring Security 校验，只接受 HS256、指定 issuer / audience、有效时间及必填 exp。当前提供单一发行者共享密钥接入，未实现 OIDC 跳转、JWKS / RS256、账号注册或角色管理控制台；现有 IdP 可在可信后端签发该服务专用 token，不能让浏览器签名。不同服务角色均应读取可信密钥配置。没有内置默认生产密钥。
+JWT 使用标准库 Nimbus / Spring Security 校验，支持 HS256 共享密钥或 HTTPS JWKS 的 RS256，检查 issuer / audience、有效时间及必填 exp。当前未实现 OIDC 跳转、账号注册或角色管理控制台；现有 IdP 可在可信后端签发该服务专用 token，不能让浏览器签名。不同服务角色均应读取可信密钥配置。没有内置默认生产密钥。
 
 `POST /api/sessions` 使用 `Authorization: Bearer <JWT>`，正文仅需 client_stream_id；客户端提交的 tenant / user / scopes 不作为身份来源。必要 claims：
 
