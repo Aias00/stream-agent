@@ -8,6 +8,7 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/sessions")
+@org.streamagent.deployment.EnabledRole("gateway")
 public class SessionController {
     private final DurableStore store;
     private final DatabaseTasks tasks;

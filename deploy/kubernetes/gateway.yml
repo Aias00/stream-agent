@@ -1,0 +1,113 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-gateway
+  namespace: stream-agent
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: stream-agent, component: gateway}
+  template:
+    metadata:
+      labels: {app: stream-agent, component: gateway}
+    spec:
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: stream-agent, component: gateway}
+      containers:
+        - name: agent
+          image: stream-agent:local
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          envFrom:
+            - configMapRef: {name: agent-config}
+          env:
+            - name: AGENT_ROLE
+              value: "gateway"
+            - name: AGENT_DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: agent-database, key: password}
+            - name: AGENT_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: agent-database, key: redis-password}
+            - name: AGENT_ADMIN_KEY
+              valueFrom:
+                secretKeyRef: {name: agent-admin, key: key, optional: true}
+            - name: AGENT_GRPC_SERVICE_KEY
+              valueFrom:
+                secretKeyRef: {name: agent-rpc, key: key}
+            - name: AGENT_GRPC_TLS_ENABLED
+              value: "true"
+            - name: AGENT_GRPC_CERTIFICATE
+              value: /etc/agent/tls/tls.crt
+            - name: AGENT_GRPC_PRIVATE_KEY
+              value: /etc/agent/tls/tls.key
+            - name: AGENT_GRPC_TRUST_CERTIFICATE
+              value: /etc/agent/tls/ca.crt
+            - name: AGENT_GRPC_TARGET
+              value: dns:///agent-runtime:9090
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: metrics, containerPort: 8081}
+            - {name: grpc, containerPort: 9090}
+          startupProbe:
+            httpGet: {path: /actuator/health/liveness, port: metrics}
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /actuator/health/readiness, port: metrics}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /actuator/health/liveness, port: metrics}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          volumeMounts:
+            - {name: audio, mountPath: /app/data/audio}
+            - {name: temporary, mountPath: /tmp}
+            - name: rpc-tls
+              mountPath: /etc/agent/tls
+              readOnly: true
+      volumes:
+        - name: audio
+          persistentVolumeClaim: {claimName: agent-audio}
+        - name: temporary
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+        - name: rpc-tls
+          secret:
+            secretName: agent-rpc-gateway-tls
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: agent-gateway
+  namespace: stream-agent
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: stream-agent, component: gateway}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-gateway
+  namespace: stream-agent
+spec:
+  selector: {app: stream-agent, component: gateway}
+  ports:
+    - {name: metrics, port: 8081, targetPort: metrics}
+    - {name: http, port: 8080, targetPort: http}

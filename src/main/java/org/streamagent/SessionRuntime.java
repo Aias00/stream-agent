@@ -11,13 +11,12 @@ import java.util.concurrent.*;
 public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(SessionRuntime.class);
     private final DurableStore store;
-    private final RunWorker worker;
     private final org.streamagent.output.OutputLog log;
     private final org.streamagent.output.AudioStorage blobs;
     private final TransportSettings settings;
     private final org.streamagent.observability.ExecutionTelemetry telemetry;
     private final Semaphore connections;
-    public SessionRuntime(DurableStore store, RunWorker worker, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs, TransportSettings settings, org.streamagent.observability.ExecutionTelemetry telemetry) {this.telemetry=telemetry;this.store=store;this.worker=worker;this.log=log;this.blobs=blobs;this.settings=settings;this.connections=new Semaphore(settings.maxConnections());}
+    public SessionRuntime(DurableStore store, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs, TransportSettings settings, org.streamagent.observability.ExecutionTelemetry telemetry) {this.telemetry=telemetry;this.store=store;this.log=log;this.blobs=blobs;this.settings=settings;this.connections=new Semaphore(settings.maxConnections());}
     @Override public StreamObserver<ClientEvent> connect(StreamObserver<ServerEvent> response) {
         var rpc=(ServerCallStreamObserver<ServerEvent>)response;
         if(!connections.tryAcquire()) {
@@ -111,7 +110,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
                 var result=store.accept(binding,command);
                 span.tag("run.id",result.runId());span.tag("duplicate",String.valueOf(result.duplicate()));
                 if(event.hasAudioEnd()||event.hasText()){audio.reset();overrun=false;}
-                worker.reconcile();drain();
+                drain();
                 send(ServerEvent.newBuilder().setType("command.ack").setCommandId(event.getCommandId()).setGenerationId(result.runId()).setExpectedClientSeq(result.expected()).setText(result.duplicate()?"duplicate":"accepted").build());
             }catch(RuntimeException ex){span.error("command_rejected");throw ex;}
             }

@@ -1,0 +1,100 @@
+x-agent: &agent
+  image: stream-agent:local
+  build: {context: ../.., target: runtime}
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp:rw,nosuid,noexec,size=64m]
+  mem_limit: 512m
+  cpus: 1.0
+  volumes: [audio:/app/data/audio]
+  environment: &environment
+    SERVER_ADDRESS: 0.0.0.0
+    SERVER_PORT: "8080"
+    MANAGEMENT_SERVER_PORT: "8081"
+    MANAGEMENT_SERVER_ADDRESS: 0.0.0.0
+    AGENT_DB_URL: jdbc:mysql://mysql:3306/stream_agent
+    AGENT_DB_USER: stream_agent
+    AGENT_DB_PASSWORD: ${AGENT_DB_PASSWORD:?Set AGENT_DB_PASSWORD}
+    AGENT_REDIS_ENABLED: "true"
+    AGENT_REDIS_HOST: redis
+    AGENT_REDIS_PASSWORD: ${AGENT_REDIS_PASSWORD:?Set AGENT_REDIS_PASSWORD}
+    AGENT_GRPC_SERVICE_KEY: ${AGENT_GRPC_SERVICE_KEY:?Set AGENT_GRPC_SERVICE_KEY}
+    AGENT_MODELS_MODE: ${AGENT_MODELS_MODE:-fake}
+    AGENT_MODELS_BASE_URL: ${AGENT_MODELS_BASE_URL:-https://api.openai.com/v1}
+    AGENT_MODELS_API_KEY: ${AGENT_MODELS_API_KEY:-}
+    AGENT_MODELS_CHAT_MODEL: ${AGENT_MODELS_CHAT_MODEL:-}
+    AGENT_MODELS_TTS_ENABLED: "false"
+    AGENT_AUDIO_BLOB_DIR: /app/data/audio
+    AGENT_TRACING_EXPORT_ENABLED: ${AGENT_TRACING_EXPORT_ENABLED:-false}
+    AGENT_TRACING_ENDPOINT: ${AGENT_TRACING_ENDPOINT:-http://collector:4318/v1/traces}
+    AGENT_ADMIN_KEY: ${AGENT_ADMIN_KEY:-}
+    AGENT_GATEWAY_ALLOWED_ORIGINS: ${AGENT_GATEWAY_ALLOWED_ORIGINS:-}
+    AGENT_WORKER_DRAIN_MS: ${AGENT_WORKER_DRAIN_MS:-10000}
+    AGENT_WORKER_MAX_ACTIVE: ${AGENT_WORKER_MAX_ACTIVE:-16}
+  depends_on:
+    mysql: {condition: service_healthy}
+    redis: {condition: service_healthy}
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: stream_agent
+      MYSQL_USER: stream_agent
+      MYSQL_PASSWORD: ${AGENT_DB_PASSWORD:?Set AGENT_DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}
+    volumes: [mysql-data:/var/lib/mysql]
+    healthcheck:
+      test: [CMD-SHELL, 'mysqladmin ping -h localhost -p"$$MYSQL_ROOT_PASSWORD" --silent']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    mem_limit: 768m
+  redis:
+    image: redis:7.4
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${AGENT_REDIS_PASSWORD:?Set AGENT_REDIS_PASSWORD}
+    command: [sh, -c, 'exec redis-server --appendonly yes --appendfsync everysec --requirepass "$$REDIS_PASSWORD"']
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+  runtime:
+    <<: *agent
+    environment:
+      <<: *environment
+      AGENT_ROLE: runtime
+      AGENT_GRPC_BIND_HOST: 0.0.0.0
+  gateway:
+    <<: *agent
+    environment:
+      <<: *environment
+      AGENT_ROLE: gateway
+      AGENT_GRPC_TARGET: dns:///runtime:9090
+    depends_on:
+      mysql: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      runtime: {condition: service_healthy}
+  worker:
+    <<: *agent
+    environment:
+      <<: *environment
+      AGENT_ROLE: worker
+  ingress:
+    image: nginx:1.28-alpine
+    restart: unless-stopped
+    ports: ["127.0.0.1:18080:8080"]
+    volumes: ["./nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+    depends_on:
+      gateway: {condition: service_healthy}
+    mem_limit: 64m
+volumes:
+  mysql-data:
+  redis-data:
+  audio:

@@ -6,6 +6,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.Map;
 
 @RestController
+@org.streamagent.deployment.EnabledRole("gateway")
 public class ModelInfoController {
     private final Models models;
     private final TransportSettings transport;

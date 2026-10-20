@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.*;
     "agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:governance;MODE=MySQL;DB_CLOSE_DELAY=-1",
     "agent.transport.heartbeat-interval-ms=200","agent.transport.heartbeat-timeout-ms=3000",
     "agent.transport.connect-timeout-ms=800","agent.transport.ack-timeout-ms=1500",
-    "agent.transport.max-connections=2","agent.transport.commands-per-second=1","agent.transport.command-burst=2"})
+    "agent.gateway.allowed-origins=https://agent.example.test","agent.transport.max-connections=2","agent.transport.commands-per-second=1","agent.transport.command-burst=2"})
 @Import(ConnectionGovernanceTest.FastText.class)
 class ConnectionGovernanceTest {
     @TestConfiguration static class FastText {
@@ -78,6 +78,25 @@ class ConnectionGovernanceTest {
             assertTrue(peer.closed.handle((code,error)->true).get(3,TimeUnit.SECONDS));
             assertEquals(0,peer.snapshot().path("runs").size());
         }
+    }
+    @Test void explicitHttpsOriginIsAllowedAndOtherOriginsAreRejected()throws Exception {
+        com.fasterxml.jackson.databind.JsonNode credentials;
+        try(var peer=new WirePeer(port)) {credentials=peer.credentials;peer.ws.sendClose(1000,"done").join();peer.closed.get(3,TimeUnit.SECONDS);}
+        var ready=new CompletableFuture<Boolean>();
+        var allowed=HttpClient.newHttpClient().newWebSocketBuilder().header("Origin","https://agent.example.test").buildAsync(URI.create("ws://127.0.0.1:"+port+"/ws"),new WebSocket.Listener(){
+            final StringBuilder text=new StringBuilder();
+            public void onOpen(WebSocket socket){socket.request(1);}
+            public CompletionStage<?> onText(WebSocket socket,CharSequence part,boolean last){text.append(part);if(last){try{if(WirePeer.JSON.readTree(text.toString()).path("type").asText().equals("session.ready"))ready.complete(true);}catch(Exception e){ready.completeExceptionally(e);}text.setLength(0);}socket.request(1);return null;}
+        }).join();
+        try {
+            allowed.sendText(WirePeer.JSON.writeValueAsString(Map.of("type","session.resume","session_id",credentials.path("session_id").asText(),"resume_token",credentials.path("resume_token").asText(),"client_stream_id",credentials.path("client_stream_id").asText(),"last_server_seq",0)),true).join();assertTrue(ready.get(3,TimeUnit.SECONDS));
+            var denied=new CompletableFuture<Integer>();
+            var rejected=HttpClient.newHttpClient().newWebSocketBuilder().header("Origin","https://other.example.test").buildAsync(URI.create("ws://127.0.0.1:"+port+"/ws"),new WebSocket.Listener(){
+                public void onOpen(WebSocket socket){socket.request(1);}
+                public CompletionStage<?> onClose(WebSocket socket,int code,String reason){denied.complete(code);return null;}
+            }).join();
+            try{assertEquals(1008,denied.get(3,TimeUnit.SECONDS));}finally{rejected.abort();}
+        }finally{allowed.abort();}
     }
     @Test void grpcClientWithoutResumeIsTimedOut()throws Exception {
         var ended=new CompletableFuture<io.grpc.Status>();

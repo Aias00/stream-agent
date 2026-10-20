@@ -131,3 +131,5 @@ export AGENT_REDIS_PORT=6379
 连接存活和背压已补齐：双向心跳、gRPC keepalive、手动流控、32 条 ACK 窗口、连接 / 队列 / 命令限额和重连退避。配置及验证边界见 [连接治理](docs/connection-governance.md)。
 
 企业级演进的执行顺序见 [实施计划](docs/enterprise-roadmap.md)。执行 trace、持久任务指标、Prometheus 与观测栈配置见 [可观测性](docs/observability.md)；全局任务汇总默认关闭，启用需配置管理密钥。
+
+分布式运行支持 all / gateway / runtime / worker 角色，内部 RPC 可启用 mTLS。源码镜像、Compose、多副本 Kubernetes 模板及故障语义见 [分布式部署](docs/distributed-deployment.md)。

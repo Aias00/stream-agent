@@ -12,17 +12,19 @@ import java.util.concurrent.*;
 import java.util.stream.Stream;
 
 @Component
-@EnableScheduling
+@org.streamagent.deployment.EnabledRole("worker")
 public class RunWorker {
     private final DurableStore store;
     private final Models models;
     private final org.streamagent.output.AudioStorage blobs;
     private final long lease;
     private final org.streamagent.observability.ExecutionTelemetry telemetry;
-    private final String owner = UUID.randomUUID().toString();
+    private final String owner;
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, Work> running = new ConcurrentHashMap<>();
-    private volatile boolean closed;
+    private volatile boolean closed,draining;
+    private final long drainMs;
+    private final int maxActive;
     private static final class Work {
         final DurableStore.Run run;
         final Map<String,org.streamagent.observability.ExecutionTelemetry.Scope> spans=new HashMap<>();
@@ -38,17 +40,21 @@ public class RunWorker {
             cancelled=true;var s=stream;if(s!=null)s.close();
         }
     }
-    public RunWorker(DurableStore store, Models models, org.streamagent.output.AudioStorage blobs, @Value("${agent.worker.lease-ms:10000}") long lease, org.streamagent.observability.ExecutionTelemetry telemetry) {
+    public RunWorker(DurableStore store, Models models, org.streamagent.output.AudioStorage blobs, @Value("${agent.worker.lease-ms:10000}") long lease, org.streamagent.observability.ExecutionTelemetry telemetry,@Value("${agent.worker.id:}")String workerId,@Value("${agent.worker.drain-ms:10000}")long drainMs,@Value("${agent.worker.max-active:16}")int maxActive) {
+        if(drainMs<0 || drainMs>90000 || maxActive<1 || maxActive>256)throw new IllegalArgumentException("invalid worker drain or concurrency limits");
+        this.drainMs=drainMs;this.maxActive=maxActive;
+        this.owner=workerId.isBlank()?UUID.randomUUID().toString():workerId;
+        if(!owner.matches("[A-Za-z0-9_-]{1,36}"))throw new IllegalArgumentException("invalid agent.worker.id");
         this.store=store;this.models=models;this.blobs=blobs;this.lease=lease;this.telemetry=telemetry;
         telemetry.gauge("agent.worker.active",v->running.size(),this);
     }
     @Scheduled(fixedDelayString="${agent.worker.poll-ms:100}")
     public void poll() {
-        if(closed)return;
+        if(closed || draining)return;
         store.recoverExpired();
         reconcile();
         for(String id:store.candidates()) {
-            if(running.size()>=16)break;
+            if(running.size()>=maxActive)break;
             var run=store.claim(id,owner,lease);if(run==null)continue;
             var work=new Work(run);
             work.task=new FutureTask<>(()-> { execute(work); return null; }) {
@@ -124,7 +130,14 @@ public class RunWorker {
         }
     }
     @PreDestroy public void close() {
+        draining=true;
+        long end=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(drainMs),renewAt=0;
+        while(!running.isEmpty() && System.nanoTime()<end) {
+            if(System.nanoTime()>=renewAt){renew();renewAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(Math.max(100,lease/3));}
+            try{Thread.sleep(100);}catch(InterruptedException ex){Thread.currentThread().interrupt();break;}
+        }
         closed=true;running.values().forEach(Work::cancel);threads.shutdown();
+        try{threads.awaitTermination(2,TimeUnit.SECONDS);}catch(InterruptedException ex){Thread.currentThread().interrupt();}
         // Leave RUNNING rows intact. Lease expiry enables recovery after a crash or restart.
     }
 }

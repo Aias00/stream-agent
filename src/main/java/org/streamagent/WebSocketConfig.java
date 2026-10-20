@@ -15,8 +15,12 @@ import java.util.*;
 import java.util.concurrent.ArrayBlockingQueue;
 
 @Configuration
-@org.springframework.boot.context.properties.EnableConfigurationProperties(TransportSettings.class)
+@org.streamagent.deployment.EnabledRole("gateway")
 public class WebSocketConfig {
+    private final Set<String> allowedOrigins;
+    public WebSocketConfig(@org.springframework.beans.factory.annotation.Value("${agent.gateway.allowed-origins:}")String origins) {
+        allowedOrigins=Arrays.stream(origins.split(",")).map(String::trim).filter(s->!s.isEmpty()).collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
     @Bean WebSocketHandlerAdapter handlerAdapter() { return new WebSocketHandlerAdapter(); }
     @Bean HandlerMapping wsMapping(GrpcTransport transport, ObjectMapper mapper, TransportSettings settings) {
         var connections=new java.util.concurrent.Semaphore(settings.maxConnections());
@@ -31,7 +35,7 @@ public class WebSocketConfig {
             // Demo binds HTTP to loopback; reject cross-origin browser connections.
             String origin = session.getHandshakeInfo().getHeaders().getOrigin();
             String host = session.getHandshakeInfo().getHeaders().getFirst("Host");
-            if (origin != null && !origin.equals("http://" + host)) return session.close(CloseStatus.POLICY_VIOLATION);
+            if (origin != null && !(allowedOrigins.isEmpty()?origin.equals("http://"+host):allowedOrigins.contains(origin))) return session.close(CloseStatus.POLICY_VIOLATION);
             Sinks.Many<ServerEvent> events = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(settings.queueEvents()));
             var bufferedBytes=new java.util.concurrent.atomic.AtomicLong();
             var observer = new ClientResponseObserver<ClientEvent, ServerEvent>() {

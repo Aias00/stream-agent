@@ -1,0 +1,11 @@
+.git
+target/*
+!target/stream-agent-0.1.0-SNAPSHOT.jar
+node_modules
+data
+.env
+*.log
+playwright-report
+test-results
+**/.env
+**/*.pem

@@ -12,7 +12,10 @@ public class OutputLog {
     private final DurableStore store;
     private final RedisOutputCache cache;
     private final long retention;
-    public OutputLog(DurableStore store,RedisOutputCache cache,@Value("${agent.output.retention-ms:0}")long retention){this.store=store;this.cache=cache;this.retention=retention;}
+    private boolean projector=true;
+    @org.springframework.beans.factory.annotation.Autowired
+    public OutputLog(DurableStore store,RedisOutputCache cache,@Value("${agent.output.retention-ms:0}")long retention,org.streamagent.deployment.DeploymentSettings deployment){this(store,cache,retention);projector=deployment.enabled("worker");}
+    public OutputLog(DurableStore store,RedisOutputCache cache,long retention){this.store=store;this.cache=cache;this.retention=retention;}
     public List<ServerEvent> read(String session,long after,int count){
         if(cache.enabled())try{
             var result=cache.read(session,after,count);
@@ -22,9 +25,9 @@ public class OutputLog {
         return store.events(session,after,count);
     }
     @Scheduled(fixedDelay=100) public void project(){
-        if(!cache.enabled())return;
+        if(!projector || !cache.enabled())return;
         try{for(String session:store.sessions())for(var event:store.events(session,cache.last(session),128))cache.put(event);}
         catch(RuntimeException ignored){/* Redis is a replaceable cache; the next pass retries from its current tail. */}
     }
-    @Scheduled(fixedDelay=60000) public void cleanup(){if(retention>0)for(String session:store.sessions())store.trim(session,retention);}
+    @Scheduled(fixedDelay=60000) public void cleanup(){if(projector && retention>0)for(String session:store.sessions())store.trim(session,retention);}
 }

@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 
 @Component
 @ConditionalOnProperty(name="agent.kafka.enabled",havingValue="true")
+@org.streamagent.deployment.EnabledRole("worker")
 public class OutboxRelay {
     private final DurableStore store;
     private final KafkaTemplate<String,String> kafka;

@@ -44,6 +44,14 @@ jobs:
         run: |
           GRAFANA_ADMIN_PASSWORD=ci-config-validation docker compose -f deploy/observability/compose.yml config --quiet
           docker run --rm --entrypoint promtool -v "$PWD/deploy/observability:/etc/prometheus:ro" prom/prometheus:v3.2.1 check config /etc/prometheus/prometheus.yml
+      - name: Validate distributed Compose
+        env:
+          AGENT_DB_PASSWORD: ci-validation
+          MYSQL_ROOT_PASSWORD: ci-validation
+          AGENT_REDIS_PASSWORD: ci-validation
+          AGENT_GRPC_SERVICE_KEY: ci-validation
+        run: docker compose -f deploy/distributed/compose.yml config --quiet
+      - run: kubectl kustomize deploy/kubernetes > /tmp/stream-agent-kubernetes.yml
       - run: mvn -B verify
       - run: node --check src/main/resources/static/app.js
       - run: node --check src/main/resources/static/pcm-worklet.js
@@ -51,6 +59,27 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
+      - name: Build and smoke test distributed containers
+        env:
+          AGENT_DB_PASSWORD: ci-validation-db
+          MYSQL_ROOT_PASSWORD: ci-validation-root
+          AGENT_REDIS_PASSWORD: ci-validation-redis
+          AGENT_GRPC_SERVICE_KEY: ci-validation-rpc
+        run: |
+          docker build --target packaged -t stream-agent:local .
+          docker compose -f deploy/distributed/compose.yml up -d --no-build --wait --wait-timeout 180
+          node scripts/smoke-distributed.mjs
+      - name: Collect distributed container logs and clean up
+        if: always()
+        env:
+          AGENT_DB_PASSWORD: ci-validation-db
+          MYSQL_ROOT_PASSWORD: ci-validation-root
+          AGENT_REDIS_PASSWORD: ci-validation-redis
+          AGENT_GRPC_SERVICE_KEY: ci-validation-rpc
+        run: |
+          mkdir -p target/deployment-logs
+          docker compose -f deploy/distributed/compose.yml logs --no-color > target/deployment-logs/compose.log 2>&1 || true
+          docker compose -f deploy/distributed/compose.yml down -v --remove-orphans
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -58,4 +87,6 @@ jobs:
           path: |
             target/surefire-reports/
             target/restart-process-logs/
+            target/distributed-process-logs/
+            target/deployment-logs/
             test-results/
