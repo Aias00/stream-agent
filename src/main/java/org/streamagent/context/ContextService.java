@@ -19,6 +19,8 @@ public class ContextService {
     private final ExecutionTelemetry telemetry;
     private final boolean ragEnabled,memoryEnabled;
     private final int budget;
+    @Value("${agent.context.rag-top-k:4}") private int ragTopK=4;
+    @jakarta.annotation.PostConstruct void validateTopK(){if(ragTopK<1 || ragTopK>10)throw new IllegalArgumentException("invalid RAG top K");}
     public ContextService(Retriever retriever,MemoryService memory,DurableStore store,JdbcTemplate db,ExecutionTelemetry telemetry,
         @Value("${agent.context.rag-enabled:true}")boolean ragEnabled,@Value("${agent.context.memory-enabled:true}")boolean memoryEnabled,@Value("${agent.context.max-characters:16000}")int budget,com.fasterxml.jackson.databind.ObjectMapper json) {
         this.json=json;
@@ -29,7 +31,7 @@ public class ContextService {
         List<Retriever.Hit> hits;List<MemoryService.Memory> memories;
         store.step(run,"RAG","RUNNING");
         try(var span=telemetry.detached("agent.stage.rag",traceParent,Map.of("run.id",run.id(),"session.id",run.sessionId()))) {
-            hits=ragEnabled?retriever.retrieve(run.sessionId(),query,4,Math.min(4000,budget/4)):List.of();span.tag("rag.hits",String.valueOf(hits.size()));
+            hits=ragEnabled?retriever.retrieve(run.sessionId(),query,ragTopK,Math.min(4000,budget/4)):List.of();span.tag("rag.hits",String.valueOf(hits.size()));
         }
         store.step(run,"RAG","COMPLETED");store.step(run,"MEMORY","RUNNING");
         try(var span=telemetry.detached("agent.stage.memory",traceParent,Map.of("run.id",run.id(),"session.id",run.sessionId()))) {
@@ -56,7 +58,7 @@ public class ContextService {
         messages.addAll(selected);messages.add(new Models.Message("user",query));
         var sources=hits.stream().map(hit->Map.of("chunk_id",hit.chunk_id(),"document_id",hit.document_id(),"score",hit.score(),"sha256",TextTerms.hash(hit.text()))).toList();
         var facts=memories.stream().map(m->Map.of("memory_id",m.memory_id(),"version",m.version(),"sha256",TextTerms.hash(m.text()))).toList();
-        String provenance=store.json(Map.of("knowledge",sources,"memory",facts,"strategy","bm25","history_messages",selected.size()));int characters=used;
+        String provenance=store.json(Map.of("knowledge",sources,"memory",facts,"strategy","bm25","retrieval_policy",retriever instanceof KnowledgeService k?k.policy():Map.of(),"top_k",ragTopK,"history_messages",selected.size()));int characters=used;
         boolean committed=store.fenced(run,()->db.update("INSERT INTO agent_run_context(run_id,session_id,provenance,context_characters,created_at) VALUES(?,?,?,?,?)",run.id(),run.sessionId(),provenance,characters,store.now()));
         if(!committed)throw new CancellationException("execution fenced during context construction");
         return List.copyOf(messages);
@@ -65,6 +67,10 @@ public class ContextService {
         var found=db.query("SELECT provenance,context_characters,created_at FROM agent_run_context WHERE run_id=? AND session_id=?",(r,i)-> {
             try {return Map.<String,Object>of("provenance",json.readTree(r.getString(1)),"context_characters",r.getInt(2),"created_at",r.getLong(3));}catch(Exception ex){throw new IllegalStateException("invalid stored provenance",ex);}
         },run,session);
-        return found.isEmpty()?Map.of():found.getFirst();
+        var result=new LinkedHashMap<String,Object>(found.isEmpty()?Map.of():found.getFirst());
+        var usage=db.query("SELECT call_id,kind,estimated_input_tokens,reserved_tokens,actual_input_tokens,actual_output_tokens FROM agent_model_usage WHERE session_id=? AND run_id=? ORDER BY created_at,call_id",(r,i)-> {
+            var row=new LinkedHashMap<String,Object>();row.put("call_id",r.getString(1));row.put("kind",r.getString(2));row.put("estimated_input_tokens",r.getInt(3));row.put("reserved_tokens",r.getInt(4));row.put("actual_input_tokens",r.getObject(5));row.put("actual_output_tokens",r.getObject(6));return row;
+        },session,run);
+        result.put("model_usage",usage);return result;
     }
 }

@@ -12,12 +12,23 @@ import java.util.concurrent.CancellationException;
 @Component
 @EnabledRole("worker")
 public class ToolEngine {
+    public static class TransientFailure extends RuntimeException {public TransientFailure(){super("upstream temporarily unavailable");}}
     public static class UncertainOutcome extends RuntimeException {public UncertainOutcome(){super("tool outcome uncertain; reconcile before retrying");}}
+    @org.springframework.beans.factory.annotation.Value("${agent.tools.max-retries:2}") private int maxRetries=2;
+    @org.springframework.beans.factory.annotation.Value("${agent.tools.retry-backoff-ms:100}") private long backoffMs=100;
+    @jakarta.annotation.PostConstruct void validateRetry(){if(maxRetries<0 || maxRetries>5 || backoffMs<1 || backoffMs>2000)throw new IllegalArgumentException("invalid tool retry policy");}
     private final ToolLedger ledger;
     private final DurableStore store;
     private final ToolSettings settings;
     private final ExecutionTelemetry telemetry;
     public ToolEngine(ToolLedger ledger,DurableStore store,ToolSettings settings,ExecutionTelemetry telemetry){this.ledger=ledger;this.store=store;this.settings=settings;this.telemetry=telemetry;}
+    public static boolean retryable(boolean writes,Exception failure,int attempt,int retries) {
+        if(writes || attempt>retries || failure instanceof com.fasterxml.jackson.core.JsonProcessingException || failure instanceof java.nio.charset.CharacterCodingException)return false;
+        if(failure instanceof ToolFailure f)return !f.uncertain() && Set.of("sandbox_busy","sandbox_backend_unavailable","upstream_unavailable").contains(f.code());
+        return failure instanceof TransientFailure || failure instanceof java.io.IOException || failure instanceof java.util.concurrent.TimeoutException
+            || failure instanceof org.springframework.web.reactive.function.client.WebClientRequestException
+            || failure instanceof org.springframework.web.reactive.function.client.WebClientResponseException e && (e.getStatusCode().value()==429 || e.getStatusCode().is5xxServerError());
+    }
     public String execute(DurableStore.Run run,Models.ToolCall call,int ordinal,Map<String,ToolRegistry.Definition> available,long deadline,String traceParent) {
         if(!"function".equals(call.type()))throw new IllegalArgumentException("unsupported model tool type");
         if(ordinal>settings.maxCalls() || !settings.enabled())throw new IllegalStateException("tool call budget exceeded");
@@ -30,7 +41,24 @@ public class ToolEngine {
                 if(definition==null)throw new IllegalArgumentException("tool not allowed");
                 if(!store.active(run) || System.nanoTime()>=deadline)throw new CancellationException("tool deadline or execution fence");
                 var parsed=definition.validator().parse(arguments);
-                invoked=true;Object value=definition.invoker().invoke(new ToolRegistry.Invocation(run,started.id(),deadline,span.parent()),parsed);
+                invoked=true;Object value=null;
+                for(int attempt=1;;attempt++) {
+                    if(!store.active(run) || System.nanoTime()>=deadline)throw new CancellationException("tool retry fenced or timed out");
+                    ledger.attempt(run,started.id(),attempt);
+                    try {value=definition.invoker().invoke(new ToolRegistry.Invocation(run,started.id(),deadline,span.parent()),parsed);break;}
+                    catch(Exception failure) {
+                        if(!retryable(definition.writes(),failure,attempt,maxRetries))throw failure;
+                        telemetry.event("agent.tool.retry","scheduled");
+                        long delay=Math.min(2000,backoffMs*(1L<<(attempt-1)));
+                        delay=java.util.concurrent.ThreadLocalRandom.current().nextLong(Math.max(1,delay/2),delay+1);
+                        long until=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(delay);
+                        if(until>=deadline)throw failure;
+                        while(System.nanoTime()<until) {
+                            if(!store.active(run))throw new CancellationException("tool retry fenced");
+                            java.util.concurrent.locks.LockSupport.parkNanos(Math.min(20_000_000,until-System.nanoTime()));
+                        }
+                    }
+                }
                 if(!store.active(run))throw new CancellationException("tool result fenced");
                 result=store.json(Map.of("ok",true,"value",value));
                 if(TextTerms.characters(result)>settings.maxResultCharacters())throw new IllegalArgumentException("tool result budget exceeded");

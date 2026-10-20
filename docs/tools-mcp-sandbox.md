@@ -97,3 +97,5 @@ Span 包含 agent.tool.plan、agent.tool.call、agent.mcp.catalog / call、agent
 协议依据：[OpenAI Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[MCP 2025-06-18 Transports](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)。实际读取官方正文；本实现只覆盖以上声明的兼容子集，不包含文档中的所有新模型 / 新工具能力。
 
 本版完整 CI 已通过全部 66 项后端测试，无跳过，包含真实 Docker 专项；最终版本和运行证据见 [验收记录](validation.md)。
+
+召回质量评测、只读工具重试及持久 token 预算的参数和边界见 [执行控制说明](execution-controls.md)。

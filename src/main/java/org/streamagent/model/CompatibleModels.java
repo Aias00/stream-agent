@@ -26,12 +26,26 @@ public final class CompatibleModels implements Models {
         if (!settings.getApiKey().isBlank()) builder.defaultHeaders(h -> h.setBearerAuth(settings.getApiKey()));
         http = builder.build();
     }
+    private record Request(Map<String,Object> body,ModelBudget.Ticket ticket){}
+    private Request request(List<Message> messages,List<ToolSpec> tools,boolean stream) {
+        var body=new LinkedHashMap<String,Object>();body.put("model",settings.getChatModel());body.put("stream",stream);body.put("messages",messages);
+        body.put("max_completion_tokens",settings.getMaxOutputTokens());
+        if(stream)body.put("stream_options",Map.of("include_usage",true));
+        else {body.put("tools",tools);body.put("tool_choice","auto");body.put("parallel_tool_calls",false);}
+        // UTF-8 bytes plus explicit framing allowance: conservative estimate, not provider billing tokens.
+        int estimated;
+        try {estimated=Math.addExact(mapper.writeValueAsBytes(body).length,Math.multiplyExact(messages.size()+tools.size(),32));}
+        catch(Exception e){throw new IllegalArgumentException("model input cannot be estimated",e);}
+        if(estimated>settings.getMaxInputTokens())throw new ModelBudget.Exceeded("model input token estimate exceeds budget");
+        return new Request(body,ModelBudget.reserve(estimated,settings.getMaxOutputTokens(),stream?"chat":"plan"));
+    }
     public String mode() { return "compatible"; }
     public Flux<String> chat(List<Message> messages) {
+        var request=request(messages,List.of(),true);
         return Flux.defer(() -> {
             boolean[] done = {false};
             return http.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(Map.of("model", settings.getChatModel(), "stream", true, "messages", messages))
+                .bodyValue(request.body())
                 .retrieve().onStatus(HttpStatusCode::isError, r -> r.releaseBody().thenReturn(new IllegalStateException("chat upstream HTTP " + r.statusCode().value())))
                 .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {})
                 .timeout(Duration.ofSeconds(15)).takeUntil(e -> "[DONE]".equals(e.data()))
@@ -41,6 +55,7 @@ public final class CompatibleModels implements Models {
                     if (data.equals("[DONE]")) { done[0] = true; return; }
                     try {
                         JsonNode node = mapper.readTree(data);
+                        request.ticket().usage(node.path("usage"));
                         if (node.has("error")) throw new IllegalStateException("chat upstream returned an error");
                         JsonNode choice = node.path("choices").path(0);
                         String reason = choice.path("finish_reason").asText("");
@@ -56,12 +71,14 @@ public final class CompatibleModels implements Models {
         });
     }
     @Override public Mono<Plan> plan(List<Message> messages,List<ToolSpec> tools) {
+        var request=request(messages,tools,false);
         return http.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON)
-            .bodyValue(Map.of("model",settings.getChatModel(),"stream",false,"messages",messages,"tools",tools,"tool_choice","auto","parallel_tool_calls",false))
+            .bodyValue(request.body())
             .retrieve().onStatus(HttpStatusCode::isError,r->r.releaseBody().thenReturn(new IllegalStateException("tool planning upstream HTTP "+r.statusCode().value())))
             .bodyToMono(JsonNode.class).timeout(Duration.ofSeconds(10))
             .switchIfEmpty(Mono.error(new IllegalStateException("empty tool plan")))
             .map(node->{
+                request.ticket().usage(node.path("usage"));
                 var choice=node.path("choices").path(0);String reason=choice.path("finish_reason").asText();var message=choice.path("message");
                 if(node.has("error") || !Set.of("stop","tool_calls").contains(reason))throw new IllegalStateException("incomplete tool plan");
                 var calls=new ArrayList<ToolCall>();var values=message.path("tool_calls");

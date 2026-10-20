@@ -14,6 +14,7 @@ import java.util.stream.Stream;
 @Component
 @org.streamagent.deployment.EnabledRole("worker")
 public class RunWorker implements org.springframework.context.SmartLifecycle {
+    private final ModelBudget modelBudget;
     private final DurableStore store;
     private final Models models;
     private final org.streamagent.output.AudioStorage blobs;
@@ -42,7 +43,8 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             cancelled=true;var s=stream;if(s!=null)s.close();
         }
     }
-    public RunWorker(DurableStore store, Models models, org.streamagent.output.AudioStorage blobs, @Value("${agent.worker.lease-ms:10000}") long lease, org.streamagent.observability.ExecutionTelemetry telemetry,@Value("${agent.worker.id:}")String workerId,@Value("${agent.worker.drain-ms:10000}")long drainMs,@Value("${agent.worker.max-active:16}")int maxActive,org.streamagent.context.ContextService context,org.streamagent.tools.AgentTools agentTools) {
+    public RunWorker(DurableStore store, Models models, org.streamagent.output.AudioStorage blobs, @Value("${agent.worker.lease-ms:10000}") long lease, org.streamagent.observability.ExecutionTelemetry telemetry,@Value("${agent.worker.id:}")String workerId,@Value("${agent.worker.drain-ms:10000}")long drainMs,@Value("${agent.worker.max-active:16}")int maxActive,org.streamagent.context.ContextService context,org.streamagent.tools.AgentTools agentTools,ModelBudget modelBudget) {
+        this.modelBudget=modelBudget;
         this.agentTools=agentTools;
         this.context=context;
         if(drainMs<0 || drainMs>90000 || maxActive<1 || maxActive>256)throw new IllegalArgumentException("invalid worker drain or concurrency limits");
@@ -76,7 +78,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
         var run=work.run;
         var execution=telemetry.open("agent.run",store.traceParent(run.id()),Map.of("run.id",run.id(),"session.id",run.sessionId(),"execution.epoch",String.valueOf(run.epoch())));
         work.traceParent=execution.parent();
-        try {
+        try(var budget=modelBudget.open(run)) {
             if(work.cancelled || closed)return;
             String text=run.text();
             if(text.isEmpty()) {
@@ -115,10 +117,11 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             }
             flushSteps(work);
             if(answer.isEmpty())throw new IllegalStateException("empty answer");
+            budget.flush();
             store.complete(run,answer.toString());
         }catch(Exception ex) {
             execution.error("execution_failed");
-            if(!closed && !work.cancelled && !Thread.currentThread().isInterrupted())store.fail(run,ex instanceof org.streamagent.tools.ToolEngine.UncertainOutcome?"A tool outcome is uncertain. Check tool history before retrying to avoid duplicate external effects.":"Model or tool execution failed or timed out; inspect task history and configuration.");
+            if(!closed && !work.cancelled && !Thread.currentThread().isInterrupted())store.fail(run,ex instanceof ModelBudget.Exceeded?"Token budget exceeded; reduce context or adjust model token limits.":ex instanceof org.streamagent.tools.ToolEngine.UncertainOutcome?"A tool outcome is uncertain. Check tool history before retrying to avoid duplicate external effects.":"Model or tool execution failed or timed out; inspect task history and configuration.");
         }finally {
             if(closed || work.cancelled)execution.cancelled();
             for(var stage:work.spans.values()){stage.cancelled();stage.close();}

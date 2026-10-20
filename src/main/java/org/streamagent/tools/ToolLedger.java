@@ -53,6 +53,9 @@ public class ToolLedger {
         if(node.isArray()){var values=new ArrayList<Object>();for(var child:node)values.add(canonical(child,level+1));return values;}
         if(node.isNumber())return node.decimalValue().stripTrailingZeros();if(node.isBoolean())return node.asBoolean();if(node.isNull())return null;return node.asText();
     }
+    public void attempt(DurableStore.Run run,String id,int attempt) {
+        if(!store.fenced(run,()-> {if(db.update("UPDATE agent_tool_call SET attempts=? WHERE call_id=? AND run_id=? AND execution_epoch=? AND status='STARTED'",attempt,id,run.id(),run.epoch())!=1)throw new IllegalStateException("tool attempt already finalized");}))throw new CancellationException("tool retry fenced");
+    }
     public void finish(DurableStore.Run run,String id,String status,String body,String error) {
         if(!Set.of("COMPLETED","FAILED","UNKNOWN").contains(status))throw new IllegalArgumentException("invalid tool status");
         boolean active=store.fenced(run,()-> {
@@ -63,8 +66,8 @@ public class ToolLedger {
         if(!active)throw new CancellationException("tool result fenced");
     }
     public List<Map<String,Object>> calls(String session,String run) {
-        return db.query("SELECT call_id,tool_name,ordinal,status,arguments_hash,schema_hash,result_json,error_code,created_at,finished_at FROM agent_tool_call WHERE session_id=? AND run_id=? ORDER BY ordinal LIMIT 16",(r,i)-> {
-            var row=new LinkedHashMap<String,Object>();for(String key:List.of("call_id","tool_name","status","arguments_hash","schema_hash","result_json","error_code"))row.put(key,r.getString(key));row.put("ordinal",r.getInt("ordinal"));row.put("created_at",r.getLong("created_at"));row.put("finished_at",r.getLong("finished_at"));return row;
+        return db.query("SELECT call_id,tool_name,ordinal,attempts,status,arguments_hash,schema_hash,result_json,error_code,created_at,finished_at FROM agent_tool_call WHERE session_id=? AND run_id=? ORDER BY ordinal LIMIT 16",(r,i)-> {
+            var row=new LinkedHashMap<String,Object>();for(String key:List.of("call_id","tool_name","status","arguments_hash","schema_hash","result_json","error_code"))row.put(key,r.getString(key));row.put("ordinal",r.getInt("ordinal"));row.put("attempts",r.getInt("attempts"));row.put("created_at",r.getLong("created_at"));row.put("finished_at",r.getLong("finished_at"));return row;
         },session,run);
     }
 }

@@ -46,6 +46,18 @@ public class KnowledgeService implements Retriever {
             return db.update("DELETE FROM agent_document WHERE session_id=? AND document_id=?",session,document)>0;
         });
     }
+    @org.springframework.beans.factory.annotation.Value("${agent.context.rag-min-score:0}")
+    private double minScore=0;
+    @org.springframework.beans.factory.annotation.Value("${agent.context.rag-min-coverage:0}")
+    private double minCoverage=0;
+    @org.springframework.beans.factory.annotation.Value("${agent.context.rag-relative-score:0}")
+    private double relativeScore=0;
+    @org.springframework.beans.factory.annotation.Value("${agent.context.rag-max-per-document:10}")
+    private int maxPerDocument=10;
+    @jakarta.annotation.PostConstruct void validateRetrieval() {
+        if(!Double.isFinite(minScore) || minScore<0 || !Double.isFinite(minCoverage) || minCoverage<0 || minCoverage>1 || !Double.isFinite(relativeScore) || relativeScore<0 || relativeScore>1 || maxPerDocument<1 || maxPerDocument>10)throw new IllegalArgumentException("invalid RAG quality limits");
+    }
+    public Map<String,Object> policy(){return Map.of("min_score",minScore,"min_coverage",minCoverage,"relative_score",relativeScore,"max_per_document",maxPerDocument);}
     private record Candidate(String id,String document,String title,String source,String body,Map<String,Integer> terms,int count){}
     @Override public List<Hit> retrieve(String session,String query,int topK,int characterBudget) {
         if(query==null || query.isBlank() || TextTerms.characters(query)>4000 || topK<1 || topK>10 || characterBudget<1 || characterBudget>8000)throw new IllegalArgumentException("invalid retrieval request");
@@ -64,12 +76,16 @@ public class KnowledgeService implements Retriever {
                 double idf=Math.log(1+(candidates.size()-df.get(term)+0.5)/(df.get(term)+0.5));
                 score+=idf*frequency*2.2/(frequency+1.2*(0.25+0.75*candidate.count()/average));
             }
-            if(score>0)ranked.add(new Hit(candidate.id(),candidate.document(),candidate.title(),candidate.source(),score,candidate.body()));
+            double coverage=terms.stream().filter(candidate.terms()::containsKey).count()/(double)terms.size();
+            if(score>0 && score>=minScore && coverage>=minCoverage)ranked.add(new Hit(candidate.id(),candidate.document(),candidate.title(),candidate.source(),score,candidate.body()));
         }
         ranked.sort(Comparator.comparingDouble(Hit::score).reversed().thenComparing(Hit::chunk_id));
         var result=new ArrayList<Hit>();int remaining=characterBudget;
+        double floor=ranked.isEmpty()?0:ranked.getFirst().score()*relativeScore;var perDocument=new HashMap<String,Integer>();
         for(var hit:ranked) {
             if(result.size()>=topK || remaining<=0)break;
+            if(hit.score()<floor || perDocument.getOrDefault(hit.document_id(),0)>=maxPerDocument)continue;
+            perDocument.merge(hit.document_id(),1,Integer::sum);
             String text=TextTerms.truncate(hit.text(),remaining);remaining-=TextTerms.characters(text);
             result.add(new Hit(hit.chunk_id(),hit.document_id(),hit.title(),hit.source(),hit.score(),text));
         }

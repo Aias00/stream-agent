@@ -64,6 +64,7 @@ public final class McpClient implements AutoCloseable {
         var builder=HttpRequest.newBuilder(endpoint).timeout(Duration.ofMillis(Math.max(1,timeoutMs))).header("Accept","application/json, text/event-stream").header("Content-Type","application/json").header("MCP-Protocol-Version",version);
         if(!token.isEmpty())builder.header("Authorization","Bearer "+token);if(!session.isEmpty())builder.header("Mcp-Session-Id",session);
         var response=BoundedHttp.send(http,builder.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build(),timeoutMs,1_048_576);
+        if(response.statusCode()==429 || response.statusCode()>=500)throw new ToolEngine.TransientFailure();
         if(response.statusCode()==404){initialized=false;session="";throw new IllegalStateException("MCP session expired; current invocation is not automatically retried");}
         if(response.statusCode()<200 || response.statusCode()>=300 || response.statusCode()==202 && responseRequired)throw new IllegalStateException("MCP HTTP request failed");
         var sessionHeader=response.headers().firstValue("Mcp-Session-Id");if(sessionHeader.isPresent()) {

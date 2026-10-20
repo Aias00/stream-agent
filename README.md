@@ -143,3 +143,5 @@ export AGENT_REDIS_PORT=6379
 知识与长期记忆按 Session 持久化，Worker 支持中英文 BM25 召回、有界上下文及来源追溯。API、配额、TTL 和能力边界见 [RAG 与 Memory](docs/rag-memory.md)。
 
 受控工具规划、持久调用台账、MCP Streamable HTTP 与可选 Python 容器沙箱见 [工具 / MCP / Sandbox](docs/tools-mcp-sandbox.md)。这些执行能力默认关闭，按服务器允许列表和预算开启；不会授予模型任意宿主执行权限。
+
+召回质量评测、只读工具重试及持久 token 预算的参数和边界见 [执行控制说明](docs/execution-controls.md)。

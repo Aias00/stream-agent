@@ -59,3 +59,5 @@ RAG / Memory 阶段进入任务 Step、trace 与操作指标。阶段故障使�
 KnowledgeMemoryStoreTest 在 H2 / MySQL 上验证中英文召回、上传幂等、跨 Session 隔离、引用预算、Unicode 分块、版本、TTL、删除和配额。ContextIntegrationTest 通过真实 WS / gRPC 和模型 fixture 检查实际模型载荷、上下文预算、来源记录、鉴权及删除后不再注入。
 
 RestartRecoveryTest 真实强杀子 JVM、重开文件数据库后，验证知识 / Memory 仍存在，Worker 再次执行时使用原有来源并保存对应 provenance。分布式测试继续验证共享数据库场景，不依赖本地内存索引。
+
+召回质量评测、只读工具重试及持久 token 预算的参数和边界见 [执行控制说明](execution-controls.md)。

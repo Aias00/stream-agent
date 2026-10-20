@@ -6,7 +6,7 @@
 
 采样关闭只影响导出，合法 trace context 仍可关联。无效 context 被忽略，不采信全零 trace / span ID。重复命令可以产生新的接入 span，但不重写原任务的持久 context，也不重复创建任务。重试会创建新 Run 与新执行 span；此前中断的 Run 保持其状态及追踪记录。
 
-阶段回调只入有界生产链路的信号队列，由协作式 Worker 记录阶段状态与 span，避免 Reactor 取消中断 JDBC。阶段 span 起点取实际回调时间，包含等待第一段模型输出的时间。传输 ACK / heartbeat 不创建逐包业务 span，避免按 token 生成追踪数据。当前 trace 覆盖任务和模型阶段；RAG、工具、MCP、Sandbox 将在对应能力落地时接入同一框架。
+阶段回调只入有界生产链路的信号队列，由协作式 Worker 记录阶段状态与 span，避免 Reactor 取消中断 JDBC。阶段 span 起点取实际回调时间，包含等待第一段模型输出的时间。传输 ACK / heartbeat 不创建逐包业务 span，避免按 token 生成追踪数据。当前 trace 覆盖任务和模型阶段；RAG、工具、MCP、Sandbox 已接入同一追踪框架。
 
 日志记录 operation、outcome、trace_id、span_id、run_id、session_id、duration_ms，不记录 prompt、模型错误正文、密钥或音频。trace_id / run_id 只用于日志和 span attribute，不做 Prometheus label。当前日志为 SLF4J 结构化键值；日志收集平台可提取这些字段，尚未部署独立的日志存储。
 
@@ -26,7 +26,7 @@
 - agent_outbox_pending、agent_delivery_unreceived 同样是共享数据库快照，跨副本取 max。Worker 活动数和操作速率则按实例求和。
 - agent_tasks_aggregate_timestamp 表示最后一次成功收集的时间，默认 5 秒采集一次；DB 异常时保留旧值，配合 staleness 告警，不能把旧值当作实时事实。
 - Run 在事务中保存 created_at、started_at、first_output_at、finished_at、text_characters、audio_bytes。输出量只在通过执行 epoch fencing 的日志写入事务中递增，重放 / ACK / Redis 投影不会重复计数；状态和输出日志裁剪也不会删除这些指标。
-- text_characters 是 Unicode code point 数，**不是 token 数**。供应商 token usage 与费用尚未采集，不能据此计费。audio_bytes 是可靠音频正文字节数。
+- text_characters 是 Unicode code point 数，**不是 token 数**。compatible 模式已独立采集供应商 token usage，并保存请求预算预留；实际 usage 缺失时为 null。未配置价格表，不计算金额，也不能从字符数推算账单。audio_bytes 是可靠音频正文字节数。
 - 汇总接口返回任务数及耗时 sum / 对应有效任务 count。平均耗时用 sum/count；旧迁移数据的未知时间保留为 0，并从耗时分母排除，不能用 0 当作旧任务的真实延迟。未执行即取消的任务也不计入执行耗时。
 
 ## API 与健康检查
@@ -69,3 +69,5 @@ ObservabilityIntegrationTest 使用真实 WS / gRPC、数据库及 SDK SpanProce
 多副本必须逐实例抓取运行指标，不能只抓一个负载均衡 Service。提供 [K8s Pod 发现](../deploy/observability/prometheus-kubernetes.example.yml) 与 [只读 RBAC](../deploy/kubernetes/monitoring-rbac.example.yml)，CI 使用 Docker DNS SD 验证 6 个应用副本均可采集。共享数据库状态指标仍按副本取 max，不能与本实例计数器混用。
 
 实际 Collector → Tempo、Prometheus 6 副本采集和 Grafana 仪表盘已在 CI 验证通过，具体版本与结果见 [验收记录](validation.md)。
+
+召回质量评测、只读工具重试及持久 token 预算的参数和边界见 [执行控制说明](execution-controls.md)。

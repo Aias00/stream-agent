@@ -21,7 +21,7 @@ class CompatibleToolPlanningTest {
     static final DisposableServer SERVER=HttpServer.create().host("127.0.0.1").port(0).route(routes->routes.post("/v1/chat/completions",(request,response)->request.receive().aggregate().asString().flatMapMany(body->{
         try {
             JsonNode value=JSON.readTree(body);REQUESTS.add(value);
-            if(value.path("stream").asBoolean())return response.header("Content-Type","text/event-stream").sendString(Flux.just("data: {\"choices\":[{\"delta\":{\"content\":\"42\"},\"finish_reason\":\"stop\"}]}\n\n","data: [DONE]\n\n"));
+            if(value.path("stream").asBoolean())return response.header("Content-Type","text/event-stream").sendString(Flux.just("data: {\"choices\":[{\"delta\":{\"content\":\"42\"},\"finish_reason\":\"stop\"}]}\n\n","data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":2}}\n\n","data: [DONE]\n\n"));
             if(body.contains("incomplete-plan"))return response.header("Content-Type","application/json").sendString(Mono.just("{\"choices\":[{\"message\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}"));
             boolean hasResult=false;for(var message:value.path("messages"))if(message.path("role").asText().equals("tool"))hasResult=true;
             String reply=hasResult?"{\"choices\":[{\"message\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}":"{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":[{\"id\":\"call_calc\",\"type\":\"function\",\"function\":{\"name\":\"math_calculate\",\"arguments\":\"{\\\"expression\\\":\\\"6 * 7\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
@@ -32,11 +32,15 @@ class CompatibleToolPlanningTest {
     @AfterAll static void stop(){SERVER.disposeNow();}
     @LocalServerPort int port;
     @Autowired ToolLedger ledger;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate db;
     @Test void usesChatCompletionsToolsAndStreamsFinalAnswer()throws Exception {
         REQUESTS.clear();try(var peer=new WirePeer(port)) {
             peer.text("calculate");String run=peer.await("generation.started").path("run_id").asText();assertEquals("42",peer.await("text.final").path("text").asText());peer.await("generation.completed");
             assertEquals(3,REQUESTS.size());assertFalse(REQUESTS.get(0).path("stream").asBoolean());assertFalse(REQUESTS.get(0).path("parallel_tool_calls").asBoolean());assertEquals("math_calculate",REQUESTS.get(0).path("tools").get(0).path("function").path("name").asText());
-            var last=REQUESTS.getLast();assertTrue(last.path("stream").asBoolean());assertFalse(last.has("tools"));
+            assertTrue(REQUESTS.stream().allMatch(r->r.path("max_completion_tokens").asInt()==2048));
+            assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?",Integer.class,run));
+            assertEquals(100,db.queryForObject("SELECT SUM(actual_input_tokens) FROM agent_model_usage WHERE run_id=?",Integer.class,run));
+            var last=REQUESTS.getLast();assertTrue(last.path("stream_options").path("include_usage").asBoolean());assertTrue(last.path("stream").asBoolean());assertFalse(last.has("tools"));
             assertTrue(java.util.stream.StreamSupport.stream(last.path("messages").spliterator(),false).anyMatch(m->m.path("role").asText().equals("tool") && m.path("tool_call_id").asText().equals("call_calc") && m.path("content").asText().contains("42")));
             assertEquals("COMPLETED",ledger.calls(peer.credentials.path("session_id").asText(),run).getFirst().get("status"));
         }

@@ -14,7 +14,7 @@ final class BoundedHttp {
         var future=client.sendAsync(request,info->new Body(limit));
         try{return future.get(timeoutMs,TimeUnit.MILLISECONDS);}
         catch(TimeoutException ex){future.cancel(true);throw new java.net.http.HttpTimeoutException("remote response deadline");}
-        catch(ExecutionException ex){throw new IllegalStateException("remote response unavailable",ex.getCause());}
+        catch(ExecutionException ex){if(ex.getCause() instanceof java.io.IOException io)throw io;throw new IllegalStateException("remote response unavailable",ex.getCause());}
     }
     private static final class Body implements HttpResponse.BodySubscriber<byte[]> {
         final int limit;final CompletableFuture<byte[]> result=new CompletableFuture<>();final ByteArrayOutputStream bytes=new ByteArrayOutputStream();Flow.Subscription subscription;
