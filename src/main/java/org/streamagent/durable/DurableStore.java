@@ -1,0 +1,198 @@
+package org.streamagent.durable;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.streamagent.model.Models;
+import org.streamagent.proto.ServerEvent;
+import java.nio.charset.StandardCharsets;
+import java.security.*;
+import java.util.*;
+import java.util.function.Supplier;
+
+@Component
+public class DurableStore {
+    public record Credentials(String session_id, String resume_token, String client_stream_id) { }
+    public record Binding(String sessionId, long epoch, long expected, long highWater) { }
+    public record Command(String id, long seq, String type, String text, String target, byte[] audio) { }
+    public record Accepted(String runId, long expected, boolean duplicate) { }
+    public record Run(String id, String sessionId, String commandId, String status, String text, byte[] audio, String output,
+                      long epoch, String owner, long lease) { }
+    public static class ProtocolException extends RuntimeException {
+        public final String code; public final long expected;
+        public ProtocolException(String code, long expected) { super(code); this.code = code; this.expected = expected; }
+    }
+    private final JdbcTemplate db;
+    private final TransactionTemplate tx;
+    private final ObjectMapper json;
+    public DurableStore(JdbcTemplate db, TransactionTemplate tx, ObjectMapper json) { this.db = db; this.tx = tx; this.json = json; }
+    public <T> T transaction(Supplier<T> work) { return tx.execute(status -> work.get()); }
+    public long now() { return db.queryForObject("SELECT CURRENT_TIMESTAMP", java.sql.Timestamp.class).getTime(); }
+    public Credentials create(String stream) {
+        if (stream == null || !stream.matches("[A-Za-z0-9_-]{1,64}")) throw new ProtocolException("invalid_client_stream", 0);
+        String id = UUID.randomUUID().toString(), token = UUID.randomUUID() + "-" + UUID.randomUUID();
+        db.update("INSERT INTO agent_session(session_id,token_hash,client_stream_id,created_at) VALUES(?,?,?,?)", id, hash(token.getBytes(StandardCharsets.UTF_8)), stream, now());
+        return new Credentials(id, token, stream);
+    }
+    private Map<String,Object> lock(String session) {
+        var rows = db.queryForList("SELECT * FROM agent_session WHERE session_id=? FOR UPDATE", session);
+        if (rows.isEmpty()) throw new ProtocolException("session_not_found", 0);
+        return rows.getFirst();
+    }
+    private long number(Map<String,Object> row, String key) { return ((Number) row.get(key)).longValue(); }
+    public void authenticate(String session, String token, String stream) {
+        var rows = db.queryForList("SELECT token_hash,client_stream_id FROM agent_session WHERE session_id=?", session);
+        if (rows.isEmpty() || !MessageDigest.isEqual(String.valueOf(rows.getFirst().get("token_hash")).getBytes(StandardCharsets.UTF_8), hash(token.getBytes(StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8))
+            || !Objects.equals(stream, rows.getFirst().get("client_stream_id"))) throw new ProtocolException("unauthorized", 0);
+    }
+    public Binding attach(String session, String token, String stream, long cursor) {
+        return transaction(() -> {
+            var row = lock(session); authenticate(session, token, stream);
+            long high = number(row,"server_seq");
+            if (cursor < 0 || cursor > high) throw new ProtocolException("invalid_server_cursor", 0);
+            long epoch = number(row,"connection_epoch") + 1;
+            db.update("UPDATE agent_session SET connection_epoch=? WHERE session_id=?", epoch, session);
+            return new Binding(session, epoch, number(row,"client_seq") + 1, high);
+        });
+    }
+    public boolean owns(Binding binding) {
+        return db.queryForObject("SELECT connection_epoch FROM agent_session WHERE session_id=?", Long.class, binding.sessionId()) == binding.epoch();
+    }
+    public Accepted accept(Binding b, Command c) {
+        if (c.id() == null || !c.id().matches("[A-Za-z0-9_-]{1,64}") || c.seq() < 1) throw new ProtocolException("invalid_command", 0);
+        return transaction(() -> {
+            var session = lock(b.sessionId()); long expected = number(session,"client_seq") + 1;
+            if (number(session,"connection_epoch") != b.epoch()) throw new ProtocolException("stale_connection", expected);
+            String fingerprint = fingerprint(c);
+            var previous = db.queryForList("SELECT * FROM agent_command WHERE command_id=?", c.id());
+            if (!previous.isEmpty()) {
+                var row = previous.getFirst();
+                if (!b.sessionId().equals(row.get("session_id")) || number(row,"client_seq") != c.seq() || !fingerprint.equals(row.get("fingerprint"))) throw new ProtocolException("command_conflict", expected);
+                return new Accepted((String)row.get("run_id"), expected, true);
+            }
+            if (c.seq() != expected) throw new ProtocolException(c.seq() > expected ? "sequence_gap" : "sequence_conflict", expected);
+            String run = "";
+            if (c.type().equals("interrupt")) {
+                cancelRun(b.sessionId(), c.target(), "client_interrupt");
+            } else {
+                String text = c.text(); byte[] audio = c.audio();
+                if (c.type().equals("run.retry")) {
+                    Run old = run(c.target());
+                    if (old == null || !old.sessionId().equals(b.sessionId()) || !Set.of("RECOVERY_REQUIRED","FAILED","CANCELLED").contains(old.status())) throw new ProtocolException("run_not_retryable", expected);
+                    text = old.text(); audio = text.isEmpty() ? old.audio() : null;
+                } else if (!Set.of("text.submit","audio.end").contains(c.type())) throw new ProtocolException("invalid_command_type", expected);
+                if ((text == null || text.isBlank()) && (audio == null || audio.length == 0)) throw new ProtocolException("empty_input", expected);
+                if (text != null && text.length() > 4000 || audio != null && audio.length > 960000) throw new ProtocolException("input_too_large", expected);
+                for (var old : db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')", b.sessionId())) cancelRun(b.sessionId(), (String)old.get("run_id"), "superseded");
+                run = UUID.randomUUID().toString(); long at = now();
+                db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,input_audio,output_text,created_at,updated_at) VALUES(?,?,?,'CREATED',?,?, '',?,?)", run,b.sessionId(),c.id(),text == null ? "" : text,audio,at,at);
+                append(b.sessionId(), ServerEvent.newBuilder().setType("run.created").setGenerationId(run).setCommandId(c.id()).setText(text == null ? "" : text));
+            }
+            db.update("INSERT INTO agent_command(command_id,session_id,client_seq,fingerprint,run_id) VALUES(?,?,?,?,?)",c.id(),b.sessionId(),c.seq(),fingerprint,run);
+            db.update("UPDATE agent_session SET client_seq=? WHERE session_id=?",c.seq(),b.sessionId());
+            return new Accepted(run,expected+1,false);
+        });
+    }
+    private void cancelRun(String session, String id, String reason) {
+        int changed = db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,updated_at=? WHERE run_id=? AND session_id=? AND status IN ('CREATED','RUNNING')", now(),id,session);
+        if (changed > 0) {
+            db.update("UPDATE agent_step SET status='CANCELLED',updated_at=? WHERE run_id=? AND status='RUNNING'",now(),id);
+            append(session,ServerEvent.newBuilder().setType("generation.cancelled").setGenerationId(id).setText(reason));
+        }
+    }
+    public ServerEvent append(String session, ServerEvent.Builder event) {
+        // Caller holds session row lock and transaction; sequence rolls back with the event.
+        long seq = db.queryForObject("SELECT server_seq FROM agent_session WHERE session_id=?",Long.class,session) + 1;
+        String id = UUID.randomUUID().toString();
+        ServerEvent built = event.setSessionId(session).setServerSeq(seq).setEventId(id).build();
+        db.update("UPDATE agent_session SET server_seq=? WHERE session_id=?",seq,session);
+        db.update("INSERT INTO agent_event(event_id,session_id,server_seq,event_payload,created_at) VALUES(?,?,?,?,?)",id,session,seq,built.toByteArray(),now());
+        db.update("INSERT INTO agent_outbox(event_id,session_id,server_seq) VALUES(?,?,?)",id,session,seq);
+        return built;
+    }
+    public List<ServerEvent> events(String session, long after, int limit) {
+        return db.query("SELECT event_payload FROM agent_event WHERE session_id=? AND server_seq>? ORDER BY server_seq LIMIT ?",(r,i)-> {
+            try { return ServerEvent.parseFrom(r.getBytes(1)); } catch(Exception e) { throw new IllegalStateException(e); }
+        },session,after,limit);
+    }
+    public Run run(String id) {
+        var result = db.query("SELECT * FROM agent_run WHERE run_id=?",(r,i)->new Run(r.getString("run_id"),r.getString("session_id"),r.getString("command_id"),r.getString("status"),r.getString("input_text"),r.getBytes("input_audio"),r.getString("output_text"),r.getLong("execution_epoch"),r.getString("owner_id"),r.getLong("lease_until")),id);
+        return result.isEmpty()?null:result.getFirst();
+    }
+    public List<String> candidates() { return db.queryForList("SELECT run_id FROM agent_run WHERE status='CREATED' ORDER BY created_at LIMIT 32",String.class); }
+    public Run claim(String id, String owner, long lease) {
+        Run initial = run(id); if (initial == null) return null;
+        return transaction(() -> {
+            lock(initial.sessionId()); Run current = run(id);
+            if (!current.status().equals("CREATED")) return null;
+            db.update("UPDATE agent_run SET status='RUNNING',owner_id=?,execution_epoch=execution_epoch+1,lease_until=?,updated_at=? WHERE run_id=?",owner,now()+lease,now(),id);
+            append(current.sessionId(),ServerEvent.newBuilder().setType("generation.started").setGenerationId(id).setRequestId(current.commandId()));
+            return run(id);
+        });
+    }
+    public boolean active(Run run) {
+        return db.queryForObject("SELECT COUNT(*) FROM agent_run WHERE run_id=? AND status='RUNNING' AND execution_epoch=? AND owner_id=? AND lease_until>?",Integer.class,run.id(),run.epoch(),run.owner(),now()) == 1;
+    }
+    public boolean renew(Run run, long lease) {
+        long at = now();
+        return db.update("UPDATE agent_run SET lease_until=? WHERE run_id=? AND status='RUNNING' AND execution_epoch=? AND owner_id=? AND lease_until>?",at+lease,run.id(),run.epoch(),run.owner(),at)==1;
+    }
+    public boolean fenced(Run run, Runnable change) {
+        return transaction(() -> { lock(run.sessionId()); if (!active(run)) return false; change.run(); return true; });
+    }
+    public void transcript(Run run, String text) {
+        fenced(run,()-> { db.update("UPDATE agent_run SET input_text=? WHERE run_id=?",text,run.id()); append(run.sessionId(),ServerEvent.newBuilder().setType("transcript.final").setGenerationId(run.id()).setText(text)); });
+    }
+    public void step(Run run, String key, String status) {
+        fenced(run,()-> {
+            if (db.update("UPDATE agent_step SET status=?,updated_at=? WHERE run_id=? AND step_key=?",status,now(),run.id(),key)==0)
+                db.update("INSERT INTO agent_step(run_id,step_key,status,updated_at) VALUES(?,?,?,?)",run.id(),key,status,now());
+        });
+    }
+    public void complete(Run run, String text) {
+        fenced(run,()-> {
+            db.update("UPDATE agent_run SET status='COMPLETED',output_text=?,updated_at=? WHERE run_id=?",text,now(),run.id());
+            append(run.sessionId(),ServerEvent.newBuilder().setType("text.final").setGenerationId(run.id()).setText(text));
+            append(run.sessionId(),ServerEvent.newBuilder().setType("generation.completed").setGenerationId(run.id()));
+        });
+    }
+    public void fail(Run run, String reason) {
+        fenced(run,()-> {
+            db.update("UPDATE agent_run SET status='FAILED',updated_at=? WHERE run_id=?",now(),run.id());
+            db.update("UPDATE agent_step SET status='FAILED',updated_at=? WHERE run_id=? AND status='RUNNING'",now(),run.id());
+            append(run.sessionId(),ServerEvent.newBuilder().setType("generation.failed").setGenerationId(run.id()).setText(reason));
+        });
+    }
+    public void recoverExpired() {
+        for (var row : db.queryForList("SELECT run_id,session_id FROM agent_run WHERE status='RUNNING' AND lease_until<=?",now())) transaction(()-> {
+            String session = (String)row.get("session_id"), id=(String)row.get("run_id"); lock(session);
+            int n=db.update("UPDATE agent_run SET status='RECOVERY_REQUIRED',execution_epoch=execution_epoch+1,updated_at=? WHERE run_id=? AND status='RUNNING' AND lease_until<=?",now(),id,now());
+            if(n>0) { db.update("UPDATE agent_step SET status='RECOVERY_REQUIRED',updated_at=? WHERE run_id=? AND status='RUNNING'",now(),id); append(session,ServerEvent.newBuilder().setType("run.recovery_required").setGenerationId(id).setText("Execution lease expired; retry explicitly with a new generation.")); }
+            return null;
+        });
+    }
+    public List<Models.Message> history(String session) {
+        var pairs = db.query("SELECT r.input_text,r.output_text FROM agent_run r JOIN agent_command c ON c.command_id=r.command_id WHERE r.session_id=? AND r.status='COMPLETED' ORDER BY c.client_seq DESC LIMIT 10",(r,i)->List.of(new Models.Message("user",r.getString(1)),new Models.Message("assistant",r.getString(2))),session);
+        var result = new ArrayList<Models.Message>(); int size=0;
+        for (var pair:pairs) { int count=pair.stream().mapToInt(m->m.content().length()).sum(); if(size+count>16000)break; result.addAll(0,pair);size+=count; }
+        return result;
+    }
+    public Map<String,Object> snapshot(String session) {
+        return transaction(()-> { var row=lock(session); return Map.of("server_seq",number(row,"server_seq"),"expected_client_seq",number(row,"client_seq")+1,
+            "runs",db.query("SELECT r.run_id,r.status,r.input_text,r.output_text,r.execution_epoch FROM agent_run r JOIN agent_command c ON c.command_id=r.command_id WHERE r.session_id=? ORDER BY c.client_seq DESC LIMIT 20",
+                (r,i)->Map.of("run_id",r.getString(1),"status",r.getString(2),"input_text",r.getString(3),"output_text",r.getString(4),"execution_epoch",r.getLong(5)),session)); });
+    }
+    public record Pending(String id, byte[] payload) { }
+    public List<Pending> pendingOutbox(int limit) {
+        return db.query("SELECT o.event_id,e.event_payload FROM agent_outbox o JOIN agent_event e ON e.event_id=o.event_id WHERE o.published=0 AND o.available_at<=? AND NOT EXISTS (SELECT 1 FROM agent_outbox prior WHERE prior.session_id=o.session_id AND prior.server_seq<o.server_seq AND prior.published=0) ORDER BY o.session_id,o.server_seq LIMIT ?",(r,i)->new Pending(r.getString(1),r.getBytes(2)),now(),limit);
+    }
+    public void published(String event) { db.update("UPDATE agent_outbox SET published=1 WHERE event_id=?",event); }
+    public void retryOutbox(String event) { db.update("UPDATE agent_outbox SET attempts=attempts+1,available_at=? WHERE event_id=?",now()+5000,event); }
+    public String json(Object value) { try{return json.writeValueAsString(value);}catch(Exception e){throw new IllegalStateException(e);} }
+    private String fingerprint(Command c) {
+        try { var digest=MessageDigest.getInstance("SHA-256"); digest.update(json(List.of(c.type(),c.text(),c.target())).getBytes(StandardCharsets.UTF_8)); if(c.audio()!=null)digest.update(c.audio()); return HexFormat.of().formatHex(digest.digest()); }
+        catch(Exception e){throw new IllegalStateException(e);}
+    }
+    private static String hash(byte[] value) { try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value));}catch(Exception e){throw new IllegalStateException(e);} }
+}

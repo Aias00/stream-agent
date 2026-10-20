@@ -19,7 +19,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"agent.grpc.port=0", "agent.models.mode=compatible", "agent.models.chat-model=fixture-chat", "agent.models.asr-model=fixture-asr", "agent.models.tts-model=fixture-tts", "agent.models.tts-enabled=true", "agent.models.api-key=fixture-secret"})
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"agent.grpc.port=0", "spring.datasource.url=jdbc:h2:mem:compatible;MODE=MySQL;DB_CLOSE_DELAY=-1", "agent.models.mode=compatible", "agent.models.chat-model=fixture-chat", "agent.models.asr-model=fixture-asr", "agent.models.tts-model=fixture-tts", "agent.models.tts-enabled=true", "agent.models.api-key=fixture-secret"})
 class CompatibleTransportIntegrationTest {
     static final ObjectMapper JSON = new ObjectMapper();
     static final List<String> chatRequests = new CopyOnWriteArrayList<>();
@@ -62,45 +62,17 @@ class CompatibleTransportIntegrationTest {
     }
     @AfterAll static void closeFixture() { upstream.disposeNow(); }
     @LocalServerPort int port;
-    final BlockingQueue<JsonNode> events = new LinkedBlockingQueue<>();
-    final List<byte[]> audio = new CopyOnWriteArrayList<>();
-    WebSocket connect() {
-        return HttpClient.newHttpClient().newWebSocketBuilder().buildAsync(URI.create("ws://127.0.0.1:" + port + "/ws"), new WebSocket.Listener() {
-            final StringBuilder text = new StringBuilder();
-            final java.io.ByteArrayOutputStream binary = new java.io.ByteArrayOutputStream();
-            public void onOpen(WebSocket ws) { ws.request(1); }
-            public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
-                text.append(data);
-                if (last) { try { events.add(JSON.readTree(text.toString())); } catch (Exception e) { throw new RuntimeException(e); } text.setLength(0); }
-                ws.request(1); return null;
-            }
-            public CompletionStage<?> onBinary(WebSocket ws, ByteBuffer data, boolean last) {
-                byte[] bytes = new byte[data.remaining()]; data.get(bytes); binary.writeBytes(bytes);
-                if (last) { audio.add(binary.toByteArray()); binary.reset(); }
-                ws.request(1); return null;
-            }
-        }).join();
-    }
-    JsonNode await(String type) throws Exception {
-        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
-        while (System.nanoTime() < end) { JsonNode e = events.poll(100, TimeUnit.MILLISECONDS); if (e != null && e.path("type").asText().equals(type)) return e; }
-        throw new AssertionError("Missing event: " + type);
-    }
-    void send(WebSocket ws, String text) throws Exception {
-        ws.sendText(JSON.writeValueAsString(Map.of("type", "text.submit", "request_id", UUID.randomUUID().toString(), "text", text)), true).join();
-    }
     @Test void transcribesStreamsSpeechAndCarriesHistory() throws Exception {
         chatRequests.clear(); speechRequests.clear();
-        WebSocket ws = connect();
+        var peer = new WirePeer(port);
         try {
-            ws.sendBinary(ByteBuffer.wrap(new byte[640]), true).join();
-            ws.sendText("{\"type\":\"audio.end\"}", true).join();
-            String id = await("generation.started").path("generation_id").asText();
-            assertEquals("识别到的真实接口测试文字", await("transcript.final").path("text").asText());
-            assertEquals("你好。第二句！", await("text.final").path("text").asText()); await("generation.completed");
-            assertTrue(wavReceived); assertTrue(authenticated); assertFalse(audio.isEmpty());
+            peer.audio(new byte[640]);
+            String id = peer.await("generation.started").path("generation_id").asText();
+            assertEquals("识别到的真实接口测试文字", peer.await("transcript.final").path("text").asText());
+            assertEquals("你好。第二句！", peer.await("text.final").path("text").asText()); peer.await("generation.completed");
+            assertTrue(wavReceived); assertTrue(authenticated); assertFalse(peer.audio.isEmpty());
             int total = 0;
-            for (byte[] bytes : audio) {
+            for (byte[] bytes : peer.audio) {
                 ByteBuffer frame = ByteBuffer.wrap(bytes);
                 assertEquals(1, frame.get()); assertEquals(2, frame.get()); frame.getShort();
                 assertEquals(UUID.fromString(id), new UUID(frame.getLong(), frame.getLong()));
@@ -109,47 +81,47 @@ class CompatibleTransportIntegrationTest {
             }
             assertEquals(1920, total);
             assertEquals(List.of("你好。", "第二句！"), speechRequests.stream().map(body -> { try { return JSON.readTree(body).path("input").asText(); } catch (Exception e) { throw new RuntimeException(e); } }).toList());
-            send(ws, "下一轮"); await("generation.completed");
+            peer.text("下一轮"); peer.await("generation.completed");
             JsonNode messages = JSON.readTree(chatRequests.getLast()).path("messages");
             assertEquals(3, messages.size()); assertEquals("assistant", messages.get(1).path("role").asText());
             assertEquals("你好。第二句！", messages.get(1).path("content").asText());
-        } finally { ws.abort(); }
+        } finally { peer.close(); }
     }
     @Test void rejectsHttpErrorsAndTruncatedStreamsWithoutLeakingBody() throws Exception {
-        WebSocket ws = connect();
+        var peer = new WirePeer(port);
         try {
-            send(ws, "fail-now"); JsonNode failed = await("generation.failed");
+            peer.text("fail-now"); JsonNode failed = peer.await("generation.failed");
             assertFalse(failed.toString().contains("secret"));
-            send(ws, "truncated-now"); await("generation.failed");
-            send(ws, "recovery"); await("generation.completed");
+            peer.text("truncated-now"); peer.await("generation.failed");
+            peer.text("recovery"); peer.await("generation.completed");
             assertEquals(1, JSON.readTree(chatRequests.getLast()).path("messages").size(), "failed runs are not committed to history");
-        } finally { ws.abort(); }
+        } finally { peer.close(); }
     }
     @Test void interruptCancelsSpeechAndPreventsLateAudio() throws Exception {
-        int before = speechCancelled.get(); WebSocket ws = connect();
+        int before = speechCancelled.get(); var peer = new WirePeer(port);
         try {
-            send(ws, "slow-speech-now"); String id = await("generation.started").path("generation_id").asText();
+            peer.text("slow-speech-now"); String id = peer.await("generation.started").path("generation_id").asText();
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            while (audio.isEmpty() && System.nanoTime() < end) Thread.sleep(20);
-            assertFalse(audio.isEmpty());
-            ws.sendText(JSON.writeValueAsString(Map.of("type", "interrupt", "generation_id", id)), true).join();
-            await("generation.cancelled"); int count = audio.size();
+            while (peer.audio.isEmpty() && System.nanoTime() < end) Thread.sleep(20);
+            assertFalse(peer.audio.isEmpty());
+            peer.interrupt(id);
+            peer.await("generation.cancelled"); int count = peer.audio.size();
             end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
             while (speechCancelled.get() == before && System.nanoTime() < end) Thread.sleep(20);
             assertTrue(speechCancelled.get() > before);
-            assertNull(events.poll(250, TimeUnit.MILLISECONDS)); assertEquals(count, audio.size());
-        } finally { ws.abort(); }
+            assertNull(peer.events.poll(250, TimeUnit.MILLISECONDS)); assertEquals(count, peer.audio.size());
+        } finally { peer.close(); }
     }
     @Test void interruptCancelsUpstreamHttpStream() throws Exception {
-        int before = cancelled.get(); WebSocket ws = connect();
+        int before = cancelled.get(); var peer = new WirePeer(port);
         try {
-            send(ws, "slow-now"); String id = await("generation.started").path("generation_id").asText(); await("text.delta");
-            ws.sendText(JSON.writeValueAsString(Map.of("type", "interrupt", "generation_id", id)), true).join();
-            await("generation.cancelled");
+            peer.text("slow-now"); String id = peer.await("generation.started").path("generation_id").asText(); peer.await("text.delta");
+            peer.interrupt(id);
+            peer.await("generation.cancelled");
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
             while (cancelled.get() == before && System.nanoTime() < end) Thread.sleep(20);
             assertTrue(cancelled.get() > before, "HTTP stream must be cancelled");
-            assertNull(events.poll(250, TimeUnit.MILLISECONDS));
-        } finally { ws.abort(); }
+            assertNull(peer.events.poll(250, TimeUnit.MILLISECONDS));
+        } finally { peer.close(); }
     }
 }

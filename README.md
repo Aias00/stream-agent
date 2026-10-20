@@ -18,7 +18,7 @@ HTTP 默认仅监听 `127.0.0.1:8080`，内部 gRPC 仅监听 `127.0.0.1:9090`�
 ./scripts/dev.sh -Dspring-boot.run.arguments="--server.port=18080 --agent.grpc.port=19090"
 ```
 
-默认仅供本机开发，尚无登录或多租户授权。
+默认仅供本机开发；会话以恢复凭据校验，还未接入账号和多租户授权。首次启动由 Flyway 建表，文件数据库保存在 `data/`。请保留该目录以便重启恢复。
 
 ## 接入 OpenAI 兼容服务
 
@@ -45,16 +45,19 @@ cp .env.example .env
 
 ## 已实现
 
-- 真实 WebSocket / gRPC 双向网络链路，每条连接独立状态和多轮历史。
-- 文字增量、最终结果、generation 取消；断连和打断会取消上游 HTTP 流。
-- 最近 10 个完整轮次、最多 16000 字符上下文；只提交成功轮次，失败及取消不进入历史。
+- 真实 WebSocket / gRPC 双向网络链路；持久 Session、Run、Step、Event，任务执行独立于连接。
+- 文字增量、最终结果、generation 取消；打断取消上游 HTTP 流，断连则继续执行已接受任务。
+- 从数据库恢复最近 10 个成功轮次、最多 16000 字符上下文；失败及取消不进入历史。
 - AudioWorklet 采集 16 kHz PCM16，上传 20 ms 分片；结束录音后封装 WAV 请求 ASR。
 - LLM 稳定分句后串行调用 TTS，PCM 帧携带 generation / segment / chunk / pts；浏览器排队播放，打断即清空。
 - TTS 按音频时长节奏下发；HTTP 任意分块跨越 PCM sample 时重组，播放积压超过 2 秒终止本轮。
-- 最近 256 个 request_id 连接内去重；输入 / 输出队列、消息、音频、模型回复均有上限；轮次总期限 90 秒。
+- IndexedDB 发件箱、client_seq、持久 command_id 去重；ACK 丢失原样重发，输入缺口和内容冲突明确拒绝。
+- 事务内分配 server_seq，界面状态与游标原子保存；刷新及断线补发持久事件。
+- Worker 租约和 execution_epoch 隔离旧执行者；CREATED 重启后继续，过期 RUNNING 标记为需要显式重试。
+- 同事务 Outbox，可选 Kafka relay，Broker ACK 后标记、失败重试；输入 / 输出及模型处理均有上限。
 - 不向页面暴露密钥、供应商错误正文或完整上游配置。
 
-模拟模式不识别真实语音，也不产生服务端语音。页面可选的“浏览器朗读”仅作演示辅助，启用服务端 TTS 后会自动禁用。
+模拟模式不识别真实语音，也不产生服务端语音。真实 TTS 使用页面的“启用语音播放”授权播放；重连不会重播旧音频。
 
 ## 验证与代码
 
@@ -64,17 +67,51 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 mvn verify
 node --check src/main/resources/static/app.js
 node --check src/main/resources/static/pcm-worklet.js
+node --check src/main/resources/static/durable-client.js
+npm ci
+npx playwright install chromium
+npm run test:browser
 java -jar target/stream-agent-0.1.0-SNAPSHOT.jar
 ```
 
-集成测试使用真实 WS / gRPC 及本地 HTTP fixture，覆盖模拟链路、连接隔离、音频转写、SSE、分句 TTS、PCM 帧、历史、错误脱敏、截断流及 LLM / TTS 上游取消。浏览器麦克风权限、实际播放、识别准确率及供应商兼容性需要实际设备和凭据验证。GitHub Actions 执行构建和脚本语法检查。
+集成测试使用真实 WS / gRPC 和 HTTP 模型 fixture；额外覆盖并发命令、事务回滚、任务抢占、旧执行者隔离、独立 JVM 强杀与文件数据库重开。Outbox 测试启动真实嵌入式 KRaft Kafka，模拟 ACK 后状态标记失败。Chromium 测试覆盖 IndexedDB、丢 ACK、浏览器刷新、服务重启和离线命令。
+
+CI 还启动 MySQL 8.4，运行同一套 Store 一致性用例。真实供应商语音质量、实际麦克风及性能指标仍需真实设备和凭据验证。
+
+## 持久化与重启恢复
+
+默认使用文件型 H2，无需额外服务。可配置 MySQL：
+
+```bash
+export AGENT_DB_URL=jdbc:mysql://127.0.0.1:3306/stream_agent
+export AGENT_DB_USER=stream_agent
+export AGENT_DB_PASSWORD='本机数据库密码'
+./scripts/dev.sh
+```
+
+需提前创建空数据库并授予建表及读写权限。Flyway 自动迁移。H2 文件用于单实例；共享 MySQL 的多实例部署还需要补齐跨节点瞬时音频 / delta 路由。
+
+可选启用 Kafka：
+
+```bash
+export AGENT_KAFKA_ENABLED=true
+export AGENT_KAFKA_BOOTSTRAP_SERVERS=localhost:9092
+./scripts/dev.sh
+```
+
+Topic 默认为 `agent.session.events.v1`，按生产环境策略提前创建。关闭 Kafka 不影响数据库任务恢复，Outbox 留存待发记录。数据保留期清理器尚未实现，需要监控数据库占用。
+
+浏览器首次创建 Session 并保存恢复凭据；同源只允许一个标签页写入。未确认命令保存在 IndexedDB，重连原样重发。已接受任务在断线后继续执行。服务重启后，中断的模型任务会进入 `RECOVERY_REQUIRED`，页面提供“重新执行（新任务）”；此操作创建新 generation，不伪装为续接旧流。
+
+完整事务边界、状态机、重放与故障矩阵见 [消息顺序与重启恢复](docs/reliability.md)。
 
 | 路径 | 用途 |
 |---|---|
 | `src/main/proto/session.proto` | gRPC 双向流契约 |
 | `src/main/java/org/streamagent/WebSocketConfig.java` | WS / gRPC 桥接和二进制音频头 |
-| `src/main/java/org/streamagent/SessionRuntime.java` | 会话、历史、分句、背压和取消 |
+| `src/main/java/org/streamagent/SessionRuntime.java` | 连接绑定、命令提交、持久事件补发 |
+| `src/main/java/org/streamagent/durable/` | 事务、任务 Worker、执行隔离、Outbox relay |
 | `src/main/java/org/streamagent/model/` | 模拟及兼容接口适配器 |
-| `src/main/resources/static/` | 网页、采集和 PCM 播放 |
+| `src/main/resources/static/` | IndexedDB 客户端、采集和 PCM 播放 |
 
-当前 ASR 是整段识别，还没有 partial、VAD 自动打断。数据库、Outbox / Kafka、断线历史恢复、工具与 RAG 也尚未实现。目标系统见[架构方案](docs/architecture.md)，当前协议见[开发协议](docs/development.md)。
+当前 ASR 是整段识别，还没有 partial、VAD 自动打断。工具与 RAG、保留窗口过期后的快照切换、账号多租户、跨节点瞬时推流尚未实现。目标系统见[架构方案](docs/architecture.md)，当前协议见[开发协议](docs/development.md)。

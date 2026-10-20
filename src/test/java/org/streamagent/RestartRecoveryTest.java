@@ -1,0 +1,78 @@
+package org.streamagent;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.*;
+import java.net.*;
+import java.net.http.*;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Real child JVM + SIGKILL + file database, rather than simulated in-memory recovery. */
+class RestartRecoveryTest {
+    @TempDir Path directory;
+    Process process;
+    String base;
+    void start()throws Exception {start(100);}
+    void start(long pollMs)throws Exception {
+        int port;try(var socket=new java.net.ServerSocket(0)){port=socket.getLocalPort();}base="http://127.0.0.1:"+port;
+        String javaBinary=Path.of(System.getProperty("java.home"),"bin","java").toString();
+        String cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
+        process=new ProcessBuilder(javaBinary,"-cp",cp,"org.streamagent.Application","--server.port="+port,"--agent.grpc.port=0","--agent.models.mode=fake",
+            "--spring.datasource.url=jdbc:h2:file:"+directory.resolve("state")+";MODE=MySQL;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0",
+            "--agent.worker.poll-ms="+pollMs,"--agent.worker.lease-ms=1500","--agent.worker.renew-ms=300","--agent.kafka.enabled=false")
+            .redirectErrorStream(true).redirectOutput(directory.resolve("process-"+port+".log").toFile()).start();
+        long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(25);
+        while(System.nanoTime()<end){
+            if(!process.isAlive())throw new AssertionError("child failed: "+Files.readString(directory.resolve("process-"+port+".log")));
+            try {if(HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(base+"/api/config")).timeout(java.time.Duration.ofSeconds(1)).build(),HttpResponse.BodyHandlers.discarding()).statusCode()==200)return;}catch(Exception ignored){}
+            Thread.sleep(50);
+        }
+        throw new AssertionError("child startup timeout");
+    }
+    void kill()throws Exception {if(process!=null&&process.isAlive()){process.destroyForcibly();assertTrue(process.waitFor(10,TimeUnit.SECONDS));}}
+    @Test void acceptedQueuedAudioSurvivesRestartAndExecutesAutomatically()throws Exception {
+        try {
+            start(60000);JsonNode credentials;long cursor;
+            try(var first=new WirePeer(base,null,0)){
+                credentials=first.credentials;first.audio(new byte[640]);assertNotNull(first.acks.poll(3,TimeUnit.SECONDS));
+                assertEquals("CREATED",first.snapshot().path("runs").get(0).path("status").asText());cursor=first.cursor;kill();
+            }
+            start();
+            try(var resumed=new WirePeer(base,credentials,cursor)){
+                if(resumed.durable.stream().noneMatch(e->e.path("type").asText().equals("generation.completed")))resumed.await("generation.completed");
+                assertTrue(resumed.durable.stream().anyMatch(e->e.path("type").asText().equals("transcript.final")&&e.path("text").asText().contains("640")));
+                assertEquals(1,resumed.snapshot().path("runs").size());assertEquals("COMPLETED",resumed.snapshot().path("runs").get(0).path("status").asText());
+            }
+        }finally{kill();}
+    }
+    @Test void survivesLostAckHardCrashReplayAndExplicitRetry()throws Exception {
+        try {
+            start();JsonNode credentials;Map<String,Object> command;String id;long cursor;
+            try(var first=new WirePeer(base,null,0)){
+                credentials=first.credentials;command=first.text("进程强杀恢复测试");id=first.await("generation.started").path("generation_id").asText();cursor=first.cursor;
+                kill(); // Do not rely on a clean shutdown hook or on a command ACK.
+            }
+            start();
+            try(var resumed=new WirePeer(base,credentials,0)){
+                assertTrue(resumed.durable.stream().anyMatch(e->e.path("type").asText().equals("run.created")));
+                boolean recovered=resumed.durable.stream().anyMatch(e->e.path("type").asText().equals("run.recovery_required"));
+                if(!recovered)resumed.await("run.recovery_required");
+                resumed.raw(command);var ack=resumed.acks.poll(3,TimeUnit.SECONDS);assertNotNull(ack);assertEquals("duplicate",ack.path("text").asText());assertEquals(id,ack.path("run_id").asText());
+                assertEquals(1,resumed.snapshot().path("runs").size());
+                resumed.command("run.retry",Map.of("run_id",id));String next=resumed.await("generation.started").path("run_id").asText();assertNotEquals(id,next);
+                resumed.await("generation.completed");assertEquals(2,resumed.snapshot().path("runs").size());
+                long expected=1;for(var event:resumed.durable)assertEquals(expected++,event.path("server_seq").asLong());
+                assertTrue(resumed.cursor>cursor);
+            }
+            // A later restart replays only events beyond the client's committed cursor.
+            kill();start();
+            try(var replay=new WirePeer(base,credentials,cursor)){
+                assertFalse(replay.durable.isEmpty());assertEquals(cursor+1,replay.durable.getFirst().path("server_seq").asLong());
+                assertTrue(replay.durable.stream().anyMatch(e->e.path("type").asText().equals("text.final")));
+            }
+        }finally{kill();}
+    }
+}

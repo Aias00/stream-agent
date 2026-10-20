@@ -1,0 +1,158 @@
+# 消息顺序、持久任务与重启恢复
+
+## 1. 实现范围与保证
+
+本文对应当前代码的持久化协议。系统仍为单 Agent，但任务执行已经独立于 WebSocket：关闭页面或断线不会取消已接受的任务。模型能力和音频格式沿用架构方案。
+
+保证成立的前提是客户端 IndexedDB 未被清除、服务端使用同一个可靠数据库、数据库提交和存储设备满足持久化配置。默认文件型 H2 使用 WRITE_DELAY=0；生产 MySQL 需持久卷、备份及合适的事务日志刷盘策略。主机磁盘损毁不能仅靠应用重启恢复。
+
+| 范围 | 已实现保证 | 不保证的内容 |
+|---|---|---|
+| 客户端命令 | 保存后发送；按 client_seq 接受；同 command_id 幂等 | 浏览器数据被主动清理后的未确认命令恢复 |
+| ACK | 命令、任务 / 取消意图、事件、Outbox 同事务提交后发送 | ACK 不代表模型执行完成 |
+| 服务端事件 | Session 内连续 server_seq；最终结果和终态先落库再交付 | token、音频逐片精确重放 |
+| 断线 | 任务继续运行；重连补发持久事件 | 网络连接本身不断开 |
+| 服务重启 | CREATED 继续执行；过期 RUNNING 进入 RECOVERY_REQUIRED | 恢复供应商的在途 ASR / LLM / TTS 解码器 |
+| 执行隔离 | 单次抢占获胜者、租约续期、execution_epoch 条件写入 | 对未来外部写工具提供天然 exactly-once |
+| Kafka | Outbox、ACK 后标记、失败重试、稳定 event_id | 消费者业务副作用自动幂等 |
+
+默认运行是单应用实例：文件 H2 不能被多个独立进程同时打开。MySQL 可以共享任务和持久事件，但瞬时 delta / 音频的 LiveEvents 总线仍是进程内的；多实例跨节点实时推流还需要 owner 路由或专门的流式转发层。持久事件轮询补发不依赖该瞬时总线。
+
+## 2. 数据模型
+
+迁移文件：`src/main/resources/db/migration/V1__durable_sessions.sql`，由 Flyway 执行。
+
+| 表 | 关键字段及作用 |
+|---|---|
+| agent_session | session_id、token_hash、client_stream_id、client_seq、server_seq、connection_epoch |
+| agent_command | command_id 全局唯一、(session_id, client_seq) 唯一、payload fingerprint、run_id |
+| agent_run | 输入文本 / PCM、状态、最终输出、owner_id、execution_epoch、lease_until |
+| agent_step | ASR / LLM / TTS 的阶段状态；TTS 为聚合阶段，不存逐片音频 |
+| agent_event | event_id、Session 连续序号、Protobuf 事件正文 |
+| agent_outbox | 对应事件、published、attempts、available_at |
+
+会话恢复凭据只存 SHA-256 摘要。客户端持有原始 resume_token；这是本地版本的会话访问凭据，还未集成账号、多租户或租户 ACL。凭据不放 URL，不通过日志输出。
+
+## 3. 客户端命令顺序
+
+客户端以 Web Locks 限制同源页面只允许一个写入者，IndexedDB 同一个读写事务分配序号并写入发件箱。命令 ID 用 UUID；client_seq 从 1 递增。
+
+```json
+{
+  "type": "text.submit",
+  "command_id": "0ce33cbd-70a9-4eec-8aa7-ea21771347f8",
+  "client_seq": 42,
+  "text": "查询订单"
+}
+```
+
+Session 在创建时固定 client_stream_id，重连校验同一流。多设备并发写入同一 Session 暂不开放。
+
+服务端在事务内 SELECT Session FOR UPDATE，再判断：
+
+1. connection_epoch 不是最新值：拒绝旧连接。
+2. command_id 已存在：检查 Session、序号和指纹；全部相同才返回原 run_id。
+3. client_seq 大于期望值：sequence_gap，不接受、不推进。
+4. client_seq 小于期望值但没有匹配命令：sequence_conflict。
+5. 正好是期望值：执行命令并推进输入游标。
+
+指纹覆盖类型、文本、目标 run、音频字节；相同 ID 换内容会被拒绝。音频指纹不依赖 WS 分片边界。
+
+```mermaid
+sequenceDiagram
+    participant C as 浏览器
+    participant I as IndexedDB
+    participant S as 服务端
+    participant D as 数据库
+    C->>I: 同事务保存 command + client_seq
+    C->>S: 发送命令
+    S->>D: 锁 Session，校验 epoch / seq / fingerprint
+    S->>D: 命令 + Run / 取消意图 + Event + Outbox + 游标
+    D-->>S: COMMIT
+    S-->>C: command.ack
+    C->>I: 删除对应未确认命令
+    Note over C,S: ACK 丢失则保留命令，重连后原样重发
+```
+
+浏览器逐条等待 ACK，不丢弃未确认命令；ACK 超时主动重连后重发。协议冲突会暂停发件箱并显示原因，不能跳过未知序号。数据库拒绝 / 故障时不返回接受 ACK。
+
+文本可离线写发件箱。录音采集暂存在内存，结束时将完整 PCM 和命令原子保存到 IndexedDB，再发送 audio.start、PCM 分片、audio.end。上传断开后从整段重新上传；audio.start 清空连接上的未提交片段，避免累加重复数据。录音尚未结束时页面崩溃，其内存录音无法恢复。
+
+## 4. 任务状态与 Worker
+
+```mermaid
+stateDiagram-v2
+    [*] --> CREATED: 命令提交
+    CREATED --> RUNNING: Worker 抢占并递增 epoch
+    CREATED --> CANCELLED: 新输入或 interrupt
+    RUNNING --> COMPLETED: 最终结果事务提交
+    RUNNING --> FAILED: 模型错误或超时
+    RUNNING --> CANCELLED: 取消意图提交
+    RUNNING --> RECOVERY_REQUIRED: 租约过期
+    RECOVERY_REQUIRED --> [*]
+    COMPLETED --> [*]
+    FAILED --> [*]
+    CANCELLED --> [*]
+```
+
+重试不会把旧终态改回 RUNNING，而是接受一个新的 run.retry 命令并创建新的 run_id / generation。失败、取消及恢复待处理的任务允许显式重试。已有成功 ASR 文本会复用，避免重复识别；否则复用持久 PCM。未实现业务写工具，因此此接口目前只重做模型链路。
+
+Worker 默认每 100 ms 扫描 CREATED，本实例最多 16 个活动任务，使用虚拟线程执行。抢占、完成与恢复统一按 Session 行锁顺序执行，避免多个 Worker 同时提交同一 Session 的终态。RUNNING 默认租约 10 秒，每 2 秒续期；时间由数据库 CURRENT_TIMESTAMP 提供。
+
+每次阶段更新、转写落库、最终完成或失败，都必须匹配 RUNNING、owner_id、execution_epoch 和未过期租约。取消和恢复会递增 epoch。旧进程即使恢复执行，也无法写入结果。续租失败或发现任务不再活跃时，Worker 取消本机 HTTP 流；本机收到 interrupt 后会立即触发检查。
+
+服务停止时保留在途任务记录，不将其误报为完成。新进程发现过期租约后，将任务及未完成阶段标成 RECOVERY_REQUIRED，并写入 run.recovery_required 事件。模型请求已经执行但结果未提交时，不自动重做，避免重复输出和额外计费。
+
+CREATED 与输入在同一事务提交，因此“已 ACK 但尚未开始”的任务可以由重启后的 Worker 接着执行。运行中的供应商请求无法精确续接，页面提供“重新执行（新任务）”。
+
+## 5. 服务端事件与重连
+
+连接第一条控制消息必须为：
+
+```json
+{
+  "type": "session.resume",
+  "session_id": "会话 UUID",
+  "resume_token": "创建会话时取得的凭据",
+  "client_stream_id": "创建会话时固定的客户端流 ID",
+  "last_server_seq": 108
+}
+```
+
+服务端校验凭据和游标，锁 Session 并增加 connection_epoch，旧连接随后被拒绝。新连接从 last_server_seq + 1 按数据库顺序读事件；追上连接建立时的事件高水位后返回 session.ready。其后的持久事件继续轮询交付，因此历史查询和实时订阅之间不存在丢失窗口。
+
+持久事件包含：session_id、run_id / generation_id、event_id、server_seq、type、text。客户端严格应用最高连续序号；将界面状态和游标在同一 IndexedDB 事务保存。重放重复事件跳过，发现缺口则从已提交游标重连补发，不推进到更大的序号。
+
+server_seq 来自事务内 Session 行计数器，与事件一起回滚，不使用可能因回滚产生缺口的自增 ID。seq 则只是瞬时模型分片序号，两者不能混用。
+
+run.created、generation.started、transcript.final、text.final、终态及恢复状态持久化。text.delta 和 PCM 音频不落事件库。下发瞬时内容前先补齐持久事件；若积压尚未清空或任务已终止，瞬时片段丢弃，以最终文本恢复。浏览器只播放当前 generation，清空断线前的播放队列，不自动重放旧音频。
+
+当前事件尚未设置清理策略，保留全部事件；因此没有“保留窗口过期后自动快照恢复”的分支。越界游标明确拒绝，发现库内缺口关闭连接，不假装连续。未来引入 retention 时必须同时实现 retention floor、recovery.gap 和快照切换。现有授权 GET /api/sessions/{id} 可查询一致性状态快照。
+
+## 6. Outbox 与 Kafka
+
+每个持久事件都在同一数据库事务生成 Outbox 行。Kafka relay 可关闭，事件恢复仍正常；关闭时待发记录保留。
+
+启用 relay 后：
+
+1. 选取每个 Session 最早未确认、已到重试时间的事件。
+2. 用 session_id 作 Kafka key，event_id / server_seq 写入正文。
+3. 生产者启用幂等与 acks=all；Broker ACK 后才标记 published。
+4. 发送失败或状态标记失败，5 秒后重试，后续同 Session 事件等待前序确认。
+
+Broker ACK 后进程退出可能造成重复投递，event_id 保持不变。多 relay 或网络超时还可能导致迟到重复，消费者必须按 event_id 去重、按 Session 序号检测缺口，不能把 Kafka Offset 当浏览器恢复游标。现阶段没有业务消费者 / Inbox、死信后台及运维补偿界面；这些是消费方落地时的必要工作。
+
+## 7. 验证与运维边界
+
+| 测试 | 验证范围 |
+|---|---|
+| DurableStoreTest | 顺序 / 冲突 / 指纹；事务回滚；并发去重与抢占；旧连接及旧执行者 fencing；音频持久化 |
+| TransportIntegrationTest | 真实 WS / gRPC，断连任务继续、事件补发、会话隔离 |
+| RestartRecoveryTest | 独立 JVM 强杀、文件数据库重开、原命令重发、显式重试、新 generation、游标补发 |
+| CompatibleTransportIntegrationTest | HTTP 模型契约、PCM、历史、LLM / TTS 取消 |
+| OutboxRelayTest | 真实嵌入式 KRaft Kafka，模拟 Broker ACK 后标记失败，稳定 event_id 重投 |
+| tests/recovery.spec.js | Chromium、IndexedDB、刷新、丢 ACK、服务端强杀、离线发件箱、单标签页写入 |
+
+CI 使用 MySQL 8.4 额外执行同一套 Store 一致性测试；本地没有 MYSQL_TEST_URL 时仅运行 H2 分支。数据库备份恢复、磁盘满、长时间积压与跨节点瞬时流转发还需上线前演练。
+
+当前没有保留期清理器；PCM、文本、事件和 Outbox 会持续占用数据库空间。投产前需按业务保留政策实施删除、归档、游标过期处理与容量监控。客户端 IndexedDB 同样需要完整会话生命周期 / 删除入口，不能把清除浏览器数据当成安全的常规恢复操作。

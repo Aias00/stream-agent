@@ -44,9 +44,15 @@ public class WebSocketConfig {
                         byte[] bytes = new byte[msg.getPayload().readableByteCount()]; msg.getPayload().read(bytes);
                         event.setAudio(ByteString.copyFrom(bytes));
                     } else {
-                        if (msg.getPayload().readableByteCount() > 16384) throw new IllegalArgumentException("message too large");
+                        if (msg.getPayload().readableByteCount() > 32768) throw new IllegalArgumentException("message too large");
                         var json = mapper.readTree(msg.getPayloadAsText());
+                        event.setCommandId(json.path("command_id").asText()).setClientSeq(json.path("client_seq").asLong());
                         switch (json.path("type").asText()) {
+                            case "session.resume" -> event.setResume(org.streamagent.proto.ResumeRequest.newBuilder()
+                                .setSessionId(json.path("session_id").asText()).setResumeToken(json.path("resume_token").asText())
+                                .setClientStreamId(json.path("client_stream_id").asText()).setLastServerSeq(json.path("last_server_seq").asLong()));
+                            case "run.retry" -> event.setRetryRun(json.path("run_id").asText());
+                            case "audio.start" -> event.setAudioStart(true);
                             case "text.submit" -> event.setRequestId(json.path("request_id").asText()).setText(json.path("text").asText());
                             case "interrupt" -> event.setInterruptGeneration(json.path("generation_id").asText());
                             case "audio.end" -> event.setAudioEnd(true);
@@ -68,8 +74,7 @@ public class WebSocketConfig {
                             .putInt(e.getSegmentSeq()).putInt(e.getChunkSeq()).putLong(e.getPtsMs()).putInt(e.getAudio().size()).put(e.getAudio().toByteArray());
                         return session.binaryMessage(factory -> factory.wrap(packet.array()));
                     }
-                    try { return session.textMessage(mapper.writeValueAsString(Map.of("type", e.getType(), "generation_id", e.getGenerationId(),
-                        "seq", e.getSeq(), "text", e.getText(), "request_id", e.getRequestId()))); }
+                    try { return session.textMessage(mapper.writeValueAsString(org.streamagent.durable.EventJson.fields(e))); }
                     catch (Exception ex) { throw new IllegalStateException("serialization failure", ex); }
                 })))
                 .doFinally(signal -> observer.call.cancel("websocket closed", null));

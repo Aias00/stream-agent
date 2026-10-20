@@ -7,11 +7,16 @@ service SessionService {
 }
 message ClientEvent {
   string request_id = 1;
+  string command_id = 10;
+  uint64 client_seq = 11;
   oneof input {
     string text = 2;
     string interrupt_generation = 3;
     bytes audio = 4;
     bool audio_end = 5;
+    ResumeRequest resume = 6;
+    string retry_run = 7;
+    bool audio_start = 8;
   }
 }
 message ServerEvent {
@@ -24,4 +29,18 @@ message ServerEvent {
   uint32 segment_seq = 7;
   uint32 chunk_seq = 8;
   uint64 pts_ms = 9;
+  uint64 server_seq = 10;
+  string event_id = 11;
+  string session_id = 12;
+  uint64 connection_epoch = 13;
+  uint64 expected_client_seq = 14;
+  string command_id = 15;
+  string state_json = 16;
+}
+
+message ResumeRequest {
+  string session_id = 1;
+  string resume_token = 2;
+  string client_stream_id = 3;
+  uint64 last_server_seq = 4;
 }
