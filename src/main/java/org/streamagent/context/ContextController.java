@@ -20,7 +20,8 @@ public class ContextController {
     private final MemoryService memory;
     private final ContextService context;
     private final org.streamagent.tools.ToolLedger tools;
-    public ContextController(DurableStore store,DatabaseTasks tasks,KnowledgeService knowledge,MemoryService memory,ContextService context,org.streamagent.tools.ToolLedger tools){this.tools=tools;this.store=store;this.tasks=tasks;this.knowledge=knowledge;this.memory=memory;this.context=context;}
+    private final org.streamagent.observability.TaskMetrics metrics;
+    public ContextController(DurableStore store,DatabaseTasks tasks,KnowledgeService knowledge,MemoryService memory,ContextService context,org.streamagent.tools.ToolLedger tools,org.streamagent.observability.TaskMetrics metrics){this.tools=tools;this.metrics=metrics;this.store=store;this.tasks=tasks;this.knowledge=knowledge;this.memory=memory;this.context=context;}
     private <T>Mono<T> authorized(String session,String token,String stream,Supplier<T> work){return tasks.call(()-> {
         try{return store.sessionTransaction(session,()-> {
             store.authenticate(session,token.replaceFirst("^Bearer ",""),stream);
@@ -39,5 +40,6 @@ public class ContextController {
     @DeleteMapping("/memory/{key}") public Mono<Map<String,Boolean>> forget(@PathVariable String session,@PathVariable String key,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->{security.require(session,"memory:write");return Map.of("deleted",memory.delete(session,key));});}
     @GetMapping("/runs/{run}/context") public Mono<Map<String,Object>> audit(@PathVariable String session,@PathVariable String run,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->{security.require(session,"runs:read");return context.audit(session,run);});}
     @GetMapping("/runs/{run}/tools") public Mono<List<Map<String,Object>>> toolCalls(@PathVariable String session,@PathVariable String run,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->{security.require(session,"runs:read");return tools.calls(session,run);});}
+    @GetMapping("/runs/{run}/steps") public Mono<List<Map<String,Object>>> steps(@PathVariable String session,@PathVariable String run,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->{security.require(session,"runs:read");return metrics.steps(session,run);});}
 
 }

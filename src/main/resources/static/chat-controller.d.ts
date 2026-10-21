@@ -1,0 +1,218 @@
+export interface ChatRun {
+  readonly id: string;
+  readonly input?: string;
+  readonly text?: string;
+  readonly partial_text?: string;
+  readonly error?: string;
+  readonly status: string;
+  readonly last_output_seq?: number;
+}
+
+export interface PendingCommand {
+  readonly type: string;
+  readonly command_id: string;
+  readonly client_seq: number;
+  readonly delivery?: 'never_sent' | 'sent';
+  readonly text?: string;
+  readonly run_id?: string;
+  readonly generation_id?: string;
+  readonly audio_bytes?: number;
+}
+
+export interface CommandRejection {
+  readonly command_id: string;
+  readonly code: string;
+  readonly kind: 'input' | 'permission' | 'quota' | 'protocol';
+  readonly expected: number;
+  readonly epoch: string | number;
+  readonly not_accepted: boolean;
+}
+
+export interface PendingAudio {
+  readonly seq: number;
+  readonly output_seq: number;
+  readonly generation: string;
+  readonly length: number;
+}
+
+export interface ChatState {
+  readonly next_seq: number;
+  readonly cursor: number;
+  readonly pending: readonly PendingCommand[];
+  readonly runs: readonly ChatRun[];
+  readonly audio_pending: readonly PendingAudio[];
+  readonly rejection: CommandRejection | null;
+}
+
+export interface ChatConfig {
+  readonly mode: string;
+  readonly server_tts: boolean;
+  readonly auth_required?: boolean;
+  readonly [key: string]: unknown;
+}
+
+export interface ChatError {
+  readonly id: number;
+  readonly message: string;
+}
+
+export interface ChatSnapshot {
+  readonly state: ChatState | null;
+  readonly status: string;
+  readonly config: ChatConfig;
+  readonly errors: readonly ChatError[];
+  readonly authPrompt: boolean;
+  readonly authRequired: boolean;
+  readonly sessionId: string | null;
+  readonly connectionEpoch: string | number | null;
+  readonly canRecord: boolean;
+  readonly recording: boolean;
+  readonly recordingStarting: boolean;
+  readonly playbackEnabled: boolean;
+  readonly ready: boolean;
+  readonly halted: boolean;
+  readonly connectionBlocked: boolean;
+  readonly started: boolean;
+  readonly stopped: boolean;
+  readonly canResolveRejected: boolean;
+  readonly canDiscardRejected: boolean;
+}
+
+export interface DetailSection<T> {
+  readonly data: T | null;
+  readonly error?: string;
+}
+
+export interface RunMetric {
+  readonly run_id: string;
+  readonly status: string;
+  readonly trace_parent: string;
+  /** Epoch milliseconds. Zero means the corresponding event has not occurred. */
+  readonly created_at: number;
+  readonly started_at: number;
+  readonly first_output_at: number;
+  readonly finished_at: number;
+  readonly text_characters: number;
+  readonly audio_bytes: number;
+}
+
+export interface TaskMetricGroup {
+  readonly status: string;
+  readonly tasks: number;
+  readonly text_characters: number;
+  readonly audio_bytes: number;
+  readonly queue_ms: number;
+  readonly started_tasks: number;
+  readonly first_output_ms: number;
+  readonly first_output_tasks: number;
+  readonly execution_ms: number;
+  readonly finished_tasks: number;
+}
+
+export interface SessionMetrics {
+  readonly summary: {
+    readonly since: number;
+    readonly until: number;
+    readonly groups: readonly TaskMetricGroup[];
+    readonly tool_groups: readonly {readonly status: string; readonly calls: number}[];
+    readonly source: string;
+    readonly time_unit: string;
+  };
+  readonly runs: readonly RunMetric[];
+}
+
+export interface ModelUsage {
+  readonly call_id: string;
+  readonly kind: string;
+  readonly estimated_input_tokens: number;
+  readonly reserved_tokens: number;
+  /** Null means the provider did not report actual usage; it is not zero. */
+  readonly actual_input_tokens: number | null;
+  readonly actual_output_tokens: number | null;
+}
+
+export interface KnowledgeProvenance {
+  readonly chunk_id: string;
+  readonly document_id: string;
+  readonly score: number;
+  readonly sha256: string;
+}
+
+export interface ContextProvenance {
+  readonly knowledge: readonly KnowledgeProvenance[];
+  readonly memory: readonly {readonly memory_id: string; readonly version: number; readonly sha256: string}[];
+  readonly strategy: string;
+  readonly retrieval_policy: Readonly<{
+    min_score?: number;
+    min_coverage?: number;
+    relative_score?: number;
+    max_per_document?: number;
+  }>;
+  readonly top_k: number;
+  readonly history_messages: number;
+}
+
+export interface RunContextAudit {
+  readonly context_characters?: number;
+  readonly created_at?: number;
+  readonly provenance?: ContextProvenance;
+  readonly model_usage: readonly ModelUsage[];
+}
+
+export interface RunToolCall {
+  readonly call_id: string;
+  readonly tool_name: string;
+  readonly ordinal: number;
+  readonly attempts: number;
+  readonly status: string;
+  readonly arguments_hash: string;
+  readonly schema_hash: string;
+  readonly result_json: string;
+  readonly error_code: string;
+  readonly created_at: number;
+  readonly finished_at: number;
+}
+
+export interface RunStep {
+  readonly step_key: string;
+  readonly status: string;
+  readonly started_at: number;
+  readonly finished_at: number;
+  readonly updated_at: number;
+}
+
+export interface RunDetails {
+  readonly runId: string;
+  readonly metrics: DetailSection<SessionMetrics>;
+  readonly context: DetailSection<RunContextAudit>;
+  readonly tools: DetailSection<readonly RunToolCall[]>;
+  readonly steps: DetailSection<readonly RunStep[]>;
+}
+
+export class ChatController {
+  constructor();
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly getSnapshot: () => ChatSnapshot;
+  /** Returns an effect cleanup; immediate StrictMode reacquisition is supported. */
+  attach(): () => void;
+  /** Starts once without waiting for the entire connection lifetime. */
+  start(): void;
+  /** Terminal shutdown. Create a new controller for a later independent mount. */
+  stop(): void;
+  dismissError(id: number): void;
+  login(token: string): Promise<void>;
+  connect(options?: {refreshIdentity?: boolean}): Promise<void>;
+  retryPending(options?: {refreshIdentity?: boolean}): Promise<void>;
+  resolveRejected(text?: string): Promise<void>;
+  enqueue(type: string, fields?: Record<string, unknown>): Promise<void>;
+  retryRun(runId: string): Promise<void>;
+  /** Reads sections independently; only caller cancellation cancels the batch. */
+  getRunDetails(runId: string, options?: {signal?: AbortSignal}): Promise<RunDetails>;
+  submitText(text: string): Promise<void>;
+  enablePlayback(): Promise<void>;
+  interrupt(sendCommand?: boolean): Promise<void>;
+  toggleRecording(): Promise<void>;
+  stopRecording(): Promise<void>;
+}
+
+export function createChatController(): ChatController;

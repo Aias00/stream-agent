@@ -1,0 +1,97 @@
+# 浏览器前端
+
+页面使用 React、TypeScript、Vite 与 [assistant-ui](https://github.com/assistant-ui/assistant-ui) 组件。采用官方 [External Store Runtime](https://www.assistant-ui.com/docs/runtimes/custom/external-store) 的接入方式，将现有任务投影成用户消息和助手消息。Markdown、代码块和流式回复在聊天界面呈现；执行失败、中断和服务重启后需要恢复的任务保留原记录，并提供“重新执行（新任务）”。
+
+本项目使用 assistant-ui 的组件与公开 API，前端工程由本仓库维护。assistant-ui 及 `@assistant-ui/react-markdown` 使用 [MIT 许可](https://github.com/assistant-ui/assistant-ui/blob/main/LICENSE)，允许修改及商业使用，分发时应保留其版权和许可声明。React、Vite、Lucide 等依赖各自的许可证以锁定版本所附文件为准。
+
+构建会收集运行时依赖许可到 `/third-party-notices.txt`，页面底部提供入口，原始归属说明见 [第三方声明](../THIRD_PARTY_NOTICES.md)。当前视图包含同一会话中的任务记录与可展开的任务概览，展示真实任务状态、输出长度、执行步骤、Token 用量、工具记录和召回来源。
+
+## 数据与协议
+
+```mermaid
+flowchart LR
+    UI[React / assistant-ui] --> Adapter[External Store 适配]
+    Adapter --> Controller[浏览器会话控制器]
+    Controller --> Client[DurableClient]
+    Client <--> IDB[(IndexedDB)]
+    Client <--> WS[Java WebSocket 网关]
+    WS <--> RPC[gRPC / Runtime / Worker]
+    RPC --> DB[(持久任务与事件日志)]
+```
+
+`useExternalStoreRuntime` 读取 DurableClient 管理的任务状态，不另外保存一份独立聊天历史，也不直接调用模型供应商。文字提交、打断、失败重试仍生成原协议命令；`command_id`、`client_seq`、确认状态和恢复游标由现有客户端维护。
+
+- 提交后先保存 IndexedDB 发件箱，再发送。ACK 丢失或断线后使用相同命令 ID 和序号重发，服务端去重。
+- 回复事件与客户端游标原子保存，刷新后恢复同一会话。任务被服务端接受后，浏览器离线不会停止执行；重连后按序补回输出。
+- 服务进程中断时，无法接续的模型流会保留为需要恢复的任务。点击重试创建新任务，保留旧任务和已有输出。
+- 同源保留单写入标签页规则。HTTPS / localhost 使用 Web Locks；普通 IP HTTP 入口使用 IndexedDB 写入租约和 fencing。旧页面失去写入权后不能继续改写消息。
+- 权限不足、配额不足和输入拒绝仍通过原拒绝处理流程解决，不自动丢弃待发命令。重新认证需要原租户和用户；身份 JWT 不持久化到 IndexedDB。
+
+认证、可靠性和输出缓存的详细边界见 [身份与租户治理](security-tenancy.md)、[消息顺序与重启恢复](reliability.md) 和 [输出重放与 Redis Streams](output-replay.md)。
+
+## 构建与开发
+
+源码位于 `frontend/`，JavaScript 协议与音频模块仍位于 `src/main/resources/static/`。根目录 `package.json` 和 `package-lock.json` 管理统一依赖。
+
+普通本地启动保持：
+
+```bash
+./scripts/dev.sh
+```
+
+Maven 构建自动下载固定版本 Node.js / npm 到 `target/frontend-toolchain/`，安装锁定依赖并构建页面。首次构建需要联网下载 Maven、Node 和 npm 依赖；本机不需要单独安装 Node。产物位于 `target/frontend-dist/`，再作为静态资源打入 JAR。运行时只需 Java，不需要 Node 服务或额外前端端口。
+
+需要热更新时，先启动 Java 服务，再用本机 Node.js 22 / npm 运行：
+
+```bash
+npm ci
+npm run dev:web
+```
+
+Vite 开发服务器仅监听本机，默认将 `/api`、WebSocket 和浏览器协议模块代理到 `http://127.0.0.1:8080`。后端使用其他端口时：
+
+```bash
+AGENT_WEB_BACKEND=http://127.0.0.1:18080 npm run dev:web
+```
+
+访问终端显示的 Vite 地址。Vite 开发地址与 Java 正式地址属于不同 Origin，各自有独立的 IndexedDB 会话；热更新用于页面开发，恢复行为应以正式构建验收。
+
+构建及浏览器验证：
+
+```bash
+npm ci
+npm run build:web
+mvn -Dfrontend.skip=true package -DskipTests
+npx playwright install chromium
+npm run test:browser
+```
+
+`build:web` 包含 TypeScript 检查。`-Dfrontend.skip=true` 仅跳过 Maven 的 Node 安装和页面构建步骤，前提是 `target/frontend-dist/` 已存在；执行 `mvn clean` 后需要重新构建前端，或直接让 Maven 完成默认构建。浏览器测试启动打包 JAR，因此修改页面后必须先重新打包，再运行测试。
+
+Docker 使用 Node 构建阶段生成页面、Maven 阶段打包，最终镜像仍只运行 JRE。现有 `docker compose up -d --build --wait` 即可构建并访问页面，无需另起前端容器。中间件和数据卷行为见 [Docker 本地部署](docker-local.md)。
+
+## 能力与边界
+
+当前页面接入一个由浏览器保存恢复凭据的会话，支持持续多轮文字对话、任务状态、流式 Markdown、打断、失败重试、登录和断线恢复。没有独立的多会话列表 / 切换 / 删除 API，也没有把官方演示中的多会话界面当作已实现功能。
+
+模型模式和供应商配置来自后端 `/api/config`，模型密钥只配置在服务端；页面不会要求输入供应商 API Key。匿名开发默认仍为 `fake`，真实接口需按 [README](../README.md#接入-openai-兼容服务) 配置。
+
+录音、AudioWorklet 采集和可靠 PCM 播放沿用现有实现。普通非 localhost HTTP IP 地址支持文字聊天，浏览器限制麦克风访问，页面明确禁用录音并说明需要 HTTPS 或本机地址。未播放片段可以刷新恢复，已确认片段不会自动重播。设备麦克风和真实语音效果仍需实际设备与供应商凭据验证。
+
+开启 TTS 时，浏览器无法初始化或授权播放不会阻止文字提交；页面报告音频问题，文字任务继续走可靠命令。新消息未成功入队时，仍可显式停止原运行任务。页面失去写入权或启动失败后保留本地状态，并提供刷新重连入口。
+
+Markdown 渲染不执行模型输出中的 HTML / script，不允许 `javascript:` 等危险链接，也不自动加载模型输出中的远程图片。代码块作为文本呈现；页面显示不改变可靠日志保存的原始回复内容。
+
+任务概览展开后，通过会话恢复凭据读取以下只读接口；运行中每 2.5 秒刷新，结束时再读取最终结果。关闭面板、切换任务和断线会取消过期请求；读取失败和权限拒绝在对应区域显示，不触发重发任务或重新建立 WebSocket。
+
+| 内容 | 数据接口与语义 |
+|---|---|
+| 排队 / 首个输出耗时 | `GET /api/sessions/{session}/metrics`，持久 Run 时间字段 |
+| 执行步骤 | `GET /api/sessions/{session}/runs/{run}/steps`，真实 `agent_step` 记录，校验会话凭据与 `runs:read` 权限 |
+| Token 用量 | 同 Run 的 `/context` 中 `model_usage`，分别显示实际输入 / 输出、预算预留和输入估算；不相加作为账单 |
+| 工具调用 | 同 Run 的 `/tools`，显示实际工具名、状态、尝试次数和结果；UNKNOWN 提示先核对结果 |
+| RAG 来源 | 同 Run 的 `/context` 中 `provenance.knowledge`，显示文档 / 分块 ID、BM25 得分和上下文字符数；分数不当作召回精度 |
+
+供应商未返回实际用量时显示“未上报”，部分请求缺失时标明“部分记录”，不填成 0。fake 模式不会伪造供应商用量。没有知识来源或工具调用时明确显示空记录，不创建演示数据。知识库编辑、全量工具管理、跨设备会话同步和生产身份系统接入仍属于后续能力。
+
+浏览器回归以任务 ID、状态属性和可访问控件定位，避免依赖页面布局。现有认证、音频、HTTP IP、ACK 丢失、进程强杀和心跳恢复测试继续覆盖同一可靠协议；新增页面测试覆盖 Markdown 安全与刷新、失败任务显式重试、小屏长代码布局、真实用量与缺失用量、详情权限的局部降级。控制器故障注入覆盖 StrictMode、TTS 降级、停止生命周期、凭据隔离和详情取消；步骤接口另有数据库与授权测试。

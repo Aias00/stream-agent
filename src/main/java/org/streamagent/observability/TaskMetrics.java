@@ -48,6 +48,14 @@ public class TaskMetrics {
             for(String name:List.of("created_at","started_at","first_output_at","finished_at","text_characters","audio_bytes"))row.put(name,r.getLong(name));return row;
         },session);
     }
+    public List<Map<String,Object>> steps(String session,String run) {
+        return db.query("SELECT s.step_key,s.status,s.started_at,s.finished_at,s.updated_at FROM agent_step s JOIN agent_run r ON s.run_id=r.run_id WHERE r.session_id=? AND r.run_id=? ORDER BY s.started_at,s.step_key",(r,i)-> {
+            var row=new LinkedHashMap<String,Object>();
+            for(String name:List.of("step_key","status"))row.put(name,r.getString(name));
+            for(String name:List.of("started_at","finished_at","updated_at"))row.put(name,r.getLong(name));
+            return row;
+        },session,run);
+    }
     @Scheduled(fixedDelayString="${agent.metrics.refresh-ms:5000}") public void collect() {
         var next=new HashMap<String,Long>();
         db.query("SELECT status,COUNT(*) FROM agent_run GROUP BY status",r->{if(STATUSES.contains(r.getString(1)))next.put(r.getString(1),r.getLong(2));});

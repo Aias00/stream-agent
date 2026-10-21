@@ -2,6 +2,8 @@
 
 实时语音文字 Agent 的 Java 实现：浏览器 WebSocket → Java 网关 → gRPC 双向流 → 会话 Runtime → 可替换模型接口。支持无密钥模拟模式，以及 OpenAI 兼容的流式 Chat Completions、语音转写和语音合成。
 
+前端使用 React、TypeScript、Vite 和 assistant-ui，提供流式 Markdown 聊天、当前会话任务记录、失败重试和恢复提示；详情展示实际执行步骤、Token 用量、工具记录和 RAG 来源。页面继续复用原持久客户端，构建后随 Java JAR 提供，无需额外 Node 服务。开发与协议适配见 [前端说明](docs/frontend.md)，第三方归属见 [开源许可说明](THIRD_PARTY_NOTICES.md)。
+
 ## Docker 快速启动
 
 本机只需 Docker Desktop（或 Docker Engine + Compose v2），无需安装 Java、Maven、Node.js 或数据库。在仓库根目录执行：
@@ -21,7 +23,7 @@ docker compose down
 
 ## 本地运行
 
-依赖 Java 21、Maven 3.9+。首次构建需要下载 Maven Central 依赖。
+依赖 Java 21、Maven 3.9+。首次构建自动下载隔离的 Node / npm 工具链及 Maven、前端依赖；本机无需另装 Node。
 
 ```bash
 ./scripts/dev.sh
@@ -97,7 +99,7 @@ cp .env.example .env
 # macOS Homebrew 的 Java 尚未加入 PATH 时
 export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 mvn verify
-node --check src/main/resources/static/app.js
+node --check src/main/resources/static/chat-controller.js
 node --check src/main/resources/static/pcm-worklet.js
 node --check src/main/resources/static/durable-client.js
 npm ci
@@ -155,7 +157,8 @@ export AGENT_REDIS_PORT=6379
 | `src/main/java/org/streamagent/SessionRuntime.java` | 连接绑定、命令提交、持久事件补发 |
 | `src/main/java/org/streamagent/durable/` | 事务、任务 Worker、执行隔离、Outbox relay |
 | `src/main/java/org/streamagent/model/` | 模拟及兼容接口适配器 |
-| `src/main/resources/static/` | IndexedDB 客户端、采集和 PCM 播放 |
+| `frontend/` | React / assistant-ui 工作空间、消息与任务视图 |
+| `src/main/resources/static/` | UI 控制器、IndexedDB 客户端、采集和 PCM 播放 |
 
 当前 ASR 是整段识别，还没有 partial、VAD 自动打断。已实现工具 / MCP / 可选容器沙箱、Session 隔离的 RAG 与 Memory；已支持 JWT 租户 / 用户身份和 Session 资源隔离；完整组织账号管理、租户共享知识库、S3 适配器及 Blob GC 尚未实现。目标系统见[架构方案](docs/architecture.md)，当前协议见[开发协议](docs/development.md)。
 

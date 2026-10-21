@@ -143,6 +143,22 @@ async function json(path, options = {}) {
   return response.json();
 }
 
+async function frontend() {
+  const request = async path => {
+    const response = await fetch(origin + path, {headers:{Connection:'close'},signal:AbortSignal.timeout(10_000)});
+    assert.equal(response.status,200,`frontend asset must be available: ${path}`);
+    return response.text();
+  };
+  const html = await request('/');
+  assert.match(html, /Stream Agent · 工作空间/);
+  const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"\s]+\.(?:js|css))"/g)].map(match => match[1]);
+  assert.ok(assets.some(path => path.endsWith('.js')) && assets.some(path => path.endsWith('.css')), 'built UI must reference its JS and CSS');
+  for (const path of assets) assert.ok((await request(path)).length > 100, `frontend asset must contain the built code: ${path}`);
+  assert.match(await request('/chat-controller.js'), /class ChatController/);
+  assert.match(await request('/third-party-notices.txt'), /Copyright \(c\) 2026 AgentbaseAI Inc\./);
+  console.log('Local Compose: built React UI, assets, durable controller and third-party notices are served by the Java container');
+}
+
 function exchange(credentials, {input, expectedClientSeq, cursor = 0} = {}) {
   return new Promise((resolveExchange, reject) => {
     const events = [];
@@ -191,6 +207,7 @@ function exchange(credentials, {input, expectedClientSeq, cursor = 0} = {}) {
 
 try {
   const firstContainers = start();
+  await frontend();
   const config = await json('/api/config');
   assert.equal(config.mode, 'fake');
   assert.equal(config.auth_required, false);

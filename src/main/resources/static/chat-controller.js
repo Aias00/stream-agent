@@ -1,0 +1,417 @@
+import {DurableClient} from './durable-client.js';
+
+const initialConfig = Object.freeze({mode:'fake',server_tts:false});
+const abortError = () => new DOMException('连接已停止','AbortError');
+
+/** UI-independent owner of the existing durable protocol and audio lifecycle. */
+export class ChatController {
+  constructor({createClient = handlers => new DurableClient(handlers)} = {}) {
+    this._listeners = new Set();
+    this._config = initialConfig;
+    this._state = null;
+    this._status = '正在初始化';
+    this._errors = [];
+    this._errorId = 0;
+    this._started = false;
+    this._stopped = false;
+    this._attachments = 0;
+    this._detachEpoch = 0;
+    this._playing = new Map();
+    this._cancelled = new Set();
+    this._playAt = 0;
+    this._playbackEpoch = 0;
+    this._pumping = false;
+    this._canRecord = Boolean(globalThis.isSecureContext && globalThis.navigator?.mediaDevices?.getUserMedia && globalThis.AudioWorkletNode);
+    this._client = createClient({
+      onConfig:config => { this._config = Object.freeze({...config});this._publish(); },
+      authenticate:signal => this._authenticate(signal),
+      onState:state => { this._state = this._publicState(state);this._publish(); },
+      onError:error => this._report(error),
+      onStatus:status => { this._status = status;this._publish(); },
+      onDisconnect:() => { this._clearPlayback();this._publish(); },
+      onAudio:() => this._pumpPlayback(),
+      onEvent:async event => {
+        if (event.type === 'generation.cancelled') {
+          this._cancelled.add(event.generation_id);
+          this._clearPlayback();
+          await this._client.discardAudio(event.generation_id);
+        }
+        if (event.type === 'error') this._report(new Error(event.text));
+        this._pumpPlayback();
+      }
+    });
+    this._onPageHide = () => this.stop();
+    this._publish();
+  }
+
+  // Bound, stable references are safe to pass directly to useSyncExternalStore.
+  subscribe = listener => {
+    this._listeners.add(listener);
+    return () => this._listeners.delete(listener);
+  };
+  getSnapshot = () => this._snapshot;
+
+  _publicState(state) {
+    // Resume credentials and raw microphone buffers never enter React state.
+    const {credentials,...safe} = state;
+    return Object.freeze({...safe,
+      runs:Object.freeze((state.runs || []).map(run => Object.freeze({...run}))),
+      pending:Object.freeze((state.pending || []).map(command => {
+        const {audio,...fields} = command;
+        return Object.freeze({...fields,...(audio ? {audio_bytes:audio.byteLength} : {})});
+      })),
+      audio_pending:Object.freeze((state.audio_pending || []).map(meta => Object.freeze({...meta}))),
+      rejection:state.rejection ? Object.freeze({...state.rejection}) : null
+    });
+  }
+
+  _publish() {
+    const client = this._client;
+    this._snapshot = Object.freeze({
+      state:this._state,
+      status:this._status,
+      config:this._config,
+      errors:this._errors,
+      authPrompt:Boolean(this._authentication),
+      authRequired:Boolean(client?.authRequired),
+      sessionId:client?.state?.credentials?.session_id || null,
+      connectionEpoch:client?.connectionEpoch || null,
+      canRecord:this._canRecord,
+      recording:Boolean(this._recording),
+      recordingStarting:Boolean(this._recordingStart),
+      playbackEnabled:this._playbackContext?.state === 'running',
+      ready:Boolean(client?.ready),
+      halted:Boolean(client?.halted),
+      connectionBlocked:Boolean(client?.connectionBlocked),
+      started:this._started,
+      stopped:this._stopped || Boolean(client?.stopped),
+      canResolveRejected:Boolean(client?.canResolveRejected()),
+      canDiscardRejected:Boolean(client?.canDiscardRejected())
+    });
+    for (const listener of this._listeners) listener();
+  }
+
+  _report(error) {
+    if ((this._stopped || this._client?.stopped) && error?.name === 'AbortError') return;
+    let message = error instanceof Error ? error.message : '操作失败，请重试';
+    const resumeToken = this._client?.state?.credentials?.resume_token;
+    if (resumeToken) message = message.split(resumeToken).join('[已隐藏凭证]');
+    message = message.replace(/Bearer\s+[^\s,;]+/gi,'Bearer [已隐藏凭证]');
+    this._errors = Object.freeze([...this._errors,Object.freeze({id:++this._errorId,message})].slice(-8));
+    this._publish();
+  }
+
+  dismissError(id) {
+    this._errors = Object.freeze(this._errors.filter(error => error.id !== id));
+    this._publish();
+  }
+
+  async _operation(operation) {
+    try {
+      if (this._stopped || this._client.stopped) throw new Error('连接已停止，请刷新页面恢复；未确认消息仍保留在本机');
+      return await operation();
+    } catch (error) {
+      this._report(error);
+      throw error;
+    } finally {
+      this._publish();
+    }
+  }
+
+  /** Starts once. DurableClient.start remains pending for its entire lifetime. */
+  start() {
+    if (this._started || this._stopped) return;
+    this._started = true;
+    globalThis.addEventListener?.('pagehide',this._onPageHide,{once:true});
+    this._playbackTimer = setInterval(() => this._pumpPlayback(),100);
+    this._publish();
+    this._lifetime = Promise.resolve().then(() => {
+      if (!this._stopped) return this._client.start();
+    }).catch(error => { this._report(error);this.stop(); }).finally(() => {
+      if (this._client.stopped) this.stop();
+    });
+  }
+
+  /** React effects may acquire/release immediately during StrictMode replay. */
+  attach() {
+    this._attachments++;
+    this._detachEpoch++;
+    this.start();
+    let attached = true;
+    return () => {
+      if (!attached) return;
+      attached = false;
+      this._attachments--;
+      const epoch = ++this._detachEpoch;
+      queueMicrotask(() => {
+        if (!this._attachments && this._detachEpoch === epoch) this.stop();
+      });
+    };
+  }
+
+  stop() {
+    if (this._stopped) return;
+    this._stopped = true;
+    clearInterval(this._playbackTimer);
+    clearTimeout(this._recordingTimer);
+    globalThis.removeEventListener?.('pagehide',this._onPageHide);
+    this._authentication?.finish('');
+    this._clearPlayback();
+    const recording = this._recording;
+    this._recording = null;
+    if (recording) this._releaseRecording(recording).catch(error => this._report(error));
+    this._client.stop();
+    const context = this._playbackContext;
+    this._playbackContext = null;
+    if (context && context.state !== 'closed') context.close().catch(error => this._report(error));
+    this._publish();
+  }
+
+  _authenticate(signal) {
+    this._authentication?.finish('');
+    if (this._stopped || signal?.aborted) return Promise.resolve('');
+    return new Promise(resolve => {
+      const finish = token => {
+        signal?.removeEventListener('abort',abort);
+        if (this._authentication?.finish === finish) this._authentication = null;
+        resolve(token);
+        this._publish();
+      };
+      const abort = () => finish('');
+      this._authentication = {finish};
+      signal?.addEventListener('abort',abort,{once:true});
+      this._status = '请提供登录凭证';
+      this._publish();
+    });
+  }
+
+  login(token) {
+    return this._operation(() => {
+      if (!this._authentication) throw new Error('当前没有待完成的登录请求');
+      if (typeof token !== 'string' || !token.trim()) throw new Error('请输入登录凭证');
+      this._authentication.finish(token.trim());
+    });
+  }
+
+  connect(options = {}) { return this._operation(() => this._client.connect(options)); }
+  retryPending(options = {}) { return this._operation(() => this._client.retryPending(options)); }
+  resolveRejected(text) { return this._operation(() => this._client.resolveRejected(text)); }
+  enqueue(type, fields = {}) { return this._operation(() => this._client.enqueue(type,fields)); }
+  retryRun(runId) { return this.enqueue('run.retry',{run_id:runId}); }
+
+  /** Independent read-only sections never alter the durable command queue. */
+  async getRunDetails(runId, {signal} = {}) {
+    const cancelled = () => signal?.aborted || this._stopped || this._client.stopped;
+    const abort = () => new DOMException('任务详情读取已取消','AbortError');
+    if (signal?.aborted) throw abort();
+    if (this._stopped || this._client.stopped) throw new Error('连接已停止，请刷新页面后读取任务详情');
+    const credentials = this._client.state?.credentials;
+    if (!credentials?.session_id || !credentials.resume_token || !credentials.client_stream_id) throw new Error('会话尚未初始化，请等待连接后读取任务详情');
+    if (typeof runId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(runId)) throw new Error('任务标识无效');
+    const sessionPath = `/api/sessions/${encodeURIComponent(credentials.session_id)}`;
+    const runPath = `${sessionPath}/runs/${encodeURIComponent(runId)}`;
+    const headers = {Authorization:`Bearer ${credentials.resume_token}`,'X-Client-Stream':credentials.client_stream_id};
+    const failure = status => status === 401 ? '会话凭证已失效，请重新连接或登录后查看详情' :
+      status === 403 ? '当前身份无权查看此项任务详情' :
+      status === 404 ? '此项任务详情暂不可用，可能尚未生成或服务未提供此接口' :
+      status === 429 ? '详情读取过于频繁，请稍后重试' :
+      status >= 500 ? '服务暂时无法提供此项任务详情，请稍后重试' : `任务详情读取失败（HTTP ${status}）`;
+    const object = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+    const section = async (path, valid) => {
+      try {
+        const {response,data} = await this._client.request(path,{method:'GET',headers},true,signal);
+        if (cancelled()) throw abort();
+        // Error response bodies can contain upstream/internal diagnostics. They
+        // are deliberately neither read nor passed into the presentation layer.
+        if (!response.ok) return Object.freeze({data:null,error:failure(response.status)});
+        if (!valid(data)) return Object.freeze({data:null,error:'任务详情响应格式无效，请稍后重试'});
+        return Object.freeze({data});
+      } catch (error) {
+        if (cancelled()) throw abort();
+        const message = error?.name === 'TimeoutError' ? '任务详情读取超时，请稍后重试' :
+          error?.name === 'SyntaxError' ? '任务详情响应格式无效，请稍后重试' : '暂时无法读取此项任务详情，请稍后重试';
+        return Object.freeze({data:null,error:message});
+      }
+    };
+    const [metrics,context,tools,steps] = await Promise.all([
+      section(`${sessionPath}/metrics`,data => object(data) && object(data.summary) && Array.isArray(data.runs)),
+      section(`${runPath}/context`,data => object(data) && Array.isArray(data.model_usage)),
+      section(`${runPath}/tools`,Array.isArray),
+      section(`${runPath}/steps`,Array.isArray),
+    ]);
+    if (cancelled()) throw abort();
+    return Object.freeze({runId,metrics,context,tools,steps});
+  }
+
+  submitText(text) {
+    return this._operation(async () => {
+      this._client.validateCommand('text.submit',{text});
+      if (this._config.server_tts) {
+        try { await this._enablePlayback(); }
+        catch (error) {
+          if (this._stopped || this._client.stopped) throw error;
+          this._report(error);
+        }
+      }
+      await this._interrupt(false);
+      await this._client.enqueue('text.submit',{text});
+    });
+  }
+
+  enablePlayback() { return this._operation(() => this._enablePlayback()); }
+  async _enablePlayback() {
+    if (!globalThis.AudioContext) throw new Error('当前浏览器不支持音频播放，可继续使用文字聊天');
+    if (!this._playbackContext) this._playbackContext = new AudioContext();
+    const context = this._playbackContext;
+    if (context.state !== 'running') await context.resume();
+    if (this._stopped) throw abortError();
+    this._publish();
+    this._pumpPlayback();
+  }
+
+  _clearPlayback() {
+    this._playbackEpoch++;
+    for (const {source} of this._playing.values()) {
+      source.stopped = true;
+      try { source.stop(); } catch (_) { /* A source can already have ended. */ }
+    }
+    this._playing.clear();
+    this._playAt = 0;
+  }
+
+  async _pumpPlayback() {
+    const client = this._client, context = this._playbackContext;
+    if (this._stopped || client.stopped || this._pumping || context?.state !== 'running' || !client.state) return;
+    this._pumping = true;
+    const epoch = this._playbackEpoch;
+    try {
+      for (const meta of client.state.audio_pending) {
+        if (this._playing.has(meta.seq) || this._cancelled.has(meta.generation)) continue;
+        if (this._playAt - context.currentTime > 1) break;
+        const record = await client.audio(meta.seq);
+        if (epoch !== this._playbackEpoch || this._stopped) return;
+        if (!record) throw new Error('本机音频缓存缺失，不能跳过播放游标');
+        const view = new DataView(record.bytes), buffer = context.createBuffer(1,record.length/2,24000), samples = buffer.getChannelData(0);
+        for (let i = 0; i < samples.length; i++) samples[i] = view.getInt16(i*2,true)/32768;
+        if (this._cancelled.has(meta.generation) || !client.state.audio_pending.some(audio => audio.seq === meta.seq)) continue;
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(context.destination);
+        this._playing.set(meta.seq,{source,meta});
+        source.onended = () => {
+          source.disconnect();
+          if (source.stopped || this._stopped) this._playing.delete(meta.seq);
+          else client.played(meta).catch(error => this._report(error)).finally(() => this._playing.delete(meta.seq));
+        };
+        const start = Math.max(context.currentTime+0.04,this._playAt);
+        source.start(start);
+        this._playAt = start+buffer.duration;
+      }
+    } catch (error) {
+      this._report(error);
+      this._clearPlayback();
+    } finally {
+      this._pumping = false;
+    }
+  }
+
+  interrupt(sendCommand = true) { return this._operation(() => this._interrupt(sendCommand)); }
+  async _interrupt(sendCommand) {
+    const client = this._client;
+    const ids = new Set([...(client.state?.audio_pending || []).map(audio => audio.generation),...[...this._playing.values()].map(part => part.meta.generation)]);
+    // Audio may already have been discarded before a replacement command is
+    // accepted. A running server task must remain explicitly interruptible.
+    const generation = client.state?.runs.findLast(run => run.status === 'RUNNING' && (sendCommand || !this._cancelled.has(run.id)))?.id;
+    if (generation) ids.add(generation);
+    this._clearPlayback();
+    for (const id of ids) {
+      this._cancelled.add(id);
+      await client.discardAudio(id);
+      if (sendCommand && client.state.runs.find(run => run.id === id)?.status === 'RUNNING') await client.enqueue('interrupt',{generation_id:id});
+    }
+  }
+
+  async _releaseRecording(recording) {
+    recording.releasePromise ||= (async () => {
+      recording.worklet.port.onmessage = null;
+      recording.source.disconnect();
+      recording.worklet.disconnect();
+      recording.stream.getTracks().forEach(track => track.stop());
+      if (recording.context.state !== 'closed') await recording.context.close();
+    })();
+    return recording.releasePromise;
+  }
+
+  stopRecording() { return this._operation(() => this._stopRecording()); }
+  async _stopRecording() {
+    const current = this._recording;
+    if (!current) return;
+    clearTimeout(this._recordingTimer);
+    this._recording = null;
+    this._publish();
+    await this._releaseRecording(current);
+    if (this._stopped || !current.size) return;
+    const audio = new Uint8Array(current.size);
+    let offset = 0;
+    for (const part of current.chunks) {
+      audio.set(new Uint8Array(part),offset);
+      offset += part.byteLength;
+    }
+    await this._client.enqueue('audio.end',{audio:audio.buffer});
+  }
+
+  toggleRecording() {
+    return this._operation(async () => {
+      if (!this._canRecord) throw new Error('录音需要 HTTPS 或本机地址，当前可使用文字聊天');
+      if (this._recording) return this._stopRecording();
+      if (this._recordingStart) throw new Error('录音正在初始化，请稍候');
+      this._recordingStart = this._startRecording();
+      this._publish();
+      try { await this._recordingStart; }
+      finally { this._recordingStart = null;this._publish(); }
+    });
+  }
+
+  async _startRecording() {
+    let stream, context, current;
+    try {
+      if (this._config.server_tts) await this._enablePlayback();
+      await this._interrupt(true);
+      if (this._stopped) throw abortError();
+      stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
+      if (this._stopped) throw abortError();
+      context = new AudioContext({sampleRate:16000});
+      if (context.sampleRate !== 16000) throw new Error('不支持 16 kHz 采集');
+      await context.audioWorklet.addModule('/pcm-worklet.js');
+      if (this._stopped) throw abortError();
+      const source = context.createMediaStreamSource(stream), worklet = new AudioWorkletNode(context,'pcm-capture');
+      current = {stream,context,source,worklet,chunks:[],size:0};
+      this._recording = current;
+      worklet.port.onmessage = ({data}) => {
+        if (this._recording !== current) return;
+        if (current.size+data.byteLength > 960000) {
+          this.stopRecording().catch(() => { /* _operation already reported. */ });
+          return;
+        }
+        current.chunks.push(data);
+        current.size += data.byteLength;
+      };
+      source.connect(worklet);
+      worklet.connect(context.destination);
+      await context.resume();
+      if (this._stopped) throw abortError();
+      this._recordingTimer = setTimeout(() => this.stopRecording().catch(() => { /* _operation already reported. */ }),29000);
+      this._publish();
+    } catch (error) {
+      if (this._recording === current) this._recording = null;
+      if (current) await this._releaseRecording(current);
+      else {
+        stream?.getTracks().forEach(track => track.stop());
+        if (context && context.state !== 'closed') await context.close();
+      }
+      throw error;
+    }
+  }
+}
+
+export function createChatController(options) { return new ChatController(options); }

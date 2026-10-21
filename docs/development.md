@@ -22,6 +22,8 @@
 
 `GET /api/sessions/{id}` 返回任务快照，Header 使用 `Authorization: Bearer <resume_token>` 和 `X-Client-Stream: <client_stream_id>`。快照包含 server_seq、expected_client_seq 和最近 20 个任务；浏览器正常恢复使用事件重放。
 
+`GET /api/sessions/{id}/runs/{run}/steps` 使用相同 Header，并要求 `runs:read`，返回该会话 / 任务的持久步骤：`step_key`、`status`、`started_at`、`finished_at`、`updated_at`。时间单位为 epoch ms，未结束的 `finished_at=0`。跨会话的 Run 不返回记录，不泄漏执行内部数据。
+
 ## 2. 持久命令
 
 ```json

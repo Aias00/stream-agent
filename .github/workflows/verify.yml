@@ -54,12 +54,15 @@ jobs:
         run: docker compose -f deploy/distributed/compose.yml config --quiet
       - run: kubectl kustomize deploy/kubernetes > /tmp/stream-agent-kubernetes.yml
       - run: docker pull python:3.12-alpine
-      - run: mvn -B verify
-      - run: node --check src/main/resources/static/app.js
+      - run: npm ci
+      - name: Build React frontend for the Java application
+        run: npm run build:web
+      - run: mvn -B -Dfrontend.skip=true verify
       - run: node --check src/main/resources/static/pcm-worklet.js
       - run: node --check src/main/resources/static/durable-client.js
       - run: node --check src/main/resources/static/client-ownership.js
-      - run: npm ci
+      - run: node --check src/main/resources/static/chat-controller.js
+      - run: node --check scripts/collect-web-licenses.mjs
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
       - name: Build and smoke test distributed containers

@@ -2,7 +2,10 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>org.streamagent</groupId><artifactId>stream-agent</artifactId><version>0.1.0-SNAPSHOT</version>
   <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.4.5</version><relativePath/></parent>
-  <properties><java.version>21</java.version><grpc.version>1.71.0</grpc.version><protobuf.version>3.25.5</protobuf.version></properties>
+  <properties>
+    <java.version>21</java.version><grpc.version>1.71.0</grpc.version><protobuf.version>3.25.5</protobuf.version>
+    <frontend.skip>false</frontend.skip><frontend.node.version>v22.23.3</frontend.node.version><frontend.npm.version>10.9.9</frontend.npm.version>
+  </properties>
   <dependencies>
     <dependency><groupId>org.springframework.security</groupId><artifactId>spring-security-oauth2-jose</artifactId></dependency>
     <dependency><groupId>com.google.re2j</groupId><artifactId>re2j</artifactId><version>1.8</version></dependency>
@@ -29,7 +32,25 @@
   </dependencies>
   <build>
     <extensions><extension><groupId>kr.motd.maven</groupId><artifactId>os-maven-plugin</artifactId><version>1.7.1</version></extension></extensions>
+    <resources>
+      <resource><directory>src/main/resources</directory></resource>
+      <resource><directory>${project.build.directory}/frontend-dist</directory><targetPath>static</targetPath></resource>
+    </resources>
     <plugins>
+      <plugin><groupId>com.github.eirslett</groupId><artifactId>frontend-maven-plugin</artifactId><version>1.15.1</version>
+        <configuration>
+          <installDirectory>${project.build.directory}/frontend-toolchain</installDirectory>
+          <nodeVersion>${frontend.node.version}</nodeVersion><npmVersion>${frontend.npm.version}</npmVersion>
+          <skip>${frontend.skip}</skip>
+        </configuration>
+        <executions>
+          <execution><id>install-frontend-toolchain</id><phase>generate-resources</phase><goals><goal>install-node-and-npm</goal></goals></execution>
+          <execution><id>install-frontend-dependencies</id><phase>generate-resources</phase><goals><goal>npm</goal></goals><configuration><arguments>ci --include=dev</arguments></configuration></execution>
+          <execution><id>build-frontend</id><phase>generate-resources</phase><goals><goal>npm</goal></goals><configuration><arguments>run build:web</arguments></configuration></execution>
+        </executions>
+      </plugin>
+      <!-- Generated UI replaces index.html; the durable protocol and audio files remain available. -->
+      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-resources-plugin</artifactId><configuration><overwrite>true</overwrite></configuration></plugin>
       <plugin><groupId>org.xolstice.maven.plugins</groupId><artifactId>protobuf-maven-plugin</artifactId><version>0.6.1</version><configuration>
         <protocArtifact>com.google.protobuf:protoc:${protobuf.version}:exe:${os.detected.classifier}</protocArtifact>
         <pluginId>grpc-java</pluginId><pluginArtifact>io.grpc:protoc-gen-grpc-java:${grpc.version}:exe:${os.detected.classifier}</pluginArtifact>

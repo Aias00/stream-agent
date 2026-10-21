@@ -35,12 +35,12 @@ test('non-secure HTTP preserves text, durable state and refresh recovery without
     await expect(page.locator('#record')).toBeDisabled();
     await expect(page.locator('#recording-support')).toContainText('录音需要 HTTPS');
     await submit(page,'HTTP IP 入口的可靠文字');
-    await expect(page.locator('#log > div').last()).toContainText('COMPLETED');
+    await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');
     await expect(page.locator('#pending')).toContainText('本地未确认命令 0');
     await page.reload();await expect(page.locator('#status')).toContainText('已连接');
     await expect(page.locator('#log')).toContainText('HTTP IP 入口的可靠文字');
-    await expect(page.locator('#log > div')).toHaveCount(1);
-    await expect(page.locator('#log > div')).toContainText('COMPLETED');
+    await expect(page.locator('[data-run-id]')).toHaveCount(1);
+    await expect(page.locator('[data-run-id]')).toHaveAttribute('data-run-status','COMPLETED');
   }finally{await context.close();}
 });
 
@@ -58,9 +58,9 @@ test('non-secure HTTP reconnect replays output produced while the connection is 
     silent=true;await submit(page,'断开期间继续执行并补回文字');
     await expect.poll(()=>connections,{timeout:10000}).toBeGreaterThan(1);
     await expect(page.locator('#pending')).toContainText('本地未确认命令 0');
-    await expect(page.locator('#log > div')).toHaveCount(1);
-    await expect(page.locator('#log > div')).toContainText('断开期间继续执行并补回文字');
-    await expect(page.locator('#log > div')).toContainText('COMPLETED');
+    await expect(page.locator('[data-run-id]')).toHaveCount(1);
+    await expect(page.locator('[data-run-id]')).toContainText('断开期间继续执行并补回文字');
+    await expect(page.locator('[data-run-id]')).toHaveAttribute('data-run-status','COMPLETED');
   }finally{await context.close();}
 });
 
@@ -68,13 +68,13 @@ test('non-secure HTTP admits one writer and releases ownership when its tab clos
   const context=await browser.newContext();
   try{
     const owner=await context.newPage();await owner.goto(origin);await expect(owner.locator('#status')).toContainText('已连接');
-    await submit(owner,'唯一写入者的已保存历史');await expect(owner.locator('#log > div')).toContainText('COMPLETED');
+    await submit(owner,'唯一写入者的已保存历史');await expect(owner.locator('[data-run-id]')).toHaveAttribute('data-run-status','COMPLETED');
     const contender=await context.newPage();await contender.goto(origin);await expect(contender.locator('#log')).toContainText('另一个标签页');
     await contender.close();await owner.close();
     const replacement=await context.newPage();await replacement.goto(origin);await expect(replacement.locator('#status')).toContainText('已连接');
-    await expect(replacement.locator('#log > div')).toHaveCount(1);await expect(replacement.locator('#log')).toContainText('唯一写入者的已保存历史');
-    await submit(replacement,'关闭原页面后接管');await expect(replacement.locator('#log > div').last()).toContainText('COMPLETED');
-    await expect(replacement.locator('#log > div')).toHaveCount(2);
+    await expect(replacement.locator('[data-run-id]')).toHaveCount(1);await expect(replacement.locator('#log')).toContainText('唯一写入者的已保存历史');
+    await submit(replacement,'关闭原页面后接管');await expect(replacement.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');
+    await expect(replacement.locator('[data-run-id]')).toHaveCount(2);
   }finally{await context.close();}
 });
 
@@ -82,7 +82,7 @@ test('an expired HTTP writer cannot overwrite the replacement after its frozen t
   const context=await browser.newContext();let lifecycle;
   try{
     const previous=await context.newPage();await previous.goto(origin);await expect(previous.locator('#status')).toContainText('已连接');
-    await submit(previous,'冻结前保存的文字');await expect(previous.locator('#log > div')).toContainText('COMPLETED');
+    await submit(previous,'冻结前保存的文字');await expect(previous.locator('[data-run-id]')).toHaveAttribute('data-run-status','COMPLETED');
     lifecycle=await context.newCDPSession(previous);await lifecycle.send('Page.setWebLifecycleState',{state:'frozen'});
     const replacement=await context.newPage();await replacement.goto(origin+'/api/config');
     // Model expiry while the old tab's timers are suspended, without spending
@@ -98,8 +98,8 @@ test('an expired HTTP writer cannot overwrite the replacement after its frozen t
     await lifecycle.send('Page.setWebLifecycleState',{state:'active'});lifecycle=null;
     await submit(previous,'旧写入者复活后不得发送');
     await expect(previous.locator('#log')).toContainText(/租约|写入|标签页|停止/);
-    await submit(replacement,'新写入者继续提交');await expect(replacement.locator('#log > div').last()).toContainText('COMPLETED');
-    await expect(replacement.locator('#log > div')).toHaveCount(2);
+    await submit(replacement,'新写入者继续提交');await expect(replacement.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');
+    await expect(replacement.locator('[data-run-id]')).toHaveCount(2);
     const state=await replacement.evaluate(()=>new Promise((resolve,reject)=>{
       const open=indexedDB.open('stream-agent-v2');open.onerror=()=>reject(open.error);
       open.onsuccess=()=>{const db=open.result,tx=db.transaction('state','readonly'),get=tx.objectStore('state').get('session');let state;

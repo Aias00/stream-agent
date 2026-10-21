@@ -1,6 +1,6 @@
 # Docker 本地部署
 
-本机需要 Docker Desktop，或已启动的 Docker Engine + Docker Compose v2（支持 `up --wait`）。Java 21 和 Maven 在多阶段镜像中构建，页面由应用提供；宿主机无需安装 Java、Maven、Node.js 或中间件。镜像支持 Linux amd64 / arm64，Apple Silicon 无需强制使用 amd64。四个常驻容器的内存限额合计约 2.75 GiB，建议为 Docker 分配至少 4 GiB，首次构建还需要额外空间与内存。
+本机需要 Docker Desktop，或已启动的 Docker Engine + Docker Compose v2（支持 `up --wait`）。Node 在独立构建阶段生成 React / assistant-ui 页面，Maven 将页面打进 Java JAR，最终容器只运行 JRE 并提供页面；宿主机无需安装 Java、Maven、Node.js 或中间件。镜像支持 Linux amd64 / arm64，Apple Silicon 无需强制使用 amd64。四个常驻容器的内存限额合计约 2.75 GiB，建议为 Docker 分配至少 4 GiB，首次构建还需要额外空间与内存。
 
 ## 一条命令启动
 

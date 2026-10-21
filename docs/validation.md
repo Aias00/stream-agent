@@ -140,3 +140,11 @@ HTTP 用例使用非 localhost 的测试域名映射到 loopback，明确验证 
 首次 Docker 构建遇到 Maven Central 依赖下载失败；仅重跑该任务后源码构建和上述完整验收成功，未跳过断言。本地仍未安装 Docker 引擎；本地验证了原生 Compose 解析、默认 / `.env.example` / 自定义 topic / 旧 H2 回退四组配置及脚本语法。官方镜像提供 amd64 / arm64，当前运行证据仍来自 amd64 CI。
 
 旧 H2 卷保留，切换 MySQL 不自动搬迁历史；回退配置和备份说明见 [Docker 本地部署](docker-local.md)。
+
+## assistant-ui 页面接入验证
+
+前端改为 React / TypeScript / Vite 与真实 assistant-ui External Store Runtime，任务与消息仍由原 DurableClient 管理。新增浏览器控制器，抽出认证、音频及任务操作；新增会话隔离的步骤只读 API 和真实任务详情面板。Maven 默认自动安装隔离的 Node / npm 并构建静态页面，Docker 在 Node 构建阶段生成页面，最终仍只运行 Java。
+
+本轮本地验证：默认 `mvn clean package -DskipTests` 完成前端与 Java 的干净构建；新步骤接口 3 项 H2 / 真实 WebTestClient 测试通过，覆盖持久步骤和时间、跨会话隔离、凭据及权限。最终 Chromium / 控制器验收 `npm run test:browser` 为 36 项全部通过，新增覆盖 Markdown / XSS、小屏长代码、失败后显式新任务、真实供应商 usage fixture、未上报用量及详情 403 局部降级；原认证、HTTP IP、音频、ACK 丢失、强杀重启和心跳恢复继续通过。
+
+控制器测试另覆盖 StrictMode、音频授权失败后继续文字、入队失败后仍可停止原任务、停止与异步录音资源清理、详情取消及凭据隔离。JAR 已核对包含新版 index / JS / CSS、原协议与音频模块、完整第三方许可；桌面与 390px 页面经实际 Chromium 截图检查。此处记录本地结果，实际容器与 MySQL 结果以本轮 CI 为准。

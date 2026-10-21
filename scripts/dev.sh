@@ -10,4 +10,5 @@ if [[ -f .env ]]; then
   source .env
   set +a
 fi
+# Maven builds the frontend and downloads its isolated Node toolchain under target/.
 exec mvn spring-boot:run "$@"

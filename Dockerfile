@@ -1,9 +1,19 @@
 # syntax=docker/dockerfile:1
+FROM node:22.23.3-bookworm-slim AS web-build
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --include=dev
+COPY frontend ./frontend
+COPY src/main/resources/static ./src/main/resources/static
+COPY scripts/collect-web-licenses.mjs ./scripts/collect-web-licenses.mjs
+RUN npm run build:web
+
 FROM maven:3.9.9-eclipse-temurin-21 AS build
 WORKDIR /build
 COPY pom.xml ./
 COPY src ./src
-RUN --mount=type=cache,target=/root/.m2 mvn -B -Dmaven.test.skip=true package
+COPY --from=web-build /build/target/frontend-dist ./target/frontend-dist
+RUN --mount=type=cache,target=/root/.m2 mvn -B -Dfrontend.skip=true -Dmaven.test.skip=true package
 
 FROM docker:27.5.1-cli AS docker-client
 

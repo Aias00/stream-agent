@@ -37,7 +37,7 @@ test('duplicate PCM frames save once and unplayed audio survives refresh',async 
   await page.goto(origin);await expect(page.locator('#status')).toContainText('已连接');
   await page.locator('#text').fill('测试音频可靠恢复');await page.locator('#chat button').click();
   await expect.poll(async () => (await state(page)).runs[0]?.partial_text).toBe('可靠语音输出');await page.reload();
-  await expect(page.locator('#status')).toContainText('已连接');await expect(page.locator('#log')).toContainText('COMPLETED');
+  await expect(page.locator('#status')).toContainText('已连接');await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');
   const before = await state(page);expect(before.audio_pending.length).toBeGreaterThan(0);expect(new Set(before.audio_pending.map(a => a.seq)).size).toBe(before.audio_pending.length);
   await page.reload();await expect(page.locator('#status')).toContainText('已连接');
   const restored = await state(page);expect(restored.audio_pending).toEqual(before.audio_pending);
