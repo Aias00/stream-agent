@@ -10,14 +10,14 @@
 docker compose up -d --build --wait
 ```
 
-打开 <http://127.0.0.1:8080/>。默认以模拟模式启动一个完整应用容器，数据库和音频保存在命名卷 `agent-data`；停止、重启及重建容器都会保留数据。首次构建会下载基础镜像和 Maven 依赖，之后重建复用依赖缓存。
+打开 <http://127.0.0.1:8080/>。默认一起启动应用、MySQL 8.4、Redis 7.4 和 Kafka 3.9.1，模型为 `fake`，无需 API Key。应用实际使用 MySQL 持久化任务、Redis Streams 缓存输出、Kafka 投递 Outbox 业务事件；`kafka-init` 创建 topic 后退出。数据库、缓存、Kafka 日志及音频使用各自命名卷，停止、重启和普通重建都会保留。首次构建会下载镜像和 Maven 依赖，之后复用构建缓存。
 
 ```bash
 docker compose logs -f app
 docker compose down
 ```
 
-使用真实模型时，在本机 `.env` 配置接口地址、密钥和模型名，并将 `AGENT_MODELS_MODE` 改为 `compatible`，再执行同一条启动命令。端口冲突时使用 `AGENT_HTTP_PORT=18080 docker compose up -d --build --wait`。完整配置、备份及恢复说明见 [Docker 本地部署](docs/docker-local.md)。
+使用真实模型时，在本机 `.env` 配置接口地址、密钥和模型名，并将 `AGENT_MODELS_MODE` 改为 `compatible`，再执行同一条启动命令。端口冲突时使用 `AGENT_HTTP_PORT=18080 docker compose up -d --build --wait`。中间件仅在容器网络开放；旧版 H2 历史不会自动迁入 MySQL，原卷仍保留。完整配置、旧数据回退和备份说明见 [Docker 本地部署](docs/docker-local.md)。
 
 ## 本地运行
 
@@ -112,7 +112,7 @@ CI 还启动 MySQL 8.4 和 Redis，运行 Store 一致性、缓存缺口 / 失�
 
 ## 持久化与重启恢复
 
-默认使用文件型 H2，无需额外服务。可配置 MySQL：
+直接用 `./scripts/dev.sh` / JAR 启动时默认使用文件型 H2，无需额外服务；根目录 Docker Compose 默认使用容器中的 MySQL、Redis 和 Kafka。裸 Java 启动可配置 MySQL：
 
 ```bash
 export AGENT_DB_URL=jdbc:mysql://127.0.0.1:3306/stream_agent

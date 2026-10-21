@@ -1,4 +1,85 @@
 services:
+  # This is a local development stack. The defaults below are not production secrets.
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: stream_agent
+      MYSQL_USER: stream_agent
+      MYSQL_PASSWORD: ${AGENT_DB_PASSWORD:-stream-agent-local-db}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-stream-agent-local-root}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: [CMD-SHELL, 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=tcp -h 127.0.0.1 -u "$$MYSQL_USER" "$$MYSQL_DATABASE" -Nse "SELECT 1" | grep -qx 1']
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      retries: 30
+    mem_limit: 768m
+
+  redis:
+    image: redis:7.4
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${AGENT_REDIS_PASSWORD:-stream-agent-local-redis}
+    command: [sh, -c, 'exec redis-server --appendonly yes --appendfsync everysec --requirepass "$$REDIS_PASSWORD"']
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+
+  kafka:
+    image: apache/kafka:3.9.1
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_RETENTION_HOURS: "24"
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes:
+      # The official image owns this directory as appuser; named volumes preserve it.
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: [CMD-SHELL, 'KAFKA_HEAP_OPTS="-Xms32m -Xmx128m" /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list']
+      interval: 10s
+      timeout: 10s
+      start_period: 30s
+      retries: 18
+    mem_limit: 1g
+
+  # Idempotent topic provisioning finishes before app's outbox relay can publish.
+  kafka-init:
+    image: apache/kafka:3.9.1
+    restart: "no"
+    environment:
+      AGENT_KAFKA_TOPIC: ${AGENT_KAFKA_TOPIC:-agent.session.events.v1}
+      KAFKA_HEAP_OPTS: -Xms64m -Xmx128m
+    entrypoint: [sh, -ec]
+    command:
+      - 'exec /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$AGENT_KAFKA_TOPIC" --partitions 1 --replication-factor 1'
+    depends_on:
+      kafka: {condition: service_healthy}
+    mem_limit: 256m
+
   app:
     image: stream-agent:local
     build:
@@ -10,10 +91,19 @@ services:
       - "${AGENT_HTTP_BIND:-127.0.0.1}:${AGENT_HTTP_PORT:-8080}:8080"
     environment:
       AGENT_ROLE: all
-      AGENT_DB_URL: "jdbc:h2:file:/app/data/stream-agent;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0"
+      AGENT_DB_URL: ${AGENT_DB_URL:-jdbc:mysql://mysql:3306/stream_agent?allowPublicKeyRetrieval=true&sslMode=DISABLED}
+      AGENT_DB_USER: ${AGENT_DB_USER:-stream_agent}
+      # Preserve an explicitly empty password for opting back into an existing H2 file.
+      AGENT_DB_PASSWORD: ${AGENT_DB_PASSWORD-stream-agent-local-db}
       AGENT_AUDIO_BLOB_DIR: /app/data/audio
-      AGENT_REDIS_ENABLED: "false"
-      AGENT_KAFKA_ENABLED: "false"
+      AGENT_REDIS_ENABLED: "true"
+      AGENT_REDIS_HOST: redis
+      AGENT_REDIS_PORT: "6379"
+      AGENT_REDIS_PASSWORD: ${AGENT_REDIS_PASSWORD:-stream-agent-local-redis}
+      AGENT_REDIS_PREFIX: ${AGENT_REDIS_PREFIX:-stream-agent}
+      AGENT_KAFKA_ENABLED: "true"
+      AGENT_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      AGENT_KAFKA_TOPIC: ${AGENT_KAFKA_TOPIC:-agent.session.events.v1}
       AGENT_TOOLS_ENABLED: "false"
       AGENT_SANDBOX_ENABLED: "false"
       AGENT_MODELS_MODE: ${AGENT_MODELS_MODE:-fake}
@@ -25,7 +115,12 @@ services:
       AGENT_MODELS_TTS_MODEL: ${AGENT_MODELS_TTS_MODEL:-}
       AGENT_MODELS_VOICE: ${AGENT_MODELS_VOICE:-alloy}
     volumes:
+      # Keep audio and any previous H2 file; changing databases does not migrate old data.
       - agent-data:/app/data
+    depends_on:
+      mysql: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,noexec,size=64m
@@ -34,3 +129,6 @@ services:
     mem_limit: 768m
 volumes:
   agent-data:
+  mysql-data:
+  redis-data:
+  kafka-data:

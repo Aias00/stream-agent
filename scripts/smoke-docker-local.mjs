@@ -6,6 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {mkdirSync, writeFileSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const project = `stream-agent-local-smoke-${randomUUID().slice(0, 8)}`;
@@ -19,6 +20,13 @@ const environment = {
   AGENT_MODELS_MODE: 'fake',
   AGENT_MODELS_TTS_ENABLED: 'false',
   AGENT_AUTH_ENABLED: 'false',
+  AGENT_DB_URL: 'jdbc:mysql://mysql:3306/stream_agent?allowPublicKeyRetrieval=true&sslMode=DISABLED',
+  AGENT_DB_USER: 'stream_agent',
+  AGENT_DB_PASSWORD: 'docker-local-smoke-db',
+  MYSQL_ROOT_PASSWORD: 'docker-local-smoke-root',
+  AGENT_REDIS_PASSWORD: 'docker-local-smoke-redis',
+  AGENT_REDIS_PREFIX: 'stream-agent',
+  AGENT_KAFKA_TOPIC: 'agent.session.events.v1',
 };
 // Ignore a developer's .env so this test cannot accidentally call a real model.
 const composeArgs = ['compose', '--project-name', project, '--env-file', '/dev/null', '--file', resolve(root, 'compose.yml')];
@@ -26,7 +34,7 @@ const logsDirectory = resolve(root, 'target/deployment-logs');
 mkdirSync(logsDirectory, {recursive: true});
 
 function run(args, {quiet = false, allowFailure = false} = {}) {
-  const result = spawnSync(docker, args, {cwd: root, env: environment, encoding: 'utf8', timeout: 240_000});
+  const result = spawnSync(docker, args, {cwd: root, env: environment, encoding: 'utf8', timeout: 480_000, maxBuffer: 16 * 1024 * 1024});
   if (!quiet && result.stdout) process.stdout.write(result.stdout);
   if (!quiet && result.stderr) process.stderr.write(result.stderr);
   if (!allowFailure && (result.error || result.status !== 0)) {
@@ -40,18 +48,87 @@ function compose(args, options) {
 }
 
 function start() {
-  compose(['up', '-d', '--no-build', '--wait', '--wait-timeout', '180', 'app']);
-  const container = compose(['ps', '-q', 'app'], {quiet: true}).stdout.trim();
-  assert.ok(container, 'app container must exist');
-  const [inspection] = JSON.parse(run(['inspect', container], {quiet: true}).stdout);
-  assert.equal(inspection.State.Health?.Status, 'healthy', 'readiness healthcheck must pass');
-  const volume = inspection.Mounts.find(mount => mount.Destination === '/app/data');
-  assert.equal(volume?.Type, 'volume', 'H2 data must use a named volume');
+  compose(['up', '-d', '--no-build', '--wait', '--wait-timeout', '300', 'app']);
+  const services = {};
+  const dataMounts = {
+    app: {destination: '/app/data', name: 'agent-data'},
+    mysql: {destination: '/var/lib/mysql', name: 'mysql-data'},
+    redis: {destination: '/data', name: 'redis-data'},
+    kafka: {destination: '/var/lib/kafka/data', name: 'kafka-data'},
+  };
+  for (const service of ['app', 'mysql', 'redis', 'kafka']) {
+    const container = compose(['ps', '-q', service], {quiet: true}).stdout.trim();
+    assert.ok(container, `${service} container must exist`);
+    const [inspection] = JSON.parse(run(['inspect', container], {quiet: true}).stdout);
+    assert.equal(inspection.State.Health?.Status, 'healthy', `${service} healthcheck must pass`);
+    const expected = dataMounts[service];
+    const volume = inspection.Mounts.find(mount => mount.Destination === expected.destination);
+    assert.equal(volume?.Type, 'volume', `${service} data must use a named volume`);
+    assert.equal(volume.Name, `${project}_${expected.name}`, `${service} must use this Compose project's data volume`);
+    services[service] = {container, volume: volume.Name};
+  }
   const uid = compose(['exec', '-T', 'app', 'id', '-u'], {quiet: true}).stdout.trim();
   assert.match(uid, /^\d+$/);
   assert.notEqual(uid, '0', 'app must run as a non-root user');
-  compose(['exec', '-T', 'app', 'sh', '-ec', 'test -w /app/data && test -w /app/data/audio && test -f /app/data/stream-agent.mv.db']);
-  return {container, volume: volume.Name};
+  compose(['exec', '-T', 'app', 'sh', '-ec', 'test -w /app/data && test -w /app/data/audio']);
+  return services;
+}
+
+function sql(query) {
+  return compose(['exec', '-T', 'mysql', 'sh', '-ec',
+    'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --batch --skip-column-names --user="$MYSQL_USER" --database="$MYSQL_DATABASE" --execute "$1"',
+    '--', query], {quiet: true}).stdout.trim();
+}
+
+function redis(...args) {
+  return compose(['exec', '-T', 'redis', 'sh', '-ec',
+    'REDISCLI_AUTH="$REDIS_PASSWORD" exec redis-cli --raw "$@"', '--', ...args], {quiet: true}).stdout.trim();
+}
+
+async function eventually(check, message, timeout = 30_000) {
+  const deadline = Date.now() + timeout;
+  do {
+    if (check()) return;
+    await delay(500);
+  } while (Date.now() < deadline);
+  assert.fail(message);
+}
+
+function storedSession(session, {runs, sequence}) {
+  assert.match(session, /^[a-f0-9-]{36}$/);
+  assert.equal(sql(`SELECT COUNT(*) FROM agent_session WHERE session_id='${session}'`), '1');
+  assert.equal(sql(`SELECT COUNT(*) FROM agent_run WHERE session_id='${session}' AND status='COMPLETED'`), String(runs));
+  assert.equal(sql(`SELECT COUNT(*) FROM agent_event WHERE session_id='${session}'`), String(sequence));
+}
+
+async function publishedSession(session) {
+  await eventually(() => sql(`SELECT COUNT(*) FROM agent_outbox WHERE session_id='${session}' AND published=0`) === '0',
+    'transactional outbox must be acknowledged by Kafka', 45_000);
+  const count = Number(sql(`SELECT COUNT(*) FROM agent_outbox WHERE session_id='${session}' AND published=1`));
+  assert.ok(count > 0, 'Kafka relay must publish real business events');
+  return count;
+}
+
+function kafkaEvents(session, published) {
+  const cli = ['exec', '-T', '-e', 'KAFKA_HEAP_OPTS=-Xms32m -Xmx128m', 'kafka'];
+  const offsets = compose([...cli, '/opt/kafka/bin/kafka-get-offsets.sh',
+    '--bootstrap-server', 'kafka:9092', '--topic', environment.AGENT_KAFKA_TOPIC, '--time', '-1'], {quiet: true}).stdout.trim();
+  const count = offsets.split('\n').filter(Boolean).reduce((sum, line) => sum + Number(line.split(':').at(-1)), 0);
+  assert.ok(count >= published, 'Kafka log must contain all acknowledged outbox events');
+  const result = compose([...cli, '/opt/kafka/bin/kafka-console-consumer.sh',
+    '--bootstrap-server', 'kafka:9092', '--topic', environment.AGENT_KAFKA_TOPIC,
+    '--from-beginning', '--timeout-ms', '15000', '--max-messages', String(count)], {quiet: true});
+  const events = result.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  assert.equal(events.length, count, 'Kafka consumer must read the stored topic log');
+  for (const event of events) assert.equal(event.session_id, session);
+  // Outbox delivery allows duplicate records when an acknowledgement is lost.
+  const unique = new Map();
+  for (const event of events) {
+    const value = {server_seq: event.server_seq, type: event.type, run_id: event.run_id, text: event.text};
+    if (unique.has(value.server_seq)) assert.deepEqual(unique.get(value.server_seq), value);
+    unique.set(value.server_seq, value);
+  }
+  return [...unique.values()].sort((a, b) => a.server_seq - b.server_seq);
 }
 
 async function json(path, options = {}) {
@@ -113,7 +190,7 @@ function exchange(credentials, {input, expectedClientSeq, cursor = 0} = {}) {
 }
 
 try {
-  const firstContainer = start();
+  const firstContainers = start();
   const config = await json('/api/config');
   assert.equal(config.mode, 'fake');
   assert.equal(config.auth_required, false);
@@ -129,12 +206,32 @@ try {
   assert.equal(snapshot.runs[0].status, 'COMPLETED');
   assert.equal(snapshot.runs[0].output_text, first.final);
   assert.equal(snapshot.server_seq, first.sequence);
-  console.log('Local Compose: healthy non-root app, writable named volume and WebSocket/gRPC text completion passed');
+  storedSession(credentials.session_id, {runs: 1, sequence: first.sequence});
+  const cacheKey = `stream-agent:session:${credentials.session_id}`;
+  await eventually(() => Number(redis('XLEN', cacheKey)) === first.sequence, 'Redis must cache the complete output stream');
+  assert.match(redis('INFO', 'persistence'), /(?:^|\n)aof_enabled:1(?:\r?\n|$)/);
+  const businessEvents = first.events.filter(event => !['text.delta', 'audio.chunk'].includes(event.type));
+  const published = await publishedSession(credentials.session_id);
+  assert.equal(published, businessEvents.length);
+  assert.deepEqual(kafkaEvents(credentials.session_id, published), businessEvents, 'Kafka must carry the actual session business events');
+  console.log('Local Compose: healthy non-root app, writable audio volume and WebSocket/gRPC text completion passed');
+  console.log('Local Compose: MySQL session/run/event rows, Redis output stream/AOF and acknowledged Kafka outbox delivery passed');
+
+  // Flush then stop Redis. Even if the projector refills it between commands,
+  // the unavailable cache forces reconnect replay to use the MySQL event log.
+  assert.equal(redis('FLUSHDB'), 'OK');
+  compose(['stop', 'redis']);
+  const databaseReplay = await exchange(credentials, {expectedClientSeq: 2});
+  assert.deepEqual(databaseReplay.events, first.events, 'an unavailable Redis cache must fall back to the complete MySQL event log');
+  compose(['up', '-d', '--no-build', '--wait', '--wait-timeout', '300', 'redis']);
+  await eventually(() => Number(redis('XLEN', cacheKey)) === first.sequence, 'Redis projector must rebuild the cache after recovery');
+  const markerKey = `docker-local-smoke:${credentials.session_id}`;
+  assert.equal(redis('SET', markerKey, 'aof-persisted'), 'OK');
+  console.log('Local Compose: cache flush/outage fell back to MySQL replay, and Redis recovery rebuilt the stream');
 
   compose(['restart', 'app']);
   const restarted = start();
-  assert.equal(restarted.container, firstContainer.container, 'restart must retain its container');
-  assert.equal(restarted.volume, firstContainer.volume);
+  assert.deepEqual(restarted, firstContainers, 'app restart must retain all containers and named volumes');
   const afterRestart = await json(path, {headers});
   assert.deepEqual(afterRestart, snapshot, 'restart must preserve session and completed output');
   const restartReplay = await exchange(credentials, {expectedClientSeq: 2});
@@ -144,9 +241,15 @@ try {
   // A normal down leaves named volumes intact, just as the documented user workflow does.
   compose(['down', '--remove-orphans']);
   const recreated = start();
-  assert.notEqual(recreated.container, firstContainer.container, 'down/up must create a new container');
-  assert.equal(recreated.volume, firstContainer.volume, 'down/up must reuse the existing data volume');
-  assert.deepEqual(await json(path, {headers}), snapshot, 'container recreation must preserve the H2 session');
+  for (const service of Object.keys(firstContainers)) {
+    assert.notEqual(recreated[service].container, firstContainers[service].container, `down/up must recreate ${service}`);
+    assert.equal(recreated[service].volume, firstContainers[service].volume, `down/up must reuse ${service} data volume`);
+  }
+  storedSession(credentials.session_id, {runs: 1, sequence: first.sequence});
+  assert.deepEqual(await json(path, {headers}), snapshot, 'container recreation must preserve the MySQL session');
+  assert.equal(redis('GET', markerKey), 'aof-persisted', 'Redis AOF data must survive container recreation');
+  assert.equal(await publishedSession(credentials.session_id), published);
+  assert.deepEqual(kafkaEvents(credentials.session_id, published), businessEvents, 'Kafka records must survive container recreation without outbox republication');
   const recreationReplay = await exchange(credentials, {expectedClientSeq: 2});
   assert.deepEqual(recreationReplay.events, first.events, 'container recreation must preserve event replay');
   await exchange(credentials, {input: '重建容器后继续同一会话', expectedClientSeq: 2, cursor: first.sequence});
@@ -154,7 +257,9 @@ try {
   assert.equal(continued.runs.length, 2);
   assert.equal(continued.runs[0].status, 'COMPLETED');
   assert.equal(continued.expected_client_seq, 3);
-  console.log('Local Compose: down/up retained H2 data and accepted the next command in the same session');
+  storedSession(credentials.session_id, {runs: 2, sequence: continued.server_seq});
+  await publishedSession(credentials.session_id);
+  console.log('Local Compose: down/up retained MySQL/Redis/Kafka data and accepted the next command in the same session');
 } finally {
   const logs = compose(['logs', '--no-color'], {quiet: true, allowFailure: true});
   writeFileSync(resolve(logsDirectory, 'local-compose.log'), (logs.stdout || '') + (logs.stderr || ''));
