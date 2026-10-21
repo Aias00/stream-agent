@@ -1,24 +1,29 @@
-# 身份、租户隔离与工具授权
+# 身份、租户治理与工具授权
 
-当前实现提供可选 JWT 认证、持久化 Session 身份、权限裁剪及工具输出结构校验。默认 `AGENT_AUTH_ENABLED=false` 保留本地匿名演示；正式启用时所有 Gateway、Runtime、Worker 必须使用一致配置，不能混入关闭认证的副本。
+当前实现提供可选 JWT 认证、持久化 Session 身份、权限裁剪、工具输出结构校验，以及租户并发和 token 预留配额。默认 `AGENT_AUTH_ENABLED=false` 用于本地匿名演示；正式启用时所有 Gateway、Runtime、Worker 必须使用一致配置，不能混入关闭认证的副本。
 
-## 身份入口
+## 身份源与 Session 凭据
 
-设置以下变量：
+服务使用 Nimbus / Spring Security 校验 JWT，支持两种互斥配置：
 
 ```sh
 AGENT_AUTH_ENABLED=true
 AGENT_AUTH_ISSUER=https://your-identity-service.example
 AGENT_AUTH_AUDIENCE=stream-agent
-# 由密钥服务注入至少32字节随机密钥
-AGENT_AUTH_JWT_SECRET=...
+
+# 方式一：生产身份源提供 RS256 公钥；共享密钥留空
+AGENT_AUTH_JWK_SET_URI=https://your-identity-service.example/.well-known/jwks.json
+AGENT_AUTH_JWT_SECRET=
+
+# 方式二：留空 JWK_SET_URI，由密钥服务注入至少 32 字节的 HS256 密钥
+# AGENT_AUTH_JWT_SECRET=...
 ```
 
-Compose 将认证变量传给全部角色；Kubernetes 在公共 ConfigMap 启用认证、配置 issuer / audience，并从 agent-identity Secret 的 jwt-secret 键读取密钥。未提供有效密钥时，开启认证会启动失败。
+JWKS 只允许 HTTPS，本地测试允许 loopback HTTP；连接和读取超时均为 3 秒。Spring 的 JWKS 缓存按 `kid` 更新公钥，RS256 和 HS256 不能交叉使用。服务检查签名、algorithm、issuer、audience、有效时间和必填 exp；没有默认生产密钥。`AGENT_AUTH_TENANT_CLAIM`、`AGENT_AUTH_SCOPE_CLAIM` 可映射上游 claim 名称，默认分别为 `tenant_id`、`scope`。
 
-JWT 使用标准库 Nimbus / Spring Security 校验，支持 HS256 共享密钥或 HTTPS JWKS 的 RS256，检查 issuer / audience、有效时间及必填 exp。当前未实现 OIDC 跳转、账号注册或角色管理控制台；现有 IdP 可在可信后端签发该服务专用 token，不能让浏览器签名。不同服务角色均应读取可信密钥配置。没有内置默认生产密钥。
+Compose 将认证参数传给全部角色；Kubernetes 从公共 ConfigMap 和 agent-identity Secret 读取参数。启用 JWKS 时应清空 Secret 中的 jwt-secret，避免同时配置两种验证方式。身份源 URL、issuer、audience 和密钥都由可信部署配置提供，客户端不能指定。
 
-`POST /api/sessions` 使用 `Authorization: Bearer <JWT>`，正文仅需 client_stream_id；客户端提交的 tenant / user / scopes 不作为身份来源。必要 claims：
+`POST /api/sessions` 使用 `Authorization: Bearer <JWT>`，正文仅需 client_stream_id；客户端提交的 tenant / user / scopes 不作为身份来源。必要 claims 示例：
 
 ```json
 {
@@ -34,13 +39,23 @@ JWT 使用标准库 Nimbus / Spring Security 校验，支持 HS256 共享密钥�
 }
 ```
 
-tenant_id / sub 为 1–128 位标识，仅接受字母、数字、`_.:@-`。scope 是空格分隔的明确权限，不支持通配符或隐式管理员。验证后的身份、权限快照和 JWT 过期时间与 Session 同事务保存。原始 JWT 不入库、不进入 prompt / 日志。开启认证后，旧匿名 Session 不会自动升级成已认证身份。
+tenant_id / sub 为 1–128 位标识，仅接受字母、数字和 `_.:@-`，并且区分大小写，例如 `Tenant-A` 与 `tenant-a`、`Alice` 与 `alice` 是不同身份。V9 将 MySQL 的身份列显式设为 `utf8mb4_bin`，避免数据库默认排序规则合并租户配额或阻断对象；H2 保留原有区分大小写的行为。scope 支持空格分隔字符串或字符串数组，只接受明确权限，不支持通配符或隐式管理员。验证后的身份、权限快照和 JWT 过期时间与 Session 同事务保存；原始 JWT 不入库、不进入 prompt 或日志。开启认证后，旧匿名 Session 不会自动升级。
 
-返回的 resume_token 是绑定该 Session 的**委托凭据**：后续 HTTP 与 WebSocket 恢复使用它，而非再次提交 JWT；其有效期不超过原 JWT。持有它就能按原权限使用该 Session，须按登录凭据保护。HTTP 同时需要 X-Client-Stream，WebSocket resume 需要 client_stream_id。不能用另一个用户的 JWT 或 Session 凭据访问当前 Session。当前不会每次向 IdP 查询用户权限变化：签发权限是快照，变更权限需创建新 Session 或撤销旧 Session。
+返回的 resume_token 是绑定该 Session 的委托凭据：后续 HTTP 与 WebSocket 恢复使用它，其有效期不超过绑定身份的 exp。HTTP 同时需要 X-Client-Stream，WebSocket resume 需要 client_stream_id。持有凭据即可按当前 Session 权限访问资源，须按登录凭据保护。另一个用户的 JWT 或 Session 凭据不能访问当前 Session。
 
-浏览器首次创建认证 Session 时显示访问令牌输入框，JWT 只用于创建请求，不写 IndexedDB；已有 resume_token 仍按原恢复协议保存在 IndexedDB。生产页面应集成正式登录系统，做好同源脚本与 XSS 防护。当前演示页遇到过期身份需通过清理本站会话数据并重新登录创建新 Session；不静默丢弃离线发件箱或把旧用户的待发消息转交给新用户。
+当前提供 JWT / JWKS 接入契约，尚未对接具体生产 IdP，也没有 OIDC 浏览器跳转、账号注册、组织成员管理或角色管理控制台。登录系统负责签发本服务所需的 bearer token，不能让浏览器自行签名。
 
-## 权限矩阵
+## 身份刷新、过期与撤销
+
+`POST /api/sessions/{id}/identity` 使用 `Authorization: Bearer <新的 JWT>`、`X-Session-Token: <resume_token>` 和 `X-Client-Stream` 刷新身份。新的 tenant_id / sub 必须与原 Session 一致，原 Session 不得已被撤销。已过期身份可用同一所有者的新 JWT 刷新；不能借此换用户、跨租户接管 Session 或恢复已撤销凭据。刷新递增连接 epoch，现有连接需重新 attach，以最新权限继续工作。新权限移除任一原有权限时，同事务取消该 Session 的活动任务并 fence 在途结果，避免旧权限下构建的上下文继续被后续模型请求使用；仅延长有效期或增加权限不会因此取消任务。
+
+JWT 权限是服务端保存的快照，服务不会逐请求向 IdP 查询权限变化，也没有逐 token 的撤销清单。刷新采用所提交的有效 JWT 中的权限，尚未过期的旧 JWT 仍可用于创建或刷新 Session；因此需要立即阻止用户访问时应使用管理阻断，不能仅依赖 IdP 新签发的低权限 JWT。身份过期后 HTTP / attach 被拒绝，已有连接在后续 owns / heartbeat 检查时关闭，Worker 停止继续执行和提交结果。过期的在途任务不会自动从模型输出中间续跑，仍遵循租约恢复和显式重试协议。
+
+Session 所有者可通过已鉴权 `DELETE /api/sessions/{id}` 撤销本 Session，无需额外权限。撤销清空 token_hash、使身份失效、递增连接 epoch 并取消 CREATED / RUNNING 任务；历史记录仍保留。已发出的远端模型请求或工具副作用不能撤回，写结果不确定时仍需核对工具台账。
+
+浏览器只在创建或刷新请求中使用 JWT，不写 IndexedDB；resume_token 按恢复协议保存在 IndexedDB。生产页面仍需集成正式登录系统并防范同源脚本和 XSS 风险。离线发件箱保留原 Session 和身份归属，重新登录或切换账号不能自动把待发命令交给另一个用户。
+
+## 权限矩阵与工具裁剪
 
 | 权限 | 服务端控制点 |
 |---|---|
@@ -53,43 +68,66 @@ tenant_id / sub 为 1–128 位标识，仅接受字母、数字、`_.:@-`。sco
 | memory:write | 写入、删除记忆；memory_put 还需工具权限和写开关 |
 | tool:具体工具名 | 允许模型看到并执行这个工具，如 tool:math_calculate |
 | tools:write | 所有写工具的额外权限；仍需单工具权限与部署写开关 |
+| tenant:usage | 当前 Session 所属租户的配额和 token 预留汇总 |
 
-工具可用集是注册目录 ∩ 部署 allowlist ∩ 写开关 ∩ 当前 Session 权限。模型不能通过伪造调用名字获取裁剪掉的工具。执行器对每次实际尝试再次检查权限、身份有效期、fence 和 deadline，即使传入旧目录也不能越权。knowledge_search、memory_search / put 同时校验对应资源权限。
+工具可用集是注册目录 ∩ 部署 allowlist ∩ 写开关 ∩ 当前 Session 权限。模型不能通过伪造调用名字获取裁剪掉的工具。执行器对每次实际尝试再次检查权限、身份有效期、fence 和 deadline，即使传入旧目录也不能越权。knowledge_search、memory_search / put 同时检查对应资源权限。
 
-Session 所有者可通过已鉴权 `DELETE /api/sessions/{id}` 主动撤销本 Session，无需额外扩大权限。撤销清除 token_hash、递增连接 epoch、使身份过期，并取消 CREATED / RUNNING 任务；不是物理删除历史。JWT 过期后 attach / HTTP 被拒绝，已有连接在下一次检查时关闭，Worker 不再续租或提交结果。已发出的远端模型请求或工具副作用不能撤回；写结果不确定仍需按工具台账核对。业务要实现全用户踢下线、租户封禁或 IdP 实时撤权，需要在此基础上接入可信管理流程，当前没有开放跨用户管理接口。
+## 租户并发与 token 配额
+
+每个租户首次出现时创建持久化治理行，初始默认值由以下配置给出：
+
+```sh
+AGENT_TENANT_MAX_ACTIVE_RUNS=16
+AGENT_TENANT_DAILY_TOKENS=1000000
+AGENT_TENANT_MONTHLY_TOKENS=20000000
+```
+
+修改部署默认值仅影响新租户，已有租户通过管理接口更新策略。提交任务时持有租户行锁，再锁定 Session，检查跨 Session 的 CREATED / RUNNING 数量；同 Session 的新任务替代旧任务。每次兼容模型请求发送前，在同一租户锁下预留输入估算 + 输出上限，与单任务 token 预算及 usage 记录一起提交。配额按 UTC 日 / 月累计，失败预留不返还，重放和 ACK 不重复计数。日/月数值是保守的 token 预留上限，不是供应商实际账单或金额配额；供应商返回的 actual usage 单独记录，详见 [执行控制说明](execution-controls.md)。
+
+超出任务并发上限返回 `tenant_quota_exceeded`，超出模型 token 预留上限使任务失败；不会静默排队。`GET /api/sessions/{session}/tenant-usage` 需要该 Session 凭据及 `tenant:usage`，返回该租户策略和最近的预留统计，不能指定其他租户。认证关闭时不启用租户配额，租户用量及身份刷新接口返回 404。
+
+## 管理阻断与审计
+
+管理接口使用独立部署凭据 `X-Admin-Key`，仅在启用认证并配置 `AGENT_ADMIN_KEY` 时开放；用户 scope 不能替代管理凭据。管理密钥只能保留在可信运维环境，不应交给普通浏览器客户端。
+
+| 接口 | 作用 |
+|---|---|
+| `PUT /api/admin/tenants/{tenant}/quota` | 正文为 maxActiveRuns、dailyTokens、monthlyTokens，更新持久化租户策略 |
+| `PUT /api/admin/tenants/{tenant}/identity-block` | 正文为 user_id、blocked；user_id 为空阻断整个租户，否则阻断该用户 |
+
+阻断与 Session 创建、刷新和任务准入共用租户锁，防止并发绕过。阻断会清空目标 Session 的 token_hash、递增连接 epoch、取消活动任务，并将进行中的工具调用标为 UNKNOWN。阻断、解封和配额变更写入 `agent_admin_audit`。解封不会恢复旧 Session，用户需重新登录建立新 Session。当前未提供租户管理员委派或细粒度管理角色，审计记录也不等同于完整的企业审计平台。
 
 ## 多租户数据边界
 
-Session 表新增 tenant_id、user_id、identity_json、identity_expires_at 和所有者索引。租户及用户来自 JWT 并与 Session 固定绑定；任务、知识分块、记忆、事件、输出、工具台账及 token usage 都通过该 Session 外键和 Session 条件读取。不同 Session 即便属于同一租户，也不会自动共享知识或历史；因此当前是**租户 / 用户身份绑定 + Session 级资源隔离**，不是租户公共知识库。没有租户级知识共享、组织成员关系、跨 Session 列表、租户金额配额或数据库 RLS。
+租户及用户来自 JWT，并与 Session 固定绑定。任务、知识分块、记忆、事件、输出、工具台账和模型 usage 通过该 Session 外键及 Session 条件访问。不同 Session 即便属于同一租户，也不会共享知识或历史；当前资源授权边界是 **Session**，租户身份用于归属、阻断和跨 Session 配额。尚无租户公共知识库、组织成员关系、跨 Session 列表、数据库 RLS 或金额配额。
 
-内部 gRPC 仍由服务密钥 / mTLS 保护，用户授权在 Runtime / Worker 同样执行，不依赖 Gateway 单点过滤。数据库及内部服务凭据属于可信运维边界。全局 Prometheus / 管理汇总是运维接口，不暴露为租户查询；`X-Admin-Key` 是独立部署管理凭据，不能由用户 scope 替代。
+内部 gRPC 由服务密钥 / mTLS 保护，Runtime / Worker 同样执行用户授权，不依赖 Gateway 单点过滤。数据库和内部服务凭据属于可信运维边界。全局 Prometheus / 管理汇总属于运维接口，不暴露为租户查询。
 
-MCP 调用在 _meta 中增加可信 tenant-id、user-id，连同 session-id、run-id、call-id 传递；不传 JWT、resume_token 或用户 profile。MCP 服务必须落实自己的资源授权，不能把这些元数据当成签名令牌；现有服务端凭据仍是部署级配置，未提供每用户 OAuth 授权交换。对尚未实现租户授权的 MCP 服务，不应给不同租户开放敏感工具。
+MCP 调用在 _meta 中加入可信 tenant-id、user-id，并传递 session-id、run-id、call-id；不传 JWT、resume_token 或 profile。MCP 服务必须执行自己的业务资源授权，这些元数据不是签名令牌。当前 MCP 凭据仍是部署级配置，没有每用户 OAuth 授权交换。不能向多个租户开放尚未实现租户授权的敏感 MCP 工具。
 
-## 用户上下文填充
+## 用户上下文与工具结果校验
 
-Worker 从持久身份读取 tenant_id / user_id，以及 display_name、locale、timezone 三个可选字段。每个 profile 字段最多 128 字符、禁止控制字符。将它们序列化为明确标记的“数据而非指令”系统消息，计入字符和模型输入预算；不填入邮件、原始 claims、角色列表、JWT 或密钥。
+Worker 从持久身份读取 tenant_id / user_id，以及 display_name、locale、timezone 三个可选字段。profile 字段最多 128 字符且禁止控制字符，序列化后作为明确标记的“数据而非指令”系统消息，计入字符和模型输入预算。不填入邮件、完整 claims、角色列表、JWT 或密钥，也不自动查询外部用户信息服务。
 
-这些字段用于称呼、语言和时区等个性化，不参与权限决策。授权只读服务端权限快照。模型提示不是安全边界；涉及业务资源的工具仍需校验资源所有权。当前不自动调用外部用户信息服务，需由可信发行者提供白名单 claims。
+这些字段用于称呼、语言和时区等个性化，不参与权限决策。模型提示不能替代授权；涉及业务资源的工具仍需检查所有权。
 
-## 工具结果校验
+工具结果先检查 JSON 可序列化、非空、深度 ≤24 和结果字符 / 字节限制。内置工具声明输出 schema，math_calculate 使用精确十进制字符串协议。自定义工具通过 register 的 outputSchema 参数声明输出结构；未声明时只检查通用 JSON / 预算。
 
-结果先做 JSON 可序列化、非空、深度 ≤24 及已有结果字符 / 字节限制；内置工具有对应输出 schema，math_calculate 保持精确十进制字符串协议。自定义工具通过 register 的 outputSchema 参数声明输出结构；没有声明的自定义工具只做通用 JSON / 预算检查，不假装已验证业务语义。
+MCP 声明 outputSchema 时在发现阶段编译，调用须返回符合 schema 的 structuredContent，content 仍限于支持的文字类型。JSON Schema 禁止外部引用，使用 RE2 避免不受控正则回溯。schema 不符、结果超限或非法 JSON 不会作为成功结果进入模型上下文，也不会因校验失败自动重试。只读调用记 FAILED；已调用的写工具可能已有副作用，保守记 UNKNOWN 并停止任务。
 
-MCP catalog 声明 outputSchema 时在启动发现阶段编译并校验，调用必须返回符合该 schema 的 structuredContent；结果 content 仍限于已支持的文字类型。JSON Schema 禁止外部引用，并使用 RE2 避免不受控正则回溯。schema 不符、结果超限或非法 JSON 不会作为成功结果写入模型上下文，也不会因校验失败自动重试。只读调用记录 FAILED；已经调用的写工具可能产生副作用，校验失败保守记 UNKNOWN 并停止任务。
+schema 仅验证结构，无法证明事实正确或防止提示注入。工具结果仍按 untrusted data 处理；业务可增加领域校验器或事实核验工具。
 
-schema 只能证明结构，不能证明外部事实正确、内容可信或没有提示注入。工具结果依然是 untrusted data；业务需要时可增加事实核验工具或领域校验器。
+## 验证范围
 
-## 验证
+`SessionSecurityTest` 覆盖签名 / issuer / audience / exp、白名单 profile、持久身份和结果 schema。`JwksIdentityTest` 使用本地 HTTP 公钥服务覆盖 RS256、kid 轮换、claim 映射及错误 algorithm 拒绝；不代表已验收实际生产 IdP。
 
-SessionSecurityTest 覆盖签名 / issuer / audience / exp、白名单 profile、持久身份及结果 schema。TenantAuthorizationIntegrationTest 运行真实 HTTP / WebSocket，覆盖跨租户凭据拒绝、读写权限、工具目录裁剪、绕过目录仍被执行器拒绝、上下文隔离及 Session 撤销。ToolExecutionIntegrationTest 验证非法结果只尝试一次、失败结果不含非法正文。迁移为追加 V7，不修改 V1–V6。
+`TenantAuthorizationIntegrationTest` 使用 HTTP / WebSocket 覆盖跨租户凭据拒绝、资源读写权限、工具裁剪、绕过目录的执行拒绝、上下文隔离、Session 撤销及同所有者刷新。`TenantGovernanceTest` 覆盖跨 Session 并发预留、重新打开后的累计、月额度回滚和管理阻断。`ToolExecutionIntegrationTest` 验证非法结果仅尝试一次且不包含非法正文。
 
-## 生产身份源和租户治理补充
+`IdentityCollationTest` 在 H2 / MySQL 上验证大小写不同的租户具有独立策略、usage、并发准入和阻断范围，大小写不同的用户可分别阻断和解封。
 
-生产建议配置 `AGENT_AUTH_JWK_SET_URI=https://idp.example/.well-known/jwks.json`，此时使用 RS256/JWKS，不能同时配置共享 HS256 密钥。JWKS 只允许 HTTPS（本地测试允许 loopback HTTP），远端连接超时 3 秒；Spring 的 JWKS 缓存和 key rotation 负责按 `kid` 更新公钥。`AGENT_AUTH_TENANT_CLAIM`、`AGENT_AUTH_SCOPE_CLAIM` 可映射现有 IdP claim，但 claim 名称来自配置，claim 值仍按服务端格式校验。JWT issuer、audience、exp、签名及 algorithm 都必须匹配。当前没有 OIDC 浏览器登录跳转，仍由上游登录系统签发 bearer token。
+身份及治理分别追加 V7、V8 迁移，V9 Java 迁移修正 MySQL 身份列排序规则，已发布迁移保持不变。`AuthenticatedDeploymentTest` 单独运行双 Gateway、Runtime、双 Worker 五个进程，全部启用认证，验证跨 Gateway 身份刷新 / 恢复、资源隔离、租户 admission 及管理阻断后的远端输出 fencing；本地使用 H2，CI 另用真实 MySQL。Compose 六副本冒烟也显式开启认证，仍不代表真实生产 IdP 已完成接入。
 
-每个租户首次出现时创建默认治理行，默认参数：`AGENT_TENANT_MAX_ACTIVE_RUNS=16`、`AGENT_TENANT_DAILY_TOKENS=1000000`、`AGENT_TENANT_MONTHLY_TOKENS=20000000`。提交任务前在租户锁下检查跨 Session 活跃任务数；每次模型请求在同一租户锁下预留输入估算 + 输出上限。预留不因请求失败返还，按 UTC 日 / 月累计；重放或 ACK 不重复计数。`PUT /api/admin/tenants/{tenant}/quota` 使用独立 `X-Admin-Key` 更新上限，`GET /api/sessions/{session}/tenant-usage` 需要 `tenant:usage` scope。超过上限返回 `tenant_quota_exceeded` 或任务失败，不会静默排队或突破预算。
 
-`PUT /api/admin/tenants/{tenant}/identity-block` 可阻断整个租户（user_id 为空）或单个用户。阻断会撤销其 Session token、递增连接 epoch、取消活动任务并把进行中的工具调用标为 UNKNOWN；审计写入 `agent_admin_audit`。解除阻断不会恢复旧 Session，用户需重新登录建立新 Session。管理员接口目前以部署级 `X-Admin-Key` 保护，未提供租户管理员委派和细粒度管理角色。
+资源 API 的身份 / 权限检查与知识、记忆读写在同一 Session 事务内完成，避免操作等待锁期间发生撤权后仍按旧权限提交。已经发送给外部模型或工具的数据无法收回；写结果不确定仍保留 UNKNOWN。
 
-Session 身份刷新接口 `POST /api/sessions/{id}/identity` 需要当前 resume token、client stream 和新的 JWT；新的 tenant_id / sub 必须与原 Session 一致，且原 Session 未撤销。这样 JWT 短期过期可更新权限和 profile，但不能换用户或跨租户接管 Session。撤权后的现有连接会在下一次 owns / heartbeat 检查断开；离线发件箱中的命令保留在客户端，重新登录后不会自动转交给另一身份。
+浏览器会在重连前检查原 Session 身份。网络失败或身份检查 5xx 使用退避重试；401 提示输入新的 JWT，刷新只允许原 tenant/sub。用户切换或会话已撤销时会停止并显示重新登录入口，保留原待发命令；不会新建另一个用户的 Session 来发送它们。配额或权限拒绝后，待发命令可在条件恢复后由用户点击“重试未确认命令”。JWT 只用于认证请求，不写入 IndexedDB。

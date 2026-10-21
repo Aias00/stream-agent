@@ -7,7 +7,7 @@ import org.streamagent.durable.*;
 import org.streamagent.deployment.EnabledRole;
 import reactor.core.publisher.Mono;
 import java.util.*;
-import java.util.concurrent.Callable;
+import java.util.function.Supplier;
 
 @RestController
 @EnabledRole("gateway")
@@ -21,9 +21,11 @@ public class ContextController {
     private final ContextService context;
     private final org.streamagent.tools.ToolLedger tools;
     public ContextController(DurableStore store,DatabaseTasks tasks,KnowledgeService knowledge,MemoryService memory,ContextService context,org.streamagent.tools.ToolLedger tools){this.tools=tools;this.store=store;this.tasks=tasks;this.knowledge=knowledge;this.memory=memory;this.context=context;}
-    private <T>Mono<T> authorized(String session,String token,String stream,Callable<T> work){return tasks.call(()-> {
-        try{store.authenticate(session,token.replaceFirst("^Bearer ",""),stream);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}
-        try{return work.call();}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.FORBIDDEN);}catch(IllegalArgumentException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"invalid context request");}
+    private <T>Mono<T> authorized(String session,String token,String stream,Supplier<T> work){return tasks.call(()-> {
+        try{return store.sessionTransaction(session,()-> {
+            store.authenticate(session,token.replaceFirst("^Bearer ",""),stream);
+            try{return work.get();}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.FORBIDDEN);}catch(IllegalArgumentException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"invalid context request");}
+        });}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}
     });}
     public record Document(String title,String source,String content){}
     public record Search(String query,Integer top_k){}

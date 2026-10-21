@@ -57,7 +57,7 @@ Worker 以最高 SmartLifecycle 停止阶段先 drain，再允许 HTTP / Reactor
 docker compose --env-file deploy/distributed/.env -f deploy/distributed/compose.yml up -d --build --scale gateway=2 --scale runtime=2 --scale worker=2 --wait
 ```
 
-入口为 http://127.0.0.1:18080，默认 fake 模型、纯文字。Nginx 动态解析 Gateway DNS，保持升级头，代理超时为 90 秒，关闭响应缓冲，阻止访问 /actuator 和 /api/admin，并限制创建 Session 的请求速率。未暴露平台身份体系，不能直接把本机演示端口映射为公网服务。
+入口为 http://127.0.0.1:18080，默认 fake 模型、纯文字。Nginx 动态解析 Gateway DNS，保持升级头，代理超时为 90 秒，关闭响应缓冲，阻止访问 /actuator 和 /api/admin，并限制创建 Session 的请求速率。默认未配置生产身份源；按 [身份与租户治理](security-tenancy.md) 配置 JWT / JWKS、issuer 和 audience，可在所有角色启用认证。管理员接口由入口代理阻断，需从受控内网访问 Gateway 管理端点。
 
 镜像以 UID 10001 运行，根文件系统只读、去除 capabilities、禁止提权，临时文件为有界 tmpfs，正文目录使用持久卷；Compose 为应用实例设置 CPU / 内存上限。构建默认从源码生成 jar；CI 的 packaged target 复用已验证 jar。正式发布应使用镜像仓库的不可变版本 / digest，持续更新 JDK 基础镜像。
 

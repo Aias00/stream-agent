@@ -70,6 +70,10 @@ jobs:
           AGENT_TRACING_EXPORT_ENABLED: "true"
           GRAFANA_ADMIN_PASSWORD: ci-observability-validation
           SMOKE_OUTPUT_FILE: target/deployment-logs/smoke.json
+          AGENT_AUTH_ENABLED: "true"
+          AGENT_AUTH_JWT_SECRET: ci-only-identity-secret-at-least-thirty-two-bytes
+          AGENT_AUTH_ISSUER: ci-identity-fixture
+          AGENT_AUTH_AUDIENCE: stream-agent
         run: |
           mkdir -p target/deployment-logs target/observability-ci
           python3 - <<'PYCI'

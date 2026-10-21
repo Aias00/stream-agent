@@ -34,6 +34,28 @@ class TenantGovernanceTest {
             assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM agent_tenant_usage WHERE period_key='d:2024-01-03'",Integer.class));
         }
     }
+    @ParameterizedTest @MethodSource("databases") void modelRequestAndTenantReservationsCommitTogether(String backend)throws Exception {
+        try(var f=new DurableStoreTest.Fixture(backend)){
+            var tx=new TransactionTemplate(new DataSourceTransactionManager(f.db.getDataSource()));var gov=new TenantGovernance(f.db,tx,true,2,500,1000);
+            var security=new SessionSecurity(f.db,new ObjectMapper(),true,SessionSecurityTest.SECRET,"test-issuer","test-app");
+            ReflectionTestUtils.setField(f.store,"security",security);ReflectionTestUtils.setField(f.store,"governance",gov);
+            var identity=new SessionSecurity.Identity("budget-tenant","alice",Set.of("runs:read","runs:execute","knowledge:read"),Map.of(),System.currentTimeMillis()+60000);
+            var c=f.store.create("model_budget",identity);var binding=f.store.attach(c.session_id(),c.resume_token(),c.client_stream_id(),0);
+            var run=f.store.claim(f.store.accept(binding,DurableStoreTest.command(1,"model request")).runId(),"worker",10000);
+            var budget=new ModelBudget(f.db,f.store,new ModelSettings());ReflectionTestUtils.setField(budget,"governance",gov);
+            try(var scope=budget.open(run)){
+                ModelBudget.reserve(200,200,"chat");
+                assertThrows(TenantGovernance.Limited.class,()->ModelBudget.reserve(50,100,"plan"));
+            }
+            assertEquals(1,f.db.queryForObject("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?",Integer.class,run.id()));
+            assertEquals(800,f.db.queryForObject("SELECT SUM(reserved_tokens) FROM agent_tenant_usage",Integer.class));
+            var ledger=new org.streamagent.tools.ToolLedger(f.db,f.store);ledger.start(run,1,"write_pending","memory_put","{}","schema",true);
+            f.store.refreshIdentity(c.session_id(),c.resume_token(),c.client_stream_id(),new SessionSecurity.Identity(identity.tenant(),identity.user(),Set.of("runs:read"),Map.of(),identity.expiresAt()));
+            assertEquals("CANCELLED",f.store.run(run.id()).status());assertFalse(f.store.active(run));
+            assertEquals("UNKNOWN",ledger.calls(c.session_id(),run.id()).getFirst().get("status"));
+            assertTrue(f.store.events(c.session_id(),0,100).stream().anyMatch(e->e.getType().equals("generation.cancelled") && e.getGenerationId().equals(run.id())));
+        }
+    }
     @ParameterizedTest @MethodSource("databases") void admissionDeduplicationAndUserRevocation(String backend)throws Exception {
         try(var f=new DurableStoreTest.Fixture(backend)){
             var tx=new TransactionTemplate(new DataSourceTransactionManager(f.db.getDataSource()));var gov=new TenantGovernance(f.db,tx,true,1,1000,2000);

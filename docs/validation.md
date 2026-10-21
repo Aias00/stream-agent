@@ -30,7 +30,7 @@ CI 的 Docker / 观测栈均为临时测试资源，验证后清理，不是部�
 - 工具、写工具、MCP、Sandbox 默认不获得执行权限；按运维允许列表、凭证与预算开启。Sandbox 是容器隔离，不是虚拟机或托管执行平台。
 - 已提交输出可恢复；崩溃前未提交的供应商 token、外部副作用和跨 Run exactly-once 不在保证范围。工具 UNKNOWN 必须核对，不能自动重复写。
 - 真实供应商凭据未配置，接口与载荷使用真实 HTTP fixture 验证；没有验证供应商质量、费用或特定新模型的可用性。
-- 尚未接入 S3 / Blob GC、平台身份体系、目标云数据库备份 / 灾备、真实 K8s 集群或容量压测。对应接口和模板不能当作已经完成生产部署。
+- 尚未接入 S3 / Blob GC、目标生产 IdP、目标云数据库备份 / 灾备、真实 K8s 集群或容量压测。对应接口和模板不能当作已经完成生产部署。
 
 使用入口见 [README](../README.md)，实施内容见 [实施计划](enterprise-roadmap.md)。
 
@@ -51,3 +51,14 @@ CI 的 Docker / 观测栈均为临时测试资源，验证后清理，不是部�
 新增 V8 租户治理：生产身份可使用 HTTPS JWKS / RS256（仍兼容本地 HS256），可配置 tenant / scope claim；Session 支持同一用户刷新身份。租户级活动任务上限、UTC 日 / 月 token 预留、管理员配额更新、用户 / 租户撤权和审计已落地。撤权会 fencing 连接、取消活动任务并将未知工具副作用保留为 UNKNOWN。
 
 `JwksIdentityTest`、`TenantGovernanceTest`、`TenantAuthorizationIntegrationTest` 及原有控制测试通过；新增测试覆盖 key rotation、issuer / audience / algorithm、跨 Session 并发预留、任务 admission、重复命令、身份刷新和撤权。真实多副本认证部署仍需使用目标 IdP 的 JWKS 和租户 claim 做一次环境验收，CI 使用本地签名 fixture 验证协议和隔离逻辑。
+
+
+## 认证多实例与治理边界回归
+
+新增 `AuthenticatedDeploymentTest`，在五个独立 JVM 中显式启用认证，覆盖跨 Gateway 刷新 / 恢复、租户并发 admission、JWT / 资源权限拒绝和管理阻断后的 Worker fencing。原有分布式恢复测试显式选择认证配置；`WorkerDrainTest` 保留匿名 Fixture 配置，避免共享测试启动器强制认证使匿名任务未执行。
+
+追加 V9 Java 迁移，将 MySQL 租户及用户标识列改为区分大小写的排序规则；H2 保持原行为。`IdentityCollationTest` 检查大小写不同的租户和用户在配额 / 阻断上各自隔离。另补权限缩减时取消活动任务、模型请求与租户预留同事务、匿名模式隐藏治理接口以及浏览器身份检查重试和待发消息保留的测试。
+
+CI 六副本 Compose / 观测冒烟改为开启认证，模型仍为 fake；生产 IdP、真实供应商账单和外部 MCP 资源授权仍需目标环境验收。
+
+本轮本地完整验证：Maven verify 71 项、0 失败、0 错误、4 项 Docker 专项按环境跳过；Chromium 6 项全部通过。真实 MySQL、Docker 和认证六副本验证以本轮提交对应的 GitHub Actions 为准。

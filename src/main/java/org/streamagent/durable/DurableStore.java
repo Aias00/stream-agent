@@ -73,6 +73,12 @@ public class DurableStore {
         java.util.function.Supplier<Void> refresh=()->sessionTransaction(session,()->{
             authenticateCapability(session,token,stream);var row=lock(session);
             if(number(row,"identity_expires_at")<0 || !identity.tenant().equals(row.get("tenant_id")) || !identity.user().equals(row.get("user_id")))throw org.streamagent.security.SessionSecurity.denied();
+            try {
+                var previous=json.readValue((String)row.get("identity_json"),org.streamagent.security.SessionSecurity.Identity.class);
+                if(!identity.permissions().containsAll(previous.permissions())) {
+                    for(var active:db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')",session))cancelRun(session,(String)active.get("run_id"),"permissions_changed");
+                }
+            }catch(java.io.IOException ex){throw org.streamagent.security.SessionSecurity.denied();}
             security.bind(session,identity);db.update("UPDATE agent_session SET connection_epoch=connection_epoch+1 WHERE session_id=?",session);return null;
         });
         if(governance==null)refresh.get();else governance.session(session,refresh);

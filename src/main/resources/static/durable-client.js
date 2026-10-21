@@ -60,7 +60,7 @@ export class DurableClient {
   }
   async connect() {
     if(this.stopped || this.identityCheck)return;
-    this.clearTimers();
+    this.clearTimers();this.connectionBlocked=false;
     if(this.authRequired){
       this.identityCheck=true;
       try {
@@ -68,15 +68,29 @@ export class DurableClient {
         const response=await fetch(`/api/sessions/${c.session_id}`,{headers:{Authorization:'Bearer '+c.resume_token,'X-Client-Stream':c.client_stream_id}});
         if(response.status===401){
           this.onStatus('登录已过期，请重新认证；未确认消息仍保留');
-          const token=await this.authenticate?.();if(!token)throw new Error('重新认证未完成，消息已保留');
+          const token=await this.authenticate?.();if(this.stopped)return;
+          if(!token){this.connectionBlocked=true;throw new Error('重新认证未完成，消息已保留');}
           const refreshed=await fetch(`/api/sessions/${c.session_id}/identity`,{method:'POST',headers:{Authorization:'Bearer '+token,'X-Session-Token':c.resume_token,'X-Client-Stream':c.client_stream_id}});
-          if(!refreshed.ok)throw new Error('重新认证失败：必须使用原租户和用户，已撤销会话不能恢复；消息已保留');
+          if(!refreshed.ok){
+            if(refreshed.status<500){this.connectionBlocked=true;throw new Error('重新认证失败：必须使用原租户和用户，已撤销会话不能恢复；消息已保留');}
+            throw new Error('身份服务暂时不可用，正在重试；消息已保留');
+          }
           this.halted=false;
-        }else if(!response.ok)throw new Error('暂时无法验证会话，请稍后重试');
-      }catch(error){this.onError(error);this.onState(this.state);return;}
-      finally{this.identityCheck=false;}
+        }else if(!response.ok){
+          if(response.status<500){this.connectionBlocked=true;throw new Error('当前身份无法访问此会话；未确认消息已保留');}
+          throw new Error('暂时无法验证会话，正在重试；消息已保留');
+        }
+      }catch(error){
+        if(this.stopped)return;
+        this.onError(error);this.onState(this.state);
+        if(!this.connectionBlocked){
+          this.onStatus('连接中断，正在重试身份验证；消息已保留');
+          this.retryTimer=setTimeout(()=>this.connect(),reconnectDelay(this.retryAttempt++));
+        }
+        return;
+      }finally{this.identityCheck=false;}
     }
-    this.openSocket();
+    if(!this.stopped)this.openSocket();
   }
   openSocket() {
     if (this.stopped) return;
@@ -122,7 +136,7 @@ export class DurableClient {
           clearTimeout(this.ackTimer); this.onState(this.state); this.flush(); return;
         }
         if (event.type === 'recovery.error') { this.onError(new Error(event.text));this.reconnect(ws);return; }
-        if (event.type === 'command.nack') { this.halted = true; this.onState(this.state); this.onError(new Error(`命令被拒绝：${event.text}，服务端期望序号 ${event.expected_client_seq}；未确认命令已保留`)); return; }
+        if (event.type === 'command.nack') { clearTimeout(this.ackTimer);this.inflight=null;this.halted = true; this.onState(this.state); this.onError(new Error(`命令被拒绝：${event.text}，服务端期望序号 ${event.expected_client_seq}；未确认命令已保留`)); return; }
         if (event.type === 'recovery.gap') {
           await this.change(s => {
             if (s.cursor > event.state.server_seq) return s;

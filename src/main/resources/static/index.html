@@ -11,7 +11,7 @@ body{font:16px system-ui;max-width:850px;margin:40px auto;padding:0 20px;backgro
 <p id="status">连接中…</p><div id="log" aria-live="polite"></div>
 <form id="chat"><input id="text" maxlength="4000" placeholder="输入文字" required><button>发送</button></form>
 <div class="row"><button id="record">开始录音</button> <button id="stop">打断回复</button> <button id="enable-audio">启用语音播放</button></div>
-<p id="pending"></p><button id="retry-pending" hidden>重试未确认命令</button>
+<p id="pending"></p><button id="reconnect-session" hidden>重新连接或登录</button><button id="retry-pending" hidden>重试未确认命令</button>
 <p class="note">录音发送 16 kHz PCM16，最长 30 秒。兼容模式在结束录音后调用语音识别；模拟模式仅显示音频字节数。未确认命令保存在本机，重连后恢复历史。中断的模型流需要显式重试；未播放音频会保留，刷新后点击启用语音播放可继续；已确认播放的片段不会自动重播。</p>
 <script type="module" src="/app.js"></script>
 </html>

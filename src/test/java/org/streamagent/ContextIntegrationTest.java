@@ -32,6 +32,15 @@ class ContextIntegrationTest {
         request.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(WirePeer.JSON.writeValueAsString(body)));
         return HttpClient.newHttpClient().send(request.build(),HttpResponse.BodyHandlers.ofString());
     }
+    @Test void identityManagementEndpointsAreAbsentInAnonymousMode()throws Exception {
+        try(var peer=new WirePeer(port)){
+            String session=peer.credentials.path("session_id").asText();
+            assertEquals(404,call(peer,session,"GET","/tenant-usage",null).statusCode());
+            var response=HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/sessions/"+session+"/identity"))
+                .header("Authorization","Bearer fixture").header("X-Session-Token",peer.credentials.path("resume_token").asText()).header("X-Client-Stream",peer.credentials.path("client_stream_id").asText()).POST(HttpRequest.BodyPublishers.noBody()).build(),HttpResponse.BodyHandlers.ofString());
+            assertEquals(404,response.statusCode());
+        }
+    }
     @Test void injectsScopedEvidenceWithinBudgetAndRecordsOnlyProvenance()throws Exception {
         try(var first=new WirePeer(port);var other=new WirePeer(port)) {
             String session=first.credentials.path("session_id").asText(),foreign=other.credentials.path("session_id").asText();

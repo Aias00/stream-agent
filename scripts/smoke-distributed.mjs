@@ -1,8 +1,17 @@
 // Node 22+: exercise the ingress, Gateway, Runtime and Worker over a real WebSocket.
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
+import {createHmac} from 'node:crypto';
 const origin = process.env.COMPOSE_TEST_ORIGIN || 'http://127.0.0.1:18080';
-const response = await fetch(origin+'/api/sessions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({client_stream_id:crypto.randomUUID()})});
+const headers={'Content-Type':'application/json'};
+const authenticated=process.env.AGENT_AUTH_ENABLED==='true';
+if(authenticated){
+  const denied=await fetch(origin+'/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:crypto.randomUUID()})});assert.equal(denied.status,401);
+  const payload={iss:process.env.AGENT_AUTH_ISSUER,aud:process.env.AGENT_AUTH_AUDIENCE,sub:'smoke-user',tenant_id:'smoke-tenant',scope:'runs:read runs:execute tenant:usage',exp:Math.floor(Date.now()/1000)+600};
+  const unsigned=Buffer.from(JSON.stringify({alg:'HS256',typ:'JWT'})).toString('base64url')+'.'+Buffer.from(JSON.stringify(payload)).toString('base64url');
+  headers.Authorization='Bearer '+unsigned+'.'+createHmac('sha256',process.env.AGENT_AUTH_JWT_SECRET).update(unsigned).digest('base64url');
+}
+const response = await fetch(origin+'/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:crypto.randomUUID()})});
 assert.equal(response.status,200);const credentials = await response.json();
 const input = '分布式部署文字冒烟测试';
 let final = '', submitted = false;
@@ -24,5 +33,9 @@ await new Promise((resolve,reject) => {
 });
 const metrics = await fetch(origin+`/api/sessions/${credentials.session_id}/metrics`,{headers:{Authorization:`Bearer ${credentials.resume_token}`,'X-Client-Stream':credentials.client_stream_id}});
 assert.equal(metrics.status,200);const body = await metrics.json();assert.equal(body.runs[0].status,'COMPLETED');assert.match(body.runs[0].trace_parent,/^00-[a-f0-9]{32}-[a-f0-9]{16}-[a-f0-9]{2}$/);
+if(authenticated){
+  const usage=await fetch(origin+`/api/sessions/${credentials.session_id}/tenant-usage`,{headers:{Authorization:`Bearer ${credentials.resume_token}`,'X-Client-Stream':credentials.client_stream_id}});
+  assert.equal(usage.status,200);assert.equal((await usage.json()).tenant_id,'smoke-tenant');
+}
 if (process.env.SMOKE_OUTPUT_FILE) writeFileSync(process.env.SMOKE_OUTPUT_FILE,JSON.stringify({trace_id:body.runs[0].trace_parent.split('-')[1],run_id:body.runs[0].run_id}));
-console.log('Distributed ingress text smoke passed');
+console.log(authenticated?'Authenticated distributed ingress text smoke passed':'Distributed ingress text smoke passed');
