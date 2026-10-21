@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const {trace_id:trace} = JSON.parse(readFileSync(process.env.SMOKE_OUTPUT_FILE,'utf8'));
 async function poll(check,label) {
-  const end=Date.now()+60000;
-  while(Date.now()<end){try{if(await check())return;}catch(_){}await new Promise(resolve=>setTimeout(resolve,1000));}
-  throw new Error(`Observability smoke failed: ${label}`);
+  const end=Date.now()+60000;let lastError="condition not satisfied";
+  while(Date.now()<end){try{if(await check())return;}catch(error){lastError=error.message;}await new Promise(resolve=>setTimeout(resolve,1000));}
+  throw new Error(`Observability smoke failed: ${label}; last check: ${lastError}`);
 }
 await poll(async()=> {
   const response=await fetch(`http://127.0.0.1:3200/api/traces/${trace}`,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(3000)});
-  if(!response.ok)return false;const body=await response.text();return ['agent.gateway.command','agent.runtime.command','agent.run'].every(name=>body.includes(name));
+  if(!response.ok)throw new Error(`Tempo trace ${trace}: HTTP ${response.status}`);
+  const body=await response.text();const missing=['agent.gateway.command','agent.runtime.command','agent.run'].filter(name=>!body.includes(name));
+  if(missing.length)throw new Error(`Tempo trace ${trace} missing spans: ${missing.join(', ')}`);return true;
 },'end-to-end trace in Tempo');
 await poll(async()=> {
   const response=await fetch('http://127.0.0.1:9095/api/v1/targets',{signal:AbortSignal.timeout(3000)});

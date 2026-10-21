@@ -85,9 +85,11 @@ jobs:
           PYCI
           docker compose -f deploy/observability/compose.yml -f target/observability-ci/override.json up -d
           docker build --target packaged -t stream-agent:local .
-          docker compose -f deploy/distributed/compose.yml up -d --no-build --scale gateway=2 --scale runtime=2 --scale worker=2 --wait --wait-timeout 180
+          docker compose -f deploy/distributed/compose.yml up -d --no-build --wait --wait-timeout 180 mysql redis
           docker network connect --alias collector distributed_default "$(docker compose -f deploy/observability/compose.yml -f target/observability-ci/override.json ps -q collector)"
           docker network connect distributed_default "$(docker compose -f deploy/observability/compose.yml -f target/observability-ci/override.json ps -q prometheus)"
+          node scripts/wait-observability.mjs
+          docker compose -f deploy/distributed/compose.yml up -d --no-build --scale gateway=2 --scale runtime=2 --scale worker=2 --wait --wait-timeout 180
           node scripts/smoke-distributed.mjs
           node scripts/smoke-observability.mjs
       - name: Collect distributed container logs and clean up
