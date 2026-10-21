@@ -1,3 +1,5 @@
+import {uuid,WriterLease,WriterOwnershipError} from './client-ownership.js';
+
 export function reconnectDelay(attempt, random = Math.random) {
   const ceiling = Math.min(30000,1000 * 2 ** Math.min(attempt,5));
   return Math.floor(ceiling / 2 + random() * ceiling / 2);
@@ -13,17 +15,18 @@ export class DurableClient {
     this.transport = {heartbeat_interval_ms:15000,heartbeat_timeout_ms:45000,connect_timeout_ms:10000,max_frame_bytes:32768,queue_events:128,queue_bytes:4194304};
   }
   async start() {
-    if (!navigator.locks) throw new Error('恢复协议需要支持 Web Locks 的浏览器');
     const stopped = new Promise(resolve => { this.resolveStopped=resolve; });
     window.addEventListener('pagehide',() => this.stop(),{once:true});
-    return navigator.locks.request('stream-agent-session-writer', {ifAvailable:true}, async lock => {
-      if (!lock) throw new Error('当前会话已在另一个标签页打开，请只保留一个写入页面');
+    const run=async()=>{
+      try {
       this.db = await new Promise((resolve,reject) => {
         const request = indexedDB.open('stream-agent-v2',2);
         request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains('state')) request.result.createObjectStore('state'); if (!request.result.objectStoreNames.contains('audio')) request.result.createObjectStore('audio'); };
         request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
       });
       if(this.stopped)return;
+      this.writer=new WriterLease(this.db,{onLost:error=>{this.onError?.(error);this.onStatus?.('会话写入权已失效，请刷新页面；消息已保留');this.stop();}});
+      await this.writer.acquire();if(this.stopped)return;
       const {response:config,data:configuration} = await this.request('/api/config',{},true);
       if (!config.ok) throw new Error('读取连接配置失败');
       this.authRequired=configuration.auth_required;
@@ -35,33 +38,52 @@ export class DurableClient {
           this.loginController=new AbortController();const token=await this.authenticate?.(this.loginController.signal);
           if(this.stopped)return;if(!token)throw new Error('需要登录凭证才能创建会话');headers.Authorization='Bearer '+token;
         }
-        const {response,data:credentials} = await this.request('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:crypto.randomUUID()})},true);
+        const {response,data:credentials} = await this.request('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:uuid()})},true);
         if (!response.ok) throw new Error('创建会话失败');
         await this.change(s => { s.credentials = credentials; return s; });
       }
       if(this.stopped)return;this.onState(this.state); this.connect();
       await stopped;
-    });
+      }catch(error){this.stop();throw error;}
+      finally {try {await this.writer?.release();} finally {this.db?.close();}}
+    };
+    if(navigator.locks?.request) {
+      return navigator.locks.request('stream-agent-session-writer',{ifAvailable:true},lock=>{
+        if(!lock)throw new Error('当前会话已在另一个标签页打开，请只保留一个写入页面');
+        return run();
+      });
+    }
+    return run();
+  }
+  ownsWriter() {
+    if(this.stopped)return false;
+    return !this.writer || this.writer.check();
   }
   change(update) {
+    if(this.stopped)return Promise.reject(new DOMException('连接已停止','AbortError'));
+    if(!this.writer?.check())return Promise.reject(this.writer?.error || new WriterOwnershipError());
     return new Promise((resolve,reject) => {
       const tx = this.db.transaction(['state','audio'],'readwrite'); const store = tx.objectStore('state');
-      const read = store.get('session'); let result;
-      read.onsuccess = () => { try { const current = read.result || {next_seq:1,cursor:0,pending:[],runs:[]}; current.audio_pending ||= []; current.played ||= {}; current.discarded ||= {}; current.rejected_history ||= []; result = update(current,tx); store.put(result,'session'); } catch(error) { tx.abort(); reject(error); } };
+      let result,failure;
+      this.writer.assert(tx,()=>{
+        const read = store.get('session');
+        read.onsuccess = () => { try { if(!this.writer.check())throw this.writer.error || new WriterOwnershipError();const current = read.result || {next_seq:1,cursor:0,pending:[],runs:[]}; current.audio_pending ||= []; current.played ||= {}; current.discarded ||= {}; current.rejected_history ||= []; result = update(current,tx); store.put(result,'session'); } catch(error) { failure=error;tx.abort(); } };
+      },error=>{failure=error;});
       tx.oncomplete = () => { this.state = result; resolve(result); };
-      tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error || new Error('本地持久化失败'));
+      tx.onerror = () => reject(failure || tx.error); tx.onabort = () => reject(failure || tx.error || new Error('本地持久化失败'));
     });
   }
   clearTimers() {
     clearInterval(this.heartbeat);clearTimeout(this.connectTimer);clearTimeout(this.stableTimer);clearTimeout(this.retryTimer);clearTimeout(this.ackTimer);
   }
   reconnect(ws) {
-    if (ws !== this.ws || this.stopped) return;
+    if (ws !== this.ws || !this.ownsWriter()) return;
     this.ws = null;this.ready = false;this.clearTimers();ws.close();
     this.onDisconnect();this.onStatus('连接中断，任务继续执行；正在恢复');
     this.retryTimer = setTimeout(() => this.connect(),reconnectDelay(this.retryAttempt++));
   }
   send(ws,data) {
+    if(!this.ownsWriter())throw this.writer?.error || new WriterOwnershipError();
     const bytes = encodedBytes(data);
     if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) throw new Error('连接已中断');
     if (bytes > this.transport.max_frame_bytes || ws.bufferedAmount + bytes > 65536) throw new Error('发送队列已满或消息过大');
@@ -69,6 +91,13 @@ export class DurableClient {
   }
   async request(url, options = {}, json = false, parentSignal) {
     if(this.stopped || parentSignal?.aborted)throw new DOMException('连接已停止','AbortError');
+    if(!this.ownsWriter())throw this.writer?.error || new WriterOwnershipError();
+    if(this.writer && !['GET','HEAD','OPTIONS'].includes((options.method || 'GET').toUpperCase())) {
+      // In particular, a login promise can finish after the page was frozen.
+      // Fence mutating HTTP requests before creating or refreshing a session.
+      await this.change(s=>s);
+      if(parentSignal?.aborted || !this.ownsWriter())throw parentSignal?.reason || this.writer?.error || new WriterOwnershipError();
+    }
     const controller=new AbortController();this.httpControllers.add(controller);
     const abort=()=>controller.abort(parentSignal.reason);
     parentSignal?.addEventListener('abort',abort,{once:true});
@@ -89,11 +118,12 @@ export class DurableClient {
     this.stopped=true;this.connectController?.abort();this.loginController?.abort();
     for(const controller of this.httpControllers)controller.abort();
     this.clearTimers();const ws=this.ws;this.ws=null;this.ready=false;ws?.close();this.onDisconnect?.();this.resolveStopped?.();
+    this.writer?.release().catch(error=>this.onError?.(error));
   }
   async connect({refreshIdentity=false}={}) {
-    if(this.stopped)return;
+    if(!this.ownsWriter())return;
     this.connectController?.abort();const attempt=this.connectController=new AbortController();
-    const current=()=>!this.stopped && this.connectController===attempt && !attempt.signal.aborted;
+    const current=()=>this.ownsWriter() && this.connectController===attempt && !attempt.signal.aborted;
     this.clearTimers();this.connectionBlocked=false;
     const previous=this.ws;this.ws=null;this.ready=false;previous?.close();if(previous)this.onDisconnect?.();
     if(this.authRequired){
@@ -130,13 +160,17 @@ export class DurableClient {
     if(current())this.openSocket();
   }
   openSocket() {
-    if (this.stopped) return;
+    if (!this.ownsWriter()) return;
     this.clearTimers();
     const ws = this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
     ws.binaryType = 'arraybuffer';
     let queuedEvents = 0, queuedBytes = 0, ping = null;
     this.connectTimer = setTimeout(() => this.reconnect(ws),this.transport.connect_timeout_ms); this.ready = false; this.inflight = null; this.chain = Promise.resolve();
-    ws.onopen = () => {
+    ws.onopen = async () => {
+      // A connection may finish after this page was suspended and another page
+      // took its lease. Fence it before it can replace the server connection.
+      try { await this.change(s=>s);if(ws!==this.ws || !this.ownsWriter())return; }
+      catch(error){if(!this.stopped)this.onError(error);this.reconnect(ws);return;}
       try { this.send(ws,JSON.stringify({type:'session.resume',...this.state.credentials,last_server_seq:this.state.cursor})); }
       catch (error) { this.onError(error);this.reconnect(ws);return; }
       let nextPing = performance.now() + this.transport.heartbeat_interval_ms;
@@ -145,7 +179,7 @@ export class DurableClient {
         const now = performance.now();
         if (ping && now - ping.at >= this.transport.heartbeat_timeout_ms) { this.reconnect(ws);return; }
         if (!ping && now >= nextPing) {
-          ping = {id:crypto.randomUUID(),at:now};nextPing = now + this.transport.heartbeat_interval_ms;
+          ping = {id:uuid(),at:now};nextPing = now + this.transport.heartbeat_interval_ms;
           try { this.send(ws,JSON.stringify({type:'heartbeat',request_id:ping.id})); } catch (error) { this.onError(error);this.reconnect(ws); }
         }
       },Math.min(1000,this.transport.heartbeat_interval_ms));
@@ -283,7 +317,7 @@ export class DurableClient {
   }
   command(type,fields,sequence) {
     this.validateCommand(type,fields);
-    const command={type,...fields,command_id:crypto.randomUUID(),client_seq:sequence,delivery:'never_sent'};
+    const command={type,...fields,command_id:uuid(),client_seq:sequence,delivery:'never_sent'};
     const {audio,delivery,...body}=command;
     if(encodedBytes(JSON.stringify(body))>this.transport.max_frame_bytes)throw new Error('文字消息过大');
     return command;

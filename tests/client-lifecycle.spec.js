@@ -6,6 +6,7 @@ let server,origin;
 test.beforeAll(async()=>{
   server=http.createServer((request,response)=>{
     if(request.url==='/durable-client.js'){response.writeHead(200,{'Content-Type':'text/javascript'});response.end(readFileSync('src/main/resources/static/durable-client.js'));return;}
+    if(request.url==='/client-ownership.js'){response.writeHead(200,{'Content-Type':'text/javascript'});response.end(readFileSync('src/main/resources/static/client-ownership.js'));return;}
     if(request.url==='/api/config'){response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify({auth_required:true,transport:{connect_timeout_ms:150}}));return;}
     if(request.url==='/api/sessions'){request.resume();response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify({session_id:'fixture-session',resume_token:'fixture-capability',client_stream_id:'fixture-stream'}));return;}
     if(request.url==='/hanging-json'){response.writeHead(200,{'Content-Type':'application/json'});response.write('{');return;}
@@ -73,4 +74,35 @@ test('stop aborts HTTP and a superseded connect cannot open or schedule a stale 
   await page.evaluate(async()=>{subject.stop();await stopping;});
   expect(await page.evaluate(()=>({opens,errors,checking:subject.identityCheck,requests:subject.httpControllers.size}))).toEqual({opens:1,errors:[],checking:false,requests:0});
   await page.waitForTimeout(1100);expect(checks).toBe(3);
+});
+
+test('an initial login resolving after writer takeover cannot create a session',async({page})=>{
+  await subject(page);let creates=0;
+  page.on('request',request=>{if(request.method()==='POST' && request.url()===origin+'/api/sessions')creates++;});
+  await page.evaluate(()=>{
+    subject.authenticate=()=>new Promise(resolve=>{window.finishLogin=resolve;});
+    window.starting=subject.start().catch(error=>errors.push({name:error.name,message:error.message}));
+  });
+  await expect.poll(()=>page.evaluate(()=>typeof finishLogin)).toBe('function');
+  await page.evaluate(async()=>{
+    const {WriterLease}=await import('/client-ownership.js');
+    const replacementDB=await new Promise((resolve,reject)=>{const open=indexedDB.open('stream-agent-v2',2);open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+    await new Promise((resolve,reject)=>{
+      const tx=replacementDB.transaction('state','readwrite'),store=tx.objectStore('state'),get=store.get('writer-lock');
+      get.onsuccess=()=>store.put({...get.result,expiresAt:Date.now()-1},'writer-lock');
+      tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+    });
+    // Model the suspended old page's deadline expiring while authentication
+    // waits; do not run its renewal callback before resolving the login.
+    subject.writer.expiresAt=Date.now()-1;
+    window.replacementLease=new WriterLease(replacementDB);await replacementLease.acquire();
+    window.replacementDB=replacementDB;
+    finishLogin('fixture-token');await starting;
+  });
+  expect(creates).toBe(0);expect(await page.evaluate(()=>opens)).toBe(0);
+  expect(await page.evaluate(()=>new Promise(resolve=>{
+    const tx=replacementDB.transaction('state'),get=tx.objectStore('state').get('writer-lock');
+    get.onsuccess=()=>resolve(get.result.owner===replacementLease.owner);
+  }))).toBe(true);
+  await page.evaluate(async()=>{await replacementLease.release();replacementDB.close();});
 });

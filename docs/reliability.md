@@ -35,7 +35,9 @@
 
 ## 3. 客户端命令顺序
 
-客户端以 Web Locks 限制同源页面只允许一个写入者，IndexedDB 同一个读写事务分配序号并写入发件箱。命令 ID 用 UUID；client_seq 从 1 递增。
+客户端以 IndexedDB 写入租约限制同源页面只允许一个写入者，安全上下文中优先同时持有 Web Locks；非 localhost 的 HTTP 页面在没有 Web Locks 时仍可使用文字流程。租约有效期 15 秒、每 2 秒续约，正常关闭时释放，异常退出后过期可接管。每个状态读写事务都检查租约归属和期限，旧页面失去租约后停止连接，不能继续覆盖新写入者的发件箱或游标。IndexedDB 同一个读写事务分配序号并写入发件箱。命令 ID 用 UUID v4，浏览器缺少 `crypto.randomUUID()` 时使用 `crypto.getRandomValues()` 生成；client_seq 从 1 递增。
+
+页面刷新时，旧客户端永久停止后同步写入匹配 owner / epoch 的 localStorage 停止证明，补偿页面销毁时可能被中止的异步 IndexedDB 释放。新写入者仍须在 IndexedDB 事务内比对并更新租约；停止证明本身不能充当锁。无法记录证明且未释放时等待租约到期。客户端在创建 / 刷新会话的 HTTP 请求之前也校验写入权，避免旧页面等待登录后恢复时发出迟到的请求。
 
 ```json
 {

@@ -38,7 +38,7 @@ function render(state) {
   log.scrollTop = log.scrollHeight;
 }
 async function pumpPlayback() {
-  if (pumping || !playbackContext || playbackContext.state !== 'running' || !client.state) return;
+  if (client.stopped || pumping || !playbackContext || playbackContext.state !== 'running' || !client.state) return;
   pumping = true;const epoch = playbackEpoch;
   try {
     for (const meta of client.state.audio_pending) {
@@ -82,6 +82,12 @@ const client = new DurableClient({
     pumpPlayback();
   }
 });
+const canRecord = Boolean(window.isSecureContext && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode);
+if (!canRecord) {
+  document.querySelector('#record').disabled = true;
+  document.querySelector('#record').title = '录音需要 HTTPS 或本机地址';
+  document.querySelector('#recording-support').textContent = '当前地址支持文字聊天；录音需要 HTTPS 或本机地址。';
+}
 document.querySelector('#reconnect-session').onclick=()=>client.connect();
 document.querySelector('#retry-pending').onclick=()=>client.retryPending().catch(report);
 document.querySelector('#refresh-identity').onclick=()=>client.retryPending({refreshIdentity:true}).catch(report);
@@ -104,6 +110,7 @@ async function stopRecording() {
   await client.enqueue('audio.end',{audio:audio.buffer});
 }
 document.querySelector('#record').onclick = async () => {
+  if (!canRecord) { report(new Error('录音需要 HTTPS 或本机地址，当前可使用文字聊天')); return; }
   if (recording) { await stopRecording().catch(report); return; }
   let stream, context;
   try {
@@ -122,4 +129,5 @@ document.querySelector('#record').onclick = async () => {
     document.querySelector('#record').textContent = '结束录音并可靠提交'; recordingTimer = setTimeout(() => stopRecording().catch(report),29000);
   } catch(error) { report(error); stream?.getTracks().forEach(t => t.stop()); await context?.close(); recording = null; }
 };
-client.start().catch(error=>{if(!client.stopped)report(error);});
+client.start().catch(error=>{if(!client.stopped || error.name!=='AbortError')report(error);});
+window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});

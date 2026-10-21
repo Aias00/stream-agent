@@ -103,3 +103,13 @@ CI 使用本地签名与 JWKS fixture、fake 模型或真实 HTTP fixture；目�
 | 认证六副本 / 观测 | 文字任务、租户用量、三层 Tempo spans、Prometheus 六实例和 Grafana 均通过 |
 
 本地演示使用新不可变 jar 保留原有数据库启动，健康为 UP，大文档 / 超限与纯文字冒烟通过；本地直连应用不作为 Nginx 运行证据。实际 Nginx 证据来自上述 CI。目标生产身份源、供应商及容量 / 灾备的环境边界保持不变。
+
+## Tailscale IP HTTP 入口兼容验证
+
+本轮本地 `npm run test:browser`：21 项全部通过。原有 16 项认证、HTTP 生命周期、音频、丢 ACK、强杀重启与心跳恢复回归继续通过；新增 4 项真实非安全 HTTP 页面回归和 1 项迟到登录回归。
+
+HTTP 用例使用非 localhost 的测试域名映射到 loopback，明确验证 `isSecureContext=false`、Web Locks / `crypto.randomUUID()` 不可用，覆盖文字任务、刷新恢复、断线补发、双标签页互斥与正常关闭接管。冻结旧页面并模拟租约到期后，新页面成功接管，恢复的旧页面无法增加任务或修改发件箱序号。登录回归先复现旧页面迟到创建 Session，再验证写入权失效后不发送该 HTTP 请求。
+
+正常刷新通过同步的 owner / epoch 停止证明辅助租约交接，IndexedDB 事务继续决定写入权。文字 HTTP 入口禁用录音，原有 HTTPS 入口保留。IP 入口、Origin 隔离及配置见 [连接治理](connection-governance.md#ip-入口与浏览器兼容)。此处记录本地浏览器结果，不替代后续 CI 或用户 MacBook 的网络验收。
+
+新 jar 已保留原数据库部署到 Mac mini，readiness 为 UP。通过 Tailscale TCP 80 转发直接访问 `http://100.81.82.84/`，实际 Chromium 在非安全上下文中返回 200、建立 WebSocket、完成文字任务并确认发件箱清空，刷新恢复同一条任务；第二标签页写入被拒绝。此冒烟使用正常 IP URL，无域名解析映射或浏览器安全上下文豁免，当前模型仍为 fake。

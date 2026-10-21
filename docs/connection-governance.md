@@ -2,6 +2,30 @@
 
 本文描述当前实现，适用于纯文字流程，也覆盖共用连接上的音频。连接只是可靠日志的交付通道；断连、背压、限流不会取消已经接受的任务。未收到命令 ACK 的客户端保留原 command_id / client_seq，重连后幂等重发。
 
+## IP 入口与浏览器兼容
+
+支持非 localhost 的 HTTP 文字页面，例如 `http://100.81.82.84/`，可以绕过客户端 MagicDNS 故障。Tailscale Serve 在 tailnet 内提供 TCP 转发，应用继续监听 loopback，不需要对公网开放端口或启用 Funnel。
+
+macOS 官方 Tailscale App 的 CLI 示例：
+
+```bash
+/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg --tcp=80 --yes tcp://127.0.0.1:18080
+```
+
+这里使用 TCP 转发以保留 IP Host 访问。Serve 的 `--http=80` 反向代理会按域名匹配 Host，直接以 IP 访问可能返回 404。配置后访问 `http://100.81.82.84/`，无需添加 `:18080`；入口使用其他端口时，URL 与允许的 Origin 都应带上对应端口。
+
+应用启动时，在 `agent.gateway.allowed-origins` 中加入 `http://100.81.82.84`；使用默认 80 端口时 Origin 不带 `:80`。若保留 HTTPS 入口，应将原有 HTTPS Origin 一并保留，以逗号分隔。HTTP 页面使用同一地址上的 `ws://`，HTTPS 页面使用 `wss://`。gRPC 仍为服务端内部链路，浏览器无需连接 gRPC 端口。
+
+HTTP 非安全上下文没有 Web Locks 和 `crypto.randomUUID()`。客户端用 `crypto.getRandomValues()` 生成符合 UUID v4 格式的命令和流标识；IndexedDB 中的写入租约保证同源只有一个页面写入。HTTPS / localhost 可使用 Web Locks 时仍优先使用，持久状态事务同时校验 IndexedDB 租约。
+
+租约有效期为 15 秒，页面每 2 秒续约。新页面不能接管尚未过期的写入者；正常关闭时释放租约，异常退出后等租约过期可由新页面接管。持久状态写入在同一个事务内检查租约归属和有效期，旧页面在租约丢失后停止连接，不能覆盖新页面的发件箱或游标。后台冻结和系统休眠可能导致租约过期；保留一个页面并刷新后可恢复，不能将浏览器后台计时器视为可靠执行器。已被服务端接受的任务继续执行。
+
+刷新或关闭页面时，先永久停止旧客户端，并同步将匹配其 owner / epoch 的停止证明写入 localStorage，再尝试异步释放 IndexedDB 租约。页面销毁可能中止后者；新页面可凭精确匹配的停止证明，在 IndexedDB 事务内接管旧租约，避免正常刷新等待 15 秒。localStorage 只保存停止证明，不能分配写入权；互斥仍由 IndexedDB 事务决定。证明不可写且异步释放未完成时不会强行接管，应等租约到期后刷新。等待登录的旧页面恢复时，创建 / 更新会话的 HTTP 请求也必须重新检查写入权，不能绕过这一限制。
+
+浏览器对非 localhost 的 HTTP 禁止麦克风采集和 AudioWorklet 录音，页面禁用录音并提示使用 HTTPS。文字输入、服务端任务执行、事件持久化与恢复继续工作。语音播放仍需用户点击授权。tailnet 传输经过 Tailscale 加密，但 HTTP 页面本身仍属于浏览器的非安全上下文，不能据此开启麦克风权限。
+
+浏览器按 Origin 隔离 IndexedDB。`http://100.81.82.84`、`http://100.81.82.84:18080` 和原有 HTTPS 域名分别拥有独立会话；切换入口不会合并本地历史或待发命令。不要清除原入口的浏览器数据来排障，否则会删除其中的恢复凭据和未确认命令。
+
 ## 心跳与 keepalive
 
 浏览器在 WebSocket 打开后每 15 秒发送 `{"type":"heartbeat","request_id":"UUID"}`。Gateway 将其转为 protobuf heartbeat，经 `SessionService.Connect` 到达 Runtime；Runtime 返回 `heartbeat.pong`，保留相同 request_id。只有匹配当前探测 ID 的 pong 才算成功。心跳不落库、不进入 Kafka、不分配 server_seq，也不能代替事件接收 ACK。
@@ -69,3 +93,5 @@ Spring 属性均以 `agent.transport.` 开头，对应环境变量见 [.env.exam
 ## 验证
 
 `ConnectionGovernanceTest` 走真实 WebSocket / gRPC，验证心跳关联且不改变持久游标、空闲与未 resume 超时、命令突发限制、超大 UTF-8 输入拒绝、连接限额和释放，以及不 ACK 时只交付 32 条、Worker 仍完成、重连恢复全部文字。浏览器 recovery.spec.js 模拟 WebSocket 保持打开但服务端消息被丢弃，验证心跳触发重连、命令幂等重发及文字恢复。RestartRecoveryTest 额外覆盖文件数据库上的连续换连接和取消，失败时 CI 保留子进程日志。原有强杀重启、Redis 回源和音频恢复测试继续作为回归检查。
+
+`tests/http-ip.spec.js` 使用映射到 loopback 的测试域名，运行真实非安全 HTTP 上下文，明确检查 Web Locks / `randomUUID` 不可用，再验证文字提交、刷新、断线补发、双标签页互斥及原页面关闭后的接管。另将旧页面冻结并模拟租约到期，新页面接管后恢复旧页面，检查旧页面无法修改发件箱或增加任务。该测试无需开发者将 HTTP Origin 标记为安全，也不跳过浏览器安全检查。

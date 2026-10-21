@@ -58,6 +58,7 @@ jobs:
       - run: node --check src/main/resources/static/app.js
       - run: node --check src/main/resources/static/pcm-worklet.js
       - run: node --check src/main/resources/static/durable-client.js
+      - run: node --check src/main/resources/static/client-ownership.js
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
