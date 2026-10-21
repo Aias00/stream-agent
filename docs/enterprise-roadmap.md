@@ -1,43 +1,37 @@
-# 企业级能力首版验收记录
+# 企业级分布式能力落地计划
 
-验证日期：2026-10-20。代码版本：`c89861b10ad3aa48e7fde4449d600b43eff7baaa`。
+目标是让可靠文字 Agent 支持分布式部署、执行控制和租户治理。保留单 Agent 任务语义、OpenAI 兼容调用、数据库 fencing 和持久输出日志。各版本的实际测试数量与 CI 链接统一记录在 [验收记录](validation.md)。
 
-[GitHub Actions 完整记录](https://github.com/Aias00/stream-agent/actions/runs/39493199154) 结果为 success。
+## 已落地能力
 
-| 项目 | 实际结果 |
-|---|---|
-| 后端 Maven verify | 66 项执行，0 失败，0 错误，0 跳过 |
-| Chromium | 3 项通过：刷新 / 丢 ACK / 强杀 / 离线发件箱、文字与音频恢复、半开连接检测 |
-| 数据库契约 | H2 与真实 MySQL 8.4 的事务、去重、fencing、指标、RAG / Memory、工具台账 |
-| 输出与消息 | Redis 缺口 / 过期 / 故障回源，硬重启、已完成任务逐片恢复、ACK 窗口 |
-| 分布式进程 | 五个独立 JVM、真实 gRPC mTLS / 内部鉴权、双 Gateway / 双 Worker、强杀恢复 |
-| 优雅停机 | 正常终止 Worker 后，正在执行的真实 HTTP SSE 模型流完成再释放网络资源 |
-| 工具与 MCP | HTTP 兼容规划、参数 / 预算 / 不确定副作用处理、MCP 握手 / JSON / SSE / 元数据及故障场景 |
-| 真实 Sandbox | 非 root、只读根、无宿主挂载 / 网络 / 凭证、时间 / 输出预算、模型执行及 Worker SIGKILL 后独立监督 |
-| 容器部署 | 构建实际镜像，启动 Gateway / Runtime / Worker 各 2 个副本、共享 MySQL / Redis，通过 Nginx 完成纯文字任务 |
-| 实际观测数据 | Collector → Tempo 含同一任务的 Gateway / Runtime / Worker spans；Prometheus 逐实例采集 6 个副本并查询持久任务指标；Grafana 仪表盘成功加载 |
-| 配置检查 | Prometheus 配置及告警规则、Compose 配置、Kubernetes kustomize 构建、前端 / 冒烟脚本语法 |
+| 能力 | 当前实现与边界 | 说明 |
+|---|---|---|
+| 连接与恢复 | 双向业务心跳、gRPC keepalive、手动流控、ACK 窗口、有界队列、退避重连；数据库保存状态与输出，Redis 可回源 | [连接治理](connection-governance.md) |
+| 分布式执行 | Gateway / Runtime / Worker 独立进程，共享数据库与输出存储；mTLS、内部鉴权、执行租约与 epoch fencing、优雅停机 | [分布式部署](distributed-deployment.md) |
+| 可观测性 | 持久 trace context、模型 / 召回 / 工具阶段 span、逐实例指标与数据库权威汇总、Collector / Tempo / Prometheus / Grafana | [观测](observability.md) |
+| RAG 与 Memory | Session 隔离的 BM25、知识分块、显式记忆 / TTL、有界历史和来源审计；未接入语义向量召回 | [RAG 与 Memory](rag-memory.md) |
+| 执行控制 | 召回过滤与 Precision@K / Recall@K / MRR 评测、只读瞬态工具重试、模型请求上限及持久 token 预留 / 实际 usage | [执行控制](execution-controls.md) |
+| 工具 / MCP / Sandbox | 工具目录裁剪、调用前授权、参数 / 结果 schema、次数 / 超时 / 输出预算、持久台账、受限容器；默认按允许列表开启 | [工具执行](tools-mcp-sandbox.md) |
+| 身份与资源权限 | HS256 或 HTTPS JWKS / RS256、issuer / audience / claim 检查、身份刷新、profile 白名单、跨租户与 Session 资源隔离 | [身份与租户](security-tenancy.md) |
+| 租户治理 | 跨 Session 活动任务上限、UTC 日 / 月 token 预留、用户 / 租户阻断、管理审计、撤权时取消并 fencing；MySQL 身份列区分大小写 | [身份与租户](security-tenancy.md) |
 
-CI 的 Docker / 观测栈均为临时测试资源，验证后清理，不是部署到用户生产基础设施。Kubernetes 只做清单构建，未实际应用到目标集群。
+## 当前收尾与验收
 
-本机无 Docker / Podman，容器隔离与观测栈运行证据来自 CI；本地 Maven 会按环境跳过 Docker 专项，不能用本地跳过结果冒充隔离验证。
+认证多实例测试覆盖双 Gateway、Runtime、双 Worker 间的身份刷新、资源隔离、租户 admission 和撤权。Compose 冒烟开启认证，并验证六副本的文字任务和观测数据；JWKS 与签名使用测试身份源，目标生产 IdP 尚未接入。
 
-## 当前交付边界
+步骤状态改用原子 upsert，避免跨 Session 首次写入时“先 UPDATE、不存在再 INSERT”的 MySQL 间隙锁死锁风险。回归覆盖多个独立 Run 并发首写、步骤时间字段及旧 epoch / 过期 lease 拦截。Worker 失败增加脱敏诊断；Collector 在应用启动前接入网络并通过就绪探测。最终成功版本以 [验收记录](validation.md) 为准。
 
-- 保留单 Agent 明确任务语义；新增的是有界工具规划循环，不是多 Agent 编排系统。
-- RAG 当前为中英文 BM25 词法召回；未接入 embedding / 向量服务，不宣称语义召回质量。
-- Memory 是 Session 隔离的显式长期事实与有界对话历史；未实现平台账号 / 用户 OAuth / 自动 LLM 记忆提取。
-- 工具、写工具、MCP、Sandbox 默认不获得执行权限；按运维允许列表、凭证与预算开启。Sandbox 是容器隔离，不是虚拟机或托管执行平台。
-- 已提交输出可恢复；崩溃前未提交的供应商 token、外部副作用和跨 Run exactly-once 不在保证范围。工具 UNKNOWN 必须核对，不能自动重复写。
-- 真实供应商凭据未配置，接口与载荷使用真实 HTTP fixture 验证；没有验证供应商质量、费用或特定新模型的可用性。
-- 尚未接入 S3 / Blob GC、目标生产 IdP、目标云数据库备份 / 灾备、真实 K8s 集群或容量压测。对应接口和模板不能当作已经完成生产部署。
+## 后续优先级
 
-使用入口见 [README](../README.md)，实施内容见 [实施计划](enterprise-roadmap.md)。
+1. **目标环境接入与恢复演练**：配置真实 IdP 的 JWKS / claim、真实模型凭据、外部 MCP 资源授权与幂等策略；在目标数据库验证备份 / 恢复、密钥轮换及撤权。代码中的 fixture 验证不代表已接入这些系统。
+2. **容量与租户公平性**：按目标并发压测连接、重放、租约和模型流；补充租户级在线连接 / 工具并发 / 等待队列公平调度。当前活动 Run 和 token 配额不覆盖所有资源。
+3. **共享存储生命周期**：按部署需要补 S3 / Blob 后端、引用清理与保留策略，结合数据库恢复点验证；纯文字当前不依赖音频 Blob。
+4. **检索质量与平台管理**：基于业务标注集决定是否接入向量 / 混合召回；组织成员管理、共享知识库 ACL、OIDC 登录跳转和费用结算仍待实现。
 
-## 执行细节控制补充验证
+## 公共约束
 
-2026-10-20 新增 [执行控制说明](execution-controls.md)：召回筛选 / 文档级 Precision@K、Recall@K、MRR，只读瞬态工具重试及 attempts，compatible 模型请求输出上限、持久预留与实际 usage 分离。V6 是追加迁移，未改动已发布的 V1–V5。
-
-本地完整 Maven verify 为 57 项、0 失败、0 错误、4 项 Docker 专项按环境跳过；浏览器 3 项通过。最终补充的输入拒绝、相对分数 / 文档去重及协议错误不重试检查后，执行控制、工具规划 / 重试、MCP、台账的 14 项针对性回归全部通过。Python 评测脚本的参数解析、去重 / 空结果指标也已检查。该版本 `8ffcfb6` 的 [GitHub Actions](https://github.com/Aias00/stream-agent/actions/runs/39501988774) 已成功：73 项后端执行、0 失败、0 跳过，3 项浏览器通过，包含真实 MySQL、Docker 沙箱、多实例容器与观测冒烟。
-
-7. **生产身份与租户治理（已实现，V7/V8）**：HTTPS JWKS / RS256、身份刷新、用户 / 租户撤权、跨 Session 活动任务和日 / 月 token 配额、管理员审计；生产 IdP 和组织管理仍需环境接入验收。
+- 任务状态与已提交输出以数据库为准，Redis 和进程内状态不替代恢复依据。排队任务可重新领取；进程崩溃后在途任务标记 RECOVERY_REQUIRED，显式重试创建新 Run。
+- 工具 UNKNOWN 必须核对，外部写操作不承诺 exactly-once；撤权不回滚已发生的外部副作用。
+- 原始 JWT、prompt、模型错误正文和敏感工具参数不进入诊断日志。任务 / 用户 ID 不作为 Prometheus label。
+- token 预留用于预算约束，实际 usage 可能缺失；尚无价格表和金额账单。
+- Compose / CI 验收和 Kubernetes 清单构建不表示已部署到用户生产环境。真实供应商质量、容量和灾备分别验收。

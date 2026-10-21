@@ -262,8 +262,11 @@ public class DurableStore {
     }
     public void step(Run run, String key, String status) {
         fenced(run,()-> {
-            if (db.update("UPDATE agent_step SET status=?,updated_at=?,started_at=CASE WHEN started_at=0 THEN ? ELSE started_at END,finished_at=? WHERE run_id=? AND step_key=?",status,now(),now(),status.equals("RUNNING")?0:now(),run.id(),key)==0)
-                db.update("INSERT INTO agent_step(run_id,step_key,status,updated_at,started_at,finished_at) VALUES(?,?,?,?,?,?)",run.id(),key,status,now(),now(),status.equals("RUNNING")?0:now());
+            // A missing-key UPDATE followed by INSERT can deadlock on InnoDB gap locks
+            // when different sessions write their first step concurrently.
+            long at=now(),finished=status.equals("RUNNING")?0:at;
+            db.update("INSERT INTO agent_step(run_id,step_key,status,updated_at,started_at,finished_at) VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE status=?,updated_at=?,started_at=CASE WHEN started_at=0 THEN ? ELSE started_at END,finished_at=?",
+                run.id(),key,status,at,at,finished,status,at,at,finished);
         });
     }
     public void complete(Run run, String text) {

@@ -10,6 +10,8 @@
 
 日志记录 operation、outcome、trace_id、span_id、run_id、session_id、duration_ms，不记录 prompt、模型错误正文、密钥或音频。trace_id / run_id 只用于日志和 span attribute，不做 Prometheus label。当前日志为 SLF4J 结构化键值；日志收集平台可提取这些字段，尚未部署独立的日志存储。
 
+Worker 执行失败时额外记录异常类型、根因类型、SQLState / 数据库错误码及应用源码位置，用于区分数据库竞争、模型传输和工具异常。诊断只提取这些字段，不输出异常 message、完整堆栈或 SQL 参数；客户端仍收到固定的失败说明。异常链遍历有上限，并处理循环引用。
+
 ## 两种指标语义
 
 **进程内观测指标**描述本实例的尝试和耗时：
@@ -51,6 +53,8 @@ docker compose -f deploy/observability/compose.yml up -d
 ```
 
 应用启用 OTLP HTTP 导出：AGENT_TRACING_EXPORT_ENABLED=true，AGENT_TRACING_ENDPOINT=http://127.0.0.1:4318/v1/traces。默认导出关闭，不要求本机已有 Collector。AGENT_TRACING_SAMPLE_RATE 默认 1.0，可按流量降低；低采样不会影响持久任务汇总。
+
+首次启动应用前应确保 Collector 服务名可解析、OTLP 接收端就绪；启用 Tempo 时也检查 `/ready`。CI 在创建应用网络、接入 Collector 并通过接收端探测后才启动应用副本，避免 JVM 缓存早期 DNS 失败而丢失首个任务的部分 spans。观测导出不参与业务事务，不作为消息可靠投递的存储。
 
 Prometheus 示例访问 host.docker.internal:18081。宿主应用需在容器可达的管理监听地址提供该端口；仅绑定 127.0.0.1 在 Linux bridge 下不可达。正式 Compose / K8s 应使用内部服务名抓取并隔离管理网络，不公开管理端口。OTLP Collector 本机端口只绑定 127.0.0.1；示例内部明文传输仅用于本机演示，跨主机需 TLS / mTLS 与网络策略。
 

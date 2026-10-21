@@ -47,12 +47,14 @@ public class ExecutionTelemetry {
         private final Map<String,String> attributes;
         private final long started;
         private String outcome="success";
+        private Map<String,String> errorDetails=Map.of();
         private boolean ended;
         Scope(String operation,Span span,boolean attach,Map<String,String> attributes,long ageMs){this.started=System.nanoTime()-TimeUnit.MILLISECONDS.toNanos(ageMs);this.operation=operation;this.span=span;this.attributes=new java.util.HashMap<>(attributes);this.scope=attach?tracer.withSpan(span):()->{};}
         public String parent(){return context(span);}
         public String traceId(){return span.context().traceId();}
         public void tag(String name,String value){span.tag(name,value);attributes.put(name,value);}
         public void error(String category){outcome="error";span.tag("error.type",category);}
+        public void error(String category,Throwable failure){error(category);errorDetails=FailureDiagnostics.describe(failure);errorDetails.forEach(span::tag);}
         public void cancelled(){outcome="cancelled";}
         @Override public void close(){
             if(ended)return;ended=true;
@@ -60,7 +62,7 @@ public class ExecutionTelemetry {
                 span.tag("outcome",outcome);
                 Timer.builder("agent.operation.duration").tags("operation",operation,"outcome",outcome).publishPercentileHistogram().register(meters).record(System.nanoTime()-started,TimeUnit.NANOSECONDS);
                 event(operation,outcome);
-                LOG.info("operation={} outcome={} trace_id={} span_id={} duration_ms={} run_id={} session_id={}",operation,outcome,span.context().traceId(),span.context().spanId(),TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started),attributes.getOrDefault("run.id",""),attributes.getOrDefault("session.id",""));
+                LOG.info("operation={} outcome={} trace_id={} span_id={} duration_ms={} run_id={} session_id={} error_detail={}",operation,outcome,span.context().traceId(),span.context().spanId(),TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started),attributes.getOrDefault("run.id",""),attributes.getOrDefault("session.id",""),errorDetails);
             }finally{scope.close();span.end();}
         }
     }
