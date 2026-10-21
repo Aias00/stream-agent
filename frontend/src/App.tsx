@@ -268,16 +268,29 @@ function messagesFor(runs: readonly ChatRun[]): ThreadMessageLike[] {
   ]);
 }
 
+function conversationDate(timestamp: number) {
+  if (!timestamp || !Number.isFinite(timestamp)) return "";
+  const date = new Date(timestamp), today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return "今天";
+  if (date.toDateString() === yesterday.toDateString()) return "昨天";
+  return `${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
 function Sidebar({
   snapshot,
   open,
   close,
   selectRun,
+  selectedRunId,
+  narrow,
 }: {
   snapshot: ChatSnapshot;
   open: boolean;
   close: () => void;
   selectRun: (run: ChatRun) => void;
+  selectedRunId?: string;
+  narrow: boolean;
 }) {
   const controller = useController();
   const runs = snapshot.state?.runs || [];
@@ -286,25 +299,30 @@ function Sidebar({
   return (
     <>
       {open && (
-        <button
-          className="sidebar-scrim"
-          aria-label="关闭导航"
-          onClick={close}
-        />
+        <button className="sidebar-scrim" aria-label="关闭导航" onClick={close} />
       )}
       <aside
+        id="workspace-navigation"
         className={`sidebar${open ? " is-open" : ""}`}
         aria-label="工作空间导航"
+        role={narrow && open ? "dialog" : undefined}
+        aria-modal={narrow && open ? true : undefined}
+        inert={narrow && !open}
       >
-        <a className="brand" href="/">
-          <BrandMark />
-          <span>
-            stream<span className="brand-light">agent</span>
-            <span className="brand-period">.</span>
-          </span>
-        </a>
+        <div className="sidebar-heading">
+          <a className="brand" href="/">
+            <BrandMark />
+            <span>
+              stream<span className="brand-light">agent</span>
+              <span className="brand-period">.</span>
+            </span>
+          </a>
+          <button type="button" className="icon-button sidebar-close" aria-label="关闭侧栏" onClick={close}>
+            <X size={18} />
+          </button>
+        </div>
         <div className="workspace-label">
-          你的 AI 工作空间 <span>个人</span>
+          对话工作空间 <span>个人</span>
         </div>
         <button
           id="new-conversation"
@@ -315,99 +333,117 @@ function Sidebar({
             controller.newConversation().catch(ignoreReportedError);
           }}
         >
-          {snapshot.switching ? <LoaderCircle size={18} className="spin" /> : <Plus size={18} />}
+          <span className="new-conversation-icon">
+            {snapshot.switching ? <LoaderCircle size={17} className="spin" /> : <Plus size={18} />}
+          </span>
           <span>{snapshot.switching ? "正在切换…" : "新建对话"}</span>
+          <ArrowRight size={15} className="new-conversation-arrow" />
         </button>
         <div className="sidebar-middle">
-          <div className="sidebar-section-label">
-            <MessageSquare size={13} /> 我的对话
-            <span>{snapshot.conversations.length.toString().padStart(2, "0")}</span>
-          </div>
-          <nav className="conversation-list" aria-label="保存的对话">
-            {snapshot.conversations.map((conversation) => (
-              <div className={`conversation-row${conversation.active ? " active" : ""}`} key={conversation.id}>
-                <button
-                  type="button"
-                  data-conversation-id={conversation.id}
-                  aria-pressed={conversation.active}
-                  disabled={busy}
-                  title={conversation.title}
-                  onClick={() => {
-                    close();
-                    controller.switchConversation(conversation.id).catch(ignoreReportedError);
-                  }}
-                >
-                  <span className="conversation-title">{conversation.title}</span>
-                  <span className="conversation-meta">
-                    {conversation.runCount} 个任务
-                    {conversation.pendingCount > 0 && ` · ${conversation.pendingCount} 条待确认`}
-                    {conversation.status === "RUNNING" || conversation.status === "CREATED" ? conversation.active ? " · 生成中" : " · 切回更新" : ""}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="conversation-rename icon-button"
-                  aria-label={`重命名对话 ${conversation.title}`}
-                  disabled={busy}
-                  onClick={() => {
-                    const title = window.prompt("对话名称（最多 80 字）", conversation.title);
-                    if (title !== null) controller.renameConversation(conversation.id, title).catch(ignoreReportedError);
-                  }}
-                >
-                  <Pencil size={13} />
-                </button>
-              </div>
-            ))}
-          </nav>
-        <div className="sidebar-section-label">
-          <History size={13} /> 当前对话任务{" "}
-          <span>{runs.length.toString().padStart(2, "0")}</span>
-        </div>
-        <nav className="task-history" aria-label="当前会话的任务记录">
-          {runs.length ? (
-            [...runs].reverse().map((run) => (
-              <button
-                key={run.id}
-                onClick={() => {
-                  selectRun(run);
-                  close();
-                }}
-              >
-                <span
-                  className={`history-indicator status-${run.status.toLowerCase()}`}
-                />
-                <span>{run.input || "语音任务"}</span>
-                <ChevronRight size={13} />
-              </button>
-            ))
-          ) : (
-            <div className="history-empty">
-              <span className="empty-history-line" />
-              <span className="empty-history-line short" />
-              <p>你的每一步，都会留在这里。</p>
+          <section className="saved-conversations" aria-labelledby="conversations-label">
+            <div className="sidebar-section-label" id="conversations-label">
+              我的对话 <span>{snapshot.conversations.length}</span>
             </div>
-          )}
-        </nav>
+            <nav className="conversation-list" aria-label="保存的对话">
+              {snapshot.conversations.map((conversation) => {
+                const generating = conversation.status === "RUNNING" || conversation.status === "CREATED";
+                return (
+                  <div className={`conversation-row${conversation.active ? " active" : ""}`} key={conversation.id}>
+                    <button
+                      type="button"
+                      data-conversation-id={conversation.id}
+                      aria-pressed={conversation.active}
+                      disabled={busy}
+                      title={conversation.title}
+                      onClick={() => {
+                        close();
+                        controller.switchConversation(conversation.id).catch(ignoreReportedError);
+                      }}
+                    >
+                      <span className="conversation-icon" aria-hidden="true">
+                        {generating && conversation.active
+                          ? <LoaderCircle size={16} className="spin" />
+                          : <MessageSquare size={16} strokeWidth={1.6} />}
+                      </span>
+                      <span className="conversation-copy">
+                        <span className="conversation-title">{conversation.title}</span>
+                        <span className="conversation-meta">
+                          <span>{conversation.runCount ? `${conversation.runCount} 个任务` : "新的开始"}</span>
+                          <span className="meta-separator" aria-hidden="true">·</span>
+                          <span>{conversationDate(conversation.updatedAt) || "已保存"}</span>
+                        </span>
+                        {(conversation.pendingCount > 0 || generating) && (
+                          <span className="conversation-activity">
+                            {conversation.pendingCount > 0 && <span>{conversation.pendingCount} 条待确认</span>}
+                            {generating && <span>{conversation.active ? "正在生成" : "切回更新"}</span>}
+                          </span>
+                        )}
+                      </span>
+                      {conversation.active && <span className="conversation-selected" aria-hidden="true" />}
+                    </button>
+                    <button
+                      type="button"
+                      className="conversation-rename icon-button"
+                      aria-label={`重命名对话 ${conversation.title}`}
+                      title="重命名对话"
+                      disabled={busy}
+                      onClick={() => {
+                        const title = window.prompt("对话名称（最多 80 字）", conversation.title);
+                        if (title !== null) controller.renameConversation(conversation.id, title).catch(ignoreReportedError);
+                      }}
+                    >
+                      <Pencil size={14} />
+                    </button>
+                  </div>
+                );
+              })}
+            </nav>
+          </section>
+          <section className="current-tasks" aria-labelledby="tasks-label">
+            <div className="sidebar-section-label" id="tasks-label">
+              <History size={13} /> 当前对话任务 <span>{runs.length}</span>
+            </div>
+            <nav className="task-history" aria-label="当前会话的任务记录">
+              {runs.length ? (
+                [...runs].reverse().map((run) => (
+                  <button
+                    key={run.id}
+                    aria-current={run.id === selectedRunId ? "true" : undefined}
+                    title={run.input || "语音任务"}
+                    onClick={() => {
+                      selectRun(run);
+                      close();
+                    }}
+                  >
+                    <span className={`history-indicator status-${run.status.toLowerCase()}`} />
+                    <span>{run.input || "语音任务"}</span>
+                    <ChevronRight size={13} />
+                  </button>
+                ))
+              ) : (
+                <div className="history-empty">
+                  <span className="history-empty-icon"><MessageSquare size={17} strokeWidth={1.5} /></span>
+                  <p>从第一条消息开始<span>任务会随对话自动记录</span></p>
+                </div>
+              )}
+            </nav>
+          </section>
         </div>
         <div className="sidebar-footer">
           <div className="persistence-note">
             <ShieldCheck size={17} />
             <div>
-              <strong>随时回来，继续对话</strong>
-              <span>此浏览器自动保存所有对话</span>
+              <strong>对话自动保存</strong>
+              <span>保存在此浏览器，随时切回</span>
             </div>
           </div>
           <div className="profile">
             <span className="profile-avatar">S</span>
             <div>
               <strong>我的工作空间</strong>
-              <span>
-                {snapshot.authRequired ? "已启用身份验证" : "本地开发环境"}
-              </span>
+              <span>{snapshot.authRequired ? "已启用身份验证" : "本地开发环境"}</span>
             </div>
-            <span
-              className={`connection-dot${snapshot.ready ? " online" : ""}`}
-            />
+            <span className={`connection-dot${snapshot.ready ? " online" : ""}`} />
           </div>
         </div>
       </aside>
@@ -625,15 +661,17 @@ function Details({
   snapshot,
   run,
   close,
+  navigationBlocked,
 }: {
   snapshot: ChatSnapshot;
   run?: ChatRun;
   close: () => void;
+  navigationBlocked: boolean;
 }) {
   const controller = useController();
   const runs = snapshot.state?.runs || [];
   return (
-    <aside className="details-panel" aria-label="任务概览">
+    <aside className="details-panel" aria-label="任务概览" inert={navigationBlocked}>
       <div className="details-heading">
         <span>
           <Activity size={15} />
@@ -734,8 +772,46 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
   };
   const [submitting, setSubmitting] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 760px)").matches);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [selected, setSelected] = useState<string>();
+  const closeSidebar = () => {
+    setSidebarOpen(false);
+    if (narrow) requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".mobile-menu")?.focus());
+  };
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 760px)");
+    const changed = () => {
+      setNarrow(media.matches);
+      if (!media.matches) setSidebarOpen(false);
+    };
+    media.addEventListener("change", changed);
+    return () => media.removeEventListener("change", changed);
+  }, []);
+  useEffect(() => {
+    if (!sidebarOpen || !narrow) return;
+    const navigation = document.getElementById("workspace-navigation");
+    const frame = requestAnimationFrame(() => navigation?.querySelector<HTMLButtonElement>(".sidebar-close")?.focus());
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeSidebar();
+      } else if (event.key === "Tab") {
+        const controls = Array.from(navigation?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), [tabindex="0"]') || [])
+          .filter((element) => element.getClientRects().length > 0);
+        const first = controls[0], last = controls.at(-1);
+        if (first && (!navigation?.contains(document.activeElement) || (event.shiftKey ? document.activeElement === first : document.activeElement === last))) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [sidebarOpen, narrow]);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const runs = snapshot.state?.runs || [];
   const messages = useMemo(() => messagesFor(runs), [snapshot.state?.runs]);
@@ -781,7 +857,9 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
           <Sidebar
             snapshot={snapshot}
             open={sidebarOpen}
-            close={() => setSidebarOpen(false)}
+            close={closeSidebar}
+            selectedRunId={selectedRun?.id}
+            narrow={narrow}
             selectRun={(run) => {
               setSelected(run.id);
               setDetailsOpen(true);
@@ -792,12 +870,14 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
               );
             }}
           />
-          <main className="main-workspace">
+          <main className="main-workspace" inert={narrow && sidebarOpen}>
             <header className="topbar">
               <div className="breadcrumb">
                 <button
                   className="icon-button mobile-menu"
                   aria-label="打开导航"
+                  aria-controls="workspace-navigation"
+                  aria-expanded={sidebarOpen}
                   onClick={() => setSidebarOpen(true)}
                 >
                   <Menu size={20} />
@@ -837,7 +917,7 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
               <ThreadPrimitive.Viewport
                 id="log"
                 className={`conversation-viewport${runs.length ? "" : " is-empty"}`}
-                autoScroll
+                autoScroll={runs.length > 0}
                 aria-label="对话消息"
                 aria-live="polite"
               >
@@ -1024,6 +1104,7 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
             <Details
               snapshot={snapshot}
               run={selectedRun}
+              navigationBlocked={narrow && sidebarOpen}
               close={() => setDetailsOpen(false)}
             />
           )}
