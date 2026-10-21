@@ -31,7 +31,7 @@ public class GovernanceController {
     }
     @GetMapping("/api/sessions/{session}/tenant-usage") public Mono<Map<String,Object>> usage(@PathVariable String session,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){
         if(!security.enabled())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        return tasks.call(()->{try{store.authenticate(session,token.replaceFirst("^Bearer ",""),stream);security.require(session,"tenant:usage");return governance.usage(session);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.FORBIDDEN);}});
+        return tasks.call(()->{try{return governance.session(session,()->store.sessionTransaction(session,()->{store.authenticate(session,token.replaceFirst("^Bearer ",""),stream);security.require(session,"tenant:usage");return governance.usageUnderTenantLock(session);}));}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.FORBIDDEN);}});
     }
     @ExceptionHandler(IllegalArgumentException.class) @ResponseStatus(HttpStatus.BAD_REQUEST) public Map<String,String> invalid(){return Map.of("error","invalid_governance_request");}
 }

@@ -61,7 +61,12 @@ public class TenantGovernance {
     }
     public Policy policy(String tenant) {return db.queryForObject("SELECT max_active_runs,daily_tokens,monthly_tokens FROM agent_tenant_policy WHERE tenant_id=?",(r,i)->new Policy(r.getInt(1),r.getLong(2),r.getLong(3)),tenant);}
     public Map<String,Object> usage(String session) {
-        return session(session,()->{String tenant=db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);return Map.of("tenant_id",tenant,"policy",policy(tenant),"usage",db.queryForList("SELECT period_key,reserved_tokens FROM agent_tenant_usage WHERE tenant_id=? ORDER BY period_key DESC LIMIT 64",tenant));});
+        return session(session,()->usageUnderTenantLock(session));
+    }
+    /** Reads usage after the caller has acquired the tenant lock; used to compose tenant -> session authorization transactions. */
+    Map<String,Object> usageUnderTenantLock(String session) {
+        String tenant=db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);
+        return Map.of("tenant_id",tenant,"policy",policy(tenant),"usage",db.queryForList("SELECT period_key,reserved_tokens FROM agent_tenant_usage WHERE tenant_id=? ORDER BY period_key DESC LIMIT 64",tenant));
     }
     public void update(String tenant,Policy policy){tenant(tenant,()->{db.update("UPDATE agent_tenant_policy SET max_active_runs=?,daily_tokens=?,monthly_tokens=?,updated_at=? WHERE tenant_id=?",policy.maxActiveRuns(),policy.dailyTokens(),policy.monthlyTokens(),System.currentTimeMillis(),tenant);audit(tenant,"","quota_updated");return null;});}
     public void block(String tenant,String user,boolean blocked) {
@@ -75,7 +80,7 @@ public class TenantGovernance {
                     db.queryForList("SELECT session_id FROM agent_session WHERE session_id=? FOR UPDATE",session);
                     long at=System.currentTimeMillis();
                     db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='identity_revoked',finished_at=? WHERE session_id=? AND status='STARTED'",at,session);
-                    db.update("UPDATE agent_step SET status='CANCELLED',finished_at=?,updated_at=? WHERE run_id IN (SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING'))",at,at,session);
+                    db.update("UPDATE agent_step SET status='CANCELLED',finished_at=?,updated_at=? WHERE status='RUNNING' AND run_id IN (SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING'))",at,at,session);
                     db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE session_id=? AND status IN ('CREATED','RUNNING')",at,at,session);
                     db.update("UPDATE agent_session SET token_hash='',identity_expires_at=-1,connection_epoch=connection_epoch+1 WHERE session_id=?",session);
                 }

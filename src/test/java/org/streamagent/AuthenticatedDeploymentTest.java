@@ -88,7 +88,9 @@ class AuthenticatedDeploymentTest {
                 assertEquals(queued,resumed.snapshot().path("runs").get(0).path("run_id").asText());
                 try(var limited=new WirePeer(base1,bob,0)) {
                     limited.text("same tenant must share admission limit");
-                    assertEquals("tenant_quota_exceeded",limited.await("command.nack").path("text").asText());
+                    var rejected=limited.await("command.nack");assertEquals("tenant_quota_exceeded",rejected.path("text").asText());
+                    assertFalse(rejected.path("command_id").asText().isBlank());assertEquals(1,rejected.path("expected_client_seq").asLong());
+                    assertTrue(rejected.path("state").path("not_accepted").asBoolean());
                     assertEquals(0,cluster.db.queryForObject("SELECT COUNT(*) FROM agent_run WHERE session_id=?",Integer.class,bobSession));
                 }
                 try(var denied=new WirePeer(base1,reader,0)) {

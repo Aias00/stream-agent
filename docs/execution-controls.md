@@ -54,7 +54,7 @@ python3 scripts/evaluate-rag.py /path/to/labels.jsonl --url http://127.0.0.1:180
 
 输入估算采用请求 JSON 的 UTF-8 字节数 + 每条消息 / 工具定义 32 的 framing 余量，包含历史、引用、工具 schema、工具结果。它故意偏保守，**不是模型 tokenizer，也不是精确 token 数或计费证明**；自定义供应商 / tokenizer 的实际输入可能与估算不同。超过输入估算上限直接失败，不静默裁剪工具对话。已有字符预算继续生效。
 
-发送每个 compatible 模型请求前，在数据库 Session 锁与 Run fence 下预留 `estimated_input_tokens + max_output_tokens`；工具规划与最终流式回答都计入。模型 HTTP 请求目前不自动重试。失败、断流、请求可能尚未发出时也不返还预留，避免不确定费用导致预算绕过。同 Run 重新打开预算上下文会读取之前的预留；客户端 ACK / 重放不产生新模型请求，也不会重复计费统计。用户明确创建的新 Run 是新预算，当前不提供租户日/月配额或金额限额。fake 模式没有供应商消耗，不伪造 usage。
+发送每个 compatible 模型请求前，在数据库 Session 锁与 Run fence 下预留 `estimated_input_tokens + max_output_tokens`；工具规划与最终流式回答都计入。模型 HTTP 请求目前不自动重试。失败、断流、请求可能尚未发出时也不返还预留，避免不确定费用导致预算绕过。同 Run 重新打开预算上下文会读取之前的预留；客户端 ACK / 重放不产生新模型请求，也不会重复计费统计。用户明确创建的新 Run 有独立 Run 预算；启用认证后，其预留还累计到同一租户的 UTC 日 / 月配额，跨 Session 共用租户锁，见[租户治理](security-tenancy.md)。当前不提供金额限额或账单结算。fake 模式没有供应商消耗，不伪造 usage。
 
 供应商应支持 Chat Completions 的 `max_completion_tokens` 和 `stream_options.include_usage=true`。流式解析支持 choices=[] 的 usage 帧；规划解析非流式 usage。实际 prompt_tokens / completion_tokens 与预留分开持久化在 `agent_model_usage`，可通过已鉴权的 `/api/sessions/{session}/runs/{run}/context` 中 `model_usage` 查看。实际字段为 null 表示供应商未返回、断流或进程在 flush 前崩溃，不能按 0 算。预留先落库，usage 在协作 Worker 线程 flush，避免 Reactor 取消中断数据库 I/O。正常完成前 flush；失败和取消在资源关闭时尽力 flush，SIGKILL 时不能保证最终 usage 已持久化。
 

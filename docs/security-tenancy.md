@@ -43,6 +43,8 @@ tenant_id / sub 为 1–128 位标识，仅接受字母、数字和 `_.:@-`，�
 
 返回的 resume_token 是绑定该 Session 的委托凭据：后续 HTTP 与 WebSocket 恢复使用它，其有效期不超过绑定身份的 exp。HTTP 同时需要 X-Client-Stream，WebSocket resume 需要 client_stream_id。持有凭据即可按当前 Session 权限访问资源，须按登录凭据保护。另一个用户的 JWT 或 Session 凭据不能访问当前 Session。
 
+快照、会话指标、知识 / 记忆、任务上下文和工具台账在同一 Session 事务内鉴权并读取或修改。租户用量查询先取租户锁，再取 Session 锁后鉴权；管理阻断与这些操作串行：已取得锁并通过授权的操作先完成，等待阻断提交的请求取得锁后重新检查身份并拒绝访问。
+
 当前提供 JWT / JWKS 接入契约，尚未对接具体生产 IdP，也没有 OIDC 浏览器跳转、账号注册、组织成员管理或角色管理控制台。登录系统负责签发本服务所需的 bearer token，不能让浏览器自行签名。
 
 ## 身份刷新、过期与撤销
@@ -95,7 +97,7 @@ AGENT_TENANT_MONTHLY_TOKENS=20000000
 | `PUT /api/admin/tenants/{tenant}/quota` | 正文为 maxActiveRuns、dailyTokens、monthlyTokens，更新持久化租户策略 |
 | `PUT /api/admin/tenants/{tenant}/identity-block` | 正文为 user_id、blocked；user_id 为空阻断整个租户，否则阻断该用户 |
 
-阻断与 Session 创建、刷新和任务准入共用租户锁，防止并发绕过。阻断会清空目标 Session 的 token_hash、递增连接 epoch、取消活动任务，并将进行中的工具调用标为 UNKNOWN。阻断、解封和配额变更写入 `agent_admin_audit`。解封不会恢复旧 Session，用户需重新登录建立新 Session。当前未提供租户管理员委派或细粒度管理角色，审计记录也不等同于完整的企业审计平台。
+阻断与 Session 创建、刷新和任务准入共用租户锁，防止并发绕过。阻断会清空目标 Session 的 token_hash、递增连接 epoch、取消活动任务，并将进行中的工具调用标为 UNKNOWN。只有 RUNNING 步骤改为 CANCELLED；已完成或失败步骤的状态和时间保留，避免覆盖真实执行审计。阻断、解封和配额变更写入 `agent_admin_audit`。解封不会恢复旧 Session，用户需重新登录建立新 Session。当前未提供租户管理员委派或细粒度管理角色，审计记录也不等同于完整的企业审计平台。
 
 ## 多租户数据边界
 

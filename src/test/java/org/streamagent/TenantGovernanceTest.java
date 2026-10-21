@@ -15,6 +15,26 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TenantGovernanceTest {
     static Stream<String> databases(){return DurableStoreTest.databases();}
+    @ParameterizedTest @MethodSource("databases") void blockingPreservesFinishedStepAudit(String backend) {
+        try(var f=new DurableStoreTest.Fixture(backend)) {
+            var tx=new TransactionTemplate(new DataSourceTransactionManager(f.db.getDataSource()));
+            var gov=new TenantGovernance(f.db,tx,true,2,1000,2000);
+            var security=new SessionSecurity(f.db,new ObjectMapper(),true,SessionSecurityTest.SECRET,"test-issuer","test-app");
+            ReflectionTestUtils.setField(f.store,"security",security);ReflectionTestUtils.setField(f.store,"governance",gov);
+            var identity=new SessionSecurity.Identity("audit-tenant","alice",Set.of("runs:read","runs:execute"),Map.of(),System.currentTimeMillis()+60000);
+            var credentials=f.store.create("audit",identity);
+            var binding=f.store.attach(credentials.session_id(),credentials.resume_token(),credentials.client_stream_id(),0);
+            var run=f.store.claim(f.store.accept(binding,DurableStoreTest.command(1,"audit steps")).runId(),"worker",60000);
+            f.store.step(run,"RAG","COMPLETED");f.store.step(run,"MEMORY","FAILED");f.store.step(run,"LLM","RUNNING");
+            f.db.update("UPDATE agent_step SET started_at=17,updated_at=23,finished_at=23 WHERE run_id=? AND step_key IN ('RAG','MEMORY')",run.id());
+            var completed=f.db.queryForList("SELECT * FROM agent_step WHERE run_id=? AND step_key IN ('RAG','MEMORY') ORDER BY step_key",run.id());
+            gov.block(identity.tenant(),identity.user(),true);
+            assertEquals(completed,f.db.queryForList("SELECT * FROM agent_step WHERE run_id=? AND step_key IN ('RAG','MEMORY') ORDER BY step_key",run.id()));
+            var cancelled=f.db.queryForMap("SELECT status,finished_at,updated_at FROM agent_step WHERE run_id=? AND step_key='LLM'",run.id());
+            assertEquals("CANCELLED",cancelled.get("status"));assertTrue(((Number)cancelled.get("finished_at")).longValue()>23);
+            assertEquals(cancelled.get("finished_at"),cancelled.get("updated_at"));assertEquals("CANCELLED",f.store.run(run.id()).status());
+        }
+    }
     @ParameterizedTest @MethodSource("databases") void serializesReservationsAcrossSessionsAndReopen(String backend)throws Exception {
         try(var f=new DurableStoreTest.Fixture(backend)){
             var tx=new TransactionTemplate(new DataSourceTransactionManager(f.db.getDataSource()));

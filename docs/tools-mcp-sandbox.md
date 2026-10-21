@@ -16,6 +16,7 @@
 - 参数 UTF-8 最多 16 KiB，拒绝重复 JSON key，最大嵌套 24 层。Schema 最多 32K 字符，只支持本地定义，拒绝 $ref / $dynamicRef / $recursiveRef 及未知远程方言，不能借 schema 自动抓取外部 URL。
 - 正则使用 RE2/J 线性匹配，部分回溯 / lookaround 语法不支持，会拒绝相应 schema。
 - 发送给模型的活动工具最多 16 个，整个目录有大小预算。每个结果默认最多 8000 字符，工具对话 JSON 默认最多 24000 字符；超过上限明确失败，不无限增长上下文。
+- 对话预算在加入规划 / 最终回答的系统提示、assistant 工具调用和 tool 结果后校验完整消息 JSON；输入恰好达到上限可通过，超限在下一次模型请求及预留之前拒绝，不截断用户原文。ASR、规划和最终输出的 Reactor 请求可由协作信号取消；同步 MCP / Sandbox 调用仍受各自超时和执行 fence 约束。
 - 数学计算器只解析十进制 + - * / 与括号，有深度、运算数和精度限制；不使用 eval、反射或宿主 shell。
 - 知识 / 记忆工具从当前 Run 的 Session 获取作用域，模型参数中不能覆盖 session_id。Memory 写入另受当前 Run 的事务 fencing 保护。
 

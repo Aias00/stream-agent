@@ -2,14 +2,20 @@ export function reconnectDelay(attempt, random = Math.random) {
   const ceiling = Math.min(30000,1000 * 2 ** Math.min(attempt,5));
   return Math.floor(ceiling / 2 + random() * ceiling / 2);
 }
+const rejectedInputCodes=new Set(['empty_input','input_too_large','invalid_command_type','invalid_command','audio_discarded','run_not_retryable']);
+const rejectedPermissionCodes=new Set(['unauthorized','forbidden','permission_denied']);
+const rejectionKind=code=>rejectedInputCodes.has(code)?'input':rejectedPermissionCodes.has(code)?'permission':code==='tenant_quota_exceeded'?'quota':'protocol';
 const encodedBytes = value => typeof value === 'string' ? new TextEncoder().encode(value).byteLength : value.byteLength;
 // A single IndexedDB transaction persists each command or applied event and its cursor.
 export class DurableClient {
   constructor(handlers) { Object.assign(this, handlers); this.ready = false; this.inflight = null; this.halted = false; this.retryAttempt = 0;
+    this.httpControllers = new Set();
     this.transport = {heartbeat_interval_ms:15000,heartbeat_timeout_ms:45000,connect_timeout_ms:10000,max_frame_bytes:32768,queue_events:128,queue_bytes:4194304};
   }
   async start() {
     if (!navigator.locks) throw new Error('恢复协议需要支持 Web Locks 的浏览器');
+    const stopped = new Promise(resolve => { this.resolveStopped=resolve; });
+    window.addEventListener('pagehide',() => this.stop(),{once:true});
     return navigator.locks.request('stream-agent-session-writer', {ifAvailable:true}, async lock => {
       if (!lock) throw new Error('当前会话已在另一个标签页打开，请只保留一个写入页面');
       this.db = await new Promise((resolve,reject) => {
@@ -17,28 +23,31 @@ export class DurableClient {
         request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains('state')) request.result.createObjectStore('state'); if (!request.result.objectStoreNames.contains('audio')) request.result.createObjectStore('audio'); };
         request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
       });
-      const config = await fetch('/api/config');
+      if(this.stopped)return;
+      const {response:config,data:configuration} = await this.request('/api/config',{},true);
       if (!config.ok) throw new Error('读取连接配置失败');
-      const configuration=await config.json();this.authRequired=configuration.auth_required;
-      Object.assign(this.transport,configuration.transport || {});
-      await this.change(s => s);
+      this.authRequired=configuration.auth_required;
+      Object.assign(this.transport,configuration.transport || {});this.onConfig?.(configuration);
+      await this.change(s => s);this.halted=Boolean(this.state.rejection);if(this.stopped)return;
       if (!this.state.credentials) {
         const headers={'Content-Type':'application/json'};
-        if(configuration.auth_required){const token=await this.authenticate?.();if(!token)throw new Error('需要登录凭证才能创建会话');headers.Authorization='Bearer '+token;}
-        const response = await fetch('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:crypto.randomUUID()})});
+        if(configuration.auth_required){
+          this.loginController=new AbortController();const token=await this.authenticate?.(this.loginController.signal);
+          if(this.stopped)return;if(!token)throw new Error('需要登录凭证才能创建会话');headers.Authorization='Bearer '+token;
+        }
+        const {response,data:credentials} = await this.request('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:crypto.randomUUID()})},true);
         if (!response.ok) throw new Error('创建会话失败');
-        const credentials = await response.json();
         await this.change(s => { s.credentials = credentials; return s; });
       }
-      this.onState(this.state); this.connect();
-      await new Promise(resolve => { window.addEventListener('pagehide',() => { this.stopped = true; this.ws?.close(); this.clearTimers(); resolve(); },{once:true}); });
+      if(this.stopped)return;this.onState(this.state); this.connect();
+      await stopped;
     });
   }
   change(update) {
     return new Promise((resolve,reject) => {
       const tx = this.db.transaction(['state','audio'],'readwrite'); const store = tx.objectStore('state');
       const read = store.get('session'); let result;
-      read.onsuccess = () => { try { const current = read.result || {next_seq:1,cursor:0,pending:[],runs:[]}; current.audio_pending ||= []; current.played ||= {}; current.discarded ||= {}; result = update(current,tx); store.put(result,'session'); } catch(error) { tx.abort(); reject(error); } };
+      read.onsuccess = () => { try { const current = read.result || {next_seq:1,cursor:0,pending:[],runs:[]}; current.audio_pending ||= []; current.played ||= {}; current.discarded ||= {}; current.rejected_history ||= []; result = update(current,tx); store.put(result,'session'); } catch(error) { tx.abort(); reject(error); } };
       tx.oncomplete = () => { this.state = result; resolve(result); };
       tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error || new Error('本地持久化失败'));
     });
@@ -58,39 +67,67 @@ export class DurableClient {
     if (bytes > this.transport.max_frame_bytes || ws.bufferedAmount + bytes > 65536) throw new Error('发送队列已满或消息过大');
     ws.send(data);
   }
-  async connect() {
-    if(this.stopped || this.identityCheck)return;
+  async request(url, options = {}, json = false, parentSignal) {
+    if(this.stopped || parentSignal?.aborted)throw new DOMException('连接已停止','AbortError');
+    const controller=new AbortController();this.httpControllers.add(controller);
+    const abort=()=>controller.abort(parentSignal.reason);
+    parentSignal?.addEventListener('abort',abort,{once:true});
+    const timeout=setTimeout(()=>controller.abort(new DOMException('请求超时，正在恢复连接','TimeoutError')),this.transport.connect_timeout_ms);
+    try {
+      const response=await fetch(url,{...options,signal:controller.signal});
+      const data=json && response.ok?await response.json():undefined;
+      if(controller.signal.aborted)throw controller.signal.reason;
+      return {response,data};
+    } catch(error) {
+      if(controller.signal.aborted)throw controller.signal.reason || error;throw error;
+    } finally {
+      clearTimeout(timeout);parentSignal?.removeEventListener('abort',abort);this.httpControllers.delete(controller);
+    }
+  }
+  stop() {
+    if(this.stopped)return;
+    this.stopped=true;this.connectController?.abort();this.loginController?.abort();
+    for(const controller of this.httpControllers)controller.abort();
+    this.clearTimers();const ws=this.ws;this.ws=null;this.ready=false;ws?.close();this.onDisconnect?.();this.resolveStopped?.();
+  }
+  async connect({refreshIdentity=false}={}) {
+    if(this.stopped)return;
+    this.connectController?.abort();const attempt=this.connectController=new AbortController();
+    const current=()=>!this.stopped && this.connectController===attempt && !attempt.signal.aborted;
     this.clearTimers();this.connectionBlocked=false;
+    const previous=this.ws;this.ws=null;this.ready=false;previous?.close();if(previous)this.onDisconnect?.();
     if(this.authRequired){
       this.identityCheck=true;
       try {
         const c=this.state.credentials;
-        const response=await fetch(`/api/sessions/${c.session_id}`,{headers:{Authorization:'Bearer '+c.resume_token,'X-Client-Stream':c.client_stream_id}});
-        if(response.status===401){
+        const {response}=await this.request(`/api/sessions/${c.session_id}`,{headers:{Authorization:'Bearer '+c.resume_token,'X-Client-Stream':c.client_stream_id}},false,attempt.signal);
+        if(!current())return;
+        if(response.status===401 || refreshIdentity){
           this.onStatus('登录已过期，请重新认证；未确认消息仍保留');
-          const token=await this.authenticate?.();if(this.stopped)return;
+          const token=await this.authenticate?.(attempt.signal);if(!current())return;
           if(!token){this.connectionBlocked=true;throw new Error('重新认证未完成，消息已保留');}
-          const refreshed=await fetch(`/api/sessions/${c.session_id}/identity`,{method:'POST',headers:{Authorization:'Bearer '+token,'X-Session-Token':c.resume_token,'X-Client-Stream':c.client_stream_id}});
+          const {response:refreshed}=await this.request(`/api/sessions/${c.session_id}/identity`,{method:'POST',headers:{Authorization:'Bearer '+token,'X-Session-Token':c.resume_token,'X-Client-Stream':c.client_stream_id}},false,attempt.signal);
+          if(!current())return;
           if(!refreshed.ok){
             if(refreshed.status<500){this.connectionBlocked=true;throw new Error('重新认证失败：必须使用原租户和用户，已撤销会话不能恢复；消息已保留');}
             throw new Error('身份服务暂时不可用，正在重试；消息已保留');
           }
-          this.halted=false;
+          this.halted=Boolean(this.state.rejection);
         }else if(!response.ok){
           if(response.status<500){this.connectionBlocked=true;throw new Error('当前身份无法访问此会话；未确认消息已保留');}
           throw new Error('暂时无法验证会话，正在重试；消息已保留');
         }
       }catch(error){
-        if(this.stopped)return;
+        if(!current())return;
         this.onError(error);this.onState(this.state);
         if(!this.connectionBlocked){
           this.onStatus('连接中断，正在重试身份验证；消息已保留');
-          this.retryTimer=setTimeout(()=>this.connect(),reconnectDelay(this.retryAttempt++));
+          this.retryTimer=setTimeout(()=>{if(current())this.connect();},reconnectDelay(this.retryAttempt++));
         }
         return;
-      }finally{this.identityCheck=false;}
+      }finally{if(this.connectController===attempt)this.identityCheck=false;}
     }
-    if(!this.stopped)this.openSocket();
+    if(current())this.openSocket();
   }
   openSocket() {
     if (this.stopped) return;
@@ -127,16 +164,24 @@ export class DurableClient {
         if (data instanceof ArrayBuffer) { await this.receiveAudio(data); return; }
 
         if (event.type === 'session.ready') {
-          this.expected = event.expected_client_seq; this.ready = true;clearTimeout(this.connectTimer);
+          this.expected = event.expected_client_seq;this.connectionEpoch=event.connection_epoch;this.halted=Boolean(this.state.rejection); this.ready = true;clearTimeout(this.connectTimer);
           this.stableTimer = setTimeout(() => { this.retryAttempt = 0; },30000); this.onState(this.state); this.onStatus('已连接 · 历史已恢复'); this.ack(); for (const [id,seq] of Object.entries(this.state.played)) this.playAck(id,seq); for (const id of Object.keys(this.state.discarded)) this.discardAck(id); this.flush(); return;
         }
         if (event.type === 'command.ack') {
-          await this.change(s => { s.pending = s.pending.filter(c => c.command_id !== event.command_id); return s; });
+          if(event.connection_epoch!==this.connectionEpoch || event.command_id!==this.inflight || event.command_id!==this.state.pending[0]?.command_id)return;
+          await this.change(s => { if(s.pending[0]?.command_id===event.command_id){s.pending.shift();s.rejection=null;} return s; });
+          this.expected=event.expected_client_seq;
           if (this.inflight === event.command_id) this.inflight = null;
           clearTimeout(this.ackTimer); this.onState(this.state); this.flush(); return;
         }
         if (event.type === 'recovery.error') { this.onError(new Error(event.text));this.reconnect(ws);return; }
-        if (event.type === 'command.nack') { clearTimeout(this.ackTimer);this.inflight=null;this.halted = true; this.onState(this.state); this.onError(new Error(`命令被拒绝：${event.text}，服务端期望序号 ${event.expected_client_seq}；未确认命令已保留`)); return; }
+        if (event.type === 'command.nack') {
+          const head=this.state.pending[0];
+          if(event.connection_epoch!==this.connectionEpoch || !head || event.command_id!==head.command_id || event.command_id!==this.inflight){this.onError(new Error(`连接或控制消息被拒绝：${event.text}；待发命令未更改`));return;}
+          clearTimeout(this.ackTimer);this.inflight=null;this.halted=true;this.expected=event.expected_client_seq;
+          await this.change(s=>{if(s.pending[0]?.command_id===event.command_id)s.rejection={command_id:event.command_id,code:event.text,kind:rejectionKind(event.text),expected:event.expected_client_seq,epoch:event.connection_epoch,not_accepted:event.state?.not_accepted===true};return s;});
+          this.onState(this.state);this.onError(new Error(`命令被拒绝：${event.text}；原命令已保留，可重试或处理明确拒绝的命令`));return;
+        }
         if (event.type === 'recovery.gap') {
           await this.change(s => {
             if (s.cursor > event.state.server_seq) return s;
@@ -225,21 +270,65 @@ export class DurableClient {
   async discardAudio(generation) {
     await this.change((s,tx) => { for (const a of s.audio_pending.filter(a => a.generation === generation)) tx.objectStore('audio').delete(a.seq);s.audio_pending = s.audio_pending.filter(a => a.generation !== generation);s.discarded[generation] = true;return s; });this.discardAck(generation);this.onState(this.state);
   }
+  validateCommand(type,fields={}) {
+    if(type==='text.submit') {
+      if(typeof fields.text!=='string' || !fields.text.replace(/[\u001c-\u001f]/g,'').trim())throw new Error('请输入非空白文字');
+      if(fields.text.length>4000)throw new Error('文字不能超过 4000 个字符');
+    }else if(type==='audio.end') {
+      if(!(fields.audio instanceof ArrayBuffer) || !fields.audio.byteLength || fields.audio.byteLength>960000 || fields.audio.byteLength%2)throw new Error('录音数据为空或超出允许范围');
+    }else if(type==='run.retry' || type==='interrupt') {
+      const id=type==='run.retry'?fields.run_id:fields.generation_id;
+      if(typeof id!=='string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))throw new Error('任务标识无效');
+    }else throw new Error('不支持的命令');
+  }
+  command(type,fields,sequence) {
+    this.validateCommand(type,fields);
+    const command={type,...fields,command_id:crypto.randomUUID(),client_seq:sequence,delivery:'never_sent'};
+    const {audio,delivery,...body}=command;
+    if(encodedBytes(JSON.stringify(body))>this.transport.max_frame_bytes)throw new Error('文字消息过大');
+    return command;
+  }
   async enqueue(type, fields = {}) {
+    this.validateCommand(type,fields);
     if (!this.db || !this.state?.credentials) throw new Error('会话尚未初始化');
-    if (this.halted) throw new Error('命令冲突尚未处理，请保留本地数据');
+    if (this.halted) throw new Error('请先重试或处理被拒绝的命令，原消息仍在本地');
     await this.change(s => {
       if (s.pending.length >= 64 || s.pending.reduce((n,c) => n + (c.audio?.byteLength || 0) + encodedBytes(JSON.stringify({...c,audio:undefined})),0) + (fields.audio?.byteLength || 0) + encodedBytes(JSON.stringify({...fields,audio:undefined})) > 5_000_000) throw new Error('本地未确认队列已满');
-      const command = {type,...fields,command_id:crypto.randomUUID(),client_seq:s.next_seq};
-      if (encodedBytes(JSON.stringify({...command,audio:undefined})) > this.transport.max_frame_bytes) throw new Error('文字消息过大');
-      s.next_seq++;s.pending.push(command); return s;
+      s.pending.push(this.command(type,fields,s.next_seq));s.next_seq++;return s;
     });
     this.onState(this.state); this.flush();
+  }
+  canResolveRejected(state=this.state) {
+    const rejected=state?.rejection,head=state?.pending[0];
+    return Boolean(this.ready && this.ws?.readyState===WebSocket.OPEN && !this.inflight && rejected && head && rejected.kind!=='protocol' && rejected.not_accepted && rejected.command_id===head.command_id && rejected.expected===head.client_seq && rejected.expected===this.expected && rejected.epoch===this.connectionEpoch);
+  }
+  canDiscardRejected(){return this.canResolveRejected() && this.state.pending.slice(1).every(command=>command.delivery==='never_sent');}
+  async retryPending({refreshIdentity=false}={}) {
+    if(this.inflight)throw new Error('命令正在等待确认，请稍后重试');
+    await this.change(s=>{s.rejection=null;return s;});this.halted=false;this.onState(this.state);
+    if(refreshIdentity || !this.ready)await this.connect({refreshIdentity});else this.flush();
+  }
+  async resolveRejected(text) {
+    await this.change(s=>{
+      if(!this.canResolveRejected(s))throw new Error('需要当前连接再次确认拒绝后才能处理；原命令未更改');
+      const head=s.pending[0],discard=text===undefined;
+      if(discard && s.pending.slice(1).some(command=>command.delivery!=='never_sent'))throw new Error('后续命令的发送状态不确定，保留原队列并重试确认');
+      if(!discard && head.type!=='text.submit')throw new Error('这条命令不能改为文字发送');
+      const replacement=discard?null:this.command('text.submit',{text},head.client_seq);
+      const record={command_id:head.command_id,client_seq:head.client_seq,type:head.type,text:head.text,code:s.rejection.code,action:discard?'discarded':'corrected',at:Date.now(),replacement_id:replacement?.command_id};
+      s.pending.shift();
+      if(replacement)s.pending.unshift(replacement);
+      else {record.renumbered=s.pending.map(command=>({command_id:command.command_id,from:command.client_seq,to:command.client_seq-1}));for(const command of s.pending)command.client_seq--;s.next_seq--;}
+      s.rejected_history.push(record);s.rejected_history=s.rejected_history.slice(-64);s.rejection=null;return s;
+    });
+    this.halted=false;this.onState(this.state);this.flush();
   }
   async flush() {
     if (!this.ready || this.inflight || this.halted || !this.state.pending.length) return;
     const ws = this.ws, command = this.state.pending[0]; this.inflight = command.command_id;
     try {
+      await this.change(s=>{if(s.pending[0]?.command_id!==command.command_id || s.rejection)throw new Error('待发队列已改变，保留原命令');s.pending[0].delivery='sent';return s;});
+      if(ws!==this.ws || !this.ready || this.stopped)return;
       if (command.audio) {
         this.send(ws,'{"type":"audio.start"}');
         for (let i = 0; i < command.audio.byteLength; i += 640) {
@@ -249,7 +338,7 @@ export class DurableClient {
           this.send(ws,command.audio.slice(i,i+640));
         }
       }
-      const {audio,...body} = command; this.send(ws,JSON.stringify(body));
+      const {audio,delivery,...body} = command; this.send(ws,JSON.stringify(body));
       this.ackTimer = setTimeout(() => this.reconnect(ws),10000);
     } catch(error) { this.onError(error); this.reconnect(ws); }
   }

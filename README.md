@@ -18,7 +18,7 @@ HTTP 默认仅监听 `127.0.0.1:8080`，内部 gRPC 仅监听 `127.0.0.1:9090`�
 ./scripts/dev.sh -Dspring-boot.run.arguments="--server.port=18080 --agent.grpc.port=19090"
 ```
 
-默认仅供本机开发；会话以恢复凭据校验，还未接入账号和多租户授权。首次启动由 Flyway 建表，文件数据库保存在 `data/`。请保留该目录以便重启恢复。
+默认仅供本机匿名开发，会话使用恢复凭据校验。启用认证后支持 JWT / JWKS、租户与用户绑定、资源权限和租户配额，配置见[身份与租户治理](docs/security-tenancy.md)；具体生产身份源仍需接入。首次启动由 Flyway 建表，文件数据库保存在 `data/`。请保留该目录以便重启恢复。
 
 ## 接入 OpenAI 兼容服务
 

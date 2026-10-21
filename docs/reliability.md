@@ -31,7 +31,7 @@
 | agent_event | event_id、Session 连续序号、Protobuf 事件正文 |
 | agent_outbox | 对应事件、published、attempts、available_at |
 
-会话恢复凭据只存 SHA-256 摘要。客户端持有原始 resume_token；这是本地版本的会话访问凭据，还未集成账号、多租户或租户 ACL。凭据不放 URL，不通过日志输出。
+会话恢复凭据只存 SHA-256 摘要。客户端持有原始 resume_token；启用认证后，该凭据委托的权限受持久 JWT 身份、有效期及租户 / 用户阻断约束，见[身份与租户治理](security-tenancy.md)。凭据不放 URL，不通过日志输出。
 
 ## 3. 客户端命令顺序
 
@@ -76,6 +76,10 @@ sequenceDiagram
 
 浏览器逐条等待 ACK，不丢弃未确认命令；ACK 超时主动重连后重发。协议冲突会暂停发件箱并显示原因，不能跳过未知序号。数据库拒绝 / 故障时不返回接受 ACK。
 
+可修正的拒绝另有明确证明：Runtime 退出失败事务后，在 Session 锁内检查连接 epoch、下一序号和 command_id 未落库，仅在安全拒绝原因下返回带 command_id、expected_client_seq 和 `state.not_accepted=true` 的 NACK。这个证明不适用于 ACK 超时、协议冲突或旧连接；客户端不能把“没收到 ACK”当作没有执行。普通文字在进入发件箱前先校验空白和长度；新文字使用服务端的 supersede 行为，无需先发送一个需要 runs:cancel 的 interrupt。
+
+浏览器提供显式修正和丢弃入口；只有当前连接的队首拒绝证明有效时才能操作。修正新建命令 ID 并复用未消费序号，丢弃仅可前移明确从未发送的后续命令，旧数据未知状态不能直接重编号。权限 / 配额不足可原样重试，协议冲突只保留并核对。详细边界及回归映射见 [审阅修复](review-fixes.md)。
+
 文本可离线写发件箱。录音采集暂存在内存，结束时将完整 PCM 和命令原子保存到 IndexedDB，再发送 audio.start、PCM 分片、audio.end。上传断开后从整段重新上传；audio.start 清空连接上的未提交片段，避免累加重复数据。录音尚未结束时页面崩溃，其内存录音无法恢复。
 
 ## 4. 任务状态与 Worker
@@ -99,7 +103,7 @@ stateDiagram-v2
 
 Worker 默认每 100 ms 扫描 CREATED，本实例最多 16 个活动任务，使用虚拟线程执行。抢占、完成与恢复统一按 Session 行锁顺序执行，避免多个 Worker 同时提交同一 Session 的终态。RUNNING 默认租约 10 秒，每 2 秒续期；时间由数据库 CURRENT_TIMESTAMP(3) 提供。
 
-每次阶段更新、转写落库、最终完成或失败，都必须匹配 RUNNING、owner_id、execution_epoch 和未过期租约。取消和恢复会递增 epoch。旧进程即使恢复执行，也无法写入结果。续租失败或发现任务不再活跃时，Worker 取消本机 HTTP 流；收到 interrupt 命令后先持久化取消意图，Worker 定时和输出边界检查执行权；规划 / 外部调用受自己的有界超时约束，不通过中断 JDBC 线程取消任务。
+每次阶段更新、转写落库、最终完成或失败，都必须匹配 RUNNING、owner_id、execution_epoch 和未过期租约。取消和恢复会递增 epoch。旧进程即使恢复执行，也无法写入结果。收到 interrupt 后先持久化取消意图，Worker 定时和输出边界检查执行权。ASR、工具规划和最终模型流共享协作取消信号；取消会解除 HTTP 订阅并唤醒等待中的 Worker，释放执行槽，不中断 JDBC 线程。已进入的同步 MCP / Sandbox 调用仍遵循各自的有界超时与结果 fencing；关闭本地 HTTP 订阅也不代表供应商已撤销远端处理或费用。
 
 服务停止时保留在途任务记录，不将其误报为完成。新进程发现过期租约后，将任务及未完成阶段标成 RECOVERY_REQUIRED，并写入 run.recovery_required 事件。模型请求已经执行但结果未提交时，不自动重做，避免重复输出和额外计费。
 

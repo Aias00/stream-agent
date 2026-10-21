@@ -83,3 +83,11 @@ CI 六副本 Compose / 观测冒烟改为开启认证，模型仍为 fake；生�
 | 观测数据 | 应用启动前 Collector / Tempo 就绪；同任务三层 spans、Prometheus 六实例和持久任务指标、Grafana 仪表盘均通过 |
 
 CI 使用本地签名与 JWKS fixture、fake 模型或真实 HTTP fixture；目标生产 IdP、真实供应商、生产容量及灾备尚需环境验收。这次成功不扩大原有恢复和外部副作用保证范围。
+
+## 完整审阅逐项修复验收
+
+针对 `952e600` 审阅确认的 7 项 P2 已逐项修复，行为、边界与测试映射见 [审阅修复记录](review-fixes.md)。本轮不修改已发布迁移；拒绝命令证明使用现有 command_id、connection_epoch、expected_client_seq 和 state 字段。
+
+本地完整 Maven verify：96 项、0 失败、0 错误、4 项 Docker 专项按环境跳过；授权交错 / NACK / 取消 / 预算的 33 项针对性回归通过。浏览器按范围验证：认证恢复 8 项通过，HTTP 生命周期 5 项及原有音频 / 强杀 / 重连 3 项通过。新增拒绝命令用例修正为等待实际 NACK 及持久拒绝记录后再断言，避免隐藏按钮初始可用状态导致测试提前读取数据。
+
+Compose 冒烟新增最大中文文档、JSON 转义正文、字符超限和 HTTP 请求体超限检查；真实 Nginx、MySQL / Docker 与认证六副本 / 观测链路仍以本轮 CI 的最终结果为准。

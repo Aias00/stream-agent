@@ -136,6 +136,16 @@ public class DurableStore {
         });
         return governance==null?accept.get():governance.session(b.sessionId(),accept);
     }
+    /** Proof for explicitly repairing a rejected command; never infer this from a missing ACK. */
+    public long unacceptedSequence(Binding binding,Command command) {
+        return transaction(()-> {
+            var session=lock(binding.sessionId());
+            if(number(session,"connection_epoch")!=binding.epoch() || !owns(binding))return 0L;
+            long expected=number(session,"client_seq")+1;
+            if(command.seq()!=expected || db.queryForObject("SELECT COUNT(*) FROM agent_command WHERE command_id=?",Integer.class,command.id())!=0)return 0L;
+            return expected;
+        });
+    }
     private void cancelRun(String session, String id, String reason) {
         int changed = db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND session_id=? AND status IN ('CREATED','RUNNING')", now(),now(),id,session);
         if (changed > 0) {

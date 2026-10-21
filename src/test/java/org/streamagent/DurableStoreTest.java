@@ -32,6 +32,21 @@ class DurableStoreTest {
     }
     static DurableStore.Command command(long seq,String text){return new DurableStore.Command(UUID.randomUUID().toString(),seq,"text.submit",text,"",null);}
     static DurableStore.Binding bind(DurableStore store){var c=store.create(UUID.randomUUID().toString());return store.attach(c.session_id(),c.resume_token(),c.client_stream_id(),0);}
+    @ParameterizedTest @MethodSource("databases") void rejectionProofExcludesConsumedSequencesIdsAndStaleConnections(String backend) {
+        try(var f=new Fixture(backend)) {
+            var credentials=f.store.create("rejection_proof");var binding=f.store.attach(credentials.session_id(),credentials.resume_token(),credentials.client_stream_id(),0);
+            var rejected=command(1,"   ");assertEquals("empty_input",assertThrows(DurableStore.ProtocolException.class,()->f.store.accept(binding,rejected)).code);
+            assertEquals(1,f.store.unacceptedSequence(binding,rejected));
+            var accepted=command(1,"accepted");f.store.accept(binding,accepted);
+            assertEquals(0,f.store.unacceptedSequence(binding,rejected));assertEquals(0,f.store.unacceptedSequence(binding,accepted));
+            var next=command(2,"not accepted yet");assertEquals(2,f.store.unacceptedSequence(binding,next));
+            var current=f.store.attach(credentials.session_id(),credentials.resume_token(),credentials.client_stream_id(),0);
+            assertEquals(0,f.store.unacceptedSequence(binding,next));assertEquals(2,f.store.unacceptedSequence(current,next));
+            var other=bind(f.store);
+            assertEquals(0,f.store.unacceptedSequence(other,new DurableStore.Command(accepted.id(),1,"text.submit","other session","",null)));
+            f.store.revoke(credentials.session_id());assertEquals(0,f.store.unacceptedSequence(current,next));
+        }
+    }
     @ParameterizedTest @MethodSource("databases") void ordersDeduplicatesAndRollsBackAtomically(String backend){
         try(var f=new Fixture(backend)){
             var b=bind(f.store);var c=command(1,"hello");

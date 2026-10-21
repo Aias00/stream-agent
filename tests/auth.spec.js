@@ -10,9 +10,9 @@ import net from 'node:net';
 let server,origin;
 const secret='browser-test-secret-at-least-32-bytes';
 const java=process.env.JAVA_HOME?join(process.env.JAVA_HOME,'bin/java'):existsSync('/opt/homebrew/opt/openjdk@21/bin/java')?'/opt/homebrew/opt/openjdk@21/bin/java':'java';
-function token(user='alice'){
+function token(user='alice',scope='runs:read runs:execute'){
   const header=Buffer.from(JSON.stringify({alg:'HS256',typ:'JWT'})).toString('base64url');
-  const claims=Buffer.from(JSON.stringify({iss:'browser-test',aud:'stream-agent',sub:user,tenant_id:'tenant-browser',scope:'runs:read runs:execute',exp:Math.floor(Date.now()/1000)+120})).toString('base64url');
+  const claims=Buffer.from(JSON.stringify({iss:'browser-test',aud:'stream-agent',sub:user,tenant_id:'tenant-browser',scope,exp:Math.floor(Date.now()/1000)+120})).toString('base64url');
   return `${header}.${claims}.${createHmac('sha256',secret).update(`${header}.${claims}`).digest('base64url')}`;
 }
 test.beforeAll(async()=>{
@@ -72,4 +72,96 @@ test('temporary identity-check network failure retries without another login',as
   });
   await page.reload();await expect(page.locator('#status')).toContainText('已连接',{timeout:15000});expect(failures).toBe(2);await expect(page.locator('#identity-login')).toBeHidden();
   await page.locator('#text').fill('recovered authenticated connection');await page.locator('#chat button').click();await expect(page.locator('#log')).toContainText('COMPLETED');
+});
+
+async function clientState(page){
+  return page.evaluate(()=>new Promise((resolve,reject)=>{const request=indexedDB.open('stream-agent-v2',2);request.onsuccess=()=>{const db=request.result,read=db.transaction('state').objectStore('state').get('session');read.onsuccess=()=>{resolve(read.result);db.close();};read.onerror=()=>reject(read.error);};request.onerror=()=>reject(request.error);}));
+}
+async function seedPending(page,pending){
+  const created=await fetch(origin+'/api/sessions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token()},body:JSON.stringify({client_stream_id:crypto.randomUUID()})});
+  expect(created.status).toBe(200);const credentials=await created.json();
+  await page.route('**/app.js',route=>route.fulfill({contentType:'text/javascript',body:''}));await page.goto(origin);
+  await page.evaluate(async({credentials,pending})=>{
+    const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('stream-agent-v2',2);request.onupgradeneeded=()=>{request.result.createObjectStore('state');request.result.createObjectStore('audio');};request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+    await new Promise((resolve,reject)=>{const tx=db.transaction('state','readwrite');tx.objectStore('state').put({credentials,pending,next_seq:pending.length+1,cursor:0,runs:[],audio_pending:[],played:{},discarded:{}},'session');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});db.close();
+  },{credentials,pending});
+  await page.unroute('**/app.js');await page.reload();return credentials;
+}
+
+test('whitespace consumes no sequence and execute-only users can submit again during generation',async({page})=>{
+  const commands=[];
+  await page.routeWebSocket('**/ws',route=>{const server=route.connectToServer();route.onMessage(message=>{if(typeof message==='string'){const event=JSON.parse(message);if(event.command_id)commands.push(event);}server.send(message);});});
+  await page.goto(origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button').click();await expect(page.locator('#status')).toContainText('已连接');
+  await page.locator('#text').fill('   ');await page.locator('#chat button').click();await expect(page.locator('#log')).toContainText('请输入非空白文字');
+  expect((await clientState(page)).next_seq).toBe(1);expect((await clientState(page)).pending).toEqual([]);expect(commands).toEqual([]);
+  await page.locator('#text').fill('first generation '+ 'stream '.repeat(100));await page.locator('#chat button').click();await expect(page.locator('#log > div').last()).toContainText('RUNNING');
+  await page.locator('#text').fill('second prompt with execute permission');await page.locator('#chat button').click();
+  await expect(page.locator('#log > div').last()).toContainText('COMPLETED');await expect(page.locator('#pending')).toContainText('本地未确认命令 0');
+  expect(commands.map(command=>[command.type,command.client_seq])).toEqual([['text.submit',1],['text.submit',2]]);
+  expect(commands.every(command=>!('delivery' in command))).toBe(true);expect((await clientState(page)).next_seq).toBe(3);
+});
+
+test('an explicit stop denied by permissions retries the same command after same-owner login refresh',async({page})=>{
+  const interrupts=[];
+  await page.routeWebSocket('**/ws',route=>{const server=route.connectToServer();route.onMessage(message=>{if(typeof message==='string' && JSON.parse(message).type==='interrupt')interrupts.push(JSON.parse(message));server.send(message);});});
+  await page.goto(origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button').click();await expect(page.locator('#status')).toContainText('已连接');
+  await page.locator('#text').fill('running while permission changes '+ 'generation '.repeat(150));await page.locator('#chat button').click();await expect(page.locator('#log > div').last()).toContainText('RUNNING');
+  await page.locator('#stop').click();await expect(page.locator('#rejected-command')).toBeVisible();await expect(page.locator('#rejection-message')).toContainText('当前权限不足');
+  const rejected=(await clientState(page)).pending[0];expect(rejected.type).toBe('interrupt');expect(rejected.client_seq).toBe(2);
+  await page.locator('#refresh-identity').click();await expect(page.locator('#identity-login')).toBeVisible();
+  await page.locator('#identity-token').fill(token('alice','runs:read runs:execute runs:cancel'));await page.locator('#identity-login button').click();
+  await expect(page.locator('#pending')).toContainText('本地未确认命令 0');await expect(page.locator('#log > div').last()).toContainText('CANCELLED');
+  expect(interrupts).toHaveLength(2);expect(interrupts.map(command=>[command.command_id,command.client_seq])).toEqual([[rejected.command_id,2],[rejected.command_id,2]]);
+  expect((await clientState(page)).next_seq).toBe(3);
+  await page.locator('#text').fill('message after permission recovery');await page.locator('#chat button').click();await expect(page.locator('#log > div').last()).toContainText('COMPLETED');
+});
+
+test('discarding a proven rejected command preserves later messages and moves only never-sent sequences',async({page})=>{
+  const pending=[{type:'text.submit',text:'   ',command_id:crypto.randomUUID(),client_seq:1,delivery:'sent'},{type:'text.submit',text:'later queued one',command_id:crypto.randomUUID(),client_seq:2,delivery:'never_sent'},{type:'text.submit',text:'later queued two',command_id:crypto.randomUUID(),client_seq:3,delivery:'never_sent'}];
+  const sent=[];
+  await page.routeWebSocket('**/ws',route=>{const server=route.connectToServer();route.onMessage(message=>{if(typeof message==='string' && JSON.parse(message).command_id)sent.push(JSON.parse(message));server.send(message);});});
+  const credentials=await seedPending(page,pending);await expect(page.locator('#rejected-command')).toBeVisible();
+  await expect.poll(async()=>(await clientState(page)).rejection?.command_id).toBe(pending[0].command_id);await expect(page.locator('#discard-rejected')).toBeEnabled();
+  expect((await clientState(page)).rejection.not_accepted).toBe(true);await page.locator('#discard-rejected').click();
+  await expect(page.locator('#pending')).toContainText('本地未确认命令 0');await expect(page.locator('#log > div').last()).toContainText('COMPLETED');
+  const state=await clientState(page);expect(state.next_seq).toBe(3);expect(state.rejected_history[0].command_id).toBe(pending[0].command_id);expect(state.rejected_history[0].action).toBe('discarded');
+  expect(sent.map(command=>[command.command_id,command.client_seq])).toEqual([[pending[0].command_id,1],[pending[1].command_id,1],[pending[2].command_id,2]]);
+  const snapshot=await page.evaluate(async c=>(await fetch('/api/sessions/'+c.session_id,{headers:{Authorization:'Bearer '+c.resume_token,'X-Client-Stream':c.client_stream_id}})).json(),credentials);
+  expect(snapshot.expected_client_seq).toBe(3);expect(snapshot.runs).toHaveLength(2);
+});
+
+test('correction creates a new command but never renumbers later commands with unknown delivery',async({page})=>{
+  const pending=[{type:'text.submit',text:'   ',command_id:crypto.randomUUID(),client_seq:1,delivery:'sent'},{type:'text.submit',text:'preserve unknown-delivery command',command_id:crypto.randomUUID(),client_seq:2}];
+  const sent=[];
+  await page.routeWebSocket('**/ws',route=>{const server=route.connectToServer();route.onMessage(message=>{if(typeof message==='string' && JSON.parse(message).command_id)sent.push(JSON.parse(message));server.send(message);});});
+  await seedPending(page,pending);await expect(page.locator('#rejected-command')).toBeVisible();
+  await expect.poll(async()=>(await clientState(page)).rejection?.command_id).toBe(pending[0].command_id);await expect(page.locator('#correct-rejected')).toBeEnabled();await expect(page.locator('#discard-rejected')).toBeDisabled();
+  await page.locator('#rejected-text').fill('corrected valid input');await page.locator('#correct-rejected').click();
+  await expect(page.locator('#pending')).toContainText('本地未确认命令 0');await expect(page.locator('#log > div').last()).toContainText('COMPLETED');
+  const state=await clientState(page),record=state.rejected_history[0];expect(record.command_id).toBe(pending[0].command_id);expect(record.action).toBe('corrected');expect(record.replacement_id).not.toBe(pending[0].command_id);
+  expect(sent.map(command=>[command.command_id,command.client_seq])).toEqual([[pending[0].command_id,1],[record.replacement_id,1],[pending[1].command_id,2]]);expect(state.next_seq).toBe(3);
+});
+
+test('unknown ACKs and old-epoch NACKs cannot alter the queue and quota retry preserves identity',async({page})=>{
+  const pending=[{type:'text.submit',text:'quota-paused first message',command_id:crypto.randomUUID(),client_seq:1,delivery:'never_sent'},{type:'text.submit',text:'preserved second message',command_id:crypto.randomUUID(),client_seq:2,delivery:'never_sent'}];
+  let epoch,waiting,released=false;const sent=[];
+  await page.routeWebSocket('**/ws',route=>{
+    const server=route.connectToServer();
+    server.onMessage(message=>{if(typeof message==='string' && JSON.parse(message).type==='session.ready')epoch=JSON.parse(message).connection_epoch;route.send(message);});
+    route.onMessage(message=>{
+      if(typeof message==='string'){
+        const event=JSON.parse(message);
+        if(event.type==='text.submit'){
+          sent.push(event);
+          if(!released){waiting={route,event};route.send(JSON.stringify({type:'command.ack',command_id:pending[1].command_id,connection_epoch:epoch,expected_client_seq:3}));route.send(JSON.stringify({type:'command.nack',text:'empty_input',command_id:event.command_id,connection_epoch:epoch-1,expected_client_seq:1,state:{not_accepted:true}}));return;}
+        }
+      }server.send(message);
+    });
+  });
+  await seedPending(page,pending);await expect.poll(()=>Boolean(waiting)).toBe(true);
+  await page.waitForTimeout(200);expect((await clientState(page)).pending.map(command=>[command.command_id,command.client_seq])).toEqual(pending.map(command=>[command.command_id,command.client_seq]));await expect(page.locator('#rejected-command')).toBeHidden();
+  waiting.route.send(JSON.stringify({type:'command.nack',text:'tenant_quota_exceeded',command_id:waiting.event.command_id,connection_epoch:epoch,expected_client_seq:1,state:{not_accepted:true}}));
+  await expect(page.locator('#rejected-command')).toBeVisible();await expect(page.locator('#rejection-message')).toContainText('当前配额不足');released=true;await page.locator('#retry-pending').click();
+  await expect(page.locator('#pending')).toContainText('本地未确认命令 0');await expect(page.locator('#log > div').last()).toContainText('COMPLETED');
+  expect(sent.map(command=>[command.command_id,command.client_seq])).toEqual([[pending[0].command_id,1],[pending[0].command_id,1],[pending[1].command_id,2]]);expect((await clientState(page)).rejected_history).toEqual([]);
 });

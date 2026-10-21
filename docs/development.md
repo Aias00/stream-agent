@@ -38,6 +38,8 @@
 
 最近一次发送没有 ACK 时，必须使用原 ID、序号、内容重发。command.ack 返回 command_id、run_id、expected_client_seq；text 为 accepted 或 duplicate。持久接受成功后才返回 ACK。命令错误返回 command.nack，包括 sequence_gap、sequence_conflict、command_conflict、stale_connection 等原因及期望序号。
 
+可安全处理的拒绝还携带原 command_id、当前 connection_epoch 和 `state.not_accepted=true`，表示 Runtime 已在失败事务之后重新检查该命令 ID 未持久化、序号仍未消费。仅当前连接、当前队首且序号完全匹配时，浏览器才允许用户显式修正文字或丢弃被拒绝命令；修正使用新 ID，保留该未消费序号。只有后续命令均明确从未发送时，丢弃操作才可前移其序号。旧数据发送状态不明、ACK 丢失或协议冲突均只保留原命令并重试确认，不自动删除或重编号。
+
 文字为非空、最多 4000 UTF-16 code units；command_id 最多 64 字符。Session 固定一个输入流，序号从 1 连续递增。相同 command_id 修改内容会被拒绝，不能用来覆盖任务。
 
 新文字、音频完成或 retry 都会取消该 Session 尚未完成的旧任务。interrupt 对已结束或不存在的目标不做操作，但命令本身仍按序接受。heartbeat 为非持久活性探测，不占序号。

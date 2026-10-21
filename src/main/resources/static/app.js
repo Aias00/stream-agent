@@ -11,6 +11,17 @@ function render(state) {
   generation = state.runs.findLast(r => r.status === 'RUNNING' && !cancelled.has(r.id))?.id || '';
   document.querySelector('#reconnect-session').hidden=!client.connectionBlocked;
   document.querySelector('#retry-pending').hidden=!(state.pending.length && client.halted);
+  const rejected=state.rejection,head=state.pending[0],panel=document.querySelector('#rejected-command');
+  panel.hidden=!(rejected && head && client.halted);
+  if(!panel.hidden){
+    const safe=client.canResolveRejected();
+    document.querySelector('#rejection-message').textContent={input:'这条输入被拒绝，可修正或丢弃后继续。',permission:'当前权限不足，可重新登录更新权限，再重试原消息。',quota:'当前配额不足，可在额度恢复后重试原消息。',protocol:'命令状态存在冲突，原消息已保留，不能直接修改或丢弃。'}[rejected.kind]+(safe?'':' 请先重试，以确认当前连接中的命令状态。');
+    const editor=document.querySelector('#rejected-text');editor.hidden=head.type!=='text.submit' || rejected.kind==='protocol';
+    if(panel.dataset.command!==head.command_id){editor.value=head.text || '';panel.dataset.command=head.command_id;}
+    document.querySelector('#correct-rejected').hidden=editor.hidden;document.querySelector('#correct-rejected').disabled=!safe;
+    document.querySelector('#discard-rejected').disabled=!client.canDiscardRejected();
+    document.querySelector('#refresh-identity').hidden=!(client.authRequired && rejected.kind==='permission');
+  }
   log.replaceChildren(); rows.clear();
   for (const run of state.runs) {
     const box = document.createElement('div'), input = document.createElement('p'), answer = document.createElement('p');
@@ -46,15 +57,18 @@ async function pumpPlayback() {
   } catch(error) { report(error);clearPlayback(); } finally { pumping = false; }
 }
 setInterval(pumpPlayback,100);
-async function interrupt() {
+async function interrupt(sendCommand=true) {
   const ids = new Set([...(client.state?.audio_pending || []).map(a => a.generation),...[...playing.values()].map(p => p.meta.generation)]);if (generation) ids.add(generation);clearPlayback();
-  for (const id of ids) { cancelled.add(id);await client.discardAudio(id);if (client.state.runs.find(r => r.id === id)?.status === 'RUNNING') await client.enqueue('interrupt',{generation_id:id}); }
+  for (const id of ids) { cancelled.add(id);await client.discardAudio(id);if (sendCommand && client.state.runs.find(r => r.id === id)?.status === 'RUNNING') await client.enqueue('interrupt',{generation_id:id}); }
 }
 const client = new DurableClient({
-  authenticate:() => new Promise(resolve => {
+  onConfig:config => { modelConfig=config; },
+  authenticate:signal => new Promise(resolve => {
     const form=document.querySelector('#identity-login');form.hidden=false;
     status.textContent='请提供登录凭证';
-    form.onsubmit=event=>{event.preventDefault();const input=document.querySelector('#identity-token');const token=input.value.trim();input.value='';form.hidden=true;resolve(token);};
+    const finish=token=>{signal?.removeEventListener('abort',abort);form.onsubmit=null;form.hidden=true;document.querySelector('#identity-token').value='';resolve(token);};
+    const abort=()=>finish('');signal?.addEventListener('abort',abort,{once:true});
+    form.onsubmit=event=>{event.preventDefault();finish(document.querySelector('#identity-token').value.trim());};
   }),
   onState:render, onError:report,
   onStatus:text => { status.textContent = `${text} · ${modelConfig.mode === 'fake' ? '模拟模式' : 'OpenAI 兼容模式'}`; },
@@ -69,10 +83,13 @@ const client = new DurableClient({
   }
 });
 document.querySelector('#reconnect-session').onclick=()=>client.connect();
-document.querySelector('#retry-pending').onclick=()=>{client.halted=false;render(client.state);if(client.ready)client.flush();else client.connect();};
+document.querySelector('#retry-pending').onclick=()=>client.retryPending().catch(report);
+document.querySelector('#refresh-identity').onclick=()=>client.retryPending({refreshIdentity:true}).catch(report);
+document.querySelector('#correct-rejected').onclick=()=>client.resolveRejected(document.querySelector('#rejected-text').value).catch(report);
+document.querySelector('#discard-rejected').onclick=()=>client.resolveRejected().catch(report);
 document.querySelector('#chat').onsubmit = async event => {
   event.preventDefault();
-  try { if (modelConfig.server_tts) await enablePlayback(); await interrupt(); const input = document.querySelector('#text'); await client.enqueue('text.submit',{text:input.value}); input.value = ''; } catch(error) { report(error); }
+  try { const input=document.querySelector('#text');client.validateCommand('text.submit',{text:input.value});if (modelConfig.server_tts) await enablePlayback(); await interrupt(false); await client.enqueue('text.submit',{text:input.value}); input.value = ''; } catch(error) { report(error); }
 };
 document.querySelector('#stop').onclick = () => interrupt().catch(report);
 document.querySelector('#enable-audio').onclick = () => enablePlayback().catch(report);
@@ -105,4 +122,4 @@ document.querySelector('#record').onclick = async () => {
     document.querySelector('#record').textContent = '结束录音并可靠提交'; recordingTimer = setTimeout(() => stopRecording().catch(report),29000);
   } catch(error) { report(error); stream?.getTracks().forEach(t => t.stop()); await context?.close(); recording = null; }
 };
-fetch('/api/config').then(r => r.json()).then(config => { modelConfig = config; return client.start(); }).catch(report);
+client.start().catch(error=>{if(!client.stopped)report(error);});

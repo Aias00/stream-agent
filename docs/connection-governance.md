@@ -10,6 +10,8 @@
 
 Gateway / Runtime 连续 45 秒没有上行消息也会关闭连接；Runtime 要求连接创建后 10 秒内完成 session.resume，其他消息不能无限延长未认证连接的寿命。浏览器同样限制建连及历史恢复等待时间，默认 10 秒。大规模历史重放可调高此值。事件 ACK 30 秒没有进展时，即使心跳正常，也会关闭慢连接释放资源。
 
+浏览器读取配置、创建 Session、检查身份及刷新身份的 HTTP 请求也使用 connect_timeout_ms，并覆盖响应体读取。身份检查 / 刷新超时会中止请求并退避重试，保留待发命令；等待用户输入登录凭据不受 HTTP 超时限制。停止页面或启动新一轮连接会取消旧请求，旧请求不能再打开 WebSocket 或安排过时的重试。
+
 内部 gRPC 的客户端、服务端都配置 HTTP/2 PING：keepalive 30 秒，响应超时 10 秒。客户端仅在存在活动 RPC 时发送；服务端仅允许活动 RPC 的探测，允许的最小间隔与客户端一致。HTTP/2 PING 证明传输可达，业务 pong 证明 Runtime 能处理请求，两者都不证明客户端已经保存输出。长会话不套短 unary deadline；建连、空闲、ACK 与单轮模型请求分别计时。
 
 默认 all 模式使用同 JVM / loopback gRPC；也已支持独立 Gateway / Runtime / Worker、mTLS、服务密钥及 round_robin，见 [分布式部署](distributed-deployment.md)。代理 idle timeout 建议超过 75 秒；跨主机 GOAWAY / 网络分区和目标平台仍需实际验证。
@@ -57,7 +59,7 @@ Spring 属性均以 `agent.transport.` 开头，对应环境变量见 [.env.exam
 | max-frame-bytes | 32768 | WS 文字 JSON 上行字节上限，可配置 1024–65536 |
 | commands-per-second / command-burst | 20 / 40 | 每连接业务命令令牌桶 |
 | heartbeat-interval-ms / heartbeat-timeout-ms | 15000 / 45000 | 探测间隔 / pong 等待及服务端上行空闲超时 |
-| connect-timeout-ms | 10000 | Runtime 等待 resume / 浏览器建连恢复超时 |
+| connect-timeout-ms | 10000 | Runtime 等待 resume / 浏览器建连恢复及初始化、身份 HTTP 请求超时 |
 | ack-timeout-ms | 30000 | 已发送持久事件没有确认进展的超时 |
 | ready-timeout-ms | 2000 | Gateway 等待 gRPC 上行可写超时 |
 | grpc-keepalive-ms / grpc-keepalive-timeout-ms | 30000 / 10000 | HTTP/2 PING 间隔 / 超时 |

@@ -7,12 +7,27 @@ const headers={'Content-Type':'application/json'};
 const authenticated=process.env.AGENT_AUTH_ENABLED==='true';
 if(authenticated){
   const denied=await fetch(origin+'/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:crypto.randomUUID()})});assert.equal(denied.status,401);
-  const payload={iss:process.env.AGENT_AUTH_ISSUER,aud:process.env.AGENT_AUTH_AUDIENCE,sub:'smoke-user',tenant_id:'smoke-tenant',scope:'runs:read runs:execute tenant:usage',exp:Math.floor(Date.now()/1000)+600};
+  const payload={iss:process.env.AGENT_AUTH_ISSUER,aud:process.env.AGENT_AUTH_AUDIENCE,sub:'smoke-user',tenant_id:'smoke-tenant',scope:'runs:read runs:execute tenant:usage knowledge:write knowledge:read',exp:Math.floor(Date.now()/1000)+600};
   const unsigned=Buffer.from(JSON.stringify({alg:'HS256',typ:'JWT'})).toString('base64url')+'.'+Buffer.from(JSON.stringify(payload)).toString('base64url');
   headers.Authorization='Bearer '+unsigned+'.'+createHmac('sha256',process.env.AGENT_AUTH_JWT_SECRET).update(unsigned).digest('base64url');
 }
 const response = await fetch(origin+'/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:crypto.randomUUID()})});
 assert.equal(response.status,200);const credentials = await response.json();
+const capability={Authorization:`Bearer ${credentials.resume_token}`,'X-Client-Stream':credentials.client_stream_id};
+// Exercise the actual ingress with UTF-8 and escaped JSON bodies above its old 64 KiB limit.
+const knowledgeUrl=origin+`/api/sessions/${credentials.session_id}/knowledge`;
+for(const content of ['中'.repeat(64000),'x\u0000'.repeat(32000)]) {
+  const body=JSON.stringify({title:'ingress size regression',content});assert.ok(Buffer.byteLength(body)>65536);
+  const uploaded=await fetch(knowledgeUrl,{method:'POST',headers:{...capability,'Content-Type':'application/json'},body});
+  assert.equal(uploaded.status,200,await uploaded.text());
+}
+const tooLarge=await fetch(knowledgeUrl,{method:'POST',headers:{...capability,'Content-Type':'application/json'},body:JSON.stringify({title:'too large',content:'中'.repeat(64001)})});
+assert.equal(tooLarge.status,400);
+const ingressRejected=await fetch(knowledgeUrl,{method:'POST',headers:{...capability,'Content-Type':'application/json'},body:JSON.stringify({title:'over ingress budget',content:'x'.repeat(1100000)})});
+assert.equal(ingressRejected.status,413);
+const documents=await fetch(knowledgeUrl,{headers:capability});assert.equal(documents.status,200);
+for(const document of await documents.json())assert.equal((await fetch(knowledgeUrl+'/'+document.document_id,{method:'DELETE',headers:capability})).status,200);
+console.log('Ingress knowledge Unicode/JSON size limits passed');
 const input = '分布式部署文字冒烟测试';
 let final = '', submitted = false;
 await new Promise((resolve,reject) => {

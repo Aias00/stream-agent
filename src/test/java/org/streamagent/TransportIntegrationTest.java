@@ -12,6 +12,22 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:transport;MODE=MySQL;DB_CLOSE_DELAY=-1"})
 class TransportIntegrationTest {
     @LocalServerPort int port;
+    @Test void rejectedCommandsCarryProofButConflictingAcceptedIdsDoNot()throws Exception {
+        try(var peer=new WirePeer(port)) {
+            String rejectedId=UUID.randomUUID().toString();
+            peer.raw(Map.of("type","text.submit","command_id",rejectedId,"client_seq",1,"text","   "));
+            var rejected=peer.await("command.nack");assertEquals("empty_input",rejected.path("text").asText());
+            assertEquals(rejectedId,rejected.path("command_id").asText());assertEquals(1,rejected.path("expected_client_seq").asLong());
+            assertTrue(rejected.path("state").path("not_accepted").asBoolean());assertTrue(rejected.path("connection_epoch").asLong()>0);
+            String correctedId=UUID.randomUUID().toString();
+            peer.raw(Map.of("type","text.submit","command_id",correctedId,"client_seq",1,"text","corrected"));
+            var ack=peer.acks.poll(5,TimeUnit.SECONDS);assertNotNull(ack);assertEquals(correctedId,ack.path("command_id").asText());
+            peer.raw(Map.of("type","text.submit","command_id",correctedId,"client_seq",1,"text","different payload"));
+            var conflict=peer.await("command.nack");assertEquals("command_conflict",conflict.path("text").asText());
+            assertEquals(correctedId,conflict.path("command_id").asText());assertFalse(conflict.path("state").path("not_accepted").asBoolean());
+            assertEquals(2,peer.snapshot().path("expected_client_seq").asLong());
+        }
+    }
     @Test void streamsCancelsAndAcceptsAudioAcrossRealWebSocketAndGrpc()throws Exception {
         try(var peer=new WirePeer(port)) {
             var command=peer.text("你好");String generation=peer.await("generation.started").path("generation_id").asText();

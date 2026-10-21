@@ -20,8 +20,8 @@ public class MetricsController {
     public MetricsController(DurableStore store,DatabaseTasks tasks,TaskMetrics metrics,@Value("${agent.admin.key:}")String adminKey){this.store=store;this.tasks=tasks;this.metrics=metrics;this.adminKey=adminKey;}
     @GetMapping("/api/sessions/{id}/metrics") public Mono<Map<String,Object>> session(@PathVariable String id,@RequestHeader("Authorization")String bearer,@RequestHeader("X-Client-Stream")String stream) {
         return tasks.call(()-> {
-            try{store.authenticate(id,bearer.replaceFirst("^Bearer ",""),stream);security.require(id,"runs:read");}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}
-            return Map.of("summary",metrics.summary(id,0,Long.MAX_VALUE),"runs",metrics.runs(id));
+            try{return store.sessionTransaction(id,()->{store.authenticate(id,bearer.replaceFirst("^Bearer ",""),stream);security.require(id,"runs:read");return Map.of("summary",metrics.summary(id,0,Long.MAX_VALUE),"runs",metrics.runs(id));});}
+            catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}
         });
     }
     @GetMapping("/api/admin/tasks/summary") public Mono<Map<String,Object>> summary(@RequestHeader(value="X-Admin-Key",defaultValue="")String supplied,@RequestParam(defaultValue="0")long since,@RequestParam(defaultValue="9223372036854775807")long until) {

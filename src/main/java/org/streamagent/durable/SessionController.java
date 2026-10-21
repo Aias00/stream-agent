@@ -22,9 +22,9 @@ public class SessionController {
         return tasks.call(()->{try{store.refreshIdentity(id,token,stream,security.verify(jwt));return Map.of("refreshed",true);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}});
     }
     @DeleteMapping("/{id}") public Mono<Map<String,Boolean>> revoke(@PathVariable String id,@RequestHeader("Authorization")String bearer,@RequestHeader("X-Client-Stream")String stream) {
-        return tasks.call(()->{try{store.authenticate(id,bearer.replaceFirst("^Bearer ",""),stream);store.revoke(id);return Map.of("revoked",true);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}});
+        return tasks.call(()->{try{return store.sessionTransaction(id,()->{store.authenticate(id,bearer.replaceFirst("^Bearer ",""),stream);store.revoke(id);return Map.of("revoked",true);});}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}});
     }
     @GetMapping("/{id}") public Mono<Map<String,Object>> snapshot(@PathVariable String id,@RequestHeader("Authorization") String bearer,@RequestHeader("X-Client-Stream")String stream) {
-        return tasks.call(()->{try{store.authenticate(id,bearer.replaceFirst("^Bearer ",""),stream);security.require(id,"runs:read");return store.snapshot(id);}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}});
+        return tasks.call(()->{try{return store.sessionTransaction(id,()->{store.authenticate(id,bearer.replaceFirst("^Bearer ",""),stream);security.require(id,"runs:read");return store.snapshot(id);});}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}});
     }
 }

@@ -108,13 +108,25 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             try(var span=telemetry.open("agent.runtime.command",event.getTraceParent(),java.util.Map.of("session.id",binding.sessionId(),"command.type",type))) {
                 try {
                 var command=new DurableStore.Command(event.getCommandId(),event.getClientSeq(),type,event.getText(),event.hasRetryRun()?event.getRetryRun():event.getInterruptGeneration(),pcm,span.parent());
-                var result=store.accept(binding,command);
+                DurableStore.Accepted result;
+                try {result=store.accept(binding,command);}
+                catch(org.streamagent.security.TenantGovernance.Limited ex){span.error("command_rejected");reject(command,"tenant_quota_exceeded",0);return;}
+                catch(DurableStore.ProtocolException ex){span.error("command_rejected");reject(command,ex.code,ex.expected);return;}
                 span.tag("run.id",result.runId());span.tag("duplicate",String.valueOf(result.duplicate()));
                 if(event.hasAudioEnd()||event.hasText()){audio.reset();overrun=false;}
                 drain();
                 send(ServerEvent.newBuilder().setType("command.ack").setCommandId(event.getCommandId()).setGenerationId(result.runId()).setExpectedClientSeq(result.expected()).setText(result.duplicate()?"duplicate":"accepted").build());
             }catch(RuntimeException ex){span.error("command_rejected");throw ex;}
             }
+        }
+        void reject(DurableStore.Command command,String code,long expected) {
+            boolean notAccepted=false;
+            if(java.util.Set.of("empty_input","input_too_large","run_not_retryable","invalid_command_type","invalid_command","unauthorized","tenant_quota_exceeded").contains(code)) {
+                long confirmed=store.unacceptedSequence(binding,command);
+                if(confirmed>0){expected=confirmed;notAccepted=true;}
+            }
+            send(ServerEvent.newBuilder().setType("command.nack").setCommandId(command.id()).setText(code).setExpectedClientSeq(expected)
+                .setStateJson(store.json(java.util.Map.of("not_accepted",notAccepted))).build());
         }
         void drain() {
             if(closed)return;

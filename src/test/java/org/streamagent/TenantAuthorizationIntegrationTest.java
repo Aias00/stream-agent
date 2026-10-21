@@ -86,6 +86,11 @@ class TenantAuthorizationIntegrationTest {
         var noExecute=create("tenant-a","reader","runs:read");
         var readBinding=store.attach(noExecute.path("session_id").asText(),noExecute.path("resume_token").asText(),noExecute.path("client_stream_id").asText(),0);
         assertThrows(DurableStore.ProtocolException.class,()->store.accept(readBinding,DurableStoreTest.command(1,"forbidden")));
+        try(var readOnlyPeer=new WirePeer("http://127.0.0.1:"+port,noExecute,0)) {
+            var command=readOnlyPeer.text("forbidden");var rejection=readOnlyPeer.await("command.nack");
+            assertEquals("unauthorized",rejection.path("text").asText());assertEquals(command.get("command_id"),rejection.path("command_id").asText());
+            assertEquals(1,rejection.path("expected_client_seq").asLong());assertTrue(rejection.path("state").path("not_accepted").asBoolean());
+        }
         assertEquals(200,request("DELETE","/api/sessions/"+sb,authB,streamB,null).statusCode());
         assertFalse(store.owns(binding));
         assertThrows(DurableStore.ProtocolException.class,()->store.attach(sb,b.path("resume_token").asText(),streamB,0));
