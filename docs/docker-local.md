@@ -59,6 +59,20 @@ Base URL 使用供应商要求的 API 前缀，不包含 `/chat/completions`。�
 
 根 Compose 显式传入模型模式、Base URL、API Key、聊天 / ASR / TTS 模型、音色和 TTS 开关。Redis、Kafka、工具和沙箱保持关闭，使用文件 H2；它不会自动注入 `.env` 里的全部高级选项。需要多实例、MySQL、Redis 或外部工具时，使用 [分布式部署](distributed-deployment.md) 中的配置。
 
+## 只使用 Docker CLI
+
+也可以不使用 Compose，直接构建和运行：
+
+```bash
+docker build -t stream-agent:local .
+docker run -d --name stream-agent --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 \
+  --mount type=volume,source=stream-agent-data,target=/app/data \
+  stream-agent:local
+```
+
+同样访问 `http://127.0.0.1:8080/`，默认使用模拟模型，Docker 自动创建命名卷。容器自身已配置 HTTP 监听和 8081 readiness 健康检查。直接 `docker run` 不会自动读取 `.env`；使用真实模型时在镜像名称前加 `--env-file .env`，并确认其中的网络地址是从容器内可访问的地址。
+
 ## 数据持久化与备份
 
 容器以 UID/GID 10001 运行，Docker 新建命名卷时继承镜像 `/app/data` 的目录权限。默认使用命名卷，无需手动创建宿主机目录或执行 `chmod`。该 H2 配置用于单实例，不要扩容 `app` 副本。

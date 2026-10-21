@@ -54,8 +54,14 @@ function start() {
   return {container, volume: volume.Name};
 }
 
-async function json(path, options) {
-  const response = await fetch(origin + path, {...options, signal: AbortSignal.timeout(10_000)});
+async function json(path, options = {}) {
+  // Compose commands block this process while restarting the server. Do not retain
+  // an HTTP socket whose close event cannot be processed until Compose returns.
+  const response = await fetch(origin + path, {
+    ...options,
+    headers: {...options.headers, Connection: 'close'},
+    signal: AbortSignal.timeout(10_000),
+  });
   assert.equal(response.status, 200, `${path}: ${response.status} ${await response.clone().text()}`);
   return response.json();
 }
