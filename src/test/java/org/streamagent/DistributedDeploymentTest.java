@@ -112,7 +112,7 @@ class DistributedDeploymentTest {
             var http=HttpClient.newHttpClient();
             String jwt=SessionSecurityTest.token("cluster-tenant","cluster-user","runs:read runs:execute runs:cancel","test-issuer","test-app",System.currentTimeMillis()+600000);
             var created=http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+gateway1+"/api/sessions")).header("Authorization",jwt).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString("{\"client_stream_id\":\"authenticated_cluster\"}")).build(),HttpResponse.BodyHandlers.ofString());
-            assertEquals(200,created.statusCode(),created.body());var authenticated=new com.fasterxml.jackson.databind.ObjectMapper().readTree(created.body());
+            assertEquals(200,created.statusCode(),created.body());var authenticated=((com.fasterxml.jackson.databind.node.ObjectNode)WirePeer.JSON.readTree(created.body())).put("identity_token",jwt);
             assertEquals("cluster-tenant",cluster.db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,authenticated.path("session_id").asText()));
             var deniedCreate=http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+gateway2+"/api/sessions")).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString("{\"client_stream_id\":\"anonymous\"}")).build(),HttpResponse.BodyHandlers.discarding());assertEquals(401,deniedCreate.statusCode());
             try(var peer=new WirePeer("http://127.0.0.1:"+gateway1,authenticated,0)) {

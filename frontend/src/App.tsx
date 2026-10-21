@@ -31,6 +31,7 @@ import {
   FileText,
   History,
   LoaderCircle,
+  LogOut,
   Menu,
   MessageSquare,
   Mic,
@@ -453,14 +454,18 @@ function Sidebar({
               <span>保存在此浏览器，随时切回</span>
             </div>
           </div>
-          <div className="profile">
-            <span className="profile-avatar">S</span>
+          <div className="profile" data-account-key={snapshot.account?.accountKey}>
+            <span className="profile-avatar">{snapshot.account ? Array.from(snapshot.account.displayName || snapshot.account.user)[0]?.toUpperCase() : "S"}</span>
             <div>
-              <strong>我的工作空间</strong>
-              <span>{snapshot.authRequired ? "已启用身份验证" : "本地开发环境"}</span>
+              <strong id="account-display-name">{snapshot.account?.displayName || "我的工作空间"}</strong>
+              <span id="account-owner" title={snapshot.account ? `${snapshot.account.tenant} / ${snapshot.account.user}` : undefined}>{snapshot.account ? `${snapshot.account.tenant} / ${snapshot.account.user}` : "本地开发环境"}</span>
             </div>
             <span className={`connection-dot${snapshot.ready ? " online" : ""}`} />
           </div>
+          {snapshot.account && <div className="account-actions">
+            <button type="button" id="switch-account" onClick={() => controller.logoutAccount().catch(ignoreReportedError)}><RotateCcw size={13} />切换账户</button>
+            <button type="button" id="logout-account" onClick={() => controller.logoutAccount().catch(ignoreReportedError)}><LogOut size={13} />退出登录</button>
+          </div>}
         </div>
       </aside>
     </>
@@ -559,7 +564,7 @@ function ClientAlerts({ snapshot }: { snapshot: ChatSnapshot }) {
   );
 }
 
-function Login({ visible, cancellable, creating }: { visible: boolean; cancellable: boolean; creating: boolean }) {
+function Login({ visible, cancellable, creating, accountGate = false }: { visible: boolean; cancellable: boolean; creating: boolean; accountGate?: boolean }) {
   const controller = useController();
   const [token, setToken] = useState("");
   useEffect(() => {
@@ -579,8 +584,8 @@ function Login({ visible, cancellable, creating }: { visible: boolean; cancellab
     >
       <ShieldCheck size={20} />
       <div className="login-content">
-        <label htmlFor="identity-token">验证身份后继续</label>
-        <p>输入登录系统签发的访问令牌，仅用于本次认证。</p>
+        <label htmlFor="identity-token">{accountGate ? "登录你的账户" : "验证身份后继续"}</label>
+        <p>{accountGate ? "输入登录系统签发的访问令牌。令牌仅保留在当前页面，刷新后需重新登录。" : "输入当前账户的新访问令牌；切换用户请先退出登录。"}</p>
         <div className="login-input-row">
           <input
             id="identity-token"
@@ -592,7 +597,7 @@ function Login({ visible, cancellable, creating }: { visible: boolean; cancellab
             required
           />
           <button type="submit" className="primary-button">
-            连接 <ArrowRight size={14} />
+            {accountGate ? "登录" : "连接"} <ArrowRight size={14} />
           </button>
           {cancellable && <button type="button" id="cancel-identity" className="text-action" onClick={() => controller.cancelLogin().catch(ignoreReportedError)}>{creating ? "取消新建" : "取消认证"}</button>}
         </div>
@@ -761,18 +766,54 @@ function Details({
 }
 
 export function App() {
+  const [generation, setGeneration] = useState(0);
+  return <AccountWorkspace key={generation} restart={() => setGeneration(current => current + 1)} />;
+}
+
+function AccountWorkspace({ restart }: { restart: () => void }) {
   const [controller] = useState(createChatController);
   const snapshot = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,
   );
   useEffect(() => controller.attach(), [controller]);
+  useEffect(() => {
+    if (!snapshot.accountLoggedOut) return;
+    let current = true;
+    controller.logoutAccount({broadcast:false}).catch(ignoreReportedError).finally(() => {
+      if (current) restart();
+    });
+    return () => { current = false; };
+  }, [controller, snapshot.accountLoggedOut]);
   const drafts = useRef(new Map<string, string>());
+  const draftAccount = useRef<string | undefined>(undefined);
+  const accountKey = snapshot.account?.accountKey || (snapshot.authRequired ? "locked" : "anonymous");
+  if (draftAccount.current !== accountKey) {
+    drafts.current.clear();
+    draftAccount.current = accountKey;
+  }
   return (
     <ControllerContext.Provider value={controller}>
-      <ConversationWorkspace key={snapshot.sessionId || "initial"} controller={controller} snapshot={snapshot} drafts={drafts.current} />
+      {snapshot.accountLocked ? <AccountGate snapshot={snapshot} /> : <ConversationWorkspace key={`${snapshot.accountEpoch}:${snapshot.sessionId || "initial"}`} controller={controller} snapshot={snapshot} drafts={drafts.current} />}
     </ControllerContext.Provider>
   );
+}
+
+function AccountGate({ snapshot }: { snapshot: ChatSnapshot }) {
+  return <main id="account-gate" className="account-gate" aria-label="账户登录">
+    <a className="brand" href="/"><BrandMark /><span>stream<span className="brand-light">agent</span><span className="brand-period">.</span></span></a>
+    <section className="account-gate-card">
+      <span className="account-gate-icon"><ShieldCheck size={28} strokeWidth={1.5} /></span>
+      <p className="account-gate-eyebrow">你的对话，只属于你的账户</p>
+      <h1>验证身份，继续对话。</h1>
+      <p className="account-gate-description">登录成功后恢复此账户保存在当前浏览器的历史与待确认消息。切换账户后，各自的对话独立保存。</p>
+      <Login visible={snapshot.authPrompt} cancellable={false} creating={false} accountGate />
+      {!snapshot.authPrompt && !snapshot.stopped && <p id="status" className="account-gate-status" role="status"><LoaderCircle size={15} className="spin" />{snapshot.status}</p>}
+      <ClientAlerts snapshot={snapshot} />
+      <p className="account-gate-note">验证成功前不会打开本地会话历史。退出登录不会删除已保存的对话或停止已接受的任务。</p>
+    </section>
+    <a className="account-gate-admin" href="/admin/" target="_blank" rel="noopener noreferrer"><ShieldCheck size={14} />管理后台<ArrowRight size={13} /></a>
+  </main>;
 }
 
 // A runtime owns a message repository; remount it when selecting another session.

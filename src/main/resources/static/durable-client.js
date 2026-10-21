@@ -1,4 +1,5 @@
 import {uuid,WriterLease,WriterOwnershipError} from './client-ownership.js';
+import {openChatDatabase,migrateLegacyAccount} from './account-storage.js';
 
 export function reconnectDelay(attempt, random = Math.random) {
   const ceiling = Math.min(30000,1000 * 2 ** Math.min(attempt,5));
@@ -36,25 +37,45 @@ export class DurableClient {
   constructor(handlers) { Object.assign(this, handlers); this.ready = false; this.inflight = null; this.halted = false; this.retryAttempt = 0;
     this.httpControllers = new Set();
     this.conversations=Object.freeze([]);this.agents=Object.freeze([]);this.transitioning=false;this.sessionEpoch=0;this.eventChains=new Set();
+    this.account=null;this.identityToken=null;this.accountEpoch=0;
     this.transport = {heartbeat_interval_ms:15000,heartbeat_timeout_ms:45000,connect_timeout_ms:10000,max_frame_bytes:32768,queue_events:128,queue_bytes:4194304};
   }
   async start() {
     const stopped = new Promise(resolve => { this.resolveStopped=resolve; });
+    this.closed=new Promise(resolve=>{this.resolveClosed=resolve;});
     window.addEventListener('pagehide',() => this.stop(),{once:true});
-    const run=async()=>{
-      try {
-      this.db = await new Promise((resolve,reject) => {
-        const request = indexedDB.open('stream-agent-v2',2);
-        request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains('state')) request.result.createObjectStore('state'); if (!request.result.objectStoreNames.contains('audio')) request.result.createObjectStore('audio'); };
-        request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
-      });
+    try {
+      // Identity is verified before opening ANY chat database or acquiring its
+      // writer. A reload never unlocks cached account data without a fresh JWT.
+      const {response:config,data:configuration}=await this.request('/api/config',{},true);
+      if(!config.ok)throw new Error('读取连接配置失败');
+      this.authRequired=configuration.auth_required;Object.assign(this.transport,configuration.transport || {});this.onConfig?.(configuration);
+      if(this.authRequired){
+        this.loginController=new AbortController();
+        while(!this.stopped && !this.account){
+          const token=await this.authenticate?.(this.loginController.signal);
+          if(this.stopped)return;
+          if(!token)continue;
+          try{await this.verifyAccount(token,this.loginController.signal);}catch(error){if(this.stopped)return;this.onError(error);}
+        }
+        if(this.stopped)return;
+        this.installAccountBroadcast();
+      }
+      const run=async()=>{
+      this.db=await openChatDatabase(this.authRequired?`stream-agent-account-${this.account.accountKey}`:'stream-agent-v2');
       if(this.stopped)return;
       this.writer=new WriterLease(this.db,{onLost:error=>{this.onError?.(error);this.onStatus?.('会话写入权已失效，请刷新页面；消息已保留');this.stop();}});
       await this.writer.acquire();if(this.stopped)return;
-      const {response:config,data:configuration} = await this.request('/api/config',{},true);
-      if (!config.ok) throw new Error('读取连接配置失败');
-      this.authRequired=configuration.auth_required;
-      Object.assign(this.transport,configuration.transport || {});this.onConfig?.(configuration);
+      if(this.authRequired){
+        let retry=0;
+        while(!this.stopped)try{await migrateLegacyAccount(this,{metadata,normalizeState});break;}catch(error){
+          if(this.stopped)return;
+          this.onStatus('旧版会话迁移尚未完成，正在重试；不会替换原有待发消息');
+          if(!retry)this.onError(new Error('旧版会话暂时无法验证或保存，原始数据仍保留；请检查网络或关闭旧页面'));
+          await Promise.race([stopped,new Promise(resolve=>setTimeout(resolve,Math.min(5000,500*2**Math.min(retry++,4))))]);
+        }
+      }
+      if(this.stopped)return;
       await this.change(s => s,{sessionId:null});this.halted=Boolean(this.state.rejection);if(this.stopped)return;
       if (!this.state.credentials) {
         this.loginController=new AbortController();
@@ -63,19 +84,52 @@ export class DurableClient {
       }
       if(this.stopped)return;this.onState(this.state); this.connect();
       await stopped;
-      }catch(error){this.stop();throw error;}
-      finally {try {await this.writer?.release();} finally {this.db?.close();}}
-    };
-    if(navigator.locks?.request) {
-      return navigator.locks.request('stream-agent-session-writer',{ifAvailable:true},lock=>{
+      };
+      if(navigator.locks?.request)await navigator.locks.request(this.authRequired?`stream-agent-session-writer:${this.account.accountKey}`:'stream-agent-session-writer',{ifAvailable:true},lock=>{
         if(!lock)throw new Error('当前会话已在另一个标签页打开，请只保留一个写入页面');
         return run();
       });
+      else await run();
+    }catch(error){this.stop();throw error;}
+    finally {
+      try{await Promise.allSettled([...this.eventChains,this.playChain,this.transitionChain].filter(Boolean));await this.writer?.release();}
+      finally{this.db?.close();this.db=null;this.resolveClosed?.();}
     }
-    return run();
   }
+  get accountLocked(){return Boolean(this.authRequired && !this.account);}
+  async verifyAccount(raw,signal,{sameOwner=false}={}) {
+    const token=typeof raw==='string'?raw.replace(/^Bearer\s+/i,'').trim():'';
+    if(!token)throw new Error('请输入有效登录凭证');
+    const epoch=this.accountEpoch;
+    const {response,data}=await this.request('/api/identity',{headers:{Authorization:'Bearer '+token}},true,signal);
+    if(this.stopped || epoch!==this.accountEpoch || signal?.aborted)throw new DOMException('认证已取消','AbortError');
+    if(!response.ok || !data || !/^[a-f0-9]{64}$/.test(data.accountKey) || typeof data.tenant!=='string' || typeof data.user!=='string' || !Number.isFinite(data.expiresAt) || data.expiresAt<=Date.now())throw new Error('登录凭证无效或已过期，请重新登录');
+    if(sameOwner && (!this.account || data.accountKey!==this.account.accountKey || data.tenant!==this.account.tenant || data.user!==this.account.user))throw new Error('此凭证属于其他账号，请使用“切换账号”；原账号消息已保留');
+    this.identityToken=token;this.account=Object.freeze({tenant:data.tenant,user:data.user,displayName:typeof data.displayName==='string'?data.displayName:data.user,expiresAt:data.expiresAt,accountKey:data.accountKey});
+    clearTimeout(this.identityExpiry);
+    this.identityExpiry=setTimeout(()=>this.logoutAccount({expired:true}),Math.min(2147483647,Math.max(0,data.expiresAt-Date.now())));
+    this.onAccount?.(this.account);return token;
+  }
+  installAccountBroadcast() {
+    if(typeof BroadcastChannel==='function'){
+      this.accountChannel=new BroadcastChannel('stream-agent-account-events');
+      this.accountChannel.onmessage=event=>{if(event.data?.type==='logout' && event.data.accountKey===this.account?.accountKey)this.logoutAccount({broadcast:false,remote:true});};
+    }
+    this.accountStorageListener=event=>{if(event.key==='stream-agent-account-logout' && event.newValue)try{const value=JSON.parse(event.newValue);if(value.accountKey===this.account?.accountKey)this.logoutAccount({broadcast:false,remote:true});}catch{}};
+    window.addEventListener('storage',this.accountStorageListener);
+  }
+  logoutAccount({broadcast=true,remote=false,expired=false}={}) {
+    if(this.accountLogout)return this.accountLogout;
+    this.accountLogout=this.closed || Promise.resolve();
+    const accountKey=this.account?.accountKey;
+    if(broadcast && accountKey){const message={type:'logout',accountKey,nonce:uuid()};this.accountChannel?.postMessage(message);try{localStorage.setItem('stream-agent-account-logout',JSON.stringify(message));localStorage.removeItem('stream-agent-account-logout');}catch{}}
+    this.loggedOut=true;this.stop();this.onAccount?.(null,{loggedOut:true,remote,expired});
+    return this.accountLogout;
+  }
+  switchAccount(){return this.logoutAccount();}
   ownsWriter() {
     if(this.stopped)return false;
+    if(this.authRequired && this.account && this.account.expiresAt<=Date.now()){this.logoutAccount({expired:true});return false;}
     return !this.writer || this.writer.check();
   }
   publishConversations(list) {
@@ -89,7 +143,7 @@ export class DurableClient {
     if(!this.writer?.check())return Promise.reject(this.writer?.error || new WriterOwnershipError());
     return new Promise((resolve,reject) => {
       const tx = this.db.transaction(['state','audio'],'readwrite'); const store = tx.objectStore('state');
-      let result,failure,catalogue;
+      let result,failure,catalogue;const accountEpoch=this.accountEpoch;
       this.writer.assert(tx,()=>{
         const read = store.get('session');
         read.onsuccess = () => {
@@ -111,7 +165,7 @@ export class DurableClient {
           }catch(error){failure=error;tx.abort();}};
         };
       },error=>{failure=error;});
-      tx.oncomplete = () => { this.state = result;this.publishConversations(catalogue);resolve(result); };
+      tx.oncomplete = () => { if(!this.stopped && accountEpoch===this.accountEpoch){this.state = result;this.publishConversations(catalogue);}resolve(result); };
       tx.onerror = () => reject(failure || tx.error); tx.onabort = () => reject(failure || tx.error || new Error('本地持久化失败'));
     });
   }
@@ -133,15 +187,17 @@ export class DurableClient {
   async createCredentials({token,signal,agentId}={}) {
     const headers={'Content-Type':'application/json'};
     if(this.authRequired){
+      token ??= this.identityToken;
       token ??= await this.authenticate?.(signal);
       if(signal?.aborted || this.stopped)throw signal?.reason || sessionChanged();
       if(!token)throw new DOMException('已取消新建对话，原会话已保留','AbortError');
-      headers.Authorization='Bearer '+token;
+      if(token.replace(/^Bearer\s+/i,'').trim()!==this.identityToken)token=await this.verifyAccount(token,signal,{sameOwner:Boolean(this.account)});
+      headers.Authorization='Bearer '+this.identityToken;
     }
     const {response,data}=await this.request('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:uuid(),...(agentId?{agent_id:agentId}:{})})},true,signal);
     if(!response.ok)throw new Error(response.status===401 || response.status===403?'创建会话失败，请检查登录凭证；原会话已保留':'创建会话失败，原会话已保留');
     if(!data || typeof data.session_id!=='string' || typeof data.resume_token!=='string' || typeof data.client_stream_id!=='string')throw new Error('创建会话响应格式无效，原会话已保留');
-    return data;
+    return {session_id:data.session_id,resume_token:data.resume_token,client_stream_id:data.client_stream_id,...(typeof data.agent_id==='string'?{agent_id:data.agent_id}:{})};
   }
   async loadAgents(signal) {
     const credentials=this.state?.credentials;
@@ -247,7 +303,8 @@ export class DurableClient {
           if(activate || isActive)store.put(result,'session');
         }catch(error){failure=error;tx.abort();}};
       },error=>{failure=error;});
-      tx.oncomplete=()=>{signal?.removeEventListener('abort',abort);if(activate || isActive){this.state=result;this.halted=Boolean(result.rejection);this.onState(this.state);}this.publishConversations(catalogue);resolve(result);};
+      const accountEpoch=this.accountEpoch;
+      tx.oncomplete=()=>{signal?.removeEventListener('abort',abort);if(!this.stopped && accountEpoch===this.accountEpoch){if(activate || isActive){this.state=result;this.halted=Boolean(result.rejection);this.onState(this.state);}this.publishConversations(catalogue);}resolve(result);};
       tx.onerror=tx.onabort=()=>{signal?.removeEventListener('abort',abort);reject(failure || tx.error || new Error('本机会话保存失败'));};
     });
   }
@@ -281,7 +338,9 @@ export class DurableClient {
     parentSignal?.addEventListener('abort',abort,{once:true});
     const timeout=setTimeout(()=>controller.abort(new DOMException('请求超时，正在恢复连接','TimeoutError')),this.transport.connect_timeout_ms);
     try {
-      const response=await fetch(url,{...options,signal:controller.signal});
+      const headers=new Headers(options.headers);
+      if(this.authRequired && this.identityToken && url.startsWith('/api/sessions/'))headers.set('X-Identity-Token','Bearer '+this.identityToken);
+      const response=await fetch(url,{...options,headers,signal:controller.signal});
       const data=json && response.ok?await response.json():undefined;
       if(controller.signal.aborted)throw controller.signal.reason;
       return {response,data};
@@ -293,7 +352,10 @@ export class DurableClient {
   }
   stop() {
     if(this.stopped)return;
-    this.stopped=true;this.connectController?.abort();this.loginController?.abort();this.transitionController?.abort();
+    this.stopped=true;this.accountEpoch++;this.sessionEpoch++;this.connectController?.abort();this.loginController?.abort();this.transitionController?.abort();
+    clearTimeout(this.identityExpiry);this.identityToken=null;this.account=null;this.accountChannel?.close();
+    if(this.accountStorageListener)window.removeEventListener('storage',this.accountStorageListener);
+    if(this.authRequired){this.state=null;this.conversations=Object.freeze([]);this.agents=Object.freeze([]);this.onState(null);this.onConversations?.(this.conversations);this.onAgents?.(this.agents);this.onAccount?.(null);}
     for(const controller of this.httpControllers)controller.abort();
     this.clearTimers();const ws=this.ws;this.ws=null;this.ready=false;ws?.close();this.onDisconnect?.();this.resolveStopped?.();
     this.writer?.release().catch(error=>this.onError?.(error));
@@ -313,10 +375,22 @@ export class DurableClient {
         const {response}=await this.request(`/api/sessions/${c.session_id}`,{headers:{Authorization:'Bearer '+c.resume_token,'X-Client-Stream':c.client_stream_id}},false,attempt.signal);
         if(!current())return;
         if(response.status===401 || refreshIdentity){
-          this.onStatus('登录已过期，请重新认证；未确认消息仍保留');
-          const token=await this.authenticate?.(attempt.signal);if(!current())return;
-          if(!token){this.connectionBlocked=true;throw new Error('重新认证未完成，消息已保留');}
-          const {response:refreshed}=await this.request(`/api/sessions/${c.session_id}/identity`,{method:'POST',headers:{Authorization:'Bearer '+token,'X-Session-Token':c.resume_token,'X-Client-Stream':c.client_stream_id}},false,attempt.signal);
+          const refresh=token=>this.request(`/api/sessions/${c.session_id}/identity`,{method:'POST',headers:{Authorization:'Bearer '+token,'X-Session-Token':c.resume_token,'X-Client-Stream':c.client_stream_id}},false,attempt.signal);
+          let refreshed;
+          // The account JWT was already verified before opening this store.
+          // Renew an older session identity with that proof before asking again.
+          if(!refreshIdentity && this.identityToken){
+            ({response:refreshed}=await refresh(this.identityToken));if(!current())return;
+            if(!refreshed.ok && refreshed.status>=500)throw new Error('身份服务暂时不可用，正在重试；消息已保留');
+          }
+          if(!refreshed?.ok){
+            this.onStatus('登录已过期，请重新认证；未确认消息仍保留');
+            const token=await this.authenticate?.(attempt.signal);if(!current())return;
+            if(!token){this.connectionBlocked=true;throw new Error('重新认证未完成，消息已保留');}
+            let verified;
+            try{verified=await this.verifyAccount(token,attempt.signal,{sameOwner:true});}catch(error){this.connectionBlocked=true;throw error;}
+            ({response:refreshed}=await refresh(verified));
+          }
           if(!current())return;
           if(!refreshed.ok){
             if(refreshed.status<500){this.connectionBlocked=true;throw new Error('重新认证失败：必须使用原租户和用户，已撤销会话不能恢复；消息已保留');}
@@ -354,7 +428,7 @@ export class DurableClient {
       // took its lease. Fence it before it can replace the server connection.
       try { await this.change(s=>s);if(ws!==this.ws || !this.ownsWriter())return; }
       catch(error){if(ws===this.ws && !this.stopped){this.onError(error);this.reconnect(ws);}return;}
-      try { this.send(ws,JSON.stringify({type:'session.resume',...this.state.credentials,last_server_seq:this.state.cursor})); }
+      try { this.send(ws,JSON.stringify({type:'session.resume',...this.state.credentials,last_server_seq:this.state.cursor,...(this.authRequired?{identity_token:this.identityToken}:{})})); }
       catch (error) { this.onError(error);this.reconnect(ws);return; }
       let nextPing = performance.now() + this.transport.heartbeat_interval_ms;
       this.heartbeat = setInterval(() => {

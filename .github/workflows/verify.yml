@@ -61,6 +61,7 @@ jobs:
       - run: node --check src/main/resources/static/pcm-worklet.js
       - run: node --check src/main/resources/static/durable-client.js
       - run: node --check src/main/resources/static/client-ownership.js
+      - run: node --check src/main/resources/static/account-storage.js
       - run: node --check src/main/resources/static/chat-controller.js
       - run: node --check scripts/collect-web-licenses.mjs
       - run: npx playwright install --with-deps chromium

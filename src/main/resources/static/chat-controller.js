@@ -21,7 +21,11 @@ export class ChatController {
     this._conversations = Object.freeze([]);
     this._detailRequests = new Set();
     this._resumeSecrets = new Set();
+    this._identitySecrets = new Set();
     this._switching = false;
+    this._account = null;
+    this._accountEpoch = 0;
+    this._accountLoggedOut = false;
     this._playing = new Map();
     this._cancelled = new Set();
     this._playAt = 0;
@@ -31,7 +35,8 @@ export class ChatController {
     this._client = createClient({
       onConfig:config => { this._config = Object.freeze({...config});this._publish(); },
       authenticate:signal => this._authenticate(signal),
-      onState:state => { this._state = this._publicState(state);this._publish(); },
+      onAccount:(account,options) => this._setAccount(account,options),
+      onState:state => { if(this._stopped)return;this._state = this._publicState(state);this._publish(); },
       onConversations:conversations => { this._conversations = conversations || [];this._publish(); },
       onAgents:() => this._publish(),
       onError:error => this._report(error),
@@ -39,6 +44,7 @@ export class ChatController {
       onDisconnect:() => { this._clearPlayback();this._publish(); },
       onAudio:() => this._pumpPlayback(),
       onEvent:async event => {
+        if(this._stopped || this._client.authRequired && !this._account)return;
         if (event.type === 'generation.cancelled') {
           this._cancelled.add(event.generation_id);
           this._clearPlayback();
@@ -75,11 +81,40 @@ export class ChatController {
     });
   }
 
+  _setAccount(account,{loggedOut=false}={}) {
+    const verified=account && typeof account.tenant==='string' && typeof account.user==='string' && typeof account.accountKey==='string' ? Object.freeze({
+      tenant:account.tenant,user:account.user,displayName:typeof account.displayName==='string'?account.displayName:account.user,
+      expiresAt:Number(account.expiresAt) || 0,accountKey:account.accountKey,
+    }):null;
+    if(this._account?.accountKey!==verified?.accountKey || !verified) {
+      this._accountEpoch++;
+      this._sessionEpoch++;
+      this._conversationChange?.abort();
+      this._abortDetails();
+      this._clearPlayback();
+      this._state=null;
+      this._conversations=Object.freeze([]);
+      this._errors=Object.freeze([]);
+      this._cancelled.clear();
+      this._resumeSecrets.clear();
+      if(!verified)this._identitySecrets.clear();
+      clearTimeout(this._recordingTimer);
+      this._recordingStart=null;
+      const recording=this._recording;
+      this._recording=null;
+      if(recording)this._releaseRecording(recording).catch(()=>{});
+    }
+    this._account=verified;
+    if(loggedOut){this._accountLoggedOut=true;this._status='账户已退出';this.stop();}
+    this._publish();
+  }
+
   _publish() {
     const client = this._client;
-    const sessionId = client?.state?.credentials?.session_id || null;
+    const accountLocked=Boolean(client?.authRequired && !this._account);
+    const sessionId = accountLocked?null:client?.state?.credentials?.session_id || null;
     const switching = this._switching || Boolean(client?.transitioning);
-    const conversations = Object.freeze((client?.conversations || this._conversations).map(conversation => Object.freeze({
+    const conversations = Object.freeze((accountLocked?[]:client?.conversations || this._conversations).map(conversation => Object.freeze({
       id:conversation.id,
       title:conversation.title || '新对话',
       updatedAt:conversation.updated_at || conversation.created_at || 0,
@@ -89,24 +124,28 @@ export class ChatController {
       ...(conversation.status ? {status:conversation.status} : {})
     })));
     this._snapshot = Object.freeze({
-      state:this._switching ? null : this._state,
+      state:accountLocked || this._switching ? null : this._state,
+      account:this._account,
+      accountLocked,
+      accountEpoch:this._accountEpoch,
+      accountLoggedOut:this._accountLoggedOut,
       conversations,
       switching,
       status:this._status,
       config:this._config,
       errors:this._errors,
       authPrompt:Boolean(this._authentication),
-      authCancellable:Boolean(this._authentication && (this._switching || sessionId)),
+      authCancellable:!accountLocked && Boolean(this._authentication && (this._switching || sessionId)),
       authRequired:Boolean(client?.authRequired),
       sessionId,
-      agentId:client?.state?.credentials?.agent_id || 'default',
-      agents:Object.freeze((client?.agents || []).map(({id,name})=>Object.freeze({id,name}))),
-      connectionEpoch:client?.connectionEpoch || null,
+      agentId:accountLocked?'default':client?.state?.credentials?.agent_id || 'default',
+      agents:Object.freeze((accountLocked?[]:client?.agents || []).map(({id,name})=>Object.freeze({id,name}))),
+      connectionEpoch:accountLocked?null:client?.connectionEpoch || null,
       canRecord:this._canRecord,
       recording:Boolean(this._recording),
       recordingStarting:Boolean(this._recordingStart),
       playbackEnabled:this._playbackContext?.state === 'running',
-      ready:!switching && Boolean(client?.ready),
+      ready:!accountLocked && !switching && Boolean(client?.ready),
       halted:Boolean(client?.halted),
       connectionBlocked:Boolean(client?.connectionBlocked),
       started:this._started,
@@ -118,12 +157,15 @@ export class ChatController {
   }
 
   _report(error) {
+    if(this._accountLoggedOut || this._stopped && this._client?.authRequired)return;
     if (error?.name === 'AbortError' && (this._stopped || this._client?.stopped || error.conversationCancelled)) return;
     let message = error instanceof Error ? error.message : '操作失败，请重试';
     const resumeToken = this._client?.state?.credentials?.resume_token;
     for (const token of this._resumeSecrets) message = message.split(token).join('[已隐藏凭证]');
+    for (const token of this._identitySecrets) message = message.split(token).join('[已隐藏凭证]');
     if (resumeToken) message = message.split(resumeToken).join('[已隐藏凭证]');
     message = message.replace(/Bearer\s+[^\s,;]+/gi,'Bearer [已隐藏凭证]');
+    message = message.replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,'[已隐藏凭证]');
     this._errors = Object.freeze([...this._errors,Object.freeze({id:++this._errorId,message})].slice(-8));
     this._publish();
   }
@@ -134,11 +176,14 @@ export class ChatController {
   }
 
   async _operation(operation, {duringTransition = false} = {}) {
+    const accountEpoch=this._accountEpoch;
     try {
       if (this._stopped || this._client.stopped) throw new Error('连接已停止，请刷新页面恢复；未确认消息仍保留在本机');
       if (!duringTransition && (this._switching || this._client.transitioning)) throw new Error('会话正在切换，请稍候');
+      if (!duringTransition && this._client.authRequired && !this._account) throw new Error('请先验证账户身份，再访问保存的对话');
       return await operation();
     } catch (error) {
+      if(accountEpoch!==this._accountEpoch || this._accountLoggedOut)throw conversationAbort();
       this._report(error);
       throw error;
     } finally {
@@ -198,6 +243,14 @@ export class ChatController {
     this._publish();
   }
 
+  logoutAccount({broadcast=true}={}) {
+    if(this._logoutPromise)return this._logoutPromise;
+    if(!this._client.authRequired)return Promise.resolve();
+    const release=this._client.logoutAccount?.({broadcast});
+    if(!this._accountLoggedOut)this._setAccount(null,{loggedOut:true});
+    return this._logoutPromise=Promise.resolve(release).finally(()=>this._publish());
+  }
+
   _authenticate(signal) {
     this._authentication?.finish('');
     if (this._stopped || signal?.aborted) return Promise.resolve('');
@@ -220,7 +273,10 @@ export class ChatController {
     return this._operation(() => {
       if (!this._authentication) throw new Error('当前没有待完成的登录请求');
       if (typeof token !== 'string' || !token.trim()) throw new Error('请输入登录凭证');
-      this._authentication.finish(token.trim());
+      const value=token.trim();
+      this._identitySecrets.add(value);
+      this._identitySecrets.add(value.replace(/^Bearer\s+/i,''));
+      this._authentication.finish(value);
     },{duringTransition:true});
   }
 
@@ -301,7 +357,7 @@ export class ChatController {
     const request = new AbortController(), signal = request.signal;
     const cancelled = () => signal.aborted || this._stopped || this._client.stopped || epoch !== this._sessionEpoch;
     const abort = () => new DOMException('任务详情读取已取消','AbortError');
-    if (callerSignal?.aborted || this._switching || this._client.transitioning) throw abort();
+    if (callerSignal?.aborted || this._switching || this._client.transitioning || this._client.authRequired && !this._account) throw abort();
     if (this._stopped || this._client.stopped) throw new Error('连接已停止，请刷新页面后读取任务详情');
     const credentials = this._client.state?.credentials;
     if (!credentials?.session_id || !credentials.resume_token || !credentials.client_stream_id) throw new Error('会话尚未初始化，请等待连接后读取任务详情');
@@ -390,7 +446,7 @@ export class ChatController {
 
   async _pumpPlayback() {
     const client = this._client, context = this._playbackContext;
-    if (this._stopped || client.stopped || this._switching || client.transitioning || this._pumping || context?.state !== 'running' || !client.state) return;
+    if (this._stopped || client.stopped || this._switching || client.transitioning || client.authRequired && !this._account || this._pumping || context?.state !== 'running' || !client.state) return;
     this._pumping = true;
     const epoch = this._playbackEpoch;
     try {

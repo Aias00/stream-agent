@@ -35,6 +35,7 @@ export default defineConfig(({ command }) => ({
         "/chat-controller.js",
         "/durable-client.js",
         "/client-ownership.js",
+        "/account-storage.js",
         "/pcm-worklet.js",
       ].map((path) => [path, { target: server, ws: path === "/ws" }]),
     ),

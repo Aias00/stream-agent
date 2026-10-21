@@ -67,6 +67,11 @@ export interface ConversationSummary {
 }
 
 export interface ChatSnapshot {
+  /** Verified server identity summary. JWT credentials never enter snapshots. */
+  readonly account: Readonly<{tenant: string;user: string;displayName: string;expiresAt: number;accountKey: string}> | null;
+  readonly accountLocked: boolean;
+  readonly accountEpoch: number;
+  readonly accountLoggedOut: boolean;
   readonly state: ChatState | null;
   readonly conversations: readonly ConversationSummary[];
   readonly switching: boolean;
@@ -216,6 +221,8 @@ export class ChatController {
   start(): void;
   /** Terminal shutdown. Create a new controller for a later independent mount. */
   stop(): void;
+  /** Clears loaded account state and waits for durable storage ownership to be released. */
+  logoutAccount(options?: {broadcast?: boolean}): Promise<void>;
   dismissError(id: number): void;
   login(token: string): Promise<void>;
   /** Cancels new-conversation or existing-session authentication; pending commands are preserved. */

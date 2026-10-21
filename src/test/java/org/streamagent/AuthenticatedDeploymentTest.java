@@ -32,9 +32,9 @@ class AuthenticatedDeploymentTest {
         return request(port,"POST","/api/sessions",authorization==null?Map.of():Map.of("Authorization",authorization),WirePeer.JSON.writeValueAsString(Map.of("client_stream_id",UUID.randomUUID().toString())));
     }
     static JsonNode create(int port,String tenant,String user,String scopes)throws Exception {
-        var response=createResponse(port,jwt(tenant,user,scopes));assertEquals(200,response.statusCode(),response.body());return WirePeer.JSON.readTree(response.body());
+        String caller=jwt(tenant,user,scopes);var response=createResponse(port,caller);assertEquals(200,response.statusCode(),response.body());return ((com.fasterxml.jackson.databind.node.ObjectNode)WirePeer.JSON.readTree(response.body())).put("identity_token",caller);
     }
-    static Map<String,String> capability(JsonNode credentials){return Map.of("Authorization","Bearer "+credentials.path("resume_token").asText(),"X-Client-Stream",credentials.path("client_stream_id").asText());}
+    static Map<String,String> capability(JsonNode credentials){return Map.of("Authorization","Bearer "+credentials.path("resume_token").asText(),"X-Client-Stream",credentials.path("client_stream_id").asText(),"X-Identity-Token",credentials.path("identity_token").asText());}
     static HttpResponse<String> refresh(int port,JsonNode credentials,String tenant,String user)throws Exception {
         return request(port,"POST","/api/sessions/"+credentials.path("session_id").asText()+"/identity",Map.of("Authorization",jwt(tenant,user,SCOPES),"X-Session-Token",credentials.path("resume_token").asText(),"X-Client-Stream",credentials.path("client_stream_id").asText()),null);
     }

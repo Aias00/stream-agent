@@ -44,7 +44,7 @@ final class WirePeer implements AutoCloseable {
             public CompletionStage<?> onBinary(WebSocket socket,ByteBuffer data,boolean last){byte[] bytes=new byte[data.remaining()];data.get(bytes);binary.writeBytes(bytes);if(last){byte[] frame=binary.toByteArray();audio.add(frame);binary.reset();
                 if(frame.length>=72&&frame[0]==2){long seq=ByteBuffer.wrap(frame).getLong(40);WirePeer.this.cursor=Math.max(WirePeer.this.cursor,seq);try{durable.add(JSON.readTree("{\"type\":\"audio.chunk\",\"server_seq\":"+seq+"}"));}catch(Exception ex){throw new RuntimeException(ex);}ack(socket,WirePeer.this.cursor);}}socket.request(1);return null;}
         }).join();
-        raw(Map.of("type","session.resume","session_id",this.credentials.path("session_id").asText(),"resume_token",this.credentials.path("resume_token").asText(),"client_stream_id",this.credentials.path("client_stream_id").asText(),"last_server_seq",cursor));
+        raw(Map.of("type","session.resume","session_id",this.credentials.path("session_id").asText(),"resume_token",this.credentials.path("resume_token").asText(),"client_stream_id",this.credentials.path("client_stream_id").asText(),"last_server_seq",cursor,"identity_token",this.credentials.path("identity_token").asText()));
         next=await("session.ready").path("expected_client_seq").asLong();
     }
     void raw(Map<String,?> body)throws Exception {String text=JSON.writeValueAsString(body);transmit(()->ws.sendText(text,true)).join();}
@@ -60,6 +60,6 @@ final class WirePeer implements AutoCloseable {
         while(System.nanoTime()<end){var e=events.poll(100,TimeUnit.MILLISECONDS);if(e!=null&&e.path("type").asText().equals(type))return e;}
         throw new AssertionError("Missing event: "+type+"; received="+durable+"; controls="+controls+"; snapshot="+snapshot());
     }
-    JsonNode snapshot()throws Exception{return JSON.readTree(HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(base+"/api/sessions/"+credentials.path("session_id").asText())).header("Authorization","Bearer "+credentials.path("resume_token").asText()).header("X-Client-Stream",credentials.path("client_stream_id").asText()).build(),HttpResponse.BodyHandlers.ofString()).body());}
+    JsonNode snapshot()throws Exception{return JSON.readTree(HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(base+"/api/sessions/"+credentials.path("session_id").asText())).header("Authorization","Bearer "+credentials.path("resume_token").asText()).header("X-Client-Stream",credentials.path("client_stream_id").asText()).header("X-Identity-Token",credentials.path("identity_token").asText()).build(),HttpResponse.BodyHandlers.ofString()).body());}
     public void close(){ws.abort();}
 }

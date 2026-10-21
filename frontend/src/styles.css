@@ -1092,6 +1092,47 @@ button svg {
   margin-bottom: 13px;
   color: #82956d;
 }
+.account-gate {
+  min-height: 100dvh;
+  padding: 32px 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: radial-gradient(ellipse at 50% 20%, #eef2e8 0, #f7f7f4 60%);
+}
+.account-gate > .brand { align-self: flex-start; }
+.account-gate-card {
+  width: min(100%, 590px);
+  margin: auto;
+  padding: 40px 36px 30px;
+  border: 1px solid #e0e5d9;
+  border-radius: 22px;
+  background: #fdfdfbf5;
+  box-shadow: 0 16px 60px #213e2c08;
+}
+.account-gate-icon { display: inline-flex; padding: 14px; border-radius: 17px; background: #edf3e6; color: var(--green); }
+.account-gate-eyebrow { margin: 23px 0 10px; color: #6e8371; font-size: 12px; letter-spacing: .5px; }
+.account-gate h1 { margin: 0; font-size: clamp(25px, 4vw, 34px); letter-spacing: -1px; font-weight: 600; }
+.account-gate-description { margin: 17px 0 27px; color: #7c877e; font-size: 13px; line-height: 1.9; }
+.account-gate .login-panel { background: #f2f5ec; border-color: #e0e7d8; padding: 17px; margin-bottom: 16px; }
+.account-gate .login-panel > svg { display: none; }
+.account-gate .login-input-row { flex-wrap: wrap; }
+.account-gate .login-input-row input { min-width: min(100%, 240px); }
+.account-gate-note { margin: 20px 0 0; padding-top: 17px; border-top: 1px solid var(--border); color: #8a9287; font-size: 11px; line-height: 1.9; }
+.account-gate-status { display: flex; align-items: center; gap: 9px; color: #728475; font-size: 13px; }
+.account-gate-admin { display: inline-flex; align-items: center; gap: 8px; color: #7e8d7d; font-size: 12px; margin-top: 24px; }
+.profile > div { min-width: 0; }
+.profile strong, .profile > div > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-actions { display: flex; gap: 12px; padding: 0 3px 17px; }
+.account-actions button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 2px; background: none; color: #728172; font-size: 11px; }
+.account-actions button:hover { color: var(--green); }
+@media (max-width: 600px) {
+  .account-gate { padding: 23px 18px; }
+  .account-gate-card { padding: 29px 22px 24px; margin: 35px 0 auto; }
+  .account-gate .login-input-row input { min-width: 100%; }
+  .account-gate .primary-button { width: 100%; justify-content: center; min-height: 40px; }
+  .account-actions button { min-height: 40px; padding: 6px 4px; }
+}
 .login-content {
   flex: 1;
   min-width: 0;

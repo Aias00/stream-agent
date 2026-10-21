@@ -265,3 +265,5 @@ JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户�
 租户治理在 Session 之上增加 tenant policy 锁、跨 Session 活跃任务上限和 UTC 日 / 月 token 预留；身份源可使用 HTTPS JWKS 的 RS256，Session 内只保存验证后的身份快照。管理员撤权会 fencing 连接和任务，并将未知副作用保留为 UNKNOWN。
 
 已实现的[管理后台](admin-console.md)可配置多个 Agent，共用部署模型供应商、分别设置提示词、上下文 / token 预算与工具范围。Session 在创建时固定绑定 Agent，执行开始固定读取一次配置；用户服务端策略仍逐次与原始 JWT scope 取交集，Agent 访问撤权会即时取消并 fence 对应会话。后台使用独立 Cookie、Origin 与 CSRF 校验，默认关闭；没有租户管理员委派、跨 Agent 编排或用户密码系统。
+
+认证会话还要求当前登录 JWT 与 Session 所有者一致：HTTP 使用额外身份请求头，WebSocket / gRPC resume 携带身份凭证；仅恢复 token 不再放行。V12 保存 Run 提交者权限上限，Worker 对 Session / 用户策略与该上限取交集。浏览器在验证身份前不读取聊天分区，按账号保存历史与发件箱，退出清理内存并保留同账号可恢复数据，详见[多用户隔离](user-isolation.md)。

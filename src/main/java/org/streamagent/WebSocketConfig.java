@@ -72,7 +72,7 @@ public class WebSocketConfig {
                         switch (json.path("type").asText()) {
                             case "session.resume" -> event.setResume(org.streamagent.proto.ResumeRequest.newBuilder()
                                 .setSessionId(json.path("session_id").asText()).setResumeToken(json.path("resume_token").asText())
-                                .setClientStreamId(json.path("client_stream_id").asText()).setLastServerSeq(json.path("last_server_seq").asLong()));
+                                .setClientStreamId(json.path("client_stream_id").asText()).setLastServerSeq(json.path("last_server_seq").asLong()).setIdentityToken(json.path("identity_token").asText()));
                             case "event.ack" -> event.setEventAck(org.streamagent.proto.EventAck.newBuilder().setServerSeq(json.path("server_seq").asLong()));
                             case "playback.ack" -> event.setPlaybackAck(org.streamagent.proto.PlaybackAck.newBuilder().setGenerationId(json.path("generation_id").asText()).setOutputSeq(json.path("output_seq").asLong()).setDiscarded(json.path("discarded").asBoolean()));
                             case "run.retry" -> event.setRetryRun(json.path("run_id").asText());
@@ -89,7 +89,7 @@ public class WebSocketConfig {
                         }
                     }
                     return event.build();
-                } catch (Exception ex) { throw new IllegalArgumentException("invalid websocket payload",ex); }
+                } catch (Exception ex) { throw new IllegalArgumentException("invalid websocket payload"); }
             }).concatMap(built -> Flux.interval(Duration.ZERO, Duration.ofMillis(5))
                         .filter(tick -> observer.call.isReady()).next().timeout(Duration.ofMillis(settings.readyTimeoutMs()))
                         .doOnNext(tick -> {

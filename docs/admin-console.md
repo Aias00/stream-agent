@@ -75,7 +75,7 @@ Agent 的工具集还受部署注册目录、`AGENT_TOOLS_ENABLED`、`AGENT_TOOL
 
 聊天端创建新对话时可选择有权使用且已启用的 Agent。`POST /api/sessions` 正文支持 `client_stream_id` 和可选 `agent_id`；省略 ID 时优先选择有权使用且启用的 `default`，否则使用首个可用 Agent。没有可用 Agent 时拒绝创建。服务端同事务保存 `agent_session.agent_id`，旧会话升级时绑定 `default`；后续文字、音频、打断、重试和恢复始终使用该会话的 Agent，客户端不能借助命令字段换绑。
 
-创建会话时按已验证 JWT 主体检查 Agent 权限；已有会话可通过 `GET /api/sessions/{id}/agents` 读取按权限裁剪的可用列表，只返回 ID 与名称，需要该会话的恢复凭据和 `X-Client-Stream`。当前没有单独的 JWT Agent 目录接口。后台目录中的完整配置不下发到普通聊天端。会话历史在当前浏览器按原有规则保存，切换 Agent 不会把已有对话历史、知识或记忆自动复制给新对话。
+创建会话时按已验证 JWT 主体检查 Agent 权限；已有会话可通过 `GET /api/sessions/{id}/agents` 读取按权限裁剪的可用列表，只返回 ID 与名称，需要该会话的恢复凭据和 `X-Client-Stream`，启用用户认证时还需要当前同一所有者的 JWT `X-Identity-Token`。当前没有单独的 JWT Agent 目录接口。后台目录中的完整配置不下发到普通聊天端。普通聊天的[账号隔离](user-isolation.md)独立于管理 Cookie，退出或切换用户不会改变管理员权限。会话历史在当前浏览器按原有规则保存，切换 Agent 不会把已有对话历史、知识或记忆自动复制给新对话。
 
 执行开始时读取该会话绑定的 Agent 配置，在该次执行内固定使用同一份配置。修改提示词、工具或预算影响后续执行；已开始执行的任务继续按自己的配置处理。快照是当前执行内的一致配置，不提供模型输出中间的跨重启续跑；显式重试产生新 Run，并读取当时配置。停用 Agent 阻止新会话和新任务，不自动取消此前已接受的任务，旧会话的历史仍可读取；若要立即撤销某个用户对 Agent 的访问，应调整用户的允许 Agent 范围或阻断身份。每个 Run 仍由一个 Agent 执行，没有自动多 Agent 协作、调度或跨 Agent 工具委派。
 

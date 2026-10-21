@@ -10,19 +10,21 @@
 {"client_stream_id":"浏览器生成的 UUID"}
 ```
 
-返回 session_id、resume_token 和 client_stream_id。客户端将它们保存到 IndexedDB，凭据只保存在本机，不放 URL。
+启用认证时先用 `GET /api/identity` 验证当前 `Authorization: Bearer <JWT>`，创建 Session 也使用该 JWT。返回 session_id、resume_token、client_stream_id 和 agent_id。客户端将它们保存到 IndexedDB，凭据只保存在本机，不放 URL。
 
 连接 `/ws` 后第一条消息：
 
 ```json
-{"type":"session.resume","session_id":"...","resume_token":"...","client_stream_id":"...","last_server_seq":0}
+{"type":"session.resume","session_id":"...","resume_token":"...","client_stream_id":"...","last_server_seq":0,"identity_token":"Bearer 当前有效JWT"}
 ```
 
-服务端校验凭据，递增 connection_epoch，按序补发历史；追上连接建立时的高水位后发送 session.ready，携带 expected_client_seq。之后客户端重发未确认命令。新连接会隔离旧连接，但不取消任务。
+启用认证时服务端同时校验当前 JWT 与 Session 所有者，刷新该所有者的权限；然后校验恢复凭据，递增 connection_epoch，按序补发历史；追上连接建立时的高水位后发送 session.ready，携带 expected_client_seq。之后客户端重发未确认命令。同一权限的重连会隔离旧连接而不取消任务；当前 JWT 缩小权限时沿身份刷新逻辑取消活动任务并 fence 旧输出。
 
-`GET /api/sessions/{id}` 返回任务快照，Header 使用 `Authorization: Bearer <resume_token>` 和 `X-Client-Stream: <client_stream_id>`。快照包含 server_seq、expected_client_seq 和最近 20 个任务；浏览器正常恢复使用事件重放。
+`GET /api/sessions/{id}` 返回任务快照，Header 使用 `Authorization: Bearer <resume_token>` 和 `X-Client-Stream: <client_stream_id>`；启用认证还必须携带 `X-Identity-Token: Bearer <当前JWT>`。快照包含 server_seq、expected_client_seq 和最近 20 个任务；浏览器正常恢复使用事件重放。
 
 `GET /api/sessions/{id}/runs/{run}/steps` 使用相同 Header，并要求 `runs:read`，返回该会话 / 任务的持久步骤：`step_key`、`status`、`started_at`、`finished_at`、`updated_at`。时间单位为 epoch ms，未结束的 `finished_at=0`。跨会话的 Run 不返回记录，不泄漏执行内部数据。
+
+认证客户端只持有 resume_token 时不再放行。账号分区、退出及旧数据 owner 验证迁移见[多用户隔离](user-isolation.md)。
 
 ## 2. 持久命令
 

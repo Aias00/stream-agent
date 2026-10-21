@@ -52,6 +52,7 @@ message ResumeRequest {
   string resume_token = 2;
   string client_stream_id = 3;
   uint64 last_server_seq = 4;
+  string identity_token = 5;
 }
 
 message EventAck { uint64 server_seq = 1; }

@@ -6,6 +6,8 @@ let server,origin;
 test.beforeAll(async()=>{
   server=http.createServer((request,response)=>{
     if(request.url==='/durable-client.js'){response.writeHead(200,{'Content-Type':'text/javascript'});response.end(readFileSync('src/main/resources/static/durable-client.js'));return;}
+    if(request.url==='/account-storage.js'){response.writeHead(200,{'Content-Type':'text/javascript'});response.end(readFileSync('src/main/resources/static/account-storage.js'));return;}
+    if(request.url==='/api/identity'){response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify({tenant:'fixture-tenant',user:'fixture-user',displayName:'Fixture',accountKey:'a'.repeat(64),expiresAt:Date.now()+3600000}));return;}
     if(request.url==='/client-ownership.js'){response.writeHead(200,{'Content-Type':'text/javascript'});response.end(readFileSync('src/main/resources/static/client-ownership.js'));return;}
     if(request.url==='/api/config'){response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify({auth_required:true,transport:{connect_timeout_ms:150}}));return;}
     if(request.url==='/api/sessions'){request.resume();response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify({session_id:'fixture-session',resume_token:'fixture-capability',client_stream_id:'fixture-stream'}));return;}
@@ -22,7 +24,7 @@ async function subject(page){
   await page.evaluate(async()=>{
     const {DurableClient}=await import('/durable-client.js');window.errors=[];window.opens=0;
     window.subject=new DurableClient({onError:error=>errors.push({name:error.name,message:error.message}),onStatus(){},onState(){},onDisconnect(){},authenticate:async()=> 'fixture-token'});
-    subject.transport.connect_timeout_ms=150;subject.authRequired=true;
+    subject.transport.connect_timeout_ms=150;subject.authRequired=true;subject.identityToken='fixture-token';subject.account={tenant:'fixture-tenant',user:'fixture-user',displayName:'Fixture',accountKey:'a'.repeat(64),expiresAt:Date.now()+3600000};
     subject.state={credentials:{session_id:'fixture-session',resume_token:'fixture-capability',client_stream_id:'fixture-stream'},pending:[{command_id:'keep-this-id',client_seq:1,text:'queued'}]};
     subject.openSocket=()=>opens++;
   });
@@ -56,7 +58,7 @@ test('login waiting has no HTTP deadline and a hanging identity refresh retries'
   await subject(page);let refreshes=0;
   await page.route('**/api/sessions/fixture-session',route=>route.fulfill({status:401,contentType:'application/json',body:'{}'}));
   await page.route('**/api/sessions/fixture-session/identity',route=>{refreshes++;if(refreshes===1)return;return route.fulfill({status:200,contentType:'application/json',body:'{}'});});
-  await page.evaluate(()=>{subject.authenticate=async()=>{if(window.loginSupplied)return 'fixture-token';return new Promise(resolve=>{window.finishLogin=()=>{window.loginSupplied=true;resolve('fixture-token');};});};subject.connect();});
+  await page.evaluate(()=>{subject.authenticate=async()=>{if(window.loginSupplied)return 'fixture-token';return new Promise(resolve=>{window.finishLogin=()=>{window.loginSupplied=true;resolve('fixture-token');};});};subject.connect({refreshIdentity:true});});
   await expect.poll(()=>page.evaluate(()=>Boolean(window.finishLogin))).toBe(true);
   await page.waitForTimeout(500);
   expect(refreshes).toBe(0);expect(await page.evaluate(()=>errors)).toEqual([]);
@@ -78,35 +80,23 @@ test('stop aborts HTTP and a superseded connect cannot open or schedule a stale 
   await page.waitForTimeout(1100);expect(checks).toBe(3);
 });
 
-test('an initial login resolving after writer takeover cannot create a session',async({page})=>{
-  await subject(page);let creates=0;
-  page.on('request',request=>{if(request.method()==='POST' && request.url()===origin+'/api/sessions')creates++;});
-  await page.evaluate(()=>{
-    subject.authenticate=()=>new Promise(resolve=>{window.finishLogin=resolve;});
-    window.starting=subject.start().catch(error=>errors.push({name:error.name,message:error.message}));
+test('a same-owner login resolving after writer takeover cannot refresh an identity',async({page})=>{
+  await subject(page);let refreshes=0;
+  page.on('request',request=>{if(request.method()==='POST' && request.url().endsWith('/identity'))refreshes++;});
+  await page.evaluate(async()=>{
+    const {openChatDatabase}=await import('/account-storage.js');const {WriterLease}=await import('/client-ownership.js');
+    subject.db=await openChatDatabase('stream-agent-account-'+subject.account.accountKey);subject.writer=new WriterLease(subject.db);await subject.writer.acquire();const current=subject.state;await subject.change(state=>Object.assign(state,current),{sessionId:null});
+    subject.authenticate=()=>new Promise(resolve=>{window.finishLogin=resolve;});window.connecting=subject.connect({refreshIdentity:true});
   });
   await expect.poll(()=>page.evaluate(()=>typeof finishLogin)).toBe('function');
   await page.evaluate(async()=>{
-    const {WriterLease}=await import('/client-ownership.js');
-    const replacementDB=await new Promise((resolve,reject)=>{const open=indexedDB.open('stream-agent-v2',2);open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
-    await new Promise((resolve,reject)=>{
-      const tx=replacementDB.transaction('state','readwrite'),store=tx.objectStore('state'),get=store.get('writer-lock');
-      get.onsuccess=()=>store.put({...get.result,expiresAt:Date.now()-1},'writer-lock');
-      tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
-    });
-    // Model the suspended old page's deadline expiring while authentication
-    // waits; do not run its renewal callback before resolving the login.
-    subject.writer.expiresAt=Date.now()-1;
-    window.replacementLease=new WriterLease(replacementDB);await replacementLease.acquire();
-    window.replacementDB=replacementDB;
-    finishLogin('fixture-token');await starting;
+    const {openChatDatabase}=await import('/account-storage.js');const {WriterLease}=await import('/client-ownership.js');window.replacementDB=await openChatDatabase(subject.db.name);
+    await new Promise((resolve,reject)=>{const tx=replacementDB.transaction('state','readwrite'),store=tx.objectStore('state'),get=store.get('writer-lock');get.onsuccess=()=>store.put({...get.result,expiresAt:Date.now()-1},'writer-lock');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+    subject.writer.expiresAt=Date.now()-1;window.replacementLease=new WriterLease(replacementDB);await replacementLease.acquire();finishLogin('fixture-token');await connecting;
   });
-  expect(creates).toBe(0);expect(await page.evaluate(()=>opens)).toBe(0);
-  expect(await page.evaluate(()=>new Promise(resolve=>{
-    const tx=replacementDB.transaction('state'),get=tx.objectStore('state').get('writer-lock');
-    get.onsuccess=()=>resolve(get.result.owner===replacementLease.owner);
-  }))).toBe(true);
-  await page.evaluate(async()=>{await replacementLease.release();replacementDB.close();});
+  expect(refreshes).toBe(0);expect(await page.evaluate(()=>opens)).toBe(0);
+  expect(await page.evaluate(()=>new Promise(resolve=>{const get=replacementDB.transaction('state').objectStore('state').get('writer-lock');get.onsuccess=()=>resolve(get.result.owner===replacementLease.owner);}))).toBe(true);
+  await page.evaluate(async()=>{subject.stop();await replacementLease.release();replacementDB.close();subject.db.close();});
 });
 
 test('a hanging Agent catalog does not delay the socket and is aborted on stop',async({page})=>{
@@ -118,7 +108,7 @@ test('a hanging Agent catalog does not delay the socket and is aborted on stop',
   const aborted=page.waitForEvent('requestfailed',request=>request.url().endsWith('/api/sessions/fixture-session/agents'));
   await page.evaluate(()=>subject.stop());await aborted;
   await expect.poll(()=>page.evaluate(()=>subject.httpControllers.size)).toBe(0);
-  expect(await page.evaluate(()=>({opens,errors,published}))).toEqual({opens:1,errors:[],published:[[]]});
+  expect(await page.evaluate(()=>({opens,errors,published}))).toEqual({opens:1,errors:[],published:[[],[]]});
 });
 
 test('an Agent catalog response from the previous conversation cannot publish after a persisted switch',async({page})=>{

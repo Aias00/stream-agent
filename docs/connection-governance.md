@@ -16,7 +16,7 @@ macOS 官方 Tailscale App 的 CLI 示例：
 
 应用启动时，在 `agent.gateway.allowed-origins` 中加入 `http://100.81.82.84`；使用默认 80 端口时 Origin 不带 `:80`。若保留 HTTPS 入口，应将原有 HTTPS Origin 一并保留，以逗号分隔。HTTP 页面使用同一地址上的 `ws://`，HTTPS 页面使用 `wss://`。gRPC 仍为服务端内部链路，浏览器无需连接 gRPC 端口。
 
-HTTP 非安全上下文没有 Web Locks 和 `crypto.randomUUID()`。客户端用 `crypto.getRandomValues()` 生成符合 UUID v4 格式的命令和流标识；IndexedDB 中的写入租约保证同源只有一个页面写入。HTTPS / localhost 可使用 Web Locks 时仍优先使用，持久状态事务同时校验 IndexedDB 租约。
+HTTP 非安全上下文没有 Web Locks 和 `crypto.randomUUID()`。客户端用 `crypto.getRandomValues()` 生成符合 UUID v4 格式的命令和流标识；IndexedDB 中的写入租约保证匿名存储或同一认证账号分区只有一个页面写入，不同账号可分别打开页面。HTTPS / localhost 可使用 Web Locks 时仍优先使用，持久状态事务同时校验 IndexedDB 租约。账号分区与退出流程见[多用户隔离](user-isolation.md)。
 
 租约有效期为 15 秒，页面每 2 秒续约。新页面不能接管尚未过期的写入者；正常关闭时释放租约，异常退出后等租约过期可由新页面接管。持久状态写入在同一个事务内检查租约归属和有效期，旧页面在租约丢失后停止连接，不能覆盖新页面的发件箱或游标。后台冻结和系统休眠可能导致租约过期；保留一个页面并刷新后可恢复，不能将浏览器后台计时器视为可靠执行器。已被服务端接受的任务继续执行。
 

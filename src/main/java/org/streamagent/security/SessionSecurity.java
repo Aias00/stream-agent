@@ -17,6 +17,8 @@ import java.util.*;
 public class SessionSecurity {
     public record Identity(String tenant,String user,Set<String> permissions,Map<String,String> profile,long expiresAt){}
     private record StoredIdentity(Identity identity,String agent){}
+    private record RunPermissions(String session,Set<String> permissions){}
+    private static final ThreadLocal<RunPermissions> CURRENT_RUN=new ThreadLocal<>();
     private final boolean enabled;
     private final NimbusJwtDecoder decoder;
     private final JdbcTemplate db;
@@ -49,6 +51,51 @@ public class SessionSecurity {
         decoder.setJwtValidator(new org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator<>(JwtValidators.createDefaultWithIssuer(issuer),jwt->jwt.getAudience().contains(audience)?org.springframework.security.oauth2.core.OAuth2TokenValidatorResult.success():org.springframework.security.oauth2.core.OAuth2TokenValidatorResult.failure(new org.springframework.security.oauth2.core.OAuth2Error("invalid_token"))));
     }
     public boolean enabled(){return enabled;}
+    /** Current-login proof is independent of the delegated resume capability and stored JWT. */
+    public Identity currentCaller(String session,String bearer,String permission,boolean allowExpiredStored) {
+        var caller=verify(bearer);requireCaller(session,caller,permission,allowExpiredStored);return caller;
+    }
+    public Identity requireCaller(String session,Identity caller,String permission,boolean allowExpiredStored) {
+        if(!enabled)return new Identity("","",Set.of(),Map.of(),0);
+        if(caller==null || !validId(caller.tenant()) || !validId(caller.user()) || caller.expiresAt()<=System.currentTimeMillis())throw denied();
+        var rows=db.queryForList("SELECT tenant_id,user_id,identity_expires_at,agent_id FROM agent_session WHERE session_id=?",session);
+        if(rows.isEmpty())throw denied();var owner=rows.getFirst();long expiry=((Number)owner.get("identity_expires_at")).longValue();
+        if(!caller.tenant().equals(owner.get("tenant_id")) || !caller.user().equals(owner.get("user_id")) || expiry<0 || !allowExpiredStored && expiry<=System.currentTimeMillis())throw denied();
+        checkBlocked(caller);
+        var policies=userPolicies==null?null:userPolicies.getIfAvailable();
+        var effective=policies==null?caller:policies.effective(caller,(String)owner.get("agent_id"));
+        if(permission!=null && !effective.permissions().contains(permission))throw denied();
+        return effective;
+    }
+    public Identity currentIdentity(String bearer) {
+        var identity=verify(bearer);if(!enabled)return identity;checkBlocked(identity);
+        var policies=userPolicies==null?null:userPolicies.getIfAvailable();return policies==null?identity:policies.effective(identity);
+    }
+    public static String accountKey(Identity identity) {
+        try{return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest((identity.tenant()+"\0"+identity.user()).getBytes(StandardCharsets.UTF_8)));}
+        catch(java.security.NoSuchAlgorithmException ex){throw new IllegalStateException(ex);}
+    }
+    /** Freeze the verified submitting JWT ceiling; later session refreshes cannot widen this run. */
+    public PermissionScope openRunPermissions(DurableStore.Run run) {
+        if(!enabled)return new PermissionScope(false);
+        if(CURRENT_RUN.get()!=null)throw new IllegalStateException("nested run permission scope");
+        String body=db.queryForObject("SELECT caller_permissions_json FROM agent_run WHERE run_id=? AND session_id=?",String.class,run.id(),run.sessionId());
+        Set<String> permissions;
+        try {
+            if(body==null)permissions=identity(run.sessionId()).permissions();
+            else {
+                String[] values=json.readValue(body,String[].class);
+                if(values==null || values.length>128 || Arrays.stream(values).anyMatch(value->value==null || !value.matches("[a-zA-Z0-9_.:-]{1,100}")))throw new IllegalArgumentException("invalid run permission snapshot");
+                permissions=Set.copyOf(Arrays.asList(values));
+            }
+        }catch(java.io.IOException ex){throw new IllegalStateException("invalid stored run permissions",ex);}
+        CURRENT_RUN.set(new RunPermissions(run.sessionId(),permissions));return new PermissionScope(true);
+    }
+    public static final class PermissionScope implements AutoCloseable {
+        private final boolean active;private boolean closed;
+        PermissionScope(boolean active){this.active=active;}
+        @Override public void close(){if(!closed){closed=true;if(active)CURRENT_RUN.remove();}}
+    }
     public Identity verify(String bearer) {
         if(!enabled)return new Identity("","",Set.of(),Map.of(),0);
         try {
@@ -95,7 +142,13 @@ public class SessionSecurity {
         Long revoked=db.queryForObject("SELECT COUNT(*) FROM agent_identity_block WHERE tenant_id=? AND (user_id=? OR user_id='')",Long.class,identity.tenant(),identity.user());
         if(revoked!=null && revoked>0)throw denied();
         var policies=userPolicies==null?null:userPolicies.getIfAvailable();
-        return policies==null?identity:policies.effective(identity,rows.getFirst().agent());
+        var effective=policies==null?identity:policies.effective(identity,rows.getFirst().agent());
+        var run=CURRENT_RUN.get();
+        if(run!=null && run.session().equals(session)) {
+            var capped=new HashSet<>(effective.permissions());capped.retainAll(run.permissions());
+            return new Identity(effective.tenant(),effective.user(),Set.copyOf(capped),effective.profile(),effective.expiresAt());
+        }
+        return effective;
     }
     public boolean allowsAgent(Identity identity,String agent) {
         if(!enabled)return true;

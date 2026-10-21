@@ -29,6 +29,7 @@ function fixture(overrides = {}) {
     return client;
   }});
   controllers.push(controller);
+  if(client.authRequired && overrides.account!==null)handlers.onAccount({tenant:'test-tenant',user:'alice',displayName:'Alice',expiresAt:Date.now()+60000,accountKey:'a'.repeat(64)});
   handlers.onState(client.state);
   handlers.onStatus('已连接');
   return {controller, client, handlers, sent, discarded};
@@ -208,7 +209,7 @@ test('cancelling an existing session authentication preserves its pending comman
 });
 
 test('initial authentication without saved credentials remains available until login completes', async () => {
-  const {controller, client, handlers} = fixture({authRequired:true});
+  const {controller, client, handlers} = fixture({authRequired:true,account:null});
   client.state.credentials = null;handlers.onState(client.state);
   const attempt = client.connectController = new AbortController();
   const authentication = handlers.authenticate(attempt.signal);
@@ -220,7 +221,46 @@ test('initial authentication without saved credentials remains available until l
   expect(controller.getSnapshot().stopped).toBe(false);
   await controller.login('identity-token');
   await expect(authentication).resolves.toBe('identity-token');
+  handlers.onError(new Error('provider echoed identity-token'));
   expect(JSON.stringify(controller.getSnapshot())).not.toContain('identity-token');
+  expect(controller.getSnapshot().errors.at(-1).message).toContain('[已隐藏凭证]');
+});
+
+test('an unverified account cannot expose a supplied local state or conversation directory', async () => {
+  const {controller,client,handlers}=fixture({authRequired:true,account:null,agents:[{id:'secret-agent',name:'private agent'}]});
+  client.state.runs.push({id:runId,status:'COMPLETED',text:'PRIVATE_OLD_HISTORY'});
+  handlers.onState(client.state);
+  const snapshot=controller.getSnapshot();
+  expect(snapshot.accountLocked).toBe(true);expect(snapshot.account).toBeNull();expect(snapshot.state).toBeNull();
+  expect(snapshot.conversations).toEqual([]);expect(snapshot.agents).toEqual([]);expect(snapshot.sessionId).toBeNull();expect(snapshot.ready).toBe(false);
+  expect(JSON.stringify(snapshot)).not.toContain('PRIVATE_OLD_HISTORY');
+  await expect(controller.submitText('unauthenticated write')).rejects.toThrow('请先验证账户身份');
+});
+
+test('logout immediately removes loaded account data and waits for durable ownership release', async () => {
+  let release;
+  const {controller,client,handlers,sent,discarded}=fixture({
+    authRequired:true,
+    logoutAccount() {
+      this.ready=false;this.state=null;this.conversations=[];this.agents=[];
+      handlers.onAccount(null,{loggedOut:true});
+      return new Promise(resolve=>{release=resolve;});
+    },
+  });
+  const old=client.state;old.pending.push({type:'text.submit',command_id:'saved-command',client_seq:1,text:'PRIVATE_PENDING'});
+  old.runs.push({id:runId,status:'COMPLETED',text:'PRIVATE_HISTORY'});handlers.onState(old);
+  handlers.onAccount({tenant:'test-tenant',user:'alice',displayName:'Alice',expiresAt:Date.now()+60000,accountKey:'a'.repeat(64),identity_token:'PRIVATE_JWT'});
+  handlers.onError(new Error('PRIVATE_OLD_ERROR'));
+  const logout=controller.logoutAccount();let completed=false;logout.then(()=>{completed=true;});
+  await Promise.resolve();
+  expect(completed).toBe(false);
+  const snapshot=controller.getSnapshot();
+  expect(snapshot.accountLoggedOut).toBe(true);expect(snapshot.account).toBeNull();expect(snapshot.state).toBeNull();
+  expect(snapshot.conversations).toEqual([]);expect(snapshot.errors).toEqual([]);expect(snapshot.sessionId).toBeNull();expect(snapshot.stopped).toBe(true);
+  handlers.onState(old);handlers.onError(new Error('PRIVATE_LATE_ERROR'));
+  expect(JSON.stringify(controller.getSnapshot())).not.toMatch(/PRIVATE_(JWT|HISTORY|PENDING|OLD_ERROR|LATE_ERROR)/);
+  expect(old.pending[0].command_id).toBe('saved-command');expect(sent).toEqual([]);expect(discarded).toEqual([]);
+  release();await logout;expect(completed).toBe(true);
 });
 
 test('recording and an unsubmitted recording release both block conversation switching', async () => {

@@ -4,7 +4,7 @@ import {mkdtempSync,openSync,closeSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
-import {createHmac} from 'node:crypto';
+import {createHmac,createHash} from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
 
@@ -33,10 +33,11 @@ async function completed(page){await expect(page.locator('[data-run-id]').last()
 function conversation(page,id){return page.locator(`button[data-conversation-id="${id}"]`);}
 async function active(page){return (await stored(page,'session')).credentials.session_id;}
 async function stored(page,key){
-  return page.evaluate(key=>new Promise((resolve,reject)=>{
-    const request=indexedDB.open('stream-agent-v2',2);request.onerror=()=>reject(request.error);
+  const dbName=new URL(page.url()).origin===authenticated.origin?'stream-agent-account-'+createHash('sha256').update('tenant-conversations\0alice').digest('hex'):'stream-agent-v2';
+  return page.evaluate(({key,dbName})=>new Promise((resolve,reject)=>{
+    const request=indexedDB.open(dbName,2);request.onerror=()=>reject(request.error);
     request.onsuccess=()=>{const db=request.result,tx=db.transaction('state'),read=tx.objectStore('state').get(key);let result;read.onsuccess=()=>{result=read.result;};tx.oncomplete=()=>{db.close();resolve(result);};tx.onabort=()=>{db.close();reject(tx.error);};};
-  }),key);
+  }),{key,dbName});
 }
 async function snapshot(page,state){
   return page.evaluate(async credentials=>(await fetch(`/api/sessions/${credentials.session_id}`,{headers:{Authorization:'Bearer '+credentials.resume_token,'X-Client-Stream':credentials.client_stream_id}})).json(),state.credentials);
@@ -173,48 +174,35 @@ test('a failed creation leaves the selected conversation, credentials and saved 
   await submit(page,'创建失败后继续原会话');await completed(page);await expect(page.locator('[data-run-id]')).toHaveCount(2);
 });
 
-test('cancelled new-conversation login preserves the authenticated conversation and never persists the identity JWT',async({page})=>{
-  await page.goto(authenticated.origin);await expect(page.locator('#identity-login')).toBeVisible();
-  const jwt=token();await page.locator('#identity-token').fill(jwt);await page.locator('#identity-login button[type="submit"]').click();
-  await expect(page.locator('#status')).toContainText('已连接');await submit(page,'登录取消前保存的内容');await completed(page);
-  const previous=await stored(page,'session');await page.locator('#new-conversation').click();await expect(page.locator('#identity-login')).toBeVisible();
-  await page.locator('#cancel-identity').click();await expect(page.locator('#identity-login')).toBeHidden();
-  expect(await active(page)).toBe(previous.credentials.session_id);await expect(page.locator('button[data-conversation-id]')).toHaveCount(1);
-  await expect(page.locator('#log')).toContainText('登录取消前保存的内容');await expect(conversation(page,previous.credentials.session_id)).toHaveAttribute('aria-pressed','true');
-  await submit(page,'取消登录后继续原会话');await completed(page);await expect(page.locator('[data-run-id]')).toHaveCount(2);
-  const all=await page.evaluate(()=>new Promise((resolve,reject)=>{const request=indexedDB.open('stream-agent-v2',2);request.onsuccess=()=>{const db=request.result,read=db.transaction('state').objectStore('state').getAll();read.onsuccess=()=>{resolve(JSON.stringify(read.result));db.close();};};request.onerror=()=>reject(request.error);}));expect(all).not.toContain(jwt);
+test('new conversations reuse the verified account without persisting its JWT',async({page})=>{
+  await page.goto(authenticated.origin);const jwt=token();await page.locator('#identity-token').fill(jwt);await page.locator('#identity-login button[type=submit]').click();await expect(page.locator('#status')).toContainText('已连接');
+  await submit(page,'同账号原会话');await completed(page);const previous=await stored(page,'session');
+  await createConversation(page);await expect(page.locator('#identity-login')).toBeHidden();await expect(page.locator('button[data-conversation-id]')).toHaveCount(2);
+  await conversation(page,previous.credentials.session_id).click();await expect(page.locator('#log')).toContainText('同账号原会话');expect(JSON.stringify(await stored(page,'session'))).not.toContain(jwt);
 });
 
-test('a phone closes navigation before new-conversation authentication so login and cancellation stay reachable',async({page})=>{
-  await page.setViewportSize({width:390,height:844});await page.goto(authenticated.origin);await expect(page.locator('#identity-login')).toBeVisible();
-  await page.locator('#identity-token').fill(token());await page.locator('#identity-login button[type="submit"]').click();
-  await expect(page.locator('#status')).toContainText('已连接');await submit(page,'手机上取消新建仍保留');await completed(page);const previous=await stored(page,'session');
-  await page.getByRole('button',{name:'打开导航',exact:true}).click();await expect(page.locator('.sidebar')).toHaveClass(/is-open/);
-  await page.locator('#new-conversation').click();await expect(page.locator('#identity-login')).toBeVisible();
-  await expect(page.locator('.sidebar')).not.toHaveClass(/is-open/);await expect(page.locator('.sidebar-scrim')).toHaveCount(0);
-  // A real click verifies the token input and cancel action are not behind the
-  // mobile drawer or its full-screen scrim while authentication is pending.
-  await page.locator('#identity-token').click();await expect(page.locator('#identity-token')).toBeFocused();await page.locator('#cancel-identity').click();
-  await expect(page.locator('#identity-login')).toBeHidden();expect(await active(page)).toBe(previous.credentials.session_id);
-  await expect(page.locator('#log')).toContainText('手机上取消新建仍保留');await expect(page.locator('[data-run-id]')).toHaveCount(1);
-  await page.getByRole('button',{name:'打开导航',exact:true}).click();await expect(page.locator('button[data-conversation-id]')).toHaveCount(1);await expect(conversation(page,previous.credentials.session_id)).toHaveAttribute('aria-pressed','true');
+test('a phone closes navigation when creating another conversation in the same account',async({page})=>{
+  await page.setViewportSize({width:390,height:844});await page.goto(authenticated.origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button[type=submit]').click();await expect(page.locator('#status')).toContainText('已连接');
+  await submit(page,'手机上的旧会话');await completed(page);const previous=await stored(page,'session');
+  await page.getByRole('button',{name:'打开导航',exact:true}).click();await expect(page.locator('.sidebar')).toHaveClass(/is-open/);await page.locator('#new-conversation').click();
+  await expect.poll(()=>active(page)).not.toBe(previous.credentials.session_id);await expect(page.locator('.sidebar')).not.toHaveClass(/is-open/);await expect(page.locator('#identity-login')).toBeHidden();await expect(page.locator('#text')).toBeVisible();await expect(page.locator('[data-run-id]')).toHaveCount(0);
 });
 
-test('reauthenticating an old conversation with the new conversation owner cannot overwrite its identity',async({page})=>{
+test('reauthenticating with another account cannot overwrite a saved conversation owner',async({page})=>{
   await page.goto(authenticated.origin);await expect(page.locator('#identity-login')).toBeVisible();
   await page.locator('#identity-token').fill(token('alice'));await page.locator('#identity-login button[type="submit"]').click();
   await expect(page.locator('#status')).toContainText('已连接');await submit(page,'Alice的已保存历史');await completed(page);
   const alice=await stored(page,'session'),aliceId=alice.credentials.session_id;
-  await page.locator('#new-conversation').click();await expect(page.locator('#identity-login')).toBeVisible();
-  await page.locator('#identity-token').fill(token('bob'));await page.locator('#identity-login button[type="submit"]').click();
+  await page.locator('#new-conversation').click();
   await expect.poll(()=>active(page)).not.toBe(aliceId);await expect(page.locator('#status')).toContainText('已连接');const bobId=await active(page);
   await page.route(`**/api/sessions/${aliceId}`,route=>route.request().method()==='GET'?route.fulfill({status:401,contentType:'application/json',body:'{}'}):route.continue());
+  await page.route(`**/api/sessions/${aliceId}/identity`,route=>route.fulfill({status:401,contentType:'application/json',body:'{}'}));
   await conversation(page,aliceId).click();await expect(page.locator('#identity-login')).toBeVisible();
   await page.locator('#identity-token').fill(token('bob'));await page.locator('#identity-login button[type="submit"]').click();
-  await expect(page.locator('#reconnect-session')).toBeVisible();await expect(page.locator('#log')).toContainText('原租户和用户');
+  await expect(page.locator('#reconnect-session')).toBeVisible();await expect(page.locator('#log')).toContainText('其他账号');
   const protectedState=await stored(page,'session');expect(protectedState.credentials).toEqual(alice.credentials);expect(protectedState.next_seq).toBe(alice.next_seq);
   await expect(page.locator('#log')).toContainText('Alice的已保存历史');await expect(page.locator('[data-run-id]')).toHaveCount(1);
-  await conversation(page,bobId).click();await expect(page.locator('#status')).toContainText('已连接');await submit(page,'Bob的独立会话仍可使用');await completed(page);
+  await conversation(page,bobId).click();await expect(page.locator('#status')).toContainText('已连接');await submit(page,'同账号另一个会话仍可使用');await completed(page);
   expect(await active(page)).toBe(bobId);expect((await stored(page,`conversation:${aliceId}`)).credentials).toEqual(alice.credentials);
 });
 
@@ -228,10 +216,10 @@ test('cancelling old-session reauthentication preserves its pending command and 
   await expect(page.locator('#status')).toContainText('已连接');aliceId=await active(page);
   await submit(page,'需要重新认证的旧历史');await completed(page);await submit(page,'旧会话未确认的原命令');await expect(page.locator('#pending')).toContainText('本地未确认命令 1');
   const previous=await stored(page,'session'),pending=previous.pending[0];
-  await page.locator('#new-conversation').click();await expect(page.locator('#identity-login')).toBeVisible();
-  await page.locator('#identity-token').fill(token('bob'));await page.locator('#identity-login button[type="submit"]').click();
+  await page.locator('#new-conversation').click();
   await expect.poll(()=>active(page)).not.toBe(aliceId);await expect(page.locator('#status')).toContainText('已连接');const bobId=await active(page);
   await page.route(`**/api/sessions/${aliceId}`,route=>route.request().method()==='GET'?route.fulfill({status:401,contentType:'application/json',body:'{}'}):route.continue());
+  await page.route(`**/api/sessions/${aliceId}/identity`,route=>route.fulfill({status:401,contentType:'application/json',body:'{}'}));
   await conversation(page,aliceId).click();await expect(page.locator('#identity-login')).toBeVisible();await expect(page.locator('#cancel-identity')).toBeVisible();
   await page.locator('#cancel-identity').click();await expect(page.locator('#identity-login')).toBeHidden();
   expect(await active(page)).toBe(aliceId);const cancelled=await stored(page,'session');expect(cancelled.credentials).toEqual(previous.credentials);expect(cancelled.pending).toEqual(previous.pending);expect(cancelled.next_seq).toBe(previous.next_seq);

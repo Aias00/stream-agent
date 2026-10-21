@@ -15,8 +15,10 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
     private final org.streamagent.output.AudioStorage blobs;
     private final TransportSettings settings;
     private final org.streamagent.observability.ExecutionTelemetry telemetry;
+    private final org.streamagent.security.SessionSecurity security;
     private final Semaphore connections;
-    public SessionRuntime(DurableStore store, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs, TransportSettings settings, org.streamagent.observability.ExecutionTelemetry telemetry) {this.telemetry=telemetry;this.store=store;this.log=log;this.blobs=blobs;this.settings=settings;this.connections=new Semaphore(settings.maxConnections());}
+    public SessionRuntime(DurableStore store, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs, TransportSettings settings, org.streamagent.observability.ExecutionTelemetry telemetry) {this(store,log,blobs,settings,telemetry,null);}
+    public SessionRuntime(DurableStore store, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs, TransportSettings settings, org.streamagent.observability.ExecutionTelemetry telemetry,org.streamagent.security.SessionSecurity security) {this.telemetry=telemetry;this.store=store;this.log=log;this.blobs=blobs;this.settings=settings;this.security=security;this.connections=new Semaphore(settings.maxConnections());}
     @Override public StreamObserver<ClientEvent> connect(StreamObserver<ServerEvent> response) {
         var rpc=(ServerCallStreamObserver<ServerEvent>)response;
         if(!connections.tryAcquire()) {
@@ -38,6 +40,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
         final ScheduledThreadPoolExecutor loop=new ScheduledThreadPoolExecutor(1);
         final ByteArrayOutputStream audio=new ByteArrayOutputStream();
         DurableStore.Binding binding;
+        org.streamagent.security.SessionSecurity.Identity caller;
 
         final java.util.ArrayDeque<ServerEvent> pending=new java.util.ArrayDeque<>();
         int pendingBytes;
@@ -72,6 +75,11 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             if(event.hasResume()) {
                 if(binding!=null)throw new DurableStore.ProtocolException("already_attached",0);
                 var r=event.getResume();
+                String proof=r.getIdentityToken();
+                if(security!=null) {
+                    caller=security.currentCaller(r.getSessionId(),proof.startsWith("Bearer ")?proof:"Bearer "+proof,"runs:read",true);
+                    if(security.enabled())store.refreshIdentity(r.getSessionId(),r.getResumeToken(),r.getClientStreamId(),caller);
+                }
                 binding=store.attach(r.getSessionId(),r.getResumeToken(),r.getClientStreamId(),r.getLastServerSeq());cursor=r.getLastServerSeq();
                 received=cursor;
                 if(cursor<binding.floor()) {
@@ -83,7 +91,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
                 return;
             }
             if(binding==null)throw new DurableStore.ProtocolException("resume_required",0);
-            if(!store.owns(binding)){terminate("stale connection");return;}
+            if(!store.owns(binding) || !callerReadable()){terminate("stale connection or current identity expired");return;}
             if(event.hasHeartbeat()) {
                 if(event.getHeartbeat().length()>64){terminate("heartbeat ID too long");return;}
                 send(ServerEvent.newBuilder().setType("heartbeat.pong").setRequestId(event.getHeartbeat()).build());return;
@@ -92,8 +100,9 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
                 long ack=event.getEventAck().getServerSeq();store.acknowledge(binding,ack,cursor);if(ack>received)ackProgress=System.nanoTime();received=Math.max(received,ack);return;
             }
             if(event.hasPlaybackAck()){if(event.getPlaybackAck().getDiscarded())store.discarded(binding,event.getPlaybackAck().getGenerationId());else store.played(binding,event.getPlaybackAck().getGenerationId(),event.getPlaybackAck().getOutputSeq());return;}
-            if(event.hasAudioStart()){audio.reset();overrun=false;return;}
+            if(event.hasAudioStart()){requireCaller("runs:execute");audio.reset();overrun=false;return;}
             if(event.hasAudio()) {
+                requireCaller("runs:execute");
                 int count=event.getAudio().size();
                 if(count==0 || count>6400 || count%2!=0){send(ServerEvent.newBuilder().setType("error").setText("invalid PCM16 chunk").build());return;}
                 if(overrun)return;
@@ -109,7 +118,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
                 try {
                 var command=new DurableStore.Command(event.getCommandId(),event.getClientSeq(),type,event.getText(),event.hasRetryRun()?event.getRetryRun():event.getInterruptGeneration(),pcm,span.parent());
                 DurableStore.Accepted result;
-                try {result=store.accept(binding,command);}
+                try {requireCaller(type.equals("interrupt")?"runs:cancel":"runs:execute");result=store.accept(binding,command,caller);}
                 catch(org.streamagent.security.TenantGovernance.Limited ex){span.error("command_rejected");reject(command,"tenant_quota_exceeded",0);return;}
                 catch(DurableStore.ProtocolException ex){span.error("command_rejected");reject(command,ex.code,ex.expected);return;}
                 span.tag("run.id",result.runId());span.tag("duplicate",String.valueOf(result.duplicate()));
@@ -119,6 +128,8 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             }catch(RuntimeException ex){span.error("command_rejected");throw ex;}
             }
         }
+        void requireCaller(String permission){if(security!=null)security.requireCaller(binding.sessionId(),caller,permission,false);}
+        boolean callerReadable(){try{requireCaller("runs:read");return true;}catch(DurableStore.ProtocolException ex){return false;}}
         void reject(DurableStore.Command command,String code,long expected) {
             boolean notAccepted=false;
             if(java.util.Set.of("empty_input","input_too_large","run_not_retryable","invalid_command_type","invalid_command","unauthorized","tenant_quota_exceeded","agent_disabled").contains(code)) {
@@ -133,7 +144,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             long at=System.nanoTime();
             if(at-(binding==null?openedAt:lastInput)>TimeUnit.MILLISECONDS.toNanos(binding==null?settings.connectTimeoutMs():settings.heartbeatTimeoutMs())) {terminate("connection idle timeout");return;}
             if(cursor>received && at-ackProgress>TimeUnit.MILLISECONDS.toNanos(settings.ackTimeoutMs())) {terminate("event ACK timeout");return;}
-            if(binding!=null && !store.owns(binding)){terminate("stale or expired session");return;}
+            if(binding!=null && (!store.owns(binding) || !callerReadable())){terminate("stale or expired session or current identity");return;}
             flush();
             if(binding==null||!pending.isEmpty())return;
             if(!store.owns(binding)){terminate("stale connection");return;}
@@ -161,6 +172,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
         void send(ServerEvent event) {
             synchronized(out) {
                 if(closed)return;
+                if(security!=null && security.enabled() && caller!=null && caller.expiresAt()<=System.currentTimeMillis()){terminate("current identity expired");return;}
                 var built=event.toBuilder().setSessionId(binding==null?"":binding.sessionId()).setConnectionEpoch(binding==null?0:binding.epoch()).build();
                 if(pending.size()>=settings.queueEvents() || (long)pendingBytes+built.getSerializedSize()>settings.queueBytes()) {terminate("response queue full");return;}
                 pending.add(built);pendingBytes+=built.getSerializedSize();flush();
@@ -170,6 +182,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             synchronized(out) {
                 try {
                     while(!closed && !pending.isEmpty() && ((ServerCallStreamObserver<ServerEvent>)out).isReady()) {
+                        if(security!=null && security.enabled() && caller!=null && caller.expiresAt()<=System.currentTimeMillis()){terminate("current identity expired");return;}
                         var event=pending.remove();pendingBytes-=event.getSerializedSize();out.onNext(event);
                     }
                 }catch(RuntimeException ex){close();}

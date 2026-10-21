@@ -20,7 +20,7 @@ public class GrpcTransport implements HealthIndicator {
     private final ExecutionTelemetry telemetry;
     public GrpcTransport(@Value("${agent.grpc.port:9090}")int port,org.streamagent.durable.DurableStore store,
         org.streamagent.output.OutputLog log,org.streamagent.output.AudioStorage blobs,TransportSettings settings,
-        ExecutionTelemetry telemetry,DeploymentSettings deployment,GrpcSettings grpc,
+        ExecutionTelemetry telemetry,DeploymentSettings deployment,GrpcSettings grpc,org.streamagent.security.SessionSecurity security,
         @Value("${spring.datasource.url}")String database) throws IOException {
         this.telemetry=telemetry;
         if(!deployment.role().equals("all") && !database.startsWith("jdbc:mysql:") && !database.startsWith("jdbc:h2:tcp:"))
@@ -34,7 +34,7 @@ public class GrpcTransport implements HealthIndicator {
                 .permitKeepAliveTime(settings.grpcKeepaliveMs(),TimeUnit.MILLISECONDS).permitKeepAliveWithoutCalls(false)
                 .maxInboundMessageSize(66560)
                 .intercept(InternalRpcAuth.server(grpc.serviceKey()))
-                .addService(new SessionRuntime(store,log,blobs,settings,telemetry));
+                .addService(new SessionRuntime(store,log,blobs,settings,telemetry,security));
             if(grpc.tlsEnabled())builder.sslContext(GrpcSslContexts.forServer(new File(grpc.certificate()),new File(grpc.privateKey()))
                 .trustManager(new File(grpc.trustCertificate())).clientAuth(ClientAuth.REQUIRE).build());
             server=builder.build().start();

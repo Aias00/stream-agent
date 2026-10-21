@@ -159,10 +159,17 @@ async function userPolicy(user, permissions, allowedAgents) {
   });
 }
 async function stored(page) {
+  const actualName =
+    new URL(page.url()).origin === authenticated.origin
+      ? "stream-agent-account-" +
+        (await page
+          .locator("[data-account-key]")
+          .getAttribute("data-account-key"))
+      : "stream-agent-v2";
   return page.evaluate(
-    () =>
+    (dbName) =>
       new Promise((resolve, reject) => {
-        const request = indexedDB.open("stream-agent-v2", 2);
+        const request = indexedDB.open(dbName, 2);
         request.onerror = () => reject(request.error);
         request.onsuccess = () => {
           const db = request.result,
@@ -180,6 +187,7 @@ async function stored(page) {
           };
         };
       }),
+    actualName,
   );
 }
 async function submit(page, text) {

@@ -84,6 +84,8 @@ public class DurableStore {
         if (rows.isEmpty() || !MessageDigest.isEqual(String.valueOf(rows.getFirst().get("token_hash")).getBytes(StandardCharsets.UTF_8), hash(token.getBytes(StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8))
             || !Objects.equals(stream, rows.getFirst().get("client_stream_id"))) throw new ProtocolException("unauthorized", 0);
     }
+    /** For owner migration only: caller JWT ownership must be checked before this capability. */
+    public void authenticateOwnerCapability(String session,String token,String stream){authenticateCapability(session,token,stream);}
     public void refreshIdentity(String session,String token,String stream,org.streamagent.security.SessionSecurity.Identity identity) {
         java.util.function.Supplier<Void> refresh=()->sessionTransaction(session,()->{
             authenticateCapability(session,token,stream);var row=lock(session);
@@ -113,12 +115,14 @@ public class DurableStore {
         if(security!=null && security.enabled()){try{security.require(binding.sessionId(),"runs:read");}catch(ProtocolException ex){return false;}}
         return db.queryForObject("SELECT connection_epoch FROM agent_session WHERE session_id=?", Long.class, binding.sessionId()) == binding.epoch();
     }
-    public Accepted accept(Binding b, Command c) {
+    public Accepted accept(Binding b,Command c){return accept(b,c,null);}
+    public Accepted accept(Binding b, Command c,org.streamagent.security.SessionSecurity.Identity caller) {
         if (c.id() == null || !c.id().matches("[A-Za-z0-9_-]{1,64}") || c.seq() < 1) throw new ProtocolException("invalid_command", 0);
         java.util.function.Supplier<Accepted> accept=()->transaction(() -> {
             var session = lock(b.sessionId()); long expected = number(session,"client_seq") + 1;
             if (number(session,"connection_epoch") != b.epoch()) throw new ProtocolException("stale_connection", expected);
             if(security!=null)security.require(b.sessionId(),c.type().equals("interrupt")?"runs:cancel":"runs:execute");
+            if(security!=null && caller!=null)security.requireCaller(b.sessionId(),caller,c.type().equals("interrupt")?"runs:cancel":"runs:execute",false);
             String fingerprint = fingerprint(c);
             var previous = db.queryForList("SELECT * FROM agent_command WHERE command_id=?", c.id());
             if (!previous.isEmpty()) {
@@ -143,7 +147,8 @@ public class DurableStore {
                 if(governance!=null)governance.checkAdmission(b.sessionId());
                 for (var old : db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')", b.sessionId())) cancelRun(b.sessionId(), (String)old.get("run_id"), "superseded");
                 run = UUID.randomUUID().toString(); long at = now();
-                db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,input_audio,output_text,created_at,updated_at,trace_parent) VALUES(?,?,?,'CREATED',?,?, '',?,?,?)", run,b.sessionId(),c.id(),text == null ? "" : text,audio,at,at,org.streamagent.observability.ExecutionTelemetry.validParent(c.traceParent())?c.traceParent():"");
+                String callerPermissions=security!=null && security.enabled()?json(new TreeSet<>((caller==null?security.identity(b.sessionId()):caller).permissions())):null;
+                db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,input_audio,output_text,created_at,updated_at,trace_parent,caller_permissions_json) VALUES(?,?,?,'CREATED',?,?, '',?,?,?,?)", run,b.sessionId(),c.id(),text == null ? "" : text,audio,at,at,org.streamagent.observability.ExecutionTelemetry.validParent(c.traceParent())?c.traceParent():"",callerPermissions);
                 append(b.sessionId(), ServerEvent.newBuilder().setType("run.created").setGenerationId(run).setCommandId(c.id()).setText(text == null ? "" : text));
             }
             db.update("INSERT INTO agent_command(command_id,session_id,client_seq,fingerprint,run_id) VALUES(?,?,?,?,?)",c.id(),b.sessionId(),c.seq(),fingerprint,run);

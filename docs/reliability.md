@@ -31,11 +31,11 @@
 | agent_event | event_id、Session 连续序号、Protobuf 事件正文 |
 | agent_outbox | 对应事件、published、attempts、available_at |
 
-会话恢复凭据只存 SHA-256 摘要。客户端持有原始 resume_token；启用认证后，该凭据委托的权限受持久 JWT 身份、有效期及租户 / 用户阻断约束，见[身份与租户治理](security-tenancy.md)。凭据不放 URL，不通过日志输出。
+会话恢复凭据只存 SHA-256 摘要。客户端持有原始 resume_token；启用认证后，该凭据必须同时配合当前所有者的有效 JWT，访问还受持久身份、提交者权限上限及租户 / 用户阻断约束，见[身份与租户治理](security-tenancy.md)。凭据不放 URL，不通过日志输出。
 
 ## 3. 客户端命令顺序
 
-客户端以 IndexedDB 写入租约限制同源页面只允许一个写入者，安全上下文中优先同时持有 Web Locks；非 localhost 的 HTTP 页面在没有 Web Locks 时仍可使用文字流程。租约有效期 15 秒、每 2 秒续约，正常关闭时释放，异常退出后过期可接管。每个状态读写事务都检查租约归属和期限，旧页面失去租约后停止连接，不能继续覆盖新写入者的发件箱或游标。IndexedDB 同一个读写事务分配序号并写入发件箱。命令 ID 用 UUID v4，浏览器缺少 `crypto.randomUUID()` 时使用 `crypto.getRandomValues()` 生成；client_seq 从 1 递增。
+客户端以 IndexedDB 写入租约限制匿名存储或同一认证账号分区只允许一个写入者，安全上下文中优先同时持有 Web Locks；非 localhost 的 HTTP 页面在没有 Web Locks 时仍可使用文字流程。租约有效期 15 秒、每 2 秒续约，正常关闭时释放，异常退出后过期可接管。每个状态读写事务都检查租约归属和期限，旧页面失去租约后停止连接，不能继续覆盖新写入者的发件箱或游标。IndexedDB 同一个读写事务分配序号并写入发件箱。命令 ID 用 UUID v4，浏览器缺少 `crypto.randomUUID()` 时使用 `crypto.getRandomValues()` 生成；client_seq 从 1 递增。
 
 页面刷新时，旧客户端永久停止后同步写入匹配 owner / epoch 的 localStorage 停止证明，补偿页面销毁时可能被中止的异步 IndexedDB 释放。新写入者仍须在 IndexedDB 事务内比对并更新租约；停止证明本身不能充当锁。无法记录证明且未释放时等待租约到期。客户端在创建 / 刷新会话的 HTTP 请求之前也校验写入权，避免旧页面等待登录后恢复时发出迟到的请求。
 
@@ -123,11 +123,12 @@ CREATED 与输入在同一事务提交，因此“已 ACK 但尚未开始”的�
   "session_id": "会话 UUID",
   "resume_token": "创建会话时取得的凭据",
   "client_stream_id": "创建会话时固定的客户端流 ID",
-  "last_server_seq": 108
+  "last_server_seq": 108,
+  "identity_token": "启用认证时填写当前有效的 Bearer JWT"
 }
 ```
 
-服务端校验凭据和游标，锁 Session 并增加 connection_epoch，旧连接随后被拒绝。新连接从 last_server_seq + 1 按数据库顺序读事件；追上连接建立时的事件高水位后返回 session.ready。其后的持久事件继续轮询交付，因此历史查询和实时订阅之间不存在丢失窗口。
+服务端校验凭据、当前 JWT 所有者和游标，锁 Session 并增加 connection_epoch，旧连接随后被拒绝。新连接从 last_server_seq + 1 按数据库顺序读事件；追上连接建立时的事件高水位后返回 session.ready。其后的持久事件继续轮询交付，因此历史查询和实时订阅之间不存在丢失窗口。
 
 持久事件包含：session_id、run_id / generation_id、event_id、server_seq、type、text。客户端严格应用最高连续序号；将界面状态和游标在同一 IndexedDB 事务保存。重放重复事件跳过，发现缺口则从已提交游标重连补发，不推进到更大的序号。
 

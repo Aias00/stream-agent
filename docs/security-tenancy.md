@@ -41,7 +41,7 @@ Compose 将认证参数传给全部角色；Kubernetes 从公共 ConfigMap 和 a
 
 tenant_id / sub 为 1–128 位标识，仅接受字母、数字和 `_.:@-`，并且区分大小写，例如 `Tenant-A` 与 `tenant-a`、`Alice` 与 `alice` 是不同身份。V9 将 MySQL 的身份列显式设为 `utf8mb4_bin`，避免数据库默认排序规则合并租户配额或阻断对象；H2 保留原有区分大小写的行为。scope 支持空格分隔字符串或字符串数组，只接受明确权限，不支持通配符或隐式管理员。验证后的身份、权限快照和 JWT 过期时间与 Session 同事务保存；原始 JWT 不入库、不进入 prompt 或日志。开启认证后，旧匿名 Session 不会自动升级。
 
-返回的 resume_token 是绑定该 Session 的委托凭据：后续 HTTP 与 WebSocket 恢复使用它，其有效期不超过绑定身份的 exp。HTTP 同时需要 X-Client-Stream，WebSocket resume 需要 client_stream_id。持有凭据即可按当前 Session 权限访问资源，须按登录凭据保护。另一个用户的 JWT 或 Session 凭据不能访问当前 Session。
+返回的 resume_token 是绑定该 Session 的恢复凭据。启用认证时，它必须与当前同一所有者的有效 JWT 配合使用：Session HTTP 请求另带 `X-Identity-Token: Bearer <JWT>` 和 `X-Client-Stream`，WebSocket / gRPC resume 另带 `identity_token` 与 client_stream_id。仅持有旧 token 不能换账号访问。当前 JWT 的资源权限、Session 权限和用户策略共同限制操作，详见[多用户账号隔离](user-isolation.md)。
 
 快照、会话指标、知识 / 记忆、任务上下文和工具台账在同一 Session 事务内鉴权并读取或修改。租户用量查询先取租户锁，再取 Session 锁后鉴权；管理阻断与这些操作串行：已取得锁并通过授权的操作先完成，等待阻断提交的请求取得锁后重新检查身份并拒绝访问。
 
@@ -51,13 +51,13 @@ tenant_id / sub 为 1–128 位标识，仅接受字母、数字和 `_.:@-`，�
 
 `POST /api/sessions/{id}/identity` 使用 `Authorization: Bearer <新的 JWT>`、`X-Session-Token: <resume_token>` 和 `X-Client-Stream` 刷新身份。新的 tenant_id / sub 必须与原 Session 一致，原 Session 不得已被撤销。已过期身份可用同一所有者的新 JWT 刷新；不能借此换用户、跨租户接管 Session 或恢复已撤销凭据。刷新递增连接 epoch，现有连接需重新 attach，以最新权限继续工作。新权限移除任一原有权限时，同事务取消该 Session 的活动任务并 fence 在途结果，避免旧权限下构建的上下文继续被后续模型请求使用；仅延长有效期或增加权限不会因此取消任务。
 
-服务不逐请求向 IdP 查询权限变化，也没有逐 token 的撤销清单。identity_json 保留已验证 JWT 的原始 scope，每次鉴权将其与持久用户策略取交集，并校验会话绑定 Agent 是否仍允许。没有用户策略时继承 JWT，空权限数组拒绝全部 scope；allowedAgents=null 允许全部 Agent，空数组拒绝全部 Agent。服务端策略不能授予 JWT 没有的权限，旧 JWT、刷新或新建 Session 都不能绕过该上限。要立即收紧访问，可在后台降低用户策略或执行身份阻断；仅在 IdP 新发低权限 JWT 不会自动更改旧 Session 的原始身份快照。
+服务不逐请求向 IdP 查询权限变化，也没有逐 token 的撤销清单。identity_json 保留已验证 JWT 的原始 scope，每次鉴权将其与持久用户策略取交集，并校验会话绑定 Agent 是否仍允许。没有用户策略时继承 JWT，空权限数组拒绝全部 scope；allowedAgents=null 允许全部 Agent，空数组拒绝全部 Agent。服务端策略不能授予 JWT 没有的权限，旧 JWT、刷新或新建 Session 都不能绕过该上限。要立即收紧访问，可在后台降低用户策略或执行身份阻断；仅在 IdP 新发低权限 JWT 不会主动通知服务；客户端用新 JWT 恢复连接时刷新 Session 身份。每个新 Run 还保存提交者的权限上限，避免较窄的当前 JWT 沿用旧 Session 的高权限，或排队任务因后续扩权而获得新权限。
 
 降低用户策略时，同事务取消实际失权会话的活动任务并 fence 在途结果，保留已完成步骤；工具 STARTED 标记 UNKNOWN。权限策略撤权保留 resume_token，恢复授权后可继续原会话；失去该 Agent 访问权期间，读取、attach 和身份刷新都会拒绝。身份阻断则会使旧 token 永久失效。身份过期后 HTTP / attach 被拒绝，已有连接在后续 owns / heartbeat 检查时关闭，Worker 停止继续执行和提交结果。过期的在途任务不会自动从模型输出中间续跑，仍遵循租约恢复和显式重试协议。
 
 Session 所有者可通过已鉴权 `DELETE /api/sessions/{id}` 撤销本 Session，无需额外权限。撤销清空 token_hash、使身份失效、递增连接 epoch 并取消 CREATED / RUNNING 任务；历史记录仍保留。已发出的远端模型请求或工具副作用不能撤回，写结果不确定时仍需核对工具台账。
 
-浏览器只在创建或刷新请求中使用 JWT，不写 IndexedDB；resume_token 按恢复协议保存在 IndexedDB。生产页面仍需集成正式登录系统并防范同源脚本和 XSS 风险。离线发件箱保留原 Session 和身份归属，重新登录或切换账号不能自动把待发命令交给另一个用户。
+浏览器只在页面内存保留 JWT，在当前用户身份校验、Session HTTP 请求和 WebSocket 恢复时使用，不写 IndexedDB。登录前不展示聊天存储；验证后的 tenant / user 决定独立账号分区。退出清理内存、连接和音频，原账号发件箱与恢复凭据保留在其分区，不能交给新账号。旧数据逐 Session 验证归属后迁移，见[多用户账号隔离](user-isolation.md)。
 
 ## 权限矩阵与工具裁剪
 
@@ -131,7 +131,7 @@ schema 仅验证结构，无法证明事实正确或防止提示注入。工具�
 
 `IdentityCollationTest` 在 H2 / MySQL 上验证大小写不同的租户具有独立策略、usage、并发准入和阻断范围，大小写不同的用户可分别阻断和解封。
 
-身份及治理分别追加 V7、V8 迁移，V9 Java 迁移修正 MySQL 身份列排序规则；V10 增加管理会话、用户策略、多 Agent 配置与会话绑定字段，V11 为新增身份字段设置 MySQL 区分大小写的排序规则，已发布迁移保持不变。`AuthenticatedDeploymentTest` 单独运行双 Gateway、Runtime、双 Worker 五个进程，全部启用认证，验证跨 Gateway 身份刷新 / 恢复、资源隔离、租户 admission 及管理阻断后的远端输出 fencing；本地使用 H2，CI 另用真实 MySQL。Compose 六副本冒烟也显式开启认证，仍不代表真实生产 IdP 已完成接入。
+身份及治理分别追加 V7、V8 迁移，V9 Java 迁移修正 MySQL 身份列排序规则；V10 增加管理会话、用户策略、多 Agent 配置与会话绑定字段，V11 为新增身份字段设置 MySQL 区分大小写的排序规则；V12 增加 Run 提交者权限上限，已发布迁移保持不变。`AuthenticatedDeploymentTest` 单独运行双 Gateway、Runtime、双 Worker 五个进程，全部启用认证，验证跨 Gateway 身份刷新 / 恢复、资源隔离、租户 admission 及管理阻断后的远端输出 fencing；本地使用 H2，CI 另用真实 MySQL。Compose 六副本冒烟也显式开启认证，仍不代表真实生产 IdP 已完成接入。
 
 
 资源 API 的身份 / 权限检查与知识、记忆读写在同一 Session 事务内完成，避免操作等待锁期间发生撤权后仍按旧权限提交。已经发送给外部模型或工具的数据无法收回；写结果不确定仍保留 UNKNOWN。

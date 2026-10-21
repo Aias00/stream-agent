@@ -13,7 +13,7 @@ if(authenticated){
 }
 const response = await fetch(origin+'/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:crypto.randomUUID()})});
 assert.equal(response.status,200);const credentials = await response.json();
-const capability={Authorization:`Bearer ${credentials.resume_token}`,'X-Client-Stream':credentials.client_stream_id};
+const capability={Authorization:`Bearer ${credentials.resume_token}`,'X-Client-Stream':credentials.client_stream_id,...(authenticated?{'X-Identity-Token':headers.Authorization}:{})};
 // Exercise the actual ingress with UTF-8 and escaped JSON bodies above its old 64 KiB limit.
 const knowledgeUrl=origin+`/api/sessions/${credentials.session_id}/knowledge`;
 for(const content of ['中'.repeat(64000),'x\u0000'.repeat(32000)]) {
@@ -33,7 +33,7 @@ let final = '', submitted = false;
 await new Promise((resolve,reject) => {
   const ws = new WebSocket(origin.replace('http:','ws:').replace('https:','wss:')+'/ws');
   const timer = setTimeout(() => {ws.close();reject(new Error('distributed smoke timed out'));},30000);
-  ws.onopen = () => ws.send(JSON.stringify({type:'session.resume',...credentials,last_server_seq:0}));
+  ws.onopen = () => ws.send(JSON.stringify({type:'session.resume',...credentials,last_server_seq:0,...(authenticated?{identity_token:headers.Authorization}:{})}));
   ws.onerror = reject;
   ws.onmessage = ({data}) => {
     try {
@@ -46,10 +46,10 @@ await new Promise((resolve,reject) => {
     }catch(error){clearTimeout(timer);ws.close();reject(error);}
   };
 });
-const metrics = await fetch(origin+`/api/sessions/${credentials.session_id}/metrics`,{headers:{Authorization:`Bearer ${credentials.resume_token}`,'X-Client-Stream':credentials.client_stream_id}});
+const metrics = await fetch(origin+`/api/sessions/${credentials.session_id}/metrics`,{headers:capability});
 assert.equal(metrics.status,200);const body = await metrics.json();assert.equal(body.runs[0].status,'COMPLETED');assert.match(body.runs[0].trace_parent,/^00-[a-f0-9]{32}-[a-f0-9]{16}-[a-f0-9]{2}$/);
 if(authenticated){
-  const usage=await fetch(origin+`/api/sessions/${credentials.session_id}/tenant-usage`,{headers:{Authorization:`Bearer ${credentials.resume_token}`,'X-Client-Stream':credentials.client_stream_id}});
+  const usage=await fetch(origin+`/api/sessions/${credentials.session_id}/tenant-usage`,{headers:capability});
   assert.equal(usage.status,200);assert.equal((await usage.json()).tenant_id,'smoke-tenant');
 }
 if (process.env.SMOKE_OUTPUT_FILE) writeFileSync(process.env.SMOKE_OUTPUT_FILE,JSON.stringify({trace_id:body.runs[0].trace_parent.split('-')[1],run_id:body.runs[0].run_id}));

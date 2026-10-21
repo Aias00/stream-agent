@@ -17,11 +17,11 @@ export class WriterOwnershipError extends Error {
 // fence an expired page before it changes the durable outbox or replay cursor.
 export class WriterLease {
   constructor(db, {ttl=15000,renewEvery=2000,onLost} = {}) {
-    this.db=db;this.ttl=ttl;this.renewEvery=renewEvery;this.onLost=onLost;
+    this.db=db;this.ttl=ttl;this.renewEvery=renewEvery;this.onLost=onLost;this.namespace=db.name==='stream-agent-v2'?'':db.name;
     this.owner=uuid();this.epoch=0;this.closed=false;this.held=false;
   }
   matches(record) { return record?.owner===this.owner && record.epoch===this.epoch; }
-  proofKey(record) { return `stream-agent-writer-stopped:${record.owner}:${record.epoch}`; }
+  proofKey(record) { return `stream-agent-writer-stopped:${this.namespace?this.namespace+':':''}${record.owner}:${record.epoch}`; }
   wasReleased(record) {
     try { return Boolean(record?.owner && localStorage.getItem(this.proofKey(record))==='stopped'); }
     catch { return false; }

@@ -37,15 +37,16 @@ class TenantAuthorizationIntegrationTest {
     @Autowired ToolEngine engine;
     @Autowired DurableStore store;
     @Autowired SessionSecurity security;
+    final Map<String,String> callerTokens=new ConcurrentHashMap<>();
     final ObjectMapper json=new ObjectMapper();final HttpClient http=HttpClient.newHttpClient();
     HttpResponse<String> request(String method,String path,String authorization,String stream,String body)throws Exception {
         var request=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path)).header("Content-Type","application/json");
-        if(authorization!=null)request.header("Authorization",authorization);if(stream!=null)request.header("X-Client-Stream",stream);
+        if(authorization!=null){request.header("Authorization",authorization);String caller=callerTokens.get(authorization);if(caller!=null)request.header("X-Identity-Token",caller);}if(stream!=null)request.header("X-Client-Stream",stream);
         return http.send(request.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(body)).build(),HttpResponse.BodyHandlers.ofString());
     }
     JsonNode create(String tenant,String user,String scopes)throws Exception {
         String token=SessionSecurityTest.token(tenant,user,scopes,"test-issuer","test-app",System.currentTimeMillis()+60000);
-        var response=request("POST","/api/sessions",token,null,"{\"client_stream_id\":\""+UUID.randomUUID()+"\"}");assertEquals(200,response.statusCode(),response.body());return json.readTree(response.body());
+        var response=request("POST","/api/sessions",token,null,"{\"client_stream_id\":\""+UUID.randomUUID()+"\"}");assertEquals(200,response.statusCode(),response.body());var credentials=(com.fasterxml.jackson.databind.node.ObjectNode)json.readTree(response.body());credentials.put("identity_token",token);callerTokens.put("Bearer "+credentials.path("resume_token").asText(),token);return credentials;
     }
     @Test void identityRefreshRequiresSameOwnerAndRejectsRevokedCredentials()throws Exception {
         var a=create("refresh-tenant","alice","runs:read runs:execute");String session=a.path("session_id").asText(),stream=a.path("client_stream_id").asText(),token=a.path("resume_token").asText();
