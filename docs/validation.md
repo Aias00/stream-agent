@@ -164,3 +164,5 @@ HTTP 用例使用非 localhost 的测试域名映射到 loopback，明确验证 
 同一不可变 JAR 已保留原 H2 数据和 Redis 配置更新到 Mac mini。更新前无活动任务，优雅停机并备份数据库后启动，readiness 为 UP，原有 15 条已完成任务全部保留。实际 Chromium 通过 `http://100.81.82.84/` 在非安全 HTTP 上下文中新建两组会话，验证原会话生成中切走后继续完成、切回补齐输出、两组历史隔离、本地重命名、刷新恢复选中会话及唯一 Run；页面无 JavaScript 异常。桌面与 390px 导航经截图检查，无横向溢出；模型仍为 fake。
 
 首轮 CI 的后端 137 项全部通过，0 失败 / 错误 / 跳过；[Docker 验收](https://github.com/Aias00/stream-agent/actions/runs/39574485317/job/119136485440) 实际完成源码前端构建、页面与许可访问、MySQL / Redis / Kafka 写入、缓存故障回源、应用重启和全栈重建。浏览器 57 / 58 项通过；冻结旧页面用例仍尝试填写已经禁用的输入框，导致时序相关超时。该问题已本地稳定复现，测试改为等待旧页停止并检查控件禁用，再用原 owner / epoch 和仍未过期的本地缓存直接尝试事务写入，要求 WriterOwnershipError / abort，保留发件箱、序号及历史完整性断言；不放宽超时或跳过用例。
+
+最终代码 `7ee508e6ea729fabff0b69a390694f43d54efeb0` 的 [完整 CI](https://github.com/Aias00/stream-agent/actions/runs/39577865829) 已成功：后端 137 项，0 失败 / 错误 / 跳过；浏览器与控制器 58 项全部通过，包括上述冻结旧页面回归。认证多实例文字链路、Tempo trace、Prometheus 持久指标和 Grafana 面板冒烟均通过；[Docker 源码构建与中间件重建验收](https://github.com/Aias00/stream-agent/actions/runs/39577865829/job/119147785977) 也再次通过。测试修正未改变产品源码，已部署 JAR 对应的前端及协议模块保持一致。
