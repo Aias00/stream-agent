@@ -32,14 +32,17 @@ public class ToolEngine {
     }
     public String execute(DurableStore.Run run,Models.ToolCall call,int ordinal,Map<String,ToolRegistry.Definition> available,long deadline,String traceParent) {
         if(!"function".equals(call.type()))throw new IllegalArgumentException("unsupported model tool type");
-        if(ordinal>settings.maxCalls() || !settings.enabled())throw new IllegalStateException("tool call budget exceeded");
+        var policy=org.streamagent.admin.AgentConfiguration.current();
+        int maxCalls=policy==null?settings.maxCalls():policy.maxToolCalls();
+        int retries=policy==null?maxRetries:policy.maxToolRetries();
+        if(ordinal>maxCalls || !settings.enabled())throw new IllegalStateException("tool call budget exceeded");
         String name=call.function().name(),arguments=call.function().arguments();var definition=available.get(name);
         String schema=definition==null?"":definition.parameters().toString();
         var started=ledger.start(run,ordinal,call.id(),name,arguments,TextTerms.hash(schema),definition!=null && definition.writes());if(started.cached())return started.result();
         try(var span=telemetry.detached("agent.tool.call",traceParent,Map.of("run.id",run.id(),"session.id",run.sessionId(),"tool.name",name,"tool.call_id",started.id()))) {
             String result,status="COMPLETED",error="";boolean invoked=false;
             try {
-                if(definition==null)throw new IllegalArgumentException("tool not allowed");
+                if(definition==null || policy!=null && !policy.allowedTools().contains(name))throw new IllegalArgumentException("tool not allowed");
                 if(!store.active(run) || System.nanoTime()>=deadline)throw new CancellationException("tool deadline or execution fence");
                 var parsed=definition.validator().parse(arguments);
                 Object value=null;
@@ -52,7 +55,7 @@ public class ToolEngine {
                         invoked=true;value=definition.invoker().invoke(new ToolRegistry.Invocation(run,started.id(),deadline,span.parent(),identity==null?"":identity.tenant(),identity==null?"":identity.user()),parsed);break;
                     }
                     catch(Exception failure) {
-                        if(!retryable(definition.writes(),failure,attempt,maxRetries))throw failure;
+                        if(!retryable(definition.writes(),failure,attempt,retries))throw failure;
                         telemetry.event("agent.tool.retry","scheduled");
                         long delay=Math.min(2000,backoffMs*(1L<<(attempt-1)));
                         delay=java.util.concurrent.ThreadLocalRandom.current().nextLong(Math.max(1,delay/2),delay+1);

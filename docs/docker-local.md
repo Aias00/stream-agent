@@ -55,7 +55,9 @@ AGENT_MODELS_TTS_ENABLED=false
 
 Base URL 使用供应商要求的 API 前缀，不包含 `/chat/completions`。纯文字无需 ASR / TTS。macOS / Windows Docker Desktop 访问宿主模型服务时，用 `http://host.docker.internal:<端口>/v1`；容器的 `127.0.0.1` 指向容器自身。
 
-Compose 显式传入模型配置、数据库覆盖值、Redis 密码 / 前缀及 Kafka topic；不会自动传入 `.env` 的全部高级选项。工具与 Sandbox 默认关闭。`.env.example` 中 Redis / Kafka 的 `false` 和 localhost 地址用于裸 Java 启动；根 Compose 固定启用容器网络中的 Redis / Kafka，不受这两个裸 Java 开关影响。
+Compose 显式传入模型配置、数据库覆盖值、Redis 密码 / 前缀、Kafka topic、管理后台、JWT / JWKS、租户配额以及工具开关 / 允许列表 / 调用和重试上限；不会自动传入 `.env` 的全部高级选项。工具默认关闭，可按部署允许列表启用；Sandbox 在该默认栈保持关闭。`.env.example` 中 Redis / Kafka 的 `false` 和 localhost 地址用于裸 Java 启动；根 Compose 固定启用容器网络中的 Redis / Kafka，不受这两个裸 Java 开关影响。
+
+管理后台 `/admin/` 默认关闭。使用时在本机生成至少 32 字节的私有 `AGENT_ADMIN_KEY`，设置 `AGENT_ADMIN_CONSOLE_ENABLED=true` 并重建应用。HTTPS 保留 `AGENT_ADMIN_COOKIE_SECURE=true`，准确配置 `AGENT_ADMIN_PUBLIC_ORIGIN`；本机 HTTP 开发需显式设为 false。用户权限与配额变更还要求启用可信 JWT 认证，不存在可直接使用的默认管理员密码。详见[管理后台首次启用](admin-console.md#首次启用)。
 
 | 变量 | Compose 默认值 / 用途 |
 |---|---|

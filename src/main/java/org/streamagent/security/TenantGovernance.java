@@ -20,9 +20,10 @@ public class TenantGovernance {
     private final TransactionTemplate tx;
     private final boolean enabled;
     private final Policy defaults;
+    private final org.streamagent.admin.AdminAudit adminAudit;
     public TenantGovernance(JdbcTemplate db,TransactionTemplate tx,@Value("${agent.auth.enabled:false}")boolean enabled,
         @Value("${agent.tenant.max-active-runs:16}")int active,@Value("${agent.tenant.daily-tokens:1000000}")long daily,@Value("${agent.tenant.monthly-tokens:20000000}")long monthly) {
-        this.db=db;this.tx=tx;this.enabled=enabled;defaults=new Policy(active,daily,monthly);
+        this.db=db;this.tx=tx;this.enabled=enabled;defaults=new Policy(active,daily,monthly);adminAudit=new org.streamagent.admin.AdminAudit(db,new com.fasterxml.jackson.databind.ObjectMapper());
     }
     private void ensure(String tenant) {
         // Insert outside the locked transaction: unique violation must not poison a MySQL transaction.
@@ -60,6 +61,7 @@ public class TenantGovernance {
         else db.update("UPDATE agent_tenant_usage SET reserved_tokens=reserved_tokens+? WHERE tenant_id=? AND period_key=?",tokens,tenant,period);
     }
     public Policy policy(String tenant) {return db.queryForObject("SELECT max_active_runs,daily_tokens,monthly_tokens FROM agent_tenant_policy WHERE tenant_id=?",(r,i)->new Policy(r.getInt(1),r.getLong(2),r.getLong(3)),tenant);}
+    public Policy defaults(){return defaults;}
     public Map<String,Object> usage(String session) {
         return session(session,()->usageUnderTenantLock(session));
     }
@@ -68,8 +70,12 @@ public class TenantGovernance {
         String tenant=db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);
         return Map.of("tenant_id",tenant,"policy",policy(tenant),"usage",db.queryForList("SELECT period_key,reserved_tokens FROM agent_tenant_usage WHERE tenant_id=? ORDER BY period_key DESC LIMIT 64",tenant));
     }
-    public void update(String tenant,Policy policy){tenant(tenant,()->{db.update("UPDATE agent_tenant_policy SET max_active_runs=?,daily_tokens=?,monthly_tokens=?,updated_at=? WHERE tenant_id=?",policy.maxActiveRuns(),policy.dailyTokens(),policy.monthlyTokens(),System.currentTimeMillis(),tenant);audit(tenant,"","quota_updated");return null;});}
+    public void update(String tenant,Policy policy){update(tenant,policy,"legacy-ops");}
+    public void update(String tenant,Policy policy,String actor){tenant(tenant,()->{db.update("UPDATE agent_tenant_policy SET max_active_runs=?,daily_tokens=?,monthly_tokens=?,updated_at=? WHERE tenant_id=?",policy.maxActiveRuns(),policy.dailyTokens(),policy.monthlyTokens(),System.currentTimeMillis(),tenant);adminAudit.record(actor,tenant,"","quota_updated",Map.of("maxActiveRuns",policy.maxActiveRuns(),"dailyTokens",policy.dailyTokens(),"monthlyTokens",policy.monthlyTokens()));return null;});}
     public void block(String tenant,String user,boolean blocked) {
+        block(tenant,user,blocked,"legacy-ops");
+    }
+    public void block(String tenant,String user,boolean blocked,String actor) {
         validateId(tenant);if(!user.isEmpty())validateId(user);
         tenant(tenant,()-> {
             db.update("DELETE FROM agent_identity_block WHERE tenant_id=? AND user_id=?",tenant,user);
@@ -85,9 +91,8 @@ public class TenantGovernance {
                     db.update("UPDATE agent_session SET token_hash='',identity_expires_at=-1,connection_epoch=connection_epoch+1 WHERE session_id=?",session);
                 }
             }
-            audit(tenant,user,blocked?"identity_blocked":"identity_unblocked");return null;
+            adminAudit.record(actor,tenant,user,blocked?"identity_blocked":"identity_unblocked",Map.of("blocked",blocked));return null;
         });
     }
-    private void audit(String tenant,String user,String action){db.update("INSERT INTO agent_admin_audit(audit_id,tenant_id,user_id,action_name,created_at) VALUES(?,?,?,?,?)",UUID.randomUUID().toString(),tenant,user,action,System.currentTimeMillis());}
     public static void validateId(String value){if(value==null || !value.matches("[A-Za-z0-9_.:@-]{1,128}"))throw new IllegalArgumentException("invalid identity id");}
 }

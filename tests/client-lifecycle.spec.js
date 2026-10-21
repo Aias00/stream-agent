@@ -10,6 +10,7 @@ test.beforeAll(async()=>{
     if(request.url==='/api/config'){response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify({auth_required:true,transport:{connect_timeout_ms:150}}));return;}
     if(request.url==='/api/sessions'){request.resume();response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify({session_id:'fixture-session',resume_token:'fixture-capability',client_stream_id:'fixture-stream'}));return;}
     if(request.url==='/hanging-json'){response.writeHead(200,{'Content-Type':'application/json'});response.write('{');return;}
+    if(request.url==='/api/sessions/fixture-session/agents'){response.writeHead(200,{'Content-Type':'application/json'});response.end('{"items":[]}');return;}
     if(request.url.startsWith('/api/sessions/')){response.writeHead(200,{'Content-Type':'application/json'});response.end('{}');return;}
     response.writeHead(200,{'Content-Type':'text/html'});response.end('<!doctype html><title>Client lifecycle fixture</title>');
   });
@@ -69,7 +70,8 @@ test('stop aborts HTTP and a superseded connect cannot open or schedule a stale 
   await page.route('**/api/sessions/fixture-session',route=>{checks++;if(checks===1 || checks===3)return;return route.fulfill({status:200,contentType:'application/json',body:'{}'});});
   await page.evaluate(()=>{window.previous=subject.connect();});await expect.poll(()=>checks).toBe(1);
   await page.evaluate(async()=>{await subject.connect();await previous;});
-  expect(await page.evaluate(()=>({opens,errors,checking:subject.identityCheck,requests:subject.httpControllers.size}))).toEqual({opens:1,errors:[],checking:false,requests:0});
+  // Catalog refresh intentionally runs in the background after the socket opens.
+  await expect.poll(()=>page.evaluate(()=>({opens,errors,checking:subject.identityCheck,requests:subject.httpControllers.size}))).toEqual({opens:1,errors:[],checking:false,requests:0});
   await page.evaluate(()=>{window.stopping=subject.connect();});await expect.poll(()=>checks).toBe(3);
   await page.evaluate(async()=>{subject.stop();await stopping;});
   expect(await page.evaluate(()=>({opens,errors,checking:subject.identityCheck,requests:subject.httpControllers.size}))).toEqual({opens:1,errors:[],checking:false,requests:0});
@@ -105,4 +107,39 @@ test('an initial login resolving after writer takeover cannot create a session',
     get.onsuccess=()=>resolve(get.result.owner===replacementLease.owner);
   }))).toBe(true);
   await page.evaluate(async()=>{await replacementLease.release();replacementDB.close();});
+});
+
+test('a hanging Agent catalog does not delay the socket and is aborted on stop',async({page})=>{
+  await subject(page);let catalogues=0;
+  await page.route('**/api/sessions/fixture-session/agents',()=>{catalogues++;});
+  await page.evaluate(()=>{subject.transport.connect_timeout_ms=10000;window.published=[];subject.onAgents=items=>published.push(items);subject.connect();});
+  await expect.poll(()=>catalogues).toBe(1);await expect.poll(()=>page.evaluate(()=>opens)).toBe(1);
+  expect(await page.evaluate(()=>subject.httpControllers.size)).toBe(1);
+  const aborted=page.waitForEvent('requestfailed',request=>request.url().endsWith('/api/sessions/fixture-session/agents'));
+  await page.evaluate(()=>subject.stop());await aborted;
+  await expect.poll(()=>page.evaluate(()=>subject.httpControllers.size)).toBe(0);
+  expect(await page.evaluate(()=>({opens,errors,published}))).toEqual({opens:1,errors:[],published:[[]]});
+});
+
+test('an Agent catalog response from the previous conversation cannot publish after a persisted switch',async({page})=>{
+  await subject(page);let oldCatalog;
+  await page.route('**/api/sessions/fixture-session/agents',route=>{oldCatalog=route;});
+  await page.route('**/api/sessions/next-session/agents',route=>route.fulfill({status:200,contentType:'application/json',body:'{"items":[{"id":"next-agent","name":"新会话的 Agent"}]}'}));
+  await page.evaluate(async()=>{
+    const {WriterLease}=await import('/client-ownership.js');
+    subject.db=await new Promise((resolve,reject)=>{const request=indexedDB.open('stream-agent-v2',2);request.onupgradeneeded=()=>{request.result.createObjectStore('state');request.result.createObjectStore('audio');};request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+    subject.writer=new WriterLease(subject.db);await subject.writer.acquire();
+    const current=subject.state;await subject.change(state=>Object.assign(state,current),{sessionId:null});
+    subject.transport.connect_timeout_ms=10000;window.published=[];subject.onAgents=items=>published.push(items);
+    window.previousCatalog=subject.loadAgents();
+  });
+  await expect.poll(()=>Boolean(oldCatalog)).toBe(true);
+  await page.evaluate(async()=>{
+    const next={...subject.state,credentials:{session_id:'next-session',resume_token:'next-capability',client_stream_id:'next-stream'},pending:[]};
+    await subject.activateConversation('next-session',{state:next});await subject.loadAgents();
+  });
+  await oldCatalog.fulfill({status:200,contentType:'application/json',body:'{"items":[{"id":"old-private-agent","name":"旧身份的私有 Agent"}]}'});
+  await page.evaluate(async()=>{await previousCatalog;});
+  expect(await page.evaluate(()=>({session:subject.state.credentials.session_id,agents:subject.agents,published,requests:subject.httpControllers.size}))).toEqual({session:'next-session',agents:[{id:'next-agent',name:'新会话的 Agent'}],published:[[],[{id:'next-agent',name:'新会话的 Agent'}]],requests:0});
+  await page.evaluate(async()=>{subject.stop();await subject.writer.release();subject.db.close();});
 });

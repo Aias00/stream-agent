@@ -121,7 +121,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
         }
         void reject(DurableStore.Command command,String code,long expected) {
             boolean notAccepted=false;
-            if(java.util.Set.of("empty_input","input_too_large","run_not_retryable","invalid_command_type","invalid_command","unauthorized","tenant_quota_exceeded").contains(code)) {
+            if(java.util.Set.of("empty_input","input_too_large","run_not_retryable","invalid_command_type","invalid_command","unauthorized","tenant_quota_exceeded","agent_disabled").contains(code)) {
                 long confirmed=store.unacceptedSequence(binding,command);
                 if(confirmed>0){expected=confirmed;notAccepted=true;}
             }

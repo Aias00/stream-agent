@@ -5,7 +5,7 @@ export function reconnectDelay(attempt, random = Math.random) {
   return Math.floor(ceiling / 2 + random() * ceiling / 2);
 }
 const rejectedInputCodes=new Set(['empty_input','input_too_large','invalid_command_type','invalid_command','audio_discarded','run_not_retryable']);
-const rejectedPermissionCodes=new Set(['unauthorized','forbidden','permission_denied']);
+const rejectedPermissionCodes=new Set(['unauthorized','forbidden','permission_denied','agent_disabled']);
 const rejectionKind=code=>rejectedInputCodes.has(code)?'input':rejectedPermissionCodes.has(code)?'permission':code==='tenant_quota_exceeded'?'quota':'protocol';
 const encodedBytes = value => typeof value === 'string' ? new TextEncoder().encode(value).byteLength : value.byteLength;
 const conversationKey = id => `conversation:${id}`;
@@ -35,7 +35,7 @@ const metadata = state => {
 export class DurableClient {
   constructor(handlers) { Object.assign(this, handlers); this.ready = false; this.inflight = null; this.halted = false; this.retryAttempt = 0;
     this.httpControllers = new Set();
-    this.conversations=Object.freeze([]);this.transitioning=false;this.sessionEpoch=0;this.eventChains=new Set();
+    this.conversations=Object.freeze([]);this.agents=Object.freeze([]);this.transitioning=false;this.sessionEpoch=0;this.eventChains=new Set();
     this.transport = {heartbeat_interval_ms:15000,heartbeat_timeout_ms:45000,connect_timeout_ms:10000,max_frame_bytes:32768,queue_events:128,queue_bytes:4194304};
   }
   async start() {
@@ -130,7 +130,7 @@ export class DurableClient {
       };
     };
   }
-  async createCredentials({token,signal}={}) {
+  async createCredentials({token,signal,agentId}={}) {
     const headers={'Content-Type':'application/json'};
     if(this.authRequired){
       token ??= await this.authenticate?.(signal);
@@ -138,10 +138,21 @@ export class DurableClient {
       if(!token)throw new DOMException('已取消新建对话，原会话已保留','AbortError');
       headers.Authorization='Bearer '+token;
     }
-    const {response,data}=await this.request('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:uuid()})},true,signal);
+    const {response,data}=await this.request('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:uuid(),...(agentId?{agent_id:agentId}:{})})},true,signal);
     if(!response.ok)throw new Error(response.status===401 || response.status===403?'创建会话失败，请检查登录凭证；原会话已保留':'创建会话失败，原会话已保留');
     if(!data || typeof data.session_id!=='string' || typeof data.resume_token!=='string' || typeof data.client_stream_id!=='string')throw new Error('创建会话响应格式无效，原会话已保留');
     return data;
+  }
+  async loadAgents(signal) {
+    const credentials=this.state?.credentials;
+    if(!credentials)return;
+    const epoch=this.sessionEpoch;
+    const {response,data}=await this.request(`/api/sessions/${credentials.session_id}/agents`,{headers:{Authorization:'Bearer '+credentials.resume_token,'X-Client-Stream':credentials.client_stream_id}},true,signal);
+    if(this.stopped || epoch!==this.sessionEpoch || credentials.session_id!==this.state?.credentials?.session_id)return;
+    if(!response.ok)throw new Error('读取 Agent 列表失败，请重新连接后重试');
+    if(!Array.isArray(data?.items) || data.items.some(item=>typeof item?.id!=='string' || !/^[A-Za-z0-9_-]{1,64}$/.test(item.id) || typeof item.name!=='string'))throw new Error('Agent 列表格式无效');
+    this.agents=Object.freeze(data.items.map(({id,name})=>Object.freeze({id,name})));
+    this.onAgents?.(this.agents);
   }
   transition(operation,{signal}={}) {
     const perform=async()=>{
@@ -170,14 +181,14 @@ export class DurableClient {
     const result=(this.transitionChain || Promise.resolve()).then(perform);
     this.transitionChain=result.catch(()=>{});return result;
   }
-  newConversation({title,token,signal}={}) {
+  newConversation({title,token,signal,agentId}={}) {
     const clean=title===undefined?undefined:compact(title,80);
     if(clean==='')return Promise.reject(new Error('对话名称不能为空'));
     return this.transition(async activeSignal=>{
       // A pending re-authentication belongs to the old connect attempt. Keep a
       // healthy socket open while creating, but do not run two login prompts.
       if(this.identityCheck)this.connectController?.abort();
-      const credentials=await this.createCredentials({token,signal:activeSignal});
+      const credentials=await this.createCredentials({token,signal:activeSignal,agentId});
       if(activeSignal.aborted || this.stopped)throw activeSignal.reason || sessionChanged();
       const state={...emptyState(),credentials};
       if(clean!==undefined)state.conversation={title:clean,custom_title:true,created_at:Date.now(),updated_at:Date.now()};
@@ -201,6 +212,7 @@ export class DurableClient {
   }
   async activateConversation(id,{state,signal}={}) {
     this.pausedForTransition=true;this.sessionEpoch++;
+    this.agents=Object.freeze([]);this.onAgents?.(this.agents);
     this.connectController?.abort();this.clearTimers();
     const ws=this.ws;this.ws=null;this.ready=false;ws?.close();this.onDisconnect?.();
     // An event already inside an IDB commit belongs to the old conversation.
@@ -292,6 +304,7 @@ export class DurableClient {
     const sessionEpoch=this.sessionEpoch;
     const current=()=>this.ownsWriter() && this.connectController===attempt && !attempt.signal.aborted && this.sessionEpoch===sessionEpoch;
     this.clearTimers();this.connectionBlocked=false;
+    this.agents=Object.freeze([]);this.onAgents?.(this.agents);
     const previous=this.ws;this.ws=null;this.ready=false;previous?.close();if(previous)this.onDisconnect?.();
     if(this.authRequired){
       this.identityCheck=true;
@@ -324,7 +337,10 @@ export class DurableClient {
         return;
       }finally{if(this.connectController===attempt)this.identityCheck=false;}
     }
-    if(current())this.openSocket();
+    if(current()){
+      this.loadAgents(attempt.signal).catch(()=>{});
+      this.openSocket();
+    }
   }
   openSocket() {
     if (!this.ownsWriter()) return;

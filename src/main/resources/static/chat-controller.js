@@ -33,6 +33,7 @@ export class ChatController {
       authenticate:signal => this._authenticate(signal),
       onState:state => { this._state = this._publicState(state);this._publish(); },
       onConversations:conversations => { this._conversations = conversations || [];this._publish(); },
+      onAgents:() => this._publish(),
       onError:error => this._report(error),
       onStatus:status => { this._status = status;this._publish(); },
       onDisconnect:() => { this._clearPlayback();this._publish(); },
@@ -98,6 +99,8 @@ export class ChatController {
       authCancellable:Boolean(this._authentication && (this._switching || sessionId)),
       authRequired:Boolean(client?.authRequired),
       sessionId,
+      agentId:client?.state?.credentials?.agent_id || 'default',
+      agents:Object.freeze((client?.agents || []).map(({id,name})=>Object.freeze({id,name}))),
       connectionEpoch:client?.connectionEpoch || null,
       canRecord:this._canRecord,
       recording:Boolean(this._recording),
@@ -278,7 +281,8 @@ export class ChatController {
     },{duringTransition:true});
   }
 
-  newConversation() { return this._changeConversation(signal => this._client.newConversation({signal})); }
+  newConversation(agentId) { return this._changeConversation(signal => this._client.newConversation({signal,agentId})); }
+  refreshAgents() { return this._operation(() => this._client.loadAgents()); }
   switchConversation(id) {
     if (id === this._client.state?.credentials?.session_id && !this._switching && !this._client.transitioning) return this._operation(() => {});
     return this._changeConversation(() => this._client.switchConversation(id));

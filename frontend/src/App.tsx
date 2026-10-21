@@ -294,6 +294,10 @@ function Sidebar({
 }) {
   const controller = useController();
   const runs = snapshot.state?.runs || [];
+  const [newAgent, setNewAgent] = useState("");
+  useEffect(() => {
+    if (newAgent && !snapshot.agents.some(agent => agent.id === newAgent)) setNewAgent("");
+  }, [newAgent, snapshot.agents]);
   const busy = snapshot.switching || snapshot.stopped || snapshot.recording ||
     snapshot.recordingStarting || snapshot.authPrompt || !snapshot.sessionId;
   return (
@@ -324,13 +328,24 @@ function Sidebar({
         <div className="workspace-label">
           对话工作空间 <span>个人</span>
         </div>
+        <div className="agent-picker">
+          <label htmlFor="new-conversation-agent">新对话使用的 Agent</label>
+          <div>
+            <select id="new-conversation-agent" value={newAgent} disabled={busy} onChange={event => setNewAgent(event.target.value)}>
+              <option value="">自动选择</option>
+              {snapshot.agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+            </select>
+            <button type="button" className="icon-button" aria-label="刷新 Agent 列表" disabled={busy} onClick={() => controller.refreshAgents().catch(ignoreReportedError)}><RotateCcw size={14} /></button>
+          </div>
+          <span>当前：{snapshot.agents.find(agent => agent.id === snapshot.agentId)?.name || snapshot.agentId}</span>
+        </div>
         <button
           id="new-conversation"
           className="conversation-link"
           disabled={busy}
           onClick={() => {
             close();
-            controller.newConversation().catch(ignoreReportedError);
+            controller.newConversation(newAgent || undefined).catch(ignoreReportedError);
           }}
         >
           <span className="new-conversation-icon">
@@ -430,6 +445,7 @@ function Sidebar({
           </section>
         </div>
         <div className="sidebar-footer">
+          <a className="admin-entry" href="/admin/" target="_blank" rel="noopener noreferrer"><ShieldCheck size={15} />管理后台<ArrowRight size={13} /></a>
           <div className="persistence-note">
             <ShieldCheck size={17} />
             <div>
@@ -608,7 +624,9 @@ function RejectedCommand({ snapshot }: { snapshot: ChatSnapshot }) {
       aria-label="处理被拒绝的命令"
     >
       <p id="rejection-message">
-        {rejection && description[rejection.kind]}
+        {rejection && (rejection.code === "agent_disabled"
+          ? "此 Agent 已暂停。请管理员重新启用后，重试原消息；也可新建对话选择其他 Agent。"
+          : description[rejection.kind])}
         {visible &&
           !snapshot.canResolveRejected &&
           " 请先重试，以确认当前连接中的命令状态。"}
@@ -643,7 +661,7 @@ function RejectedCommand({ snapshot }: { snapshot: ChatSnapshot }) {
         </button>
         <button
           id="refresh-identity"
-          hidden={!(snapshot.authRequired && rejection?.kind === "permission")}
+          hidden={!(snapshot.authRequired && rejection?.kind === "permission" && rejection?.code !== "agent_disabled")}
           onClick={() =>
             controller
               .retryPending({ refreshIdentity: true })

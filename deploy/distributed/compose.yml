@@ -4,11 +4,11 @@ x-agent: &agent
   restart: unless-stopped
   read_only: true
   cap_drop: [ALL]
-  security_opt: [no-new-privileges:true]
+  security_opt: ["no-new-privileges:true"]
   tmpfs: ["/tmp:rw,nosuid,noexec,size=64m"]
   mem_limit: 512m
   cpus: 1.0
-  volumes: [audio:/app/data/audio]
+  volumes: ["audio:/app/data/audio"]
   environment: &environment
     SERVER_ADDRESS: 0.0.0.0
     SERVER_PORT: "8080"
@@ -50,6 +50,9 @@ x-agent: &agent
     AGENT_TRACING_EXPORT_ENABLED: ${AGENT_TRACING_EXPORT_ENABLED:-false}
     AGENT_TRACING_ENDPOINT: ${AGENT_TRACING_ENDPOINT:-http://collector:4318/v1/traces}
     AGENT_ADMIN_KEY: ${AGENT_ADMIN_KEY:-}
+    AGENT_ADMIN_CONSOLE_ENABLED: ${AGENT_ADMIN_CONSOLE_ENABLED:-false}
+    AGENT_ADMIN_COOKIE_SECURE: ${AGENT_ADMIN_COOKIE_SECURE:-true}
+    AGENT_ADMIN_PUBLIC_ORIGIN: ${AGENT_ADMIN_PUBLIC_ORIGIN:-}
     AGENT_GATEWAY_ALLOWED_ORIGINS: ${AGENT_GATEWAY_ALLOWED_ORIGINS:-}
     AGENT_WORKER_DRAIN_MS: ${AGENT_WORKER_DRAIN_MS:-10000}
     AGENT_WORKER_MAX_ACTIVE: ${AGENT_WORKER_MAX_ACTIVE:-16}
@@ -65,7 +68,7 @@ services:
       MYSQL_USER: stream_agent
       MYSQL_PASSWORD: ${AGENT_DB_PASSWORD:?Set AGENT_DB_PASSWORD}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}
-    volumes: [mysql-data:/var/lib/mysql]
+    volumes: ["mysql-data:/var/lib/mysql"]
     healthcheck:
       test: [CMD-SHELL, 'mysqladmin ping -h localhost -p"$$MYSQL_ROOT_PASSWORD" --silent']
       interval: 5s
@@ -78,7 +81,7 @@ services:
     environment:
       REDIS_PASSWORD: ${AGENT_REDIS_PASSWORD:?Set AGENT_REDIS_PASSWORD}
     command: [sh, -c, 'exec redis-server --appendonly yes --appendfsync everysec --requirepass "$$REDIS_PASSWORD"']
-    volumes: [redis-data:/data]
+    volumes: ["redis-data:/data"]
     healthcheck:
       test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
       interval: 5s

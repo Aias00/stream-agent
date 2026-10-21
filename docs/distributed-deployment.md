@@ -71,6 +71,8 @@ docker compose --env-file deploy/distributed/.env -f deploy/distributed/compose.
 
 所需 Secret（不在仓库提交真实值）：agent-database 的 password / redis-password，agent-rpc 的 key，agent-rpc-runtime-tls 与 agent-rpc-gateway-tls 的 tls.crt / tls.key / ca.crt，以及 Ingress 的 agent-ingress-tls。可选 agent-model.api-key、agent-admin.key。TLS 证书应由平台 CA 签发，Gateway 与 Runtime 使用各自证书；不使用测试自签证书作为生产身份。
 
+管理后台默认关闭；分布式 Compose 已传入 AGENT_ADMIN_CONSOLE_ENABLED、AGENT_ADMIN_COOKIE_SECURE 和 AGENT_ADMIN_PUBLIC_ORIGIN。所有 Gateway 使用相同私有管理密钥与数据库即可恢复管理 Cookie 会话，管理操作不需要粘性路由。示例 Nginx / Ingress 仍阻断 /api/admin，不能仅改环境变量就认为管理页面已从公共入口可用。若要开放后台，应通过受控 HTTPS 管理入口只路由页面及 /api/admin/console，保持普通运维 API 和 Actuator 的原有限制；Kubernetes 另需在自己的配置中显式注入后台开关与准确 Origin。部署步骤与安全边界见[管理后台](admin-console.md)。
+
 先检查 `kubectl kustomize deploy/kubernetes`，再在配置完 Secret / 基础设施后应用。Ingress 只路由前端资源、/ws、/api/config 与 /api/sessions；不依赖危险的 ingress-nginx server-snippet 功能。探针使用内部 8081 端口，Prometheus 按 [逐 Pod 发现示例](../deploy/observability/prometheus-kubernetes.example.yml) 抓取各实例，配套只读 [RBAC 示例](../deploy/kubernetes/monitoring-rbac.example.yml) 按实际 ServiceAccount 调整；不能只抓负载均衡 Service 后将计数器求和；共享数据库快照按 [可观测性](observability.md) 的 max 规则聚合。
 
 模板不包含云厂商数据库高可用、备份恢复、证书自动轮换、平台 OIDC、Alertmanager 通知或自动扩容策略。没有实际应用到用户集群，不能把清单构建检查当作真实 K8s 部署验收。

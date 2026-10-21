@@ -1,0 +1,1759 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bot,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  Gauge,
+  KeyRound,
+  LoaderCircle,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Save,
+  ScrollText,
+  ShieldCheck,
+  SlidersHorizontal,
+  Users,
+  Waves,
+} from "lucide-react";
+import {
+  AdminApiError,
+  adminError,
+  createAdminApi,
+  tenantPath,
+  userPath,
+  type AdminApi,
+  type AdminSession,
+  type AgentConfiguration,
+  type AuditEntry,
+  type Overview,
+  type Page,
+  type Quota,
+  type Tenant,
+  type TenantUser,
+  type UserPolicy,
+} from "./admin-api";
+import "./admin.css";
+
+type Tab = "agent" | "users" | "quota" | "audit";
+const navigation = [
+  {
+    id: "agent" as const,
+    label: "Agent 配置",
+    subtitle: "行为与执行边界",
+    icon: Bot,
+  },
+  {
+    id: "users" as const,
+    label: "用户权限",
+    subtitle: "租户与访问策略",
+    icon: Users,
+  },
+  {
+    id: "quota" as const,
+    label: "租户配额",
+    subtitle: "并发与 Token 预算",
+    icon: Gauge,
+  },
+  {
+    id: "audit" as const,
+    label: "操作审计",
+    subtitle: "配置变更记录",
+    icon: ScrollText,
+  },
+];
+
+function date(value: string | number | undefined) {
+  if (!value) return "尚无记录";
+  const result = new Date(value);
+  return Number.isNaN(result.getTime())
+    ? "—"
+    : result.toLocaleString("zh-CN", { hour12: false });
+}
+
+function Notice({
+  children,
+  tone = "info",
+}: {
+  children: ReactNode;
+  tone?: "info" | "error" | "success";
+}) {
+  return (
+    <div
+      className={`admin-notice ${tone}`}
+      role={tone === "error" ? "alert" : "status"}
+    >
+      {tone === "success" ? <Check size={16} /> : <CircleHelp size={16} />}
+      <span>{children}</span>
+    </div>
+  );
+}
+
+function Busy({ children = "正在加载…" }: { children?: ReactNode }) {
+  return (
+    <div className="admin-loading" role="status">
+      <LoaderCircle size={19} className="spin" />
+      {children}
+    </div>
+  );
+}
+
+function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: ReactNode;
+}) {
+  return (
+    <label className="admin-field">
+      <span className="admin-field-label">{label}</span>
+      {children}
+      {hint && <span className="admin-field-hint">{hint}</span>}
+    </label>
+  );
+}
+
+function Card({
+  title,
+  eyebrow,
+  description,
+  children,
+  className = "",
+}: {
+  title: string;
+  eyebrow?: string;
+  description?: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <section className={`admin-card ${className}`}>
+      <div className="admin-card-heading">
+        {eyebrow && <p className="admin-eyebrow">{eyebrow}</p>}
+        <h2>{title}</h2>
+        {description && <p>{description}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Pager({
+  offset,
+  hasMore,
+  busy,
+  onChange,
+}: {
+  offset: number;
+  hasMore: boolean;
+  busy: boolean;
+  onChange: (n: number) => void;
+}) {
+  return (
+    <div className="admin-pager">
+      <span>第 {Math.floor(offset / 50) + 1} 页</span>
+      <button
+        className="admin-button subtle"
+        disabled={busy || offset === 0}
+        onClick={() => onChange(Math.max(0, offset - 50))}
+      >
+        <ChevronLeft size={15} />
+        上一页
+      </button>
+      <button
+        className="admin-button subtle"
+        disabled={busy || !hasMore}
+        onClick={() => onChange(offset + 50)}
+      >
+        下一页
+        <ChevronRight size={15} />
+      </button>
+    </div>
+  );
+}
+
+function AuthenticationNote({ enabled }: { enabled: boolean }) {
+  return !enabled ? (
+    <Notice>
+      当前部署未启用用户身份认证。用户权限、禁用和配额暂不可修改；请先配置 JWT
+      身份认证并重启服务。Agent 配置仍可正常使用。
+    </Notice>
+  ) : null;
+}
+
+function useResource<T>(api: AdminApi, path: string | null) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(true);
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setBusy(true);
+    setError(null);
+    setData(null);
+    if (path === null) {
+      setBusy(false);
+      return () => controller.abort();
+    }
+    api<T>(path, { signal: controller.signal })
+      .then((value) => {
+        if (!controller.signal.aborted) setData(value);
+      })
+      .catch((reason) => {
+        if (!controller.signal.aborted) setError(reason);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setBusy(false);
+      });
+    return () => controller.abort();
+  }, [api, path, version]);
+  return {
+    data,
+    setData,
+    error,
+    busy,
+    reload: () => setVersion((value) => value + 1),
+  };
+}
+
+function ResourceError({
+  error,
+  reload,
+}: {
+  error: unknown;
+  reload: () => void;
+}) {
+  return (
+    <div className="admin-resource-error">
+      <Notice tone="error">{adminError(error)}</Notice>
+      <button className="admin-button secondary" onClick={reload}>
+        <RefreshCw size={15} />
+        重新加载
+      </button>
+    </div>
+  );
+}
+
+function AgentEditor({
+  api,
+  overview,
+  agentId,
+  creation,
+  onSaved,
+}: {
+  api: AdminApi;
+  overview: Overview;
+  agentId: string;
+  creation?: AgentConfiguration;
+  onSaved: (configuration: AgentConfiguration) => void;
+}) {
+  const resource = useResource<AgentConfiguration>(
+    api,
+    creation ? null : `/agents/${encodeURIComponent(agentId)}`,
+  );
+  const [form, setForm] = useState<AgentConfiguration | null>(creation || null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (resource.data) {
+      setForm(resource.data);
+      setError(null);
+      setSaved(false);
+    }
+  }, [resource.data]);
+  const update = <K extends keyof AgentConfiguration>(
+    key: K,
+    value: AgentConfiguration[K],
+  ) => {
+    setForm((current) => (current ? { ...current, [key]: value } : current));
+    setSaved(false);
+  };
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!form || saving) return;
+    setSaving(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const updated = await api<AgentConfiguration>(
+        creation ? "/agents" : `/agents/${encodeURIComponent(agentId)}`,
+        {
+          method: creation ? "POST" : "PUT",
+          body: JSON.stringify(form),
+        },
+      );
+      setForm(updated);
+      setSaved(true);
+      onSaved(updated);
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      setSaving(false);
+    }
+  }
+  if (resource.busy) return <Busy />;
+  if (resource.error)
+    return <ResourceError error={resource.error} reload={resource.reload} />;
+  if (!form) return null;
+  const numeric = (
+    key: keyof AgentConfiguration,
+    label: string,
+    min: number,
+    max: number,
+    hint?: string,
+  ) => (
+    <Field label={label} hint={hint}>
+      <input
+        name={key}
+        type="number"
+        min={min}
+        max={max}
+        step={1}
+        required
+        value={form[key] as number}
+        onChange={(event) => update(key, event.target.valueAsNumber)}
+      />
+    </Field>
+  );
+  return (
+    <form onSubmit={save} className="admin-form" aria-label="Agent 配置">
+      <Card
+        title={creation ? "创建新的 Agent" : form.name}
+        eyebrow="AGENT PROFILE"
+        description="定义助手的身份、指令和执行边界。保存后，新开始执行的任务使用新配置。"
+      >
+        <div className="admin-agent-id-field">
+          <Field
+            label="Agent ID"
+            hint={
+              creation
+                ? "创建后不可修改。使用英文字母、数字、下划线或短横线。"
+                : "会话创建时绑定此 ID，已有会话不会因切换 Agent 而改变。"
+            }
+          >
+            <input
+              name="id"
+              required
+              maxLength={64}
+              pattern="[A-Za-z0-9_-]{1,64}"
+              value={form.id}
+              disabled={!creation || saving}
+              placeholder="例如 research-assistant"
+              onChange={(event) => update("id", event.target.value)}
+            />
+          </Field>
+        </div>
+        <div className="admin-profile-fields">
+          <Field label="Agent 名称">
+            <input
+              name="name"
+              maxLength={100}
+              required
+              value={form.name}
+              onChange={(event) => update("name", event.target.value)}
+            />
+          </Field>
+          <label className="admin-toggle-row">
+            <span>
+              <strong>接收新任务</strong>
+              <small>关闭后暂停接受新的执行请求</small>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              name="enabled"
+              checked={form.enabled}
+              onChange={(event) => update("enabled", event.target.checked)}
+            />
+          </label>
+        </div>
+        <Field
+          label="系统指令"
+          hint="作为全局指令加入上下文。避免在此填入密钥或其他部署凭据。"
+        >
+          <textarea
+            name="systemPrompt"
+            rows={7}
+            maxLength={8000}
+            value={form.systemPrompt}
+            placeholder="例如：你是团队的技术助手，回答前先核实相关资料…"
+            onChange={(event) => update("systemPrompt", event.target.value)}
+          />
+        </Field>
+        <div className="admin-inline-meta">
+          <span>版本 {form.revision}</span>
+          <span>上次更新：{date(form.updatedAt)}</span>
+        </div>
+      </Card>
+      <Card
+        title="上下文与 Token 预算"
+        description="用明确的上限控制召回规模、历史长度与单次执行成本。"
+      >
+        <div className="admin-field-grid">
+          {numeric("contextMaxCharacters", "上下文字符上限", 4000, 64000)}
+          {numeric("historyTurns", "保留历史轮数", 0, 10)}
+          {numeric("ragTopK", "RAG 召回条数", 1, 10)}
+          {numeric("maxInputTokens", "单次输入 Token 上限", 64, 1000000)}
+          {numeric(
+            "maxOutputTokens",
+            "单次输出 Token 上限",
+            1,
+            Math.min(128000, form.maxRunTokens),
+          )}
+          {numeric(
+            "maxRunTokens",
+            "任务总 Token 上限",
+            form.maxOutputTokens,
+            10000000,
+          )}
+        </div>
+      </Card>
+      <Card
+        title="工具与重试"
+        description="管理后台只能在部署允许的工具范围内进一步收紧权限。"
+      >
+        {!overview.deploymentTools.enabled && (
+          <Notice>
+            当前部署已关闭工具执行。下方选择会保存，但需在部署配置启用工具后才能执行。
+          </Notice>
+        )}
+        <div className="admin-tool-list">
+          {overview.deploymentTools.allowed.length ? (
+            overview.deploymentTools.allowed.map((tool) => (
+              <label className="admin-check" key={tool}>
+                <input
+                  type="checkbox"
+                  name="allowedTools"
+                  value={tool}
+                  checked={form.allowedTools.includes(tool)}
+                  onChange={(event) =>
+                    update(
+                      "allowedTools",
+                      event.target.checked
+                        ? [...form.allowedTools, tool]
+                        : form.allowedTools.filter((value) => value !== tool),
+                    )
+                  }
+                />
+                <span>
+                  <strong>{tool}</strong>
+                  <small>部署允许的工具</small>
+                </span>
+              </label>
+            ))
+          ) : (
+            <p className="admin-muted">部署尚未允许任何工具。</p>
+          )}
+        </div>
+        <div className="admin-field-grid two">
+          {numeric("maxToolCalls", "每任务工具调用上限", 1, 16)}
+          {numeric("maxToolRetries", "工具最大重试次数", 0, 5)}
+        </div>
+        <p className="admin-footnote">
+          写入型工具：
+          {overview.deploymentTools.allowWrites
+            ? "部署已允许，仍受用户权限限制"
+            : "部署已禁止"}
+          。工具结果校验和用户权限检查始终生效。
+        </p>
+      </Card>
+      <Card
+        title="模型连接"
+        description="部署配置只读。模型地址和 API Key 通过服务端环境变量管理。"
+        className="admin-provider-card"
+      >
+        <dl className="admin-definition">
+          <div>
+            <dt>运行模式</dt>
+            <dd>
+              {overview.provider.mode === "fake"
+                ? "模拟模式 · fake"
+                : overview.provider.mode}
+            </dd>
+          </div>
+          <div>
+            <dt>对话模型</dt>
+            <dd>{overview.provider.chatModel || "未配置"}</dd>
+          </div>
+          <div>
+            <dt>API Key</dt>
+            <dd>{overview.provider.apiKeyConfigured ? "已配置" : "未配置"}</dd>
+          </div>
+          <div>
+            <dt>语音输出</dt>
+            <dd>{overview.provider.ttsEnabled ? "已启用" : "已关闭"}</dd>
+          </div>
+        </dl>
+      </Card>
+      <div className="admin-save-bar">
+        {error ? (
+          <Notice tone="error">
+            {creation && error instanceof AdminApiError && error.status === 409
+              ? "这个 Agent ID 已存在，请更换 ID 后创建。你的配置仍保留。"
+              : adminError(error)}
+          </Notice>
+        ) : saved ? (
+          <Notice tone="success">Agent 配置已保存。</Notice>
+        ) : (
+          <span className="admin-muted">
+            配置会保存到服务端，重启后仍然有效。
+          </span>
+        )}
+        <div className="admin-save-actions">
+          {!creation &&
+            error instanceof AdminApiError &&
+            error.status === 409 && (
+              <button
+                type="button"
+                className="admin-button secondary"
+                onClick={() => {
+                  if (
+                    window.confirm("重新加载会替换尚未保存的修改，确定继续？")
+                  )
+                    resource.reload();
+                }}
+              >
+                重新加载配置
+              </button>
+            )}
+          <button
+            id="admin-agent-save"
+            className="admin-button primary"
+            disabled={saving}
+          >
+            {saving ? (
+              <LoaderCircle size={16} className="spin" />
+            ) : (
+              <Save size={16} />
+            )}
+            {saving ? "正在保存…" : "保存配置"}
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function AgentSettings({
+  api,
+  overview,
+}: {
+  api: AdminApi;
+  overview: Overview;
+}) {
+  const resource = useResource<{ items: AgentConfiguration[] }>(api, "/agents");
+  const [selected, setSelected] = useState("default");
+  const [creation, setCreation] = useState<AgentConfiguration>();
+  const [message, setMessage] = useState("");
+  if (resource.busy) return <Busy>正在读取 Agent 目录…</Busy>;
+  if (resource.error)
+    return <ResourceError error={resource.error} reload={resource.reload} />;
+  const items = resource.data?.items || [];
+  const seed = items.find((agent) => agent.id === "default") || items[0];
+  function startCreation() {
+    if (!seed) return;
+    setCreation({
+      ...seed,
+      id: "",
+      name: "",
+      systemPrompt: "",
+      revision: 0,
+      updatedAt: 0,
+      enabled: true,
+      allowedTools: [...seed.allowedTools],
+    });
+    setMessage("");
+  }
+  function saved(configuration: AgentConfiguration) {
+    resource.setData((current) => ({
+      items: [
+        ...(current?.items || []).filter(
+          (agent) => agent.id !== configuration.id,
+        ),
+        configuration,
+      ],
+    }));
+    if (creation) {
+      setCreation(undefined);
+      setSelected(configuration.id);
+      setMessage(`Agent「${configuration.name}」已创建。`);
+    }
+  }
+  return (
+    <div className="admin-form">
+      <Card
+        title="为不同任务准备不同的助手"
+        eyebrow="AGENT DIRECTORY"
+        description="每个 Agent 拥有独立指令、工具与预算。用户只能创建有权访问的 Agent 会话。"
+      >
+        <div className="admin-agent-directory">
+          {items.map((agent) => (
+            <button
+              type="button"
+              key={agent.id}
+              data-admin-agent-id={agent.id}
+              aria-pressed={!creation && selected === agent.id}
+              className={`admin-agent-card${!creation && selected === agent.id ? " selected" : ""}`}
+              onClick={() => {
+                if (
+                  creation &&
+                  !window.confirm("离开将丢弃尚未创建的 Agent 配置，确定继续？")
+                )
+                  return;
+                setCreation(undefined);
+                setSelected(agent.id);
+                setMessage("");
+              }}
+            >
+              <span className="admin-agent-symbol">
+                <Bot size={21} />
+              </span>
+              <span className="admin-agent-card-text">
+                <strong>{agent.name}</strong>
+                <code>{agent.id}</code>
+                <small>
+                  {agent.allowedTools.length} 个工具 · 输出上限{" "}
+                  {agent.maxOutputTokens.toLocaleString()} Token
+                </small>
+              </span>
+              <span
+                className={`admin-status-pill${agent.enabled ? "" : " danger"}`}
+              >
+                {agent.enabled ? "已启用" : "已暂停"}
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="admin-row-actions">
+          <button
+            type="button"
+            id="admin-new-agent"
+            className="admin-button secondary"
+            disabled={!seed || !!creation}
+            onClick={startCreation}
+          >
+            <Plus size={16} />
+            新建 Agent
+          </button>
+          {creation && (
+            <button
+              type="button"
+              className="admin-button subtle"
+              onClick={() => {
+                if (window.confirm("放弃尚未保存的新 Agent？"))
+                  setCreation(undefined);
+              }}
+            >
+              取消新建
+            </button>
+          )}
+        </div>
+      </Card>
+      {message && <Notice tone="success">{message}</Notice>}
+      {(creation || items.some((agent) => agent.id === selected)) && (
+        <AgentEditor
+          key={creation ? "new-agent" : selected}
+          api={api}
+          overview={overview}
+          agentId={selected}
+          creation={creation}
+          onSaved={saved}
+        />
+      )}
+    </div>
+  );
+}
+
+function TenantChooser({
+  api,
+  value,
+  onChange,
+}: {
+  api: AdminApi;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [offset, setOffset] = useState(0);
+  const resource = useResource<Page<Tenant>>(
+    api,
+    `/tenants?limit=50&offset=${offset}`,
+  );
+  const [input, setInput] = useState(value);
+  useEffect(() => setInput(value), [value]);
+  return (
+    <div className="admin-tenant-chooser">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (input.trim()) onChange(input.trim());
+        }}
+        className="admin-id-form"
+      >
+        <Field label="租户 ID">
+          <input
+            name="tenantId"
+            aria-label="租户 ID"
+            value={input}
+            maxLength={120}
+            required
+            placeholder="选择租户，或输入 ID"
+            onChange={(event) => setInput(event.target.value)}
+          />
+        </Field>
+        <button className="admin-button secondary">
+          打开
+          <ArrowRight size={15} />
+        </button>
+      </form>
+      {resource.busy ? (
+        <Busy>正在读取租户…</Busy>
+      ) : resource.error ? (
+        <ResourceError error={resource.error} reload={resource.reload} />
+      ) : (
+        <>
+          <div className="admin-tenant-chips">
+            {resource.data?.items.length ? (
+              resource.data.items.map((tenant) => (
+                <button
+                  key={tenant.tenantId}
+                  type="button"
+                  aria-pressed={value === tenant.tenantId}
+                  className={`admin-tenant-chip${value === tenant.tenantId ? " selected" : ""}`}
+                  onClick={() => onChange(tenant.tenantId)}
+                >
+                  <span>{tenant.tenantId}</span>
+                  <small>
+                    {tenant.userCount} 位用户 · {tenant.activeRuns} 个活跃任务
+                  </small>
+                </button>
+              ))
+            ) : (
+              <p className="admin-muted">
+                还没有已记录的租户，可输入租户 ID 进行配置。
+              </p>
+            )}
+          </div>
+          <Pager
+            offset={offset}
+            busy={resource.busy}
+            hasMore={resource.data?.hasMore || false}
+            onChange={setOffset}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+function UserEditor({
+  api,
+  tenant,
+  userId,
+  user,
+  overview,
+  onSaved,
+}: {
+  api: AdminApi;
+  tenant: string;
+  userId: string;
+  user?: TenantUser;
+  overview: Overview;
+  onSaved: () => void;
+}) {
+  const resource = useResource<UserPolicy>(
+    api,
+    `${userPath(tenant, userId)}/permissions`,
+  );
+  const agents = useResource<{ items: AgentConfiguration[] }>(api, "/agents");
+  const [permissions, setPermissions] = useState<string[]>([]);
+  const [allowedAgents, setAllowedAgents] = useState<string[] | null>(null);
+  const [blocked, setBlocked] = useState(user?.blocked || false);
+  const [policy, setPolicy] = useState<UserPolicy | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [success, setSuccess] = useState("");
+  const [confirmBlock, setConfirmBlock] = useState(false);
+  useEffect(() => {
+    if (resource.data) {
+      setPolicy(resource.data);
+      setPermissions(
+        resource.data.permissions ?? user?.observedPermissions ?? [],
+      );
+      setAllowedAgents(resource.data.allowedAgents ?? null);
+      setError(null);
+      setSuccess("");
+    }
+  }, [resource.data]);
+  useEffect(() => {
+    if (user) setBlocked(user.blocked);
+  }, [user?.blocked]);
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!policy || busy) return;
+    setBusy(true);
+    setError(null);
+    setSuccess("");
+    try {
+      const result = await api<UserPolicy>(
+        `${userPath(tenant, userId)}/permissions`,
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            revision: policy.revision,
+            permissions,
+            allowedAgents,
+          }),
+        },
+      );
+      setPolicy(result);
+      setPermissions(result.permissions ?? []);
+      setAllowedAgents(result.allowedAgents ?? null);
+      setSuccess("用户权限已保存。后续请求按新策略校验。");
+      onSaved();
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function block(blocked: boolean) {
+    setBusy(true);
+    setError(null);
+    setSuccess("");
+    try {
+      await api(`${userPath(tenant, userId)}/blocked`, {
+        method: "PUT",
+        body: JSON.stringify({ blocked }),
+      });
+      setSuccess(blocked ? "用户已禁用。" : "用户已恢复。");
+      setBlocked(blocked);
+      setConfirmBlock(false);
+      onSaved();
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (resource.busy) return <Busy>正在读取用户策略…</Busy>;
+  if (resource.error)
+    return <ResourceError error={resource.error} reload={resource.reload} />;
+  return (
+    <Card
+      title={user?.displayName || userId}
+      eyebrow="USER POLICY"
+      description={`用户 ID：${userId}`}
+    >
+      <Notice>
+        有效权限是身份令牌（JWT）权限与此处策略的交集。勾选权限不会扩大身份提供方授予的权限。
+      </Notice>
+      <form onSubmit={save}>
+        <div className="admin-policy-status">
+          {policy?.permissions === null ? (
+            <span className="admin-status-pill">继承 JWT 权限</span>
+          ) : (
+            <span className="admin-status-pill">自定义权限上限</span>
+          )}
+          <span className="admin-muted">版本 {policy?.revision ?? 0}</span>
+          {blocked && <span className="admin-status-pill danger">已禁用</span>}
+        </div>
+        <fieldset
+          className="admin-permissions"
+          disabled={!overview.authenticationEnabled || busy}
+        >
+          <legend className="admin-sr-only">用户权限上限</legend>
+          {overview.permissions.map((permission) => (
+            <label className="admin-check" key={permission.id}>
+              <input
+                type="checkbox"
+                name="permissions"
+                value={permission.id}
+                checked={permissions.includes(permission.id)}
+                onChange={(event) => {
+                  setPermissions((current) =>
+                    event.target.checked
+                      ? [...current, permission.id]
+                      : current.filter((value) => value !== permission.id),
+                  );
+                  setSuccess("");
+                }}
+              />
+              <span>
+                <strong>{permission.label}</strong>
+                <small>{permission.description}</small>
+                <code>{permission.id}</code>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        {policy?.permissions === null && (
+          <p className="admin-footnote">
+            保存后会改为自定义上限。未勾选任何权限会拒绝该用户所有受管操作。当前版本不提供恢复继承入口。
+          </p>
+        )}
+        <div className="admin-agent-access">
+          <h3>允许访问的 Agent</h3>
+          <p className="admin-footnote">
+            此处只限制可使用的 Agent，不改变 JWT
+            授予的操作权限。已经创建的会话仍绑定原
+            Agent，后续请求继续接受权限校验。
+          </p>
+          <label className="admin-check">
+            <input
+              type="checkbox"
+              name="allAgents"
+              checked={allowedAgents === null}
+              disabled={!overview.authenticationEnabled || busy}
+              onChange={(event) => {
+                setAllowedAgents(event.target.checked ? null : []);
+                setSuccess("");
+              }}
+            />
+            <span>
+              <strong>全部 Agent</strong>
+              <small>包括以后创建的 Agent</small>
+            </span>
+          </label>
+          {agents.busy ? (
+            <Busy>正在读取 Agent 目录…</Busy>
+          ) : agents.error ? (
+            <ResourceError error={agents.error} reload={agents.reload} />
+          ) : (
+            <fieldset
+              className="admin-permissions"
+              disabled={
+                !overview.authenticationEnabled ||
+                busy ||
+                allowedAgents === null
+              }
+            >
+              <legend className="admin-sr-only">允许的 Agent</legend>
+              {agents.data?.items.map((agent) => (
+                <label className="admin-check" key={agent.id}>
+                  <input
+                    type="checkbox"
+                    name="allowedAgents"
+                    value={agent.id}
+                    checked={
+                      allowedAgents === null || allowedAgents.includes(agent.id)
+                    }
+                    onChange={(event) => {
+                      setAllowedAgents((current) =>
+                        event.target.checked
+                          ? [...(current || []), agent.id]
+                          : (current || []).filter((id) => id !== agent.id),
+                      );
+                      setSuccess("");
+                    }}
+                  />
+                  <span>
+                    <strong>{agent.name}</strong>
+                    <small>
+                      {agent.id}
+                      {!agent.enabled && " · 已暂停"}
+                    </small>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {allowedAgents?.length === 0 && (
+            <p className="admin-footnote">
+              尚未选择 Agent，保存后该用户将无法使用任何 Agent。
+            </p>
+          )}
+        </div>
+        <div className="admin-row-actions">
+          <button
+            id="admin-user-save"
+            className="admin-button primary"
+            disabled={!overview.authenticationEnabled || busy}
+          >
+            {busy ? (
+              <LoaderCircle size={15} className="spin" />
+            ) : (
+              <Save size={15} />
+            )}
+            保存权限
+          </button>
+          <button
+            type="button"
+            className={`admin-button ${blocked ? "secondary" : "danger"}`}
+            disabled={!overview.authenticationEnabled || busy}
+            onClick={() =>
+              blocked ? void block(false) : setConfirmBlock(true)
+            }
+          >
+            {blocked ? "恢复用户" : "禁用用户"}
+          </button>
+        </div>
+      </form>
+      {confirmBlock && (
+        <div className="admin-confirm" role="group" aria-label="确认禁用用户">
+          <p>确认禁用用户「{userId}」？该用户的后续请求将被拒绝。</p>
+          <div>
+            <button
+              className="admin-button danger"
+              disabled={busy}
+              onClick={() => void block(true)}
+            >
+              确认禁用
+            </button>
+            <button
+              className="admin-button secondary"
+              disabled={busy}
+              onClick={() => setConfirmBlock(false)}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+      {error != null && (
+        <div className="admin-result">
+          <Notice tone="error">{adminError(error)}</Notice>
+          {error instanceof AdminApiError && error.status === 409 && (
+            <button
+              className="admin-button secondary"
+              onClick={() => {
+                if (
+                  window.confirm("重新加载将替换尚未保存的权限选择，确定继续？")
+                )
+                  resource.reload();
+              }}
+            >
+              重新加载策略
+            </button>
+          )}
+        </div>
+      )}
+      {success && (
+        <div className="admin-result">
+          <Notice tone="success">{success}</Notice>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function TenantUsers({
+  api,
+  tenant,
+  overview,
+}: {
+  api: AdminApi;
+  tenant: string;
+  overview: Overview;
+}) {
+  const [offset, setOffset] = useState(0);
+  const resource = useResource<Page<TenantUser>>(
+    api,
+    `${tenantPath(tenant)}/users?limit=50&offset=${offset}`,
+  );
+  const [selected, setSelected] = useState("");
+  const [input, setInput] = useState("");
+  return (
+    <>
+      <Card
+        title="租户用户"
+        description="选择已有用户，或通过用户 ID 预先设置访问策略。"
+      >
+        <form
+          className="admin-id-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (input.trim()) setSelected(input.trim());
+          }}
+        >
+          <Field label="用户 ID">
+            <input
+              name="userId"
+              aria-label="用户 ID"
+              value={input}
+              maxLength={120}
+              required
+              placeholder="输入用户 ID"
+              onChange={(event) => setInput(event.target.value)}
+            />
+          </Field>
+          <button className="admin-button secondary">
+            查看权限
+            <ArrowRight size={15} />
+          </button>
+        </form>
+        {resource.busy ? (
+          <Busy />
+        ) : resource.error ? (
+          <ResourceError error={resource.error} reload={resource.reload} />
+        ) : (
+          <>
+            <div className="admin-user-list">
+              {resource.data?.items.length ? (
+                resource.data.items.map((user) => (
+                  <button
+                    type="button"
+                    key={user.userId}
+                    aria-pressed={selected === user.userId}
+                    className={`admin-user-row${selected === user.userId ? " selected" : ""}`}
+                    onClick={() => {
+                      setSelected(user.userId);
+                      setInput(user.userId);
+                    }}
+                  >
+                    <span className="admin-avatar">
+                      <Users size={17} />
+                    </span>
+                    <span className="admin-user-identity">
+                      <strong>{user.displayName || user.userId}</strong>
+                      <small>{user.userId}</small>
+                    </span>
+                    <span className="admin-user-stats">
+                      {user.sessionCount} 个会话 · {user.activeRuns} 个活跃任务
+                    </span>
+                    {user.blocked ? (
+                      <span className="admin-status-pill danger">已禁用</span>
+                    ) : (
+                      <ChevronRight size={16} />
+                    )}
+                  </button>
+                ))
+              ) : (
+                <p className="admin-empty">该租户还没有用户记录。</p>
+              )}
+            </div>
+            <Pager
+              offset={offset}
+              hasMore={resource.data?.hasMore || false}
+              busy={resource.busy}
+              onChange={setOffset}
+            />
+          </>
+        )}
+      </Card>
+      {selected && (
+        <UserEditor
+          key={`${tenant}:${selected}`}
+          api={api}
+          tenant={tenant}
+          userId={selected}
+          user={resource.data?.items.find((user) => user.userId === selected)}
+          overview={overview}
+          onSaved={resource.reload}
+        />
+      )}
+    </>
+  );
+}
+
+function UsersPage({ api, overview }: { api: AdminApi; overview: Overview }) {
+  const [tenant, setTenant] = useState("");
+  return (
+    <div className="admin-form">
+      <AuthenticationNote enabled={overview.authenticationEnabled} />
+      <Card
+        title="选择租户"
+        eyebrow="ACCESS CONTROL"
+        description="租户之间的用户与权限策略相互隔离。"
+      >
+        <TenantChooser api={api} value={tenant} onChange={setTenant} />
+      </Card>
+      {tenant && (
+        <TenantUsers
+          key={tenant}
+          api={api}
+          tenant={tenant}
+          overview={overview}
+        />
+      )}
+    </div>
+  );
+}
+
+function QuotaEditor({
+  api,
+  tenant,
+  enabled,
+}: {
+  api: AdminApi;
+  tenant: string;
+  enabled: boolean;
+}) {
+  const resource = useResource<Quota>(api, `${tenantPath(tenant)}/quota`);
+  const [form, setForm] = useState<Quota | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [success, setSuccess] = useState(false);
+  useEffect(() => {
+    if (resource.data) setForm(resource.data);
+  }, [resource.data]);
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!form || busy) return;
+    setBusy(true);
+    setError(null);
+    setSuccess(false);
+    try {
+      const result = await api<Quota>(`${tenantPath(tenant)}/quota`, {
+        method: "PUT",
+        body: JSON.stringify(form),
+      });
+      setForm(result);
+      setSuccess(true);
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (resource.busy) return <Busy />;
+  if (resource.error)
+    return <ResourceError error={resource.error} reload={resource.reload} />;
+  return (
+    form && (
+      <Card title="执行与用量上限" description={`租户：${tenant}`}>
+        <form onSubmit={save}>
+          <fieldset className="admin-field-grid" disabled={!enabled || busy}>
+            <legend className="admin-sr-only">租户配额</legend>
+            <Field label="最大并发任务数">
+              <input
+                name="maxActiveRuns"
+                type="number"
+                min={1}
+                max={10000}
+                step={1}
+                required
+                value={form.maxActiveRuns}
+                onChange={(event) => {
+                  setForm({
+                    ...form,
+                    maxActiveRuns: event.target.valueAsNumber,
+                  });
+                  setSuccess(false);
+                }}
+              />
+            </Field>
+            <Field label="每日 Token 预算">
+              <input
+                name="dailyTokens"
+                type="number"
+                min={1}
+                max={Number.MAX_SAFE_INTEGER}
+                step={1}
+                required
+                value={form.dailyTokens}
+                onChange={(event) => {
+                  setForm({ ...form, dailyTokens: event.target.valueAsNumber });
+                  setSuccess(false);
+                }}
+              />
+            </Field>
+            <Field label="每月 Token 预算">
+              <input
+                name="monthlyTokens"
+                type="number"
+                min={form.dailyTokens}
+                max={Number.MAX_SAFE_INTEGER}
+                step={1}
+                required
+                value={form.monthlyTokens}
+                onChange={(event) => {
+                  setForm({
+                    ...form,
+                    monthlyTokens: event.target.valueAsNumber,
+                  });
+                  setSuccess(false);
+                }}
+              />
+            </Field>
+          </fieldset>
+          <p className="admin-footnote">
+            达到预算或并发上限时，服务端会拒绝新的任务请求。
+          </p>
+          <div className="admin-row-actions">
+            <button
+              id="admin-quota-save"
+              className="admin-button primary"
+              disabled={!enabled || busy}
+            >
+              {busy ? (
+                <LoaderCircle size={15} className="spin" />
+              ) : (
+                <Save size={15} />
+              )}
+              保存配额
+            </button>
+          </div>
+          {error != null && (
+            <div className="admin-result">
+              <Notice tone="error">{adminError(error)}</Notice>
+            </div>
+          )}
+          {success && (
+            <div className="admin-result">
+              <Notice tone="success">租户配额已保存。</Notice>
+            </div>
+          )}
+        </form>
+      </Card>
+    )
+  );
+}
+
+function QuotaPage({ api, overview }: { api: AdminApi; overview: Overview }) {
+  const [tenant, setTenant] = useState("");
+  return (
+    <div className="admin-form">
+      <AuthenticationNote enabled={overview.authenticationEnabled} />
+      <Card
+        title="为每个租户设定预算"
+        eyebrow="RESOURCE LIMITS"
+        description="限制同时执行的任务数与 Token 消耗。"
+      >
+        <TenantChooser api={api} value={tenant} onChange={setTenant} />
+      </Card>
+      {tenant && (
+        <QuotaEditor
+          key={tenant}
+          api={api}
+          tenant={tenant}
+          enabled={overview.authenticationEnabled}
+        />
+      )}
+    </div>
+  );
+}
+
+const auditLabels: Record<string, string> = {
+  agent_config_updated: "更新 Agent 配置",
+  user_permissions_updated: "更新用户权限",
+  user_blocked: "禁用用户",
+  user_unblocked: "恢复用户",
+  tenant_quota_updated: "更新租户配额",
+  admin_login: "管理员登录",
+  admin_logout: "管理员退出",
+};
+function AuditPage({ api }: { api: AdminApi }) {
+  const [offset, setOffset] = useState(0);
+  const [tenant, setTenant] = useState("");
+  const [input, setInput] = useState("");
+  const resource = useResource<Page<AuditEntry>>(
+    api,
+    `/audit?limit=50&offset=${offset}${tenant ? `&tenant=${encodeURIComponent(tenant)}` : ""}`,
+  );
+  return (
+    <Card
+      title="每次变更，有迹可循"
+      eyebrow="AUDIT LOG"
+      description="查看配置与权限操作记录，帮助排查谁在何时做了什么。"
+    >
+      <form
+        className="admin-id-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setOffset(0);
+          setTenant(input.trim());
+        }}
+      >
+        <Field label="按租户筛选">
+          <input
+            name="auditTenant"
+            value={input}
+            maxLength={120}
+            placeholder="留空查看全部记录"
+            onChange={(event) => setInput(event.target.value)}
+          />
+        </Field>
+        <button className="admin-button secondary">筛选</button>
+        <button
+          type="button"
+          className="admin-button subtle"
+          aria-label="刷新审计记录"
+          onClick={resource.reload}
+        >
+          <RefreshCw size={16} />
+        </button>
+      </form>
+      {resource.busy ? (
+        <Busy />
+      ) : resource.error ? (
+        <ResourceError error={resource.error} reload={resource.reload} />
+      ) : (
+        <>
+          <div className="admin-audit-list">
+            {resource.data?.items.length ? (
+              resource.data.items.map((entry) => (
+                <article className="admin-audit-entry" key={entry.auditId}>
+                  <span className="admin-audit-icon">
+                    <ScrollText size={16} />
+                  </span>
+                  <div className="admin-audit-body">
+                    <div className="admin-audit-title">
+                      <h3>{auditLabels[entry.action] || entry.action}</h3>
+                      <time dateTime={new Date(entry.createdAt).toISOString()}>
+                        {date(entry.createdAt)}
+                      </time>
+                    </div>
+                    <p>
+                      {entry.actorId || "管理员"}
+                      {entry.tenantId && <> · 租户 {entry.tenantId}</>}
+                      {entry.userId && <> · 用户 {entry.userId}</>}
+                    </p>
+                    <details>
+                      <summary>查看变更详情</summary>
+                      <pre>{JSON.stringify(entry.details, null, 2)}</pre>
+                    </details>
+                  </div>
+                </article>
+              ))
+            ) : (
+              <p className="admin-empty">尚无符合条件的操作记录。</p>
+            )}
+          </div>
+          <Pager
+            offset={offset}
+            hasMore={resource.data?.hasMore || false}
+            busy={resource.busy}
+            onChange={setOffset}
+          />
+        </>
+      )}
+    </Card>
+  );
+}
+
+function Dashboard({
+  session,
+  onExpired,
+}: {
+  session: AdminSession;
+  onExpired: () => void;
+}) {
+  const [tab, setTab] = useState<Tab>("agent");
+  const api = useMemo(
+    () => createAdminApi(session.csrfToken, onExpired),
+    [session.csrfToken, onExpired],
+  );
+  const overview = useResource<Overview>(api, "/overview");
+  const [logoutBusy, setLogoutBusy] = useState(false);
+  const [logoutError, setLogoutError] = useState<unknown>(null);
+  const current = navigation.find((item) => item.id === tab)!;
+  async function logout() {
+    setLogoutBusy(true);
+    setLogoutError(null);
+    try {
+      await api("/logout", { method: "POST" });
+      onExpired();
+    } catch (error) {
+      setLogoutError(error);
+    } finally {
+      setLogoutBusy(false);
+    }
+  }
+  return (
+    <div className="admin-workspace">
+      <aside className="admin-sidebar">
+        <a className="admin-brand" href="/">
+          <span>
+            <Waves size={23} />
+          </span>
+          stream<span className="admin-brand-light">agent</span>
+          <b>.</b>
+        </a>
+        <div className="admin-workspace-label">
+          <ShieldCheck size={14} />
+          管理工作台<span>ADMIN</span>
+        </div>
+        <nav aria-label="管理导航">
+          {navigation.map((item) => (
+            <button
+              id={`admin-nav-${item.id}`}
+              key={item.id}
+              className={`admin-nav-item${tab === item.id ? " active" : ""}`}
+              aria-current={tab === item.id ? "page" : undefined}
+              onClick={() => setTab(item.id)}
+            >
+              <item.icon size={19} />
+              <span>
+                <strong>{item.label}</strong>
+                <small>{item.subtitle}</small>
+              </span>
+              <ChevronRight className="admin-nav-arrow" size={15} />
+            </button>
+          ))}
+        </nav>
+        <div className="admin-sidebar-bottom">
+          <div className="admin-security-note">
+            <ShieldCheck size={19} />
+            <p>
+              独立管理会话<small>退出不影响已提交的对话任务</small>
+            </p>
+          </div>
+          <a className="admin-return" href="/">
+            <ArrowLeft size={16} />
+            返回对话
+          </a>
+        </div>
+      </aside>
+      <main className="admin-main">
+        <header className="admin-header">
+          <div>
+            <span className="admin-header-kicker">WORKSPACE SETTINGS</span>
+            <h1>{current.label}</h1>
+          </div>
+          <div className="admin-header-actions">
+            <a href="/" className="admin-button subtle admin-mobile-return">
+              <ArrowLeft size={16} />
+              对话
+            </a>
+            <button
+              id="admin-logout"
+              className="admin-button secondary"
+              onClick={() => void logout()}
+              disabled={logoutBusy}
+            >
+              {logoutBusy ? (
+                <LoaderCircle size={15} className="spin" />
+              ) : (
+                <LogOut size={15} />
+              )}
+              退出管理
+            </button>
+          </div>
+        </header>
+        <div className="admin-content">
+          {logoutError != null && (
+            <Notice tone="error">{adminError(logoutError)}</Notice>
+          )}
+          {overview.busy ? (
+            <Busy>正在载入工作台…</Busy>
+          ) : overview.error ? (
+            <ResourceError error={overview.error} reload={overview.reload} />
+          ) : (
+            overview.data && (
+              <>
+                <div className="admin-overview" aria-label="工作区概况">
+                  {[
+                    {
+                      label: "租户",
+                      value: overview.data.counts.tenants,
+                      icon: ShieldCheck,
+                    },
+                    {
+                      label: "用户",
+                      value: overview.data.counts.users,
+                      icon: Users,
+                    },
+                    {
+                      label: "会话",
+                      value: overview.data.counts.sessions,
+                      icon: Bot,
+                    },
+                    {
+                      label: "执行中",
+                      value: overview.data.counts.activeRuns,
+                      icon: SlidersHorizontal,
+                    },
+                  ].map((item) => (
+                    <div key={item.label}>
+                      <span className="admin-stat-icon">
+                        <item.icon size={18} />
+                      </span>
+                      <span>
+                        <strong>{item.value.toLocaleString()}</strong>
+                        <small>{item.label}</small>
+                      </span>
+                      {item.label === "执行中" && (
+                        <span className="admin-live-dot" />
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div key={tab}>
+                  {tab === "agent" ? (
+                    <AgentSettings api={api} overview={overview.data} />
+                  ) : tab === "users" ? (
+                    <UsersPage api={api} overview={overview.data} />
+                  ) : tab === "quota" ? (
+                    <QuotaPage api={api} overview={overview.data} />
+                  ) : (
+                    <AuditPage api={api} />
+                  )}
+                </div>
+              </>
+            )
+          )}
+          <footer className="admin-footer">
+            <span>
+              <ShieldCheck size={13} />
+              Agent 与权限变更均留有审计记录
+            </span>
+            <span>会话有效至 {date(session.expiresAt)}</span>
+          </footer>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+export default function Admin() {
+  const [session, setSession] = useState<AdminSession | null>(null);
+  const [state, setState] = useState<
+    "loading" | "login" | "disabled" | "error"
+  >("loading");
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const expired = useCallback(() => {
+    setSession(null);
+    setKey("");
+    setState("login");
+    setError("管理会话已结束，请重新登录。");
+  }, []);
+  useEffect(() => {
+    document.title = "管理工作台 · Stream Agent";
+    const controller = new AbortController();
+    setState("loading");
+    setError("");
+    createAdminApi()<AdminSession>("/session", { signal: controller.signal })
+      .then((value) => {
+        if (!controller.signal.aborted) setSession(value);
+      })
+      .catch((reason) => {
+        if (controller.signal.aborted) return;
+        if (reason instanceof AdminApiError && reason.status === 401)
+          setState("login");
+        else if (reason instanceof AdminApiError && reason.status === 404)
+          setState("disabled");
+        else {
+          setState("error");
+          setError(adminError(reason));
+        }
+      });
+    return () => {
+      controller.abort();
+      document.title = "Stream Agent";
+    };
+  }, [attempt]);
+  async function login(event: FormEvent) {
+    event.preventDefault();
+    if (!key || busy) return;
+    const submitted = key;
+    setKey("");
+    setBusy(true);
+    setError("");
+    try {
+      const value = await createAdminApi()<AdminSession>("/login", {
+        method: "POST",
+        body: JSON.stringify({ key: submitted }),
+      });
+      setSession(value);
+    } catch (reason) {
+      setError(
+        reason instanceof AdminApiError && reason.status === 401
+          ? "管理密钥不正确，请重新输入。"
+          : adminError(reason),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (session) return <Dashboard session={session} onExpired={expired} />;
+  return (
+    <div className="admin-auth-page">
+      <a href="/" className="admin-auth-back">
+        <ArrowLeft size={17} />
+        返回对话
+      </a>
+      <div className="admin-auth-card">
+        <div className="admin-auth-mark">
+          <ShieldCheck size={30} />
+        </div>
+        <p className="admin-eyebrow">STREAM AGENT / ADMIN</p>
+        <h1>管理你的 Agent</h1>
+        <p className="admin-auth-description">
+          统一配置助手行为、用户权限与资源预算。
+        </p>
+        {state === "loading" ? (
+          <Busy>正在验证管理会话…</Busy>
+        ) : state === "disabled" ? (
+          <Notice>
+            管理后台尚未启用。请在部署环境中配置管理密钥并启用 Admin
+            API，然后重启服务。
+          </Notice>
+        ) : state === "error" ? (
+          <>
+            <Notice tone="error">{error}</Notice>
+            <button
+              className="admin-button secondary"
+              onClick={() => setAttempt((value) => value + 1)}
+            >
+              <RefreshCw size={16} />
+              重新连接
+            </button>
+          </>
+        ) : (
+          <form onSubmit={login}>
+            <Field
+              label="管理密钥"
+              hint="使用部署管理员提供的 Bootstrap Key。密钥不保存在页面存储中。"
+            >
+              <div className="admin-secret-input">
+                <KeyRound size={17} />
+                <input
+                  id="admin-login-key"
+                  name="adminKey"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  required
+                  value={key}
+                  placeholder="输入管理密钥"
+                  disabled={busy}
+                  onChange={(event) => setKey(event.target.value)}
+                />
+              </div>
+            </Field>
+            {error && <Notice tone="error">{error}</Notice>}
+            <button
+              id="admin-login-submit"
+              className="admin-button primary"
+              disabled={busy || !key}
+            >
+              {busy ? (
+                <LoaderCircle size={17} className="spin" />
+              ) : (
+                <ShieldCheck size={17} />
+              )}
+              {busy ? "正在验证…" : "进入管理工作台"}
+              <ArrowRight size={17} />
+            </button>
+          </form>
+        )}
+        <div className="admin-auth-footnote">
+          <ShieldCheck size={14} />
+          管理访问与聊天用户的身份认证独立
+        </div>
+      </div>
+      <div className="admin-auth-decoration" aria-hidden="true">
+        <Waves size={250} />
+      </div>
+    </div>
+  );
+}

@@ -13,11 +13,17 @@ public class ModelBudget {
     private static final ThreadLocal<Scope> CURRENT=new ThreadLocal<>();
     @org.springframework.beans.factory.annotation.Autowired(required=false) private io.micrometer.core.instrument.MeterRegistry meters;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.TenantGovernance governance;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.admin.AgentConfiguration configuration;
     private final JdbcTemplate db;
     private final DurableStore store;
     private final ModelSettings settings;
     public ModelBudget(JdbcTemplate db,DurableStore store,ModelSettings settings){this.db=db;this.store=store;this.settings=settings;}
-    public Scope open(DurableStore.Run run){if(CURRENT.get()!=null)throw new IllegalStateException("nested model budget scope");var scope=new Scope(run);CURRENT.set(scope);return scope;}
+    public Scope open(DurableStore.Run run){
+        if(CURRENT.get()!=null)throw new IllegalStateException("nested model budget scope");
+        var policy=configuration==null?null:configuration.openForSession(run.sessionId());
+        try{var scope=new Scope(run,policy);CURRENT.set(scope);return scope;}
+        catch(RuntimeException ex){if(policy!=null)policy.close();throw ex;}
+    }
     public static Ticket reserve(int input,int output,String kind) {
         var scope=CURRENT.get();return scope==null?new Ticket(null):scope.reserve(input,output,kind);
     }
@@ -34,14 +40,16 @@ public class ModelBudget {
     }
     public final class Scope implements AutoCloseable {
         final DurableStore.Run run;
+        final org.streamagent.admin.AgentConfiguration.Scope policy;
+        final int maxRunTokens;
         boolean closed;
         final List<Ticket> tickets=new ArrayList<>();
-        Scope(DurableStore.Run run){this.run=run;}
+        Scope(DurableStore.Run run,org.streamagent.admin.AgentConfiguration.Scope policy){this.run=run;this.policy=policy;var current=org.streamagent.admin.AgentConfiguration.current();maxRunTokens=current==null?settings.getMaxRunTokens():current.maxRunTokens();}
         Ticket reserve(int input,int output,String kind) {
             var ticket=new Ticket(UUID.randomUUID().toString());
             java.util.function.Supplier<Boolean> reservation=()->store.fenced(run,()-> {
                 Long used=db.queryForObject("SELECT COALESCE(SUM(reserved_tokens),0) FROM agent_model_usage WHERE run_id=?",Long.class,run.id());
-                if(used+input+output>settings.getMaxRunTokens())throw new Exceeded("run token reservation budget exceeded");
+                if(used+input+output>maxRunTokens)throw new Exceeded("run token reservation budget exceeded");
                 if(governance!=null)governance.reserve(run.sessionId(),(long)input+output,store.now());
                 db.update("INSERT INTO agent_model_usage(call_id,run_id,session_id,execution_epoch,kind,estimated_input_tokens,reserved_tokens,created_at) VALUES(?,?,?,?,?,?,?,?)",ticket.id,run.id(),run.sessionId(),run.epoch(),kind,input,input+output,store.now());
             });
@@ -54,7 +62,7 @@ public class ModelBudget {
             for(var ticket:tickets)if(ticket.input!=null)db.update("UPDATE agent_model_usage SET actual_input_tokens=?,actual_output_tokens=? WHERE call_id=? AND run_id=?",ticket.input,ticket.output,ticket.id,run.id());
         }
         @Override public void close() {
-            if(closed)return;closed=true;CURRENT.remove();flush();
+            if(closed)return;closed=true;CURRENT.remove();if(policy!=null)policy.close();flush();
             if(meters!=null)for(var ticket:tickets) {
                 if(ticket.input==null)meters.counter("agent.model.usage.missing").increment();
                 else {meters.counter("agent.model.tokens","type","actual_input","kind","all").increment(ticket.input);meters.counter("agent.model.tokens","type","actual_output","kind","all").increment(ticket.output);}

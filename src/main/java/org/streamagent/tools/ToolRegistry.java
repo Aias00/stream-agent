@@ -61,7 +61,8 @@ public class ToolRegistry {
     }
     public synchronized Map<String,Definition> snapshot() {
         if(!settings.enabled())return Map.of();
-        var allowed=new LinkedHashMap<String,Definition>();for(String name:settings.allowed()){var definition=definitions.get(name);if(definition!=null && (!definition.writes() || settings.allowWrites()))allowed.put(name,definition);}
+        var policy=org.streamagent.admin.AgentConfiguration.current();
+        var allowed=new LinkedHashMap<String,Definition>();for(String name:settings.allowed()){var definition=definitions.get(name);if(definition!=null && (policy==null || policy.allowedTools().contains(name)) && (!definition.writes() || settings.allowWrites()))allowed.put(name,definition);}
         if(allowed.size()>16 || allowed.values().stream().mapToInt(d->d.spec().toString().length()).sum()>32000)throw new IllegalStateException("tool catalog budget exceeded");return Collections.unmodifiableMap(allowed);
     }
 }

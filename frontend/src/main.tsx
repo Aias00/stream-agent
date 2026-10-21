@@ -1,7 +1,10 @@
-import { Component, StrictMode, type ReactNode } from "react";
+import { Component, StrictMode, Suspense, lazy, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import "./styles.css";
+
+const Admin = lazy(() => import("./Admin"));
+const adminPage = /^\/admin\/?$/.test(location.pathname);
 
 class PageBoundary extends Component<
   { children: ReactNode },
@@ -29,7 +32,9 @@ class PageBoundary extends Component<
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <PageBoundary>
-      <App />
+      <Suspense fallback={<main className="page-fallback">正在加载…</main>}>
+        {adminPage ? <Admin /> : <App />}
+      </Suspense>
     </PageBoundary>
   </StrictMode>,
 );

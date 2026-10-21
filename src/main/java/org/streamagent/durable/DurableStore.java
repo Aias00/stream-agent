@@ -13,7 +13,9 @@ import java.util.function.Supplier;
 
 @Component
 public class DurableStore {
-    public record Credentials(String session_id, String resume_token, String client_stream_id) { }
+    public record Credentials(String session_id, String resume_token, String client_stream_id, String agent_id) {
+        public Credentials(String session,String token,String stream){this(session,token,stream,"default");}
+    }
     public record Binding(String sessionId, long epoch, long expected, long highWater, long floor) { }
     public record Command(String id, long seq, String type, String text, String target, byte[] audio, String traceParent) {
         public Command(String id,long seq,String type,String text,String target,byte[] audio){this(id,seq,type,text,target,audio,"");}
@@ -27,6 +29,7 @@ public class DurableStore {
     }
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.SessionSecurity security;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.TenantGovernance governance;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.admin.AgentConfiguration agents;
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final ObjectMapper json;
@@ -35,18 +38,30 @@ public class DurableStore {
     public <T> T sessionTransaction(String session,Supplier<T> work){return transaction(()->{lock(session);return work.get();});}
     public long now() { return db.queryForObject("SELECT CURRENT_TIMESTAMP(3)", java.sql.Timestamp.class).getTime(); }
     public Credentials create(String stream,org.streamagent.security.SessionSecurity.Identity identity) {
-        java.util.function.Supplier<Credentials> create=()->transaction(()->{var credentials=createSession(stream);if(security!=null)security.bind(credentials.session_id(),identity);return credentials;});
+        return create(stream,identity,null);
+    }
+    public Credentials create(String stream,org.streamagent.security.SessionSecurity.Identity identity,String agentId) {
+        java.util.function.Supplier<Credentials> create=()->transaction(()->{String selected=selectAgent(identity,agentId);var credentials=createSession(stream,selected);if(security!=null)security.bind(credentials.session_id(),identity);return credentials;});
         return governance!=null && security!=null && security.enabled()?governance.tenant(identity.tenant(),create):create.get();
     }
     public Credentials create(String stream) {
         if(security!=null && security.enabled())throw org.streamagent.security.SessionSecurity.denied();
-        return createSession(stream);
+        return create(stream,security==null?null:security.verify(null),null);
     }
-    private Credentials createSession(String stream) {
+    private String selectAgent(org.streamagent.security.SessionSecurity.Identity identity,String requested) {
+        String selected=requested;
+        if(selected==null && agents!=null)selected=agents.list().stream().filter(a->a.enabled() && (security==null || security.allowsAgent(identity,a.id()))).map(org.streamagent.admin.AgentConfiguration.Configuration::id).findFirst().orElseThrow(org.streamagent.security.SessionSecurity::denied);
+        if(selected==null)selected="default";
+        org.streamagent.admin.AgentConfiguration.validateId(selected);
+        if(security!=null)security.requireAgent(identity,selected);
+        if(agents!=null)agents.requireEnabled(selected);
+        return selected;
+    }
+    private Credentials createSession(String stream,String agentId) {
         if (stream == null || !stream.matches("[A-Za-z0-9_-]{1,64}")) throw new ProtocolException("invalid_client_stream", 0);
         String id = UUID.randomUUID().toString(), token = UUID.randomUUID() + "-" + UUID.randomUUID();
-        db.update("INSERT INTO agent_session(session_id,token_hash,client_stream_id,created_at) VALUES(?,?,?,?)", id, hash(token.getBytes(StandardCharsets.UTF_8)), stream, now());
-        return new Credentials(id, token, stream);
+        db.update("INSERT INTO agent_session(session_id,token_hash,client_stream_id,agent_id,created_at) VALUES(?,?,?,?,?)", id, hash(token.getBytes(StandardCharsets.UTF_8)), stream, agentId, now());
+        return new Credentials(id, token, stream,agentId);
     }
     public void revoke(String session) {
         sessionTransaction(session,()-> {
@@ -116,6 +131,7 @@ public class DurableStore {
             if (c.type().equals("interrupt")) {
                 cancelRun(b.sessionId(), c.target(), "client_interrupt");
             } else {
+                if(agents!=null)agents.requireEnabled((String)session.get("agent_id"));
                 String text = c.text(); byte[] audio = c.audio();
                 if (c.type().equals("run.retry")) {
                     Run old = run(c.target());
@@ -323,7 +339,7 @@ public class DurableStore {
         return result;
     }
     public Map<String,Object> snapshot(String session) {
-        return transaction(()-> { var row=lock(session); return Map.of("server_seq",number(row,"server_seq"),"expected_client_seq",number(row,"client_seq")+1,
+        return transaction(()-> { var row=lock(session); return Map.of("server_seq",number(row,"server_seq"),"expected_client_seq",number(row,"client_seq")+1,"agent_id",row.get("agent_id"),
             "runs",db.query("SELECT r.run_id,r.status,r.input_text,r.output_text,r.execution_epoch,r.output_seq,r.played_output_seq,r.trace_parent FROM agent_run r JOIN agent_command c ON c.command_id=r.command_id WHERE r.session_id=? ORDER BY c.client_seq DESC LIMIT 20",
                 (r,i)->Map.of("run_id",r.getString(1),"status",r.getString(2),"input_text",r.getString(3),"output_text",r.getString(4),"execution_epoch",r.getLong(5),"output_seq",r.getLong(6),"played_output_seq",r.getLong(7),"trace_parent",r.getString(8)),session)); });
     }

@@ -1,6 +1,6 @@
 # 企业级分布式能力落地计划
 
-目标是让可靠文字 Agent 支持分布式部署、执行控制和租户治理。保留单 Agent 任务语义、OpenAI 兼容调用、数据库 fencing 和持久输出日志。各版本的实际测试数量与 CI 链接统一记录在 [验收记录](validation.md)。
+目标是让可靠文字 Agent 支持分布式部署、执行控制和租户治理。支持多个可配置 Agent，每个 Session 固定绑定一个 Agent，保留单 Run 单 Agent 执行语义、OpenAI 兼容调用、数据库 fencing 和持久输出日志。各版本的实际测试数量与 CI 链接统一记录在 [验收记录](validation.md)。
 
 ## 已落地能力
 
@@ -14,6 +14,7 @@
 | 工具 / MCP / Sandbox | 工具目录裁剪、调用前授权、参数 / 结果 schema、次数 / 超时 / 输出预算、持久台账、受限容器；默认按允许列表开启 | [工具执行](tools-mcp-sandbox.md) |
 | 身份与资源权限 | HS256 或 HTTPS JWKS / RS256、issuer / audience / claim 检查、身份刷新、profile 白名单、跨租户与 Session 资源隔离 | [身份与租户](security-tenancy.md) |
 | 租户治理 | 跨 Session 活动任务上限、UTC 日 / 月 token 预留、用户 / 租户阻断、管理审计、撤权时取消并 fencing；MySQL 身份列区分大小写 | [身份与租户](security-tenancy.md) |
+| 管理后台与多个 Agent | 独立 Cookie / CSRF、Agent 提示词 / 工具 / 预算、固定会话绑定、JWT 权限上限与允许 Agent、目录 / 配额 / 审计；默认关闭 | [管理后台](admin-console.md) |
 
 ## 当前收尾与验收
 

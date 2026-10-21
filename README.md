@@ -4,6 +4,8 @@
 
 前端使用 React、TypeScript、Vite 和 assistant-ui，提供新建对话、历史切换、本地重命名、流式 Markdown 聊天、任务记录、失败重试和恢复提示；详情展示实际执行步骤、Token 用量、工具记录和 RAG 来源。页面继续复用原持久客户端，构建后随 Java JAR 提供，无需额外 Node 服务。开发与协议适配见 [前端说明](docs/frontend.md)，第三方归属见 [开源许可说明](THIRD_PARTY_NOTICES.md)。
 
+新增独立[管理后台](docs/admin-console.md)：配置多个 Agent 的提示词、工具和预算，管理租户配额、用户权限上限与允许的 Agent，查看操作审计。后台默认关闭；需配置本机生成的私有管理密钥后启用，没有默认密码。每个对话固定绑定一个 Agent，各 Agent 共用部署的模型供应商，运行中的任务保持自己的执行配置。
+
 ![Stream Agent 浏览器工作空间](docs/images/frontend-workspace.png)
 
 ## Docker 快速启动
@@ -40,6 +42,8 @@ HTTP 默认仅监听 `127.0.0.1:8080`，内部 gRPC 仅监听 `127.0.0.1:9090`�
 ```
 
 默认仅供本机匿名开发，会话使用恢复凭据校验。启用认证后支持 JWT / JWKS、租户与用户绑定、资源权限和租户配额，配置见[身份与租户治理](docs/security-tenancy.md)；具体生产身份源仍需接入。首次启动由 Flyway 建表，文件数据库保存在 `data/`。请保留该目录以便重启恢复。
+
+需要管理页面时，按[首次启用](docs/admin-console.md#首次启用)设置 `AGENT_ADMIN_CONSOLE_ENABLED=true` 和至少 32 字节的私有 `AGENT_ADMIN_KEY`，重建容器或重启裸 Java 后打开 `/admin/`。默认使用 Secure Cookie，HTTPS 代理需配置准确的 `AGENT_ADMIN_PUBLIC_ORIGIN`；本机 HTTP 开发才显式设置 `AGENT_ADMIN_COOKIE_SECURE=false`。用户权限功能还需开启 JWT 认证。
 
 ## 通过 Tailscale IP 访问文字页面
 
@@ -96,6 +100,7 @@ cp .env.example .env
 - Session 隔离的 BM25 知识召回、版本化 Memory、TTL / 删除、有界上下文及来源审计。
 - 默认关闭的受控工具循环、MCP HTTP 客户端、可选 Python 容器 Sandbox；调用台账与结果不确定性处理。
 - 不向页面暴露密钥、供应商错误正文或完整上游配置。
+- 多个可配置 Agent、固定 Session 绑定与执行配置快照；管理会话、CSRF、审计、用户 JWT 权限上限与 Agent 访问范围。
 
 模拟模式不识别真实语音，也不产生服务端语音。真实 TTS 使用页面的“启用语音播放”授权播放；未播放音频会保留，刷新后点击启用可继续；已播放片段不会自动重播。
 
@@ -163,6 +168,7 @@ export AGENT_REDIS_PORT=6379
 | `src/main/java/org/streamagent/SessionRuntime.java` | 连接绑定、命令提交、持久事件补发 |
 | `src/main/java/org/streamagent/durable/` | 事务、任务 Worker、执行隔离、Outbox relay |
 | `src/main/java/org/streamagent/model/` | 模拟及兼容接口适配器 |
+| `src/main/java/org/streamagent/admin/` | Agent 配置、管理登录 / CSRF、目录与审计 |
 | `frontend/` | React / assistant-ui 工作空间、消息与任务视图 |
 | `src/main/resources/static/` | UI 控制器、IndexedDB 客户端、采集和 PCM 播放 |
 

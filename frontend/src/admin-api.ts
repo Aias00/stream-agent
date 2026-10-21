@@ -1,0 +1,168 @@
+export interface AdminSession {
+  authenticated: true;
+  csrfToken: string;
+  expiresAt: number | string;
+  authenticationEnabled: boolean;
+}
+
+export interface AgentConfiguration {
+  id: string;
+  revision: number;
+  name: string;
+  systemPrompt: string;
+  enabled: boolean;
+  contextMaxCharacters: number;
+  historyTurns: number;
+  ragTopK: number;
+  maxInputTokens: number;
+  maxOutputTokens: number;
+  maxRunTokens: number;
+  allowedTools: string[];
+  maxToolCalls: number;
+  maxToolRetries: number;
+  updatedAt: number;
+}
+
+export interface Overview {
+  authenticationEnabled: boolean;
+  provider: {
+    mode: string;
+    chatModel: string;
+    asrModel: string;
+    ttsModel: string;
+    ttsEnabled: boolean;
+    apiKeyConfigured: boolean;
+  };
+  deploymentTools: {
+    enabled: boolean;
+    allowWrites: boolean;
+    allowed: string[];
+  };
+  counts: {
+    tenants: number;
+    users: number;
+    sessions: number;
+    activeRuns: number;
+  };
+  permissions: { id: string; label: string; description: string }[];
+}
+
+export interface Quota {
+  maxActiveRuns: number;
+  dailyTokens: number;
+  monthlyTokens: number;
+}
+
+export interface Tenant extends Quota {
+  tenantId: string;
+  blocked: boolean;
+  userCount: number;
+  sessionCount: number;
+  activeRuns: number;
+}
+
+export interface UserPolicy {
+  revision: number;
+  permissions: string[] | null;
+  allowedAgents: string[] | null;
+  updated_at: number;
+}
+
+export interface TenantUser {
+  userId: string;
+  displayName: string;
+  sessionCount: number;
+  activeRuns: number;
+  blocked: boolean;
+  policy: UserPolicy;
+  observedPermissions: string[];
+}
+
+export interface AuditEntry {
+  auditId: string;
+  actorId: string;
+  tenantId: string;
+  userId: string;
+  action: string;
+  details: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface Page<T> {
+  items: T[];
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+}
+
+export class AdminApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+  ) {
+    super(code);
+    this.name = "AdminApiError";
+  }
+}
+
+export function adminError(error: unknown): string {
+  if (error instanceof AdminApiError) {
+    if (error.status === 401) return "管理会话已过期，请重新登录。";
+    if (error.code === "secure_admin_transport_required")
+      return "管理后台要求 HTTPS 连接，请通过部署配置的 HTTPS 地址访问。";
+    if (error.code === "invalid_admin_origin")
+      return "访问地址与管理后台部署地址不一致，请使用管理员配置的地址访问。";
+    if (error.code === "invalid_admin_csrf")
+      return "管理会话验证已失效，请退出后重新登录。";
+    if (error.status === 403) return "当前操作未获授权，请重新登录后再试。";
+    if (error.code === "user_authentication_disabled")
+      return "请先在部署配置中启用用户身份认证。";
+    if (error.status === 409)
+      return "配置已被其他管理员修改。你的修改仍保留，请重新加载后核对再保存。";
+    if (error.status === 429) return "操作过于频繁，请稍后重试。";
+    if (error.status === 400) return "输入不符合要求，请检查各字段后重试。";
+    if (error.status === 404) return "未找到该记录，或管理 API 尚未启用。";
+    if (error.status === 503) return "服务暂时不可用，请稍后重试。";
+    return `请求失败（${error.status}），请稍后重试。`;
+  }
+  return "无法连接管理服务，请检查网络后重试。";
+}
+
+export function createAdminApi(csrfToken = "", onExpired?: () => void) {
+  return async function request<T>(
+    path: string,
+    options: RequestInit = {},
+  ): Promise<T> {
+    const headers = new Headers(options.headers);
+    headers.set("Accept", "application/json");
+    const method = options.method || "GET";
+    if (options.body) headers.set("Content-Type", "application/json");
+    if (method !== "GET" && method !== "HEAD" && csrfToken)
+      headers.set("X-CSRF-Token", csrfToken);
+    const response = await fetch(`/api/admin/console${path}`, {
+      ...options,
+      headers,
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      if (response.status === 401 && onExpired) onExpired();
+      const body = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        code?: string;
+      };
+      throw new AdminApiError(
+        response.status,
+        body.code || body.error || "request_failed",
+      );
+    }
+    if (response.status === 204) return undefined as T;
+    return response.json() as Promise<T>;
+  };
+}
+
+export type AdminApi = ReturnType<typeof createAdminApi>;
+export const tenantPath = (tenant: string) =>
+  `/tenants/${encodeURIComponent(tenant)}`;
+export const userPath = (tenant: string, user: string) =>
+  `${tenantPath(tenant)}/users/${encodeURIComponent(user)}`;

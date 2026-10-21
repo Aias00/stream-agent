@@ -2,7 +2,7 @@
 
 ## 1. 实现范围与保证
 
-本文对应当前代码的持久化协议。逐片输出、Redis Streams、音频缓存与播放 ACK 的新增细节见 [可靠输出重放](output-replay.md)。系统仍为单 Agent，但任务执行已经独立于 WebSocket：关闭页面或断线不会取消已接受的任务。模型能力和音频格式沿用架构方案。
+本文对应当前代码的持久化协议。逐片输出、Redis Streams、音频缓存与播放 ACK 的新增细节见 [可靠输出重放](output-replay.md)。系统支持配置多个 Agent，每个 Session 固定绑定其中一个，每个 Run 仍由一个 Agent 执行。任务执行独立于 WebSocket：关闭页面或断线不会取消已接受的任务。Agent 配置与即时用户撤权的区别见[管理后台](admin-console.md)，模型能力和音频格式沿用架构方案。
 
 保证成立的前提是客户端 IndexedDB 未被清除、服务端使用同一个可靠数据库、数据库提交和存储设备满足持久化配置。默认文件型 H2 使用 WRITE_DELAY=0；生产 MySQL 需持久卷、备份及合适的事务日志刷盘策略。主机磁盘损毁不能仅靠应用重启恢复。
 
@@ -26,7 +26,7 @@
 |---|---|
 | agent_session | session_id、token_hash、client_stream_id、client_seq、server_seq、connection_epoch |
 | agent_command | command_id 全局唯一、(session_id, client_seq) 唯一、payload fingerprint、run_id |
-| agent_run | 输入文本 / PCM、状态、最终输出、owner_id、execution_epoch、lease_until |
+| agent_run | 输入文本 / PCM、状态、最终输出、owner_id、execution_epoch、lease_until；Agent 通过所属 Session 固定绑定 |
 | agent_step | ASR / LLM / TTS 的阶段状态；TTS 为聚合阶段，不存逐片音频 |
 | agent_event | event_id、Session 连续序号、Protobuf 事件正文 |
 | agent_outbox | 对应事件、published、attempts、available_at |

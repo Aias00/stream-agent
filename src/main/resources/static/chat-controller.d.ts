@@ -77,6 +77,8 @@ export interface ChatSnapshot {
   readonly authCancellable: boolean;
   readonly authRequired: boolean;
   readonly sessionId: string | null;
+  readonly agentId: string;
+  readonly agents: readonly {readonly id: string;readonly name: string}[];
   readonly connectionEpoch: string | number | null;
   readonly canRecord: boolean;
   readonly recording: boolean;
@@ -152,6 +154,8 @@ export interface KnowledgeProvenance {
 }
 
 export interface ContextProvenance {
+  readonly agent_id?: string;
+  readonly agent_revision?: number;
   readonly knowledge: readonly KnowledgeProvenance[];
   readonly memory: readonly {readonly memory_id: string; readonly version: number; readonly sha256: string}[];
   readonly strategy: string;
@@ -216,7 +220,8 @@ export class ChatController {
   login(token: string): Promise<void>;
   /** Cancels new-conversation or existing-session authentication; pending commands are preserved. */
   cancelLogin(): Promise<void>;
-  newConversation(): Promise<void>;
+  newConversation(agentId?: string): Promise<void>;
+  refreshAgents(): Promise<void>;
   switchConversation(id: string): Promise<void>;
   renameConversation(id: string, title: string): Promise<void>;
   connect(options?: {refreshIdentity?: boolean}): Promise<void>;

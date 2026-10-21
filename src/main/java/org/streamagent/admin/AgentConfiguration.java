@@ -1,0 +1,121 @@
+package org.streamagent.admin;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.streamagent.context.TextTerms;
+import org.streamagent.durable.DurableStore;
+import org.streamagent.model.ModelSettings;
+import org.streamagent.tools.ToolSettings;
+import java.util.*;
+
+/** Persisted policy is copied once when execution starts; deployment secrets remain immutable. */
+@Service
+public class AgentConfiguration {
+    public record Configuration(String id,long revision,String name,String systemPrompt,boolean enabled,
+        int contextMaxCharacters,int historyTurns,int ragTopK,int maxInputTokens,int maxOutputTokens,int maxRunTokens,
+        List<String> allowedTools,int maxToolCalls,int maxToolRetries,long updatedAt) {
+        public Configuration {
+            if(id==null || !id.matches("[A-Za-z0-9_-]{1,64}") || revision<0 || revision==Long.MAX_VALUE || name==null || name.isBlank() || name.length()>100 || name.codePoints().anyMatch(Character::isISOControl)
+                || systemPrompt==null || TextTerms.characters(systemPrompt)>8000 || contextMaxCharacters<4000 || contextMaxCharacters>64000
+                || TextTerms.characters(systemPrompt)>contextMaxCharacters-1000 || historyTurns<0 || historyTurns>10 || ragTopK<1 || ragTopK>10
+                || maxInputTokens<64 || maxInputTokens>1000000 || maxOutputTokens<1 || maxOutputTokens>128000
+                || maxRunTokens<maxOutputTokens || maxRunTokens>10000000 || allowedTools==null || allowedTools.size()>64
+                || allowedTools.stream().anyMatch(t->t==null || !t.matches("[A-Za-z0-9_-]{1,64}"))
+                || new HashSet<>(allowedTools).size()!=allowedTools.size() || maxToolCalls<1 || maxToolCalls>16
+                || maxToolRetries<0 || maxToolRetries>5 || updatedAt<0)throw new IllegalArgumentException("invalid agent configuration");
+            name=name.strip();allowedTools=List.copyOf(allowedTools);
+        }
+        Configuration version(long revision,long now){return new Configuration(id,revision,name,systemPrompt,enabled,contextMaxCharacters,historyTurns,ragTopK,maxInputTokens,maxOutputTokens,maxRunTokens,allowedTools,maxToolCalls,maxToolRetries,now);}
+    }
+    public static final class Conflict extends RuntimeException {public Conflict(){super("agent configuration changed; reload before saving");}}
+    public static final class Missing extends RuntimeException {public Missing(){super("agent configuration not found");}}
+    private static final String ID="default";
+    private static final ThreadLocal<Configuration> CURRENT=new ThreadLocal<>();
+    private final JdbcTemplate db;
+    private final TransactionTemplate tx;
+    private final ObjectMapper json;
+    private final ModelSettings models;
+    private final ToolSettings tools;
+    private final Configuration defaults;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private AdminAudit audit;
+    public AgentConfiguration(JdbcTemplate db,TransactionTemplate tx,ObjectMapper json,ModelSettings models,ToolSettings tools,
+        @Value("${agent.context.max-characters:16000}")int contextCharacters,
+        @Value("${agent.context.rag-top-k:4}")int topK,
+        @Value("${agent.tools.max-retries:2}")int retries) {
+        this.db=db;this.tx=tx;this.json=json;this.models=models;this.tools=tools;
+        defaults=new Configuration(ID,0,"Stream Agent","",true,contextCharacters,10,topK,models.getMaxInputTokens(),models.getMaxOutputTokens(),models.getMaxRunTokens(),tools.allowed(),tools.maxCalls(),retries,0);
+    }
+    public Configuration get(){return get(ID);}
+    public Configuration get(String id) {
+        validateId(id);
+        var found=db.query("SELECT config_json FROM agent_runtime_config WHERE config_id=?",(r,i)->parse(r.getString(1)),id);
+        if(!found.isEmpty())return found.getFirst();
+        if(ID.equals(id))return defaults;throw new Missing();
+    }
+    public List<Configuration> list() {
+        var result=new ArrayList<>(db.query("SELECT config_json FROM agent_runtime_config ORDER BY config_id",(r,i)->parse(r.getString(1))));
+        if(result.stream().noneMatch(config->ID.equals(config.id())))result.add(defaults);
+        result.sort(Comparator.comparing((Configuration config)->!ID.equals(config.id())).thenComparing(Configuration::id));
+        return List.copyOf(result);
+    }
+    public Configuration create(Configuration input,String actor) {
+        Objects.requireNonNull(input,"configuration required");validateAllowed(input);
+        if(ID.equals(input.id()))throw new Conflict();
+        if(input.revision()!=0)throw new IllegalArgumentException("new agent revision must be zero");
+        return tx.execute(status->{
+            long now=db.queryForObject("SELECT CURRENT_TIMESTAMP(3)",java.sql.Timestamp.class).getTime();
+            var created=input.version(1,now);
+            insert(created);
+            if(audit!=null)audit.record(actor,"","","agent_config_created",Map.of("agent_id",created.id(),"revision",created.revision()));
+            return created;
+        });
+    }
+    public Configuration update(Configuration input,String actor) {
+        Objects.requireNonNull(input,"configuration required");validateAllowed(input);
+        return tx.execute(status->{
+            long now=db.queryForObject("SELECT CURRENT_TIMESTAMP(3)",java.sql.Timestamp.class).getTime();
+            var updated=input.version(Math.addExact(input.revision(),1),now);
+            if(input.revision()==0 && ID.equals(input.id()))insert(updated);
+            else if(db.update("UPDATE agent_runtime_config SET revision=?,config_json=?,updated_at=? WHERE config_id=? AND revision=?",updated.revision(),write(updated),now,input.id(),input.revision())!=1) {
+                get(input.id());throw new Conflict();
+            }
+            if(audit!=null)audit.record(actor,"","","agent_config_updated",Map.of("agent_id",updated.id(),"revision",updated.revision()));
+            return updated;
+        });
+    }
+    private void insert(Configuration value) {
+        try{db.update("INSERT INTO agent_runtime_config(config_id,revision,config_json,updated_at) VALUES(?,?,?,?)",value.id(),value.revision(),write(value),value.updatedAt());}
+        catch(org.springframework.dao.DuplicateKeyException ex){throw new Conflict();}
+    }
+    private void validateAllowed(Configuration input){if(!tools.allowed().containsAll(input.allowedTools()))throw new IllegalArgumentException("tool must be permitted by deployment configuration");}
+    public static void validateId(String id){if(id==null || !id.matches("[A-Za-z0-9_-]{1,64}"))throw new IllegalArgumentException("invalid agent id");}
+    public void requireEnabled(){requireEnabled(ID);}
+    public void requireEnabled(String id){if(!get(id).enabled())throw new DurableStore.ProtocolException("agent_disabled",0);}
+    public Scope open(){return open(ID);}
+    public Scope openForSession(String session) {
+        String id=db.queryForObject("SELECT agent_id FROM agent_session WHERE session_id=?",String.class,session);
+        return open(id);
+    }
+    public Scope open(String id) {
+        if(CURRENT.get()!=null)throw new IllegalStateException("nested agent configuration scope");
+        CURRENT.set(get(id));return new Scope();
+    }
+    public static Configuration current(){return CURRENT.get();}
+    public static final class Scope implements AutoCloseable {
+        private boolean closed;
+        @Override public void close(){if(!closed){closed=true;CURRENT.remove();}}
+    }
+    public Map<String,Object> providerOverview() {
+        var result=new LinkedHashMap<String,Object>();
+        result.put("mode",models.getMode());
+        result.put("chatModel",models.getChatModel());result.put("asrModel",models.getAsrModel());result.put("ttsModel",models.getTtsModel());
+        result.put("ttsEnabled",models.isTtsEnabled());result.put("apiKeyConfigured",models.getApiKey()!=null && !models.getApiKey().isBlank());
+        result.put("toolsEnabled",tools.enabled());result.put("toolWritesEnabled",tools.allowWrites());result.put("deploymentAllowedTools",tools.allowed());
+        return Collections.unmodifiableMap(result);
+    }
+    private Configuration parse(String value){try{return json.readValue(value,Configuration.class);}catch(Exception ex){throw new IllegalStateException("invalid stored agent configuration",ex);}}
+    private String write(Configuration value){try{return json.writeValueAsString(value);}catch(Exception ex){throw new IllegalStateException("invalid agent configuration",ex);}}
+}

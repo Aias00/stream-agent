@@ -16,10 +16,14 @@ import java.util.*;
 @Component
 public class SessionSecurity {
     public record Identity(String tenant,String user,Set<String> permissions,Map<String,String> profile,long expiresAt){}
+    private record StoredIdentity(Identity identity,String agent){}
     private final boolean enabled;
     private final NimbusJwtDecoder decoder;
     private final JdbcTemplate db;
     private final ObjectMapper json;
+    // Resolve lazily: the policy service also uses DurableStore to fence revoked work.
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.springframework.beans.factory.ObjectProvider<UserAccessPolicy> userPolicies;
     public SessionSecurity(JdbcTemplate db,ObjectMapper json,boolean enabled,String secret,String issuer,String audience) {
         this(db,json,enabled,secret,issuer,audience,"","tenant_id","scope");
     }
@@ -76,20 +80,30 @@ public class SessionSecurity {
         if(!enabled)return;
         if(identity==null || !validId(identity.tenant()) || !validId(identity.user()) || identity.expiresAt()<=System.currentTimeMillis())throw denied();
         checkBlocked(identity);
+        requireAgent(identity,db.queryForObject("SELECT agent_id FROM agent_session WHERE session_id=?",String.class,session));
         try {db.update("UPDATE agent_session SET tenant_id=?,user_id=?,identity_json=?,identity_expires_at=? WHERE session_id=?",identity.tenant(),identity.user(),json.writeValueAsString(identity),identity.expiresAt(),session);}
         catch(java.io.IOException ex){throw new IllegalStateException("identity serialization failed",ex);}
     }
     public Identity identity(String session) {
         if(!enabled)return new Identity("","",Set.of(),Map.of(),0);
-        var rows=db.query("SELECT tenant_id,user_id,identity_json,identity_expires_at FROM agent_session WHERE session_id=?",(r,i)-> {
-            try {var identity=json.readValue(r.getString(3),Identity.class);if(!identity.tenant().equals(r.getString(1)) || !identity.user().equals(r.getString(2)) || identity.expiresAt()!=r.getLong(4))throw denied();return identity;}
+        var rows=db.query("SELECT tenant_id,user_id,identity_json,identity_expires_at,agent_id FROM agent_session WHERE session_id=?",(r,i)-> {
+            try {var identity=json.readValue(r.getString(3),Identity.class);if(!identity.tenant().equals(r.getString(1)) || !identity.user().equals(r.getString(2)) || identity.expiresAt()!=r.getLong(4))throw denied();return new StoredIdentity(identity,r.getString(5));}
             catch(Exception ex){throw denied();}
         },session);
-        if(rows.isEmpty() || rows.getFirst().expiresAt()<=System.currentTimeMillis())throw denied();
-        var identity=rows.getFirst();
+        if(rows.isEmpty() || rows.getFirst().identity().expiresAt()<=System.currentTimeMillis())throw denied();
+        var identity=rows.getFirst().identity();
         Long revoked=db.queryForObject("SELECT COUNT(*) FROM agent_identity_block WHERE tenant_id=? AND (user_id=? OR user_id='')",Long.class,identity.tenant(),identity.user());
-        if(revoked!=null && revoked>0)throw denied();return identity;
+        if(revoked!=null && revoked>0)throw denied();
+        var policies=userPolicies==null?null:userPolicies.getIfAvailable();
+        return policies==null?identity:policies.effective(identity,rows.getFirst().agent());
     }
+    public boolean allowsAgent(Identity identity,String agent) {
+        if(!enabled)return true;
+        if(identity==null || !validId(identity.tenant()) || !validId(identity.user()) || identity.expiresAt()<=System.currentTimeMillis() || agent==null || !agent.matches("[A-Za-z0-9_-]{1,64}"))return false;
+        try{checkBlocked(identity);var policies=userPolicies==null?null:userPolicies.getIfAvailable();return policies==null || policies.allowsAgent(identity,agent);}
+        catch(DurableStore.ProtocolException ex){return false;}
+    }
+    public void requireAgent(Identity identity,String agent){if(!allowsAgent(identity,agent))throw denied();}
     public void require(String session,String permission){if(enabled && !identity(session).permissions().contains(permission))throw denied();}
     public boolean allowsTool(String session,String name,boolean writes){
         if(!enabled)return true;var identity=identity(session);

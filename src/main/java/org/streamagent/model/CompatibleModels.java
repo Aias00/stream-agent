@@ -28,16 +28,19 @@ public final class CompatibleModels implements Models {
     }
     private record Request(Map<String,Object> body,ModelBudget.Ticket ticket){}
     private Request request(List<Message> messages,List<ToolSpec> tools,boolean stream) {
+        var policy=org.streamagent.admin.AgentConfiguration.current();
+        int maxInput=policy==null?settings.getMaxInputTokens():policy.maxInputTokens();
+        int maxOutput=policy==null?settings.getMaxOutputTokens():policy.maxOutputTokens();
         var body=new LinkedHashMap<String,Object>();body.put("model",settings.getChatModel());body.put("stream",stream);body.put("messages",messages);
-        body.put("max_completion_tokens",settings.getMaxOutputTokens());
+        body.put("max_completion_tokens",maxOutput);
         if(stream)body.put("stream_options",Map.of("include_usage",true));
         else {body.put("tools",tools);body.put("tool_choice","auto");body.put("parallel_tool_calls",false);}
         // UTF-8 bytes plus explicit framing allowance: conservative estimate, not provider billing tokens.
         int estimated;
         try {estimated=Math.addExact(mapper.writeValueAsBytes(body).length,Math.multiplyExact(messages.size()+tools.size(),32));}
         catch(Exception e){throw new IllegalArgumentException("model input cannot be estimated",e);}
-        if(estimated>settings.getMaxInputTokens())throw new ModelBudget.Exceeded("model input token estimate exceeds budget");
-        return new Request(body,ModelBudget.reserve(estimated,settings.getMaxOutputTokens(),stream?"chat":"plan"));
+        if(estimated>maxInput)throw new ModelBudget.Exceeded("model input token estimate exceeds budget");
+        return new Request(body,ModelBudget.reserve(estimated,maxOutput,stream?"chat":"plan"));
     }
     public String mode() { return "compatible"; }
     public Flux<String> chat(List<Message> messages) {
