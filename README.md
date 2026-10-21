@@ -68,7 +68,7 @@ cp .env.example .env
 
 兼容契约：`POST /chat/completions` 接收 SSE；`POST /audio/transcriptions` 接收 WAV multipart；`POST /audio/speech` 接收 JSON，并返回 PCM16 little-endian / mono / 24000 Hz 字节流。“兼容 Chat Completions”不自动表示供应商支持两个音频接口；仅文字时可不配置 ASR / TTS。接口适配已经通过本地 HTTP fixture 测试，尚未使用付费供应商凭据验证。
 
-企业级能力首版已完成，完整 CI 通过 **66 项后端、3 项浏览器测试**，并实际验证 6 个应用容器和观测栈。版本与边界见 [验收记录](docs/validation.md)。
+后端、浏览器、单机 Docker 和多实例部署均有自动化验收，实际结果与边界见 [验收记录](docs/validation.md)。
 
 ## 已实现
 

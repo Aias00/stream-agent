@@ -113,3 +113,11 @@ HTTP 用例使用非 localhost 的测试域名映射到 loopback，明确验证 
 正常刷新通过同步的 owner / epoch 停止证明辅助租约交接，IndexedDB 事务继续决定写入权。文字 HTTP 入口禁用录音，原有 HTTPS 入口保留。IP 入口、Origin 隔离及配置见 [连接治理](connection-governance.md#ip-入口与浏览器兼容)。此处记录本地浏览器结果，不替代后续 CI 或用户 MacBook 的网络验收。
 
 新 jar 已保留原数据库部署到 Mac mini，readiness 为 UP。通过 Tailscale TCP 80 转发直接访问 `http://100.81.82.84/`，实际 Chromium 在非安全上下文中返回 200、建立 WebSocket、完成文字任务并确认发件箱清空，刷新恢复同一条任务；第二标签页写入被拒绝。此冒烟使用正常 IP URL，无域名解析映射或浏览器安全上下文豁免，当前模型仍为 fake。
+
+## Docker 单机快速启动验证
+
+新增根目录 `compose.yml`，默认一个 `all` 角色容器、模拟模型和命名卷 H2，无需 Redis、MySQL 或 Kafka。Dockerfile 补齐容器 HTTP 监听与管理健康端口，保留已有 `runtime`、`packaged` 和 `sandbox-worker` 构建目标；Maven 依赖使用 BuildKit 缓存。
+
+代码 `929da7167dc6f4d20443e37fb3e50b883046dce2` 的 [Docker 单机 CI](https://github.com/Aias00/stream-agent/actions/runs/39548829282/job/119053096093) 在 Linux amd64 Runner 通过：从源码构建镜像；应用非 root、健康、命名卷可写；真实 WebSocket / gRPC 文字任务完成；原容器重启后同 Session 的快照与完整事件重放一致；普通 `down` 后重建为新容器，仍复用原卷并恢复快照、完整重放及下一条 client_seq 任务。
+
+首轮容器重启测试暴露验收脚本复用失效 HTTP 连接的问题，修复测试客户端的连接生命周期后，上述断言保持原样全部通过。当前本机没有 Docker 引擎，真实容器结果来自 CI；本地完成 YAML 解析、脚本语法与差异检查。ARM64 构建使用对应架构的基础镜像和 protobuf / gRPC 编译器，尚未在本轮 CI 执行 ARM64 容器验收。

@@ -94,3 +94,5 @@ docker compose start app
 CI 从源码构建 `runtime` 镜像，并通过 `scripts/smoke-docker-local.mjs` 验证单容器健康、非 root 用户及数据卷写入、真实 WebSocket 文字完成，以及容器重启 / 移除重建后使用同一 Session 恢复任务与继续提交。该脚本需要 Node.js 22，仅用于验收，不是用户启动依赖。
 
 既有 `packaged` 和 `sandbox-worker` 构建目标保留，供分布式 CI 复用已验证 jar 和专用沙箱 Worker 使用。
+
+代码 `929da7167dc6f4d20443e37fb3e50b883046dce2` 的 [Docker 单机 CI](https://github.com/Aias00/stream-agent/actions/runs/39548829282/job/119053096093) 已通过上述完整验收。该实测来自 Linux amd64 Runner；当前本机环境未安装 Docker，没有将静态配置检查算作本机容器运行证据。
