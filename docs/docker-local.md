@@ -122,3 +122,5 @@ docker run -d --name stream-agent --restart unless-stopped \
 CI 从源码构建 `runtime` 镜像，通过 `scripts/smoke-docker-local.mjs` 验证四个服务健康、应用非 root 与卷可写、真实 WebSocket / gRPC 文字任务、MySQL 实际记录、Redis Streams / AOF、Kafka 实际消费以及缓存停机回源。还会重启应用、移除并重建全栈，检查四个数据卷、完整事件重放和同会话下一条命令。脚本使用独立的随机项目名，结束时只清理其验收项目与卷；Node.js 22 仅为验收依赖。
 
 既有 `packaged` 和 `sandbox-worker` 镜像目标保留。实测结果与平台边界见 [验收记录](validation.md#docker-单机快速启动验证)。
+
+代码 `d9b5e930165d81bf8b13a1e7bd7832958a808f90` 的 [中间件容器 CI](https://github.com/Aias00/stream-agent/actions/runs/39551344613/job/119065563199) 已通过上述验收。实测平台为 Linux amd64；当前本机无 Docker 引擎，ARM64 本轮尚未做实际容器验收。

@@ -1,6 +1,6 @@
 # 企业级能力首版验收记录
 
-最新补充验收见 [完整审阅逐项修复验收](#完整审阅逐项修复验收)：7 项 P2 修复版本的 CI 已成功，131 项后端、16 项浏览器及真实 Nginx / 认证六副本 / 观测冒烟全部通过。下文保留各阶段的验收记录。
+审阅修复结果见 [完整审阅逐项修复验收](#完整审阅逐项修复验收)；最新容器启动与中间件结果见 [Docker 单机快速启动验证](#docker-单机快速启动验证)。下文保留各阶段的验收记录。
 
 验证日期：2026-10-20。代码版本：`c89861b10ad3aa48e7fde4449d600b43eff7baaa`。
 
@@ -116,8 +116,27 @@ HTTP 用例使用非 localhost 的测试域名映射到 loopback，明确验证 
 
 ## Docker 单机快速启动验证
 
-新增根目录 `compose.yml`，默认一个 `all` 角色容器、模拟模型和命名卷 H2，无需 Redis、MySQL 或 Kafka。Dockerfile 补齐容器 HTTP 监听与管理健康端口，保留已有 `runtime`、`packaged` 和 `sandbox-worker` 构建目标；Maven 依赖使用 BuildKit 缓存。
+首版根目录 `compose.yml` 使用一个 `all` 角色容器、模拟模型和命名卷 H2，当时无需 Redis、MySQL 或 Kafka；后续默认中间件栈见下节。Dockerfile 补齐容器 HTTP 监听与管理健康端口，保留已有 `runtime`、`packaged` 和 `sandbox-worker` 构建目标；Maven 依赖使用 BuildKit 缓存。
 
 代码 `929da7167dc6f4d20443e37fb3e50b883046dce2` 的 [Docker 单机 CI](https://github.com/Aias00/stream-agent/actions/runs/39548829282/job/119053096093) 在 Linux amd64 Runner 通过：从源码构建镜像；应用非 root、健康、命名卷可写；真实 WebSocket / gRPC 文字任务完成；原容器重启后同 Session 的快照与完整事件重放一致；普通 `down` 后重建为新容器，仍复用原卷并恢复快照、完整重放及下一条 client_seq 任务。
 
 首轮容器重启测试暴露验收脚本复用失效 HTTP 连接的问题，修复测试客户端的连接生命周期后，上述断言保持原样全部通过。当前本机没有 Docker 引擎，真实容器结果来自 CI；本地完成 YAML 解析、脚本语法与差异检查。ARM64 构建使用对应架构的基础镜像和 protobuf / gRPC 编译器，尚未在本轮 CI 执行 ARM64 容器验收。
+
+### 默认 MySQL / Redis / Kafka 容器栈
+
+代码 `d9b5e930165d81bf8b13a1e7bd7832958a808f90` 的 [完整 CI](https://github.com/Aias00/stream-agent/actions/runs/39551344613) 已成功；[Docker 中间件验收](https://github.com/Aias00/stream-agent/actions/runs/39551344613/job/119065563199) 在 Linux amd64 Runner 实际通过：
+
+| 项目 | 实际结果 |
+|---|---|
+| 启动 | 从源码构建应用，MySQL 8.4、Redis 7.4、Kafka 3.9.1 与应用均健康；topic 初始化成功；应用非 root、音频卷可写 |
+| 文字链路 | 真实 WebSocket → gRPC → Worker 完成任务，模型为 fake |
+| MySQL | SQL 查询确认 Session、已完成 Run、完整可靠输出及已投递 Outbox 实际存在 |
+| Redis | Stream 包含完整输出序列，AOF 启用；清缓存后停机，客户端从 MySQL 完整回放，Redis 恢复后重建缓存 |
+| Kafka | Broker ACK 后 Outbox 标记完成；实际 consumer 读取并逐条核对业务事件 |
+| 应用重启 | 同一 Session 快照、完整事件顺序与期望 client_seq 保持一致 |
+| 全栈重建 | 普通 down/up 后四个服务均为新容器并复用各自数据命名卷；MySQL 快照、Redis AOF 标记、Kafka 已投递消息保留；同会话接受下一条 client_seq 并完成任务 |
+| 既有回归 | 131 项后端，0 失败 / 错误 / 跳过；21 项浏览器；认证分布式文字、Tempo、Prometheus、Grafana 冒烟全部通过 |
+
+首次 Docker 构建遇到 Maven Central 依赖下载失败；仅重跑该任务后源码构建和上述完整验收成功，未跳过断言。本地仍未安装 Docker 引擎；本地验证了原生 Compose 解析、默认 / `.env.example` / 自定义 topic / 旧 H2 回退四组配置及脚本语法。官方镜像提供 amd64 / arm64，当前运行证据仍来自 amd64 CI。
+
+旧 H2 卷保留，切换 MySQL 不自动搬迁历史；回退配置和备份说明见 [Docker 本地部署](docker-local.md)。
