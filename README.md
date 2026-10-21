@@ -2,6 +2,23 @@
 
 实时语音文字 Agent 的 Java 实现：浏览器 WebSocket → Java 网关 → gRPC 双向流 → 会话 Runtime → 可替换模型接口。支持无密钥模拟模式，以及 OpenAI 兼容的流式 Chat Completions、语音转写和语音合成。
 
+## Docker 快速启动
+
+本机只需 Docker Desktop（或 Docker Engine + Compose v2），无需安装 Java、Maven、Node.js 或数据库。在仓库根目录执行：
+
+```bash
+docker compose up -d --build --wait
+```
+
+打开 <http://127.0.0.1:8080/>。默认以模拟模式启动一个完整应用容器，数据库和音频保存在命名卷 `agent-data`；停止、重启及重建容器都会保留数据。首次构建会下载基础镜像和 Maven 依赖，之后重建复用依赖缓存。
+
+```bash
+docker compose logs -f app
+docker compose down
+```
+
+使用真实模型时，在本机 `.env` 配置接口地址、密钥和模型名，并将 `AGENT_MODELS_MODE` 改为 `compatible`，再执行同一条启动命令。端口冲突时使用 `AGENT_HTTP_PORT=18080 docker compose up -d --build --wait`。完整配置、备份及恢复说明见 [Docker 本地部署](docs/docker-local.md)。
+
 ## 本地运行
 
 依赖 Java 21、Maven 3.9+。首次构建需要下载 Maven Central 依赖。

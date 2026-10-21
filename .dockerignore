@@ -4,8 +4,12 @@ target/*
 node_modules
 data
 .env
+.env.*
+!.env.example
 *.log
 playwright-report
 test-results
 **/.env
+**/.env.*
+!**/.env.example
 **/*.pem

@@ -1,8 +1,9 @@
+# syntax=docker/dockerfile:1
 FROM maven:3.9.9-eclipse-temurin-21 AS build
 WORKDIR /build
 COPY pom.xml ./
 COPY src ./src
-RUN mvn -B -Dmaven.test.skip=true package
+RUN --mount=type=cache,target=/root/.m2 mvn -B -Dmaven.test.skip=true package
 
 FROM docker:27.5.1-cli AS docker-client
 
@@ -13,9 +14,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
     && mkdir -p /app/data/audio && chown -R 10001:10001 /app
 WORKDIR /app
 USER 10001:10001
-ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=60 -XX:+ExitOnOutOfMemoryError"
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=60 -XX:+ExitOnOutOfMemoryError" \
+    SERVER_ADDRESS=0.0.0.0 \
+    SERVER_PORT=8080 \
+    MANAGEMENT_SERVER_PORT=8081 \
+    MANAGEMENT_SERVER_ADDRESS=127.0.0.1
 EXPOSE 8080 8081 9090
-HEALTHCHECK --interval=10s --timeout=3s --start-period=60s --retries=6 CMD curl -fsS http://127.0.0.1:8081/actuator/health/readiness || exit 1
+HEALTHCHECK --interval=10s --timeout=3s --start-period=60s --retries=6 CMD curl -fsS "http://127.0.0.1:${MANAGEMENT_SERVER_PORT}/actuator/health/readiness" || exit 1
 ENTRYPOINT ["java","-jar","/app/app.jar"]
 
 # CI can reuse the artifact already verified by Maven; the default stage builds from source.

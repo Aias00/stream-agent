@@ -119,3 +119,23 @@ jobs:
             target/distributed-process-logs/
             target/deployment-logs/
             test-results/
+  docker-local:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Validate local quickstart configuration
+        run: |
+          node --check scripts/smoke-docker-local.mjs
+          docker compose --env-file /dev/null config --quiet
+      - name: Build local quickstart image from source
+        run: docker compose --env-file /dev/null build app
+      - name: Smoke test text execution and H2 volume recovery
+        run: node scripts/smoke-docker-local.mjs
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: docker-local-logs
+          path: target/deployment-logs/local-compose.log
