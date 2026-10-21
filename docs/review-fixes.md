@@ -2,6 +2,8 @@
 
 针对 `952e600` 的完整审阅确认了 7 个 P2 问题。本轮逐项修复，复用现有数据库迁移和协议字段；实际验证结果与代码版本见 [验收记录](validation.md)。
 
+修复代码 `e0e9444` 的 [CI](https://github.com/Aias00/stream-agent/actions/runs/39530385796) 已成功：131 项后端、16 项浏览器，以及真实 Nginx、认证六副本和观测链路全部通过。
+
 | 问题 | 修复行为 | 回归依据 |
 |---|---|---|
 | 撤权与读取竞态 | 快照、会话指标、撤销操作在同一 Session 事务内鉴权与执行；租户用量先锁租户再锁 Session | `SessionReadAuthorizationTest` 在 H2 / MySQL 检查两种撤权交错顺序及所有者撤销权限 |
