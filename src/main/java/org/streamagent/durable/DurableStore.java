@@ -305,7 +305,19 @@ public class DurableStore {
         });
     }
     public List<Models.Message> history(String session) {
-        var pairs = db.query("SELECT r.input_text,r.output_text FROM agent_run r JOIN agent_command c ON c.command_id=r.command_id WHERE r.session_id=? AND r.status='COMPLETED' ORDER BY c.client_seq DESC LIMIT 10",(r,i)->List.of(new Models.Message("user",r.getString(1)),new Models.Message("assistant",r.getString(2))),session);
+        return history(session,null);
+    }
+    public List<Models.Message> history(String session,String modelMode) {
+        var pairs = db.query("SELECT r.input_text,r.output_text,ctx.provenance FROM agent_run r JOIN agent_command c ON c.command_id=r.command_id LEFT JOIN agent_run_context ctx ON ctx.run_id=r.run_id WHERE r.session_id=? AND r.status='COMPLETED' ORDER BY c.client_seq DESC LIMIT 10",(r,i)-> {
+            if(modelMode!=null) {
+                String provenance=r.getString(3);
+                // Legacy runs may contain simulated replies copied by a live model. Require recorded provenance.
+                if(provenance==null)return List.<Models.Message>of();
+                try {if(!modelMode.equals(json.readTree(provenance).path("model_mode").asText()))return List.<Models.Message>of();}
+                catch(java.io.IOException ex){throw new IllegalStateException("invalid stored context provenance",ex);}
+            }
+            return List.of(new Models.Message("user",r.getString(1)),new Models.Message("assistant",r.getString(2)));
+        },session);
         var result = new ArrayList<Models.Message>(); int size=0;
         for (var pair:pairs) { int count=pair.stream().mapToInt(m->m.content().length()).sum(); if(size+count>16000)break; result.addAll(0,pair);size+=count; }
         return result;

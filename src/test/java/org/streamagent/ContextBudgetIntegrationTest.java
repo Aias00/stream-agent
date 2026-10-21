@@ -37,6 +37,28 @@ class ContextBudgetIntegrationTest {
     static DurableStore.Run run(DurableStoreTest.Fixture f,DurableStore.Binding binding,long sequence,String text){return f.store.claim(f.store.accept(binding,DurableStoreTest.command(sequence,text)).runId(),"budget-fixture",10000);}
     static String lastUser(JsonNode messages){String text="";for(var message:messages)if(message.path("role").asText().equals("user"))text=message.path("content").asText();return text;}
 
+    @Test void liveRuntimeInstructionsCountTowardsContextBudget()throws Exception {
+        var meters=new SimpleMeterRegistry();
+        try(var f=new DurableStoreTest.Fixture("h2")) {
+            var binding=DurableStoreTest.bind(f.store);
+            var memory=new MemoryService(f.db,f.store,new DeploymentSettings("all"));
+            var knowledge=new KnowledgeService(f.db,f.store,JSON);
+            var context=new ContextService(knowledge,memory,f.store,f.db,new ExecutionTelemetry(Tracer.NOOP,meters),false,false,4000,JSON);
+            ReflectionTestUtils.setField(context,"modelMode","compatible");
+            var baseline=run(f,binding,1,"x");
+            var first=context.prepare(baseline,"x","");
+            assertEquals("system",first.getFirst().role());
+            int overhead=TextTerms.characters(first.getFirst().content());
+            String query="x".repeat(4000-overhead);
+            var exact=run(f,binding,2,query);
+            var messages=context.prepare(exact,query,"");
+            assertEquals(4000,ContextBudget.requireContents(messages,4000));
+            assertEquals(4000,f.db.queryForObject("SELECT context_characters FROM agent_run_context WHERE run_id=?",Integer.class,exact.id()));
+            var tooLarge=run(f,binding,3,query+"x");
+            assertThrows(ContextBudget.Exceeded.class,()->context.prepare(tooLarge,tooLarge.text(),""));
+        }finally{meters.close();}
+    }
+
     @Test void identityAndInputMustFitTogetherBeforeSendingActualModelPayload()throws Exception {
         var meters=new SimpleMeterRegistry();
         try(var upstream=new Upstream();var f=new DurableStoreTest.Fixture("h2")) {

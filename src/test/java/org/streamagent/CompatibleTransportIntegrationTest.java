@@ -63,6 +63,41 @@ class CompatibleTransportIntegrationTest {
     }
     @AfterAll static void closeFixture() { upstream.disposeNow(); }
     @LocalServerPort int port;
+    @org.springframework.beans.factory.annotation.Autowired org.springframework.jdbc.core.JdbcTemplate db;
+    @Test void switchingToLiveModelOmitsSimulatedHistoryWithoutDeletingIt() throws Exception {
+        try (var peer = new WirePeer(port)) {
+            String input = "before provider setup";
+            peer.text(input);
+            String simulatedRun = peer.await("generation.started").path("run_id").asText();
+            peer.await("generation.completed");
+            String simulatedReply = "这是模拟 Agent 的流式回复。你输入了：" + input + "。配置兼容接口后即可使用真实模型。";
+            db.update("UPDATE agent_run SET output_text=? WHERE run_id=?", simulatedReply, simulatedRun);
+            db.update("UPDATE agent_run_context SET provenance=? WHERE run_id=?", "{\"model_mode\":\"fake\"}", simulatedRun);
+
+            peer.text("我的服务器现在几点");
+            String pollutedRun = peer.await("generation.started").path("run_id").asText();
+            peer.await("generation.completed");
+            String pollutedReply = "我的服务器没有向你提供实时时钟。我只能确认：这是模拟环境，没有实时数据接入。";
+            db.update("UPDATE agent_run SET output_text=? WHERE run_id=?", pollutedReply, pollutedRun);
+            db.update("UPDATE agent_run_context SET provenance=? WHERE run_id=?", "{}", pollutedRun);
+
+            peer.text("现在几点了"); peer.await("generation.completed");
+            JsonNode messages = JSON.readTree(chatRequests.getLast()).path("messages");
+            assertFalse(messages.toString().contains(simulatedReply), "demo replies must not teach the live model to keep simulating");
+            assertFalse(messages.toString().contains(pollutedReply), "legacy live replies can also have inherited a simulated identity");
+            assertFalse(messages.toString().contains(input), "omit the entire simulated turn");
+            assertEquals("system", messages.get(0).path("role").asText());
+            assertTrue(messages.get(0).path("content").asText().contains("live language model"));
+            assertEquals("现在几点了", messages.get(1).path("content").asText());
+            assertEquals(simulatedReply, db.queryForObject("SELECT output_text FROM agent_run WHERE run_id=?", String.class, simulatedRun));
+            assertEquals(pollutedReply, db.queryForObject("SELECT output_text FROM agent_run WHERE run_id=?", String.class, pollutedRun));
+
+            peer.text("解释模拟模式与真实模式的区别"); peer.await("generation.completed");
+            messages = JSON.readTree(chatRequests.getLast()).path("messages");
+            assertEquals(4, messages.size(), "normal completed turns still carry forward");
+            assertEquals("你好。第二句！", messages.get(2).path("content").asText());
+        }
+    }
     @Test void transcribesStreamsSpeechAndCarriesHistory() throws Exception {
         chatRequests.clear(); speechRequests.clear();
         var peer = new WirePeer(port);
@@ -84,8 +119,8 @@ class CompatibleTransportIntegrationTest {
             assertEquals(List.of("你好。", "第二句！"), speechRequests.stream().map(body -> { try { return JSON.readTree(body).path("input").asText(); } catch (Exception e) { throw new RuntimeException(e); } }).toList());
             peer.text("下一轮"); peer.await("generation.completed");
             JsonNode messages = JSON.readTree(chatRequests.getLast()).path("messages");
-            assertEquals(3, messages.size()); assertEquals("assistant", messages.get(1).path("role").asText());
-            assertEquals("你好。第二句！", messages.get(1).path("content").asText());
+            assertEquals(4, messages.size()); assertEquals("assistant", messages.get(2).path("role").asText());
+            assertEquals("你好。第二句！", messages.get(2).path("content").asText());
         } finally { peer.close(); }
     }
     @Test void rejectsHttpErrorsAndTruncatedStreamsWithoutLeakingBody() throws Exception {
@@ -95,7 +130,7 @@ class CompatibleTransportIntegrationTest {
             assertFalse(failed.toString().contains("secret"));
             peer.text("truncated-now"); peer.await("generation.failed");
             peer.text("recovery"); peer.await("generation.completed");
-            assertEquals(1, JSON.readTree(chatRequests.getLast()).path("messages").size(), "failed runs are not committed to history");
+            assertEquals(2, JSON.readTree(chatRequests.getLast()).path("messages").size(), "only runtime instructions and current input remain after failed runs");
         } finally { peer.close(); }
     }
     @Test void interruptCancelsSpeechAndPreventsLateAudio() throws Exception {

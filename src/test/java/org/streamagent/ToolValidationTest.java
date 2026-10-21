@@ -7,6 +7,22 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ToolValidationTest {
     final ObjectMapper json=new ObjectMapper();
+    @Test void clockReturnsReadableTimesFromOneDatabaseInstant()throws Exception {
+        try(var f=new DurableStoreTest.Fixture("h2")) {
+            var settings=new ToolSettings(true,false,java.util.List.of("clock_now"),8,3,20000,8000,24000,"");
+            var registry=new ToolRegistry(settings,f.store,null,null,json);
+            var clock=registry.snapshot().get("clock_now");
+            long before=f.store.now();
+            var result=clock.resultValidator().validate(clock.invoker().invoke(null,json.createObjectNode()),json,8000);
+            long epoch=result.path("epoch_ms").asLong();
+            assertTrue(epoch>=before && epoch<=f.store.now());
+            var instant=java.time.Instant.ofEpochMilli(epoch);
+            assertEquals(instant,java.time.Instant.parse(result.path("utc_time").asText()));
+            assertEquals(instant,java.time.OffsetDateTime.parse(result.path("server_time").asText()).toInstant());
+            assertEquals(java.time.ZoneId.systemDefault().getId(),result.path("server_timezone").asText());
+            assertFalse(clock.writes());
+        }
+    }
     @Test void rejectsReferencesDuplicateFieldsAndExcessiveNesting()throws Exception {
         assertThrows(IllegalArgumentException.class,()->new ArgumentsValidator(json.readTree("{\"type\":\"object\",\"properties\":{\"x\":{\"$ref\":\"https://invalid.example/schema\"}}}")));
         var validator=new ArgumentsValidator(json.readTree("{\"type\":\"object\"}"));

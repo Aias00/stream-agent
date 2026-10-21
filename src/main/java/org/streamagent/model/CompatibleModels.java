@@ -75,7 +75,8 @@ public final class CompatibleModels implements Models {
         return http.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON)
             .bodyValue(request.body())
             .retrieve().onStatus(HttpStatusCode::isError,r->r.releaseBody().thenReturn(new IllegalStateException("tool planning upstream HTTP "+r.statusCode().value())))
-            .bodyToMono(JsonNode.class).timeout(Duration.ofSeconds(10))
+            // AgentTools owns the remaining planning/tool budget and cancels this request on expiry.
+            .bodyToMono(JsonNode.class)
             .switchIfEmpty(Mono.error(new IllegalStateException("empty tool plan")))
             .map(node->{
                 request.ticket().usage(node.path("usage"));

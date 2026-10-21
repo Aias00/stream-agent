@@ -4,9 +4,13 @@
 
 工具默认关闭，AGENT_TOOLS_ENABLED=true 才进入规划。关闭时保持原有单次流式模型请求，没有额外规划开销。启用后，Worker 在 RAG / Memory 上下文之后调用 Chat Completions 的非流式规划接口，执行允许的工具，将 assistant.tool_calls 与 role=tool / tool_call_id 结果回填，再判断是否需要下一轮工具。结束规划后使用原流式接口输出最终回答。
 
+仅开启实时时钟可设置 `AGENT_TOOLS_ENABLED=true` 和 `AGENT_TOOLS_ALLOWED=clock_now`。时钟返回同一次数据库取时的 `epoch_ms`、`utc_time`、`server_time` 和 `server_timezone`，供模型直接引用带时区的时间。
+
 这种设计将数据库与工具调用保留在协作式 Worker 线程，避免 Reactor 取消中断 JDBC；代价是每轮规划增加一次模型请求。一次工具调用通常需要“请求工具 → 读结果后结束规划 → 最终流式回答”三次模型请求，而不是把非流式结果伪装为供应商 token 流。默认最多 3 轮规划、8 个调用、20 秒工具预算；工具和上下文阶段占用原 90 秒 generation 预算。ASR 仍有单独上限。
 
-兼容供应商必须支持 `/chat/completions` 的 stream=false、tools、tool_choice、parallel_tool_calls，以及 assistant/tool 消息。普通文字接口兼容不代表工具也兼容。当前按 Chat Completions 函数契约实现，尚未增加 Responses 工具适配器；部分新 OpenAI 模型要求 Responses API，不能宣称支持所有模型。没有配置真实供应商凭证，只验证了 HTTP fixture 和协议契约。
+规划 HTTP 请求和工具调用共用 `AGENT_TOOLS_BUDGET_MS` 的剩余时间，没有额外的固定 10 秒规划上限。较慢的兼容模型可将本地总预算调至 `60000` 毫秒；超时或用户打断仍会取消上游请求。规划阶段只决定工具调用，无需工具时返回空内容，最终答案由后续流式请求生成。
+
+兼容供应商必须支持 `/chat/completions` 的 stream=false、tools、tool_choice、parallel_tool_calls，以及 assistant/tool 消息。普通文字接口兼容不代表工具也兼容。当前按 Chat Completions 函数契约实现，尚未增加 Responses 工具适配器；部分新 OpenAI 模型要求 Responses API，不能宣称支持所有模型。已通过 HTTP fixture 校验协议，并在本地通过 Magpie 验证真实文字问答和 clock_now 调用；其他供应商的兼容性仍需单独验证。
 
 ## 权限和参数校验
 
