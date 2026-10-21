@@ -195,3 +195,5 @@ HTTP 用例使用非 localhost 的测试域名映射到 loopback，明确验证 
 最终本地 Chromium 全量回归：**74 / 74 通过**。其中 9 项管理 UI 测试覆盖登录清空密钥、Cookie 刷新、冲突保留草稿、重复 Agent ID、权限 / 配额 / 审计与手机布局；5 项真实 Java 浏览器测试覆盖后台与模型、Agent 绑定、暂停后原命令重试、非默认 Agent 准入与 JWT 权限上限；其余测试保留原有协议可靠性，并新增挂起 Agent 目录在停止时取消、旧会话目录晚回包隔离的故障注入。打包前端和外置协议模块已逐文件与 JAR 内资源比对一致。
 
 发布前合入主分支既有真实模型历史隔离、时钟结果和规划截止时间修复，重新执行完整 Maven verify（130 项，0 失败、0 错误；本机 4 项 Sandbox 跳过）。保留 `model_mode` 过滤与多个 Agent 的独立预算；时钟上下文边界测试固定一次实际数据库取时，避免 ISO 时间小数位格式影响边界测试的确定性。
+
+[本次 GitHub Actions 完整验收](https://github.com/Aias00/stream-agent/actions/runs/39590811239) 结果为 **success**，验证代码提交为 `989b5932d3529c26251726a95b8b7decd5692a30`。云端 H2 / MySQL、Docker Sandbox、浏览器回归、单机 Compose 的 MySQL / Redis / Kafka 持久化与故障恢复、多 Gateway / Runtime / Worker 实例及实际观测链路均通过。合并后的本地浏览器全量也再次通过 74 / 74。运行中的 IP 服务已更新为同一代码，保留升级前的全部 25 条完成任务，后台登录、刷新、退出与聊天连接实测通过。
