@@ -26,7 +26,7 @@ test.afterAll(async()=>{if(server && server.exitCode===null){const exit=once(ser
 
 test('authenticated session login resumes after refresh without persisting the identity JWT',async({page})=>{
   const jwt=token();await page.goto(origin);await expect(page.locator('#identity-login')).toBeVisible();
-  await page.locator('#identity-token').fill(jwt);await page.locator('#identity-login button').click();
+  await page.locator('#identity-token').fill(jwt);await page.locator('#identity-login button[type="submit"]').click();
   await expect(page.locator('#status')).toContainText('已连接');await expect(page.locator('#identity-login')).toBeHidden();
   await page.locator('#text').fill('authenticated text');await page.locator('#chat button').click();await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');
   const stored=await page.evaluate(()=>new Promise((resolve,reject)=>{const r=indexedDB.open('stream-agent-v2',2);r.onsuccess=()=>{const read=r.result.transaction('state').objectStore('state').get('session');read.onsuccess=()=>{resolve(JSON.stringify(read.result));r.result.close();};read.onerror=reject;};r.onerror=reject;}));
@@ -49,22 +49,22 @@ test('reauthentication preserves the pending command and rejects switching users
   await page.route('**/api/sessions/*/identity',async route=>{
     const response=await route.fetch();if(response.ok())needsRefresh=false;await route.fulfill({response});
   });
-  await page.goto(origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button').click();
+  await page.goto(origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button[type="submit"]').click();
   await expect(page.locator('#status')).toContainText('已连接');
   await page.locator('#text').fill('queued before reauthentication');await page.locator('#chat button').click();
   await expect(page.locator('#pending')).toContainText('本地未确认命令 1');
   needsRefresh=true;await page.reload();await expect(page.locator('#identity-login')).toBeVisible();
-  await page.locator('#identity-token').fill(token('bob'));await page.locator('#identity-login button').click();
+  await page.locator('#identity-token').fill(token('bob'));await page.locator('#identity-login button[type="submit"]').click();
   await expect(page.locator('#reconnect-session')).toBeVisible();await expect(page.locator('#pending')).toContainText('本地未确认命令 1');
   await page.locator('#reconnect-session').click();await expect(page.locator('#identity-login')).toBeVisible();
-  hold=false;const jwt=token();await page.locator('#identity-token').fill(jwt);await page.locator('#identity-login button').click();
+  hold=false;const jwt=token();await page.locator('#identity-token').fill(jwt);await page.locator('#identity-login button[type="submit"]').click();
   await expect(page.locator('#status')).toContainText('已连接');await expect(page.locator('#pending')).toContainText('本地未确认命令 0');
   await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');expect(await page.locator('[data-run-id]').count()).toBe(1);expect(creates).toBe(1);
   const stored=await page.evaluate(()=>new Promise(resolve=>{const r=indexedDB.open('stream-agent-v2',2);r.onsuccess=()=>{const read=r.result.transaction('state').objectStore('state').get('session');read.onsuccess=()=>{resolve(JSON.stringify(read.result));r.result.close();};};}));expect(stored).not.toContain(jwt);
 });
 
 test('temporary identity-check network failure retries without another login',async({page})=>{
-  await page.goto(origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button').click();await expect(page.locator('#status')).toContainText('已连接');
+  await page.goto(origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button[type="submit"]').click();await expect(page.locator('#status')).toContainText('已连接');
   let failures=0;
   await page.route(/\/api\/sessions\/[^/]+$/,async route=>{
     if(route.request().method()==='GET' && failures<2){failures++;await route.abort('failed');return;}
@@ -92,7 +92,7 @@ async function seedPending(page,pending){
 test('whitespace consumes no sequence and execute-only users can submit again during generation',async({page})=>{
   const commands=[];
   await page.routeWebSocket('**/ws',route=>{const server=route.connectToServer();route.onMessage(message=>{if(typeof message==='string'){const event=JSON.parse(message);if(event.command_id)commands.push(event);}server.send(message);});});
-  await page.goto(origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button').click();await expect(page.locator('#status')).toContainText('已连接');
+  await page.goto(origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button[type="submit"]').click();await expect(page.locator('#status')).toContainText('已连接');
   await page.locator('#text').fill('   ');await page.locator('#chat button').click();await expect(page.locator('#log')).toContainText('请输入非空白文字');
   expect((await clientState(page)).next_seq).toBe(1);expect((await clientState(page)).pending).toEqual([]);expect(commands).toEqual([]);
   await page.locator('#text').fill('first generation '+ 'stream '.repeat(100));await page.locator('#chat button').click();await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','RUNNING');
@@ -105,12 +105,12 @@ test('whitespace consumes no sequence and execute-only users can submit again du
 test('an explicit stop denied by permissions retries the same command after same-owner login refresh',async({page})=>{
   const interrupts=[];
   await page.routeWebSocket('**/ws',route=>{const server=route.connectToServer();route.onMessage(message=>{if(typeof message==='string' && JSON.parse(message).type==='interrupt')interrupts.push(JSON.parse(message));server.send(message);});});
-  await page.goto(origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button').click();await expect(page.locator('#status')).toContainText('已连接');
+  await page.goto(origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button[type="submit"]').click();await expect(page.locator('#status')).toContainText('已连接');
   await page.locator('#text').fill('running while permission changes '+ 'generation '.repeat(150));await page.locator('#chat button').click();await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','RUNNING');
   await page.locator('#stop').click();await expect(page.locator('#rejected-command')).toBeVisible();await expect(page.locator('#rejection-message')).toContainText('当前权限不足');
   const rejected=(await clientState(page)).pending[0];expect(rejected.type).toBe('interrupt');expect(rejected.client_seq).toBe(2);
   await page.locator('#refresh-identity').click();await expect(page.locator('#identity-login')).toBeVisible();
-  await page.locator('#identity-token').fill(token('alice','runs:read runs:execute runs:cancel'));await page.locator('#identity-login button').click();
+  await page.locator('#identity-token').fill(token('alice','runs:read runs:execute runs:cancel'));await page.locator('#identity-login button[type="submit"]').click();
   await expect(page.locator('#pending')).toContainText('本地未确认命令 0');await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','CANCELLED');
   expect(interrupts).toHaveLength(2);expect(interrupts.map(command=>[command.command_id,command.client_seq])).toEqual([[rejected.command_id,2],[rejected.command_id,2]]);
   expect((await clientState(page)).next_seq).toBe(3);

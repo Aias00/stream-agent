@@ -8,10 +8,34 @@ const rejectedInputCodes=new Set(['empty_input','input_too_large','invalid_comma
 const rejectedPermissionCodes=new Set(['unauthorized','forbidden','permission_denied']);
 const rejectionKind=code=>rejectedInputCodes.has(code)?'input':rejectedPermissionCodes.has(code)?'permission':code==='tenant_quota_exceeded'?'quota':'protocol';
 const encodedBytes = value => typeof value === 'string' ? new TextEncoder().encode(value).byteLength : value.byteLength;
+const conversationKey = id => `conversation:${id}`;
+const sessionChanged = () => new DOMException('会话已切换，操作已取消；原会话数据仍保留','AbortError');
+const compact = (value,limit) => Array.from(String(value || '').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim()).slice(0,limit).join('');
+const emptyState = () => ({next_seq:1,cursor:0,pending:[],runs:[],audio_pending:[],played:{},discarded:{},rejected_history:[]});
+const normalizeState = state => {
+  state.pending ||= [];state.runs ||= [];state.next_seq ??= 1;state.cursor ??= 0;
+  state.audio_pending ||= [];state.played ||= {};state.discarded ||= {};state.rejected_history ||= [];
+  const id=state.credentials?.session_id;
+  if(id)for(const meta of state.audio_pending)meta.session_id=id;
+  return state;
+};
+const activity = state => JSON.stringify([state.next_seq,state.cursor,state.pending.map(command=>[command.command_id,command.delivery]),state.rejection]);
+const metadata = state => {
+  const id=state.credentials.session_id,now=Date.now();
+  state.conversation ||= {created_at:now,updated_at:now,custom_title:false};
+  const info=state.conversation;
+  info.created_at ||= now;info.updated_at ||= info.created_at;
+  if(!info.custom_title && (!info.title || info.title==='新对话'))info.title=compact(state.runs.find(run=>run.input)?.input || state.pending.find(command=>command.type==='text.submit')?.text,80) || info.title || '新对话';
+  const latest=state.runs.at(-1);
+  return {id,title:info.title || '新对话',created_at:info.created_at,updated_at:info.updated_at,
+    preview:compact(latest?.text || latest?.partial_text || latest?.input || state.pending.at(-1)?.text,120),
+    pending_count:state.pending.length,run_count:state.runs.length,status:latest?.status || 'EMPTY'};
+};
 // A single IndexedDB transaction persists each command or applied event and its cursor.
 export class DurableClient {
   constructor(handlers) { Object.assign(this, handlers); this.ready = false; this.inflight = null; this.halted = false; this.retryAttempt = 0;
     this.httpControllers = new Set();
+    this.conversations=Object.freeze([]);this.transitioning=false;this.sessionEpoch=0;this.eventChains=new Set();
     this.transport = {heartbeat_interval_ms:15000,heartbeat_timeout_ms:45000,connect_timeout_ms:10000,max_frame_bytes:32768,queue_events:128,queue_bytes:4194304};
   }
   async start() {
@@ -31,15 +55,10 @@ export class DurableClient {
       if (!config.ok) throw new Error('读取连接配置失败');
       this.authRequired=configuration.auth_required;
       Object.assign(this.transport,configuration.transport || {});this.onConfig?.(configuration);
-      await this.change(s => s);this.halted=Boolean(this.state.rejection);if(this.stopped)return;
+      await this.change(s => s,{sessionId:null});this.halted=Boolean(this.state.rejection);if(this.stopped)return;
       if (!this.state.credentials) {
-        const headers={'Content-Type':'application/json'};
-        if(configuration.auth_required){
-          this.loginController=new AbortController();const token=await this.authenticate?.(this.loginController.signal);
-          if(this.stopped)return;if(!token)throw new Error('需要登录凭证才能创建会话');headers.Authorization='Bearer '+token;
-        }
-        const {response,data:credentials} = await this.request('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:uuid()})},true);
-        if (!response.ok) throw new Error('创建会话失败');
+        this.loginController=new AbortController();
+        const credentials=await this.createCredentials({signal:this.loginController.signal});
         await this.change(s => { s.credentials = credentials; return s; });
       }
       if(this.stopped)return;this.onState(this.state); this.connect();
@@ -59,18 +78,165 @@ export class DurableClient {
     if(this.stopped)return false;
     return !this.writer || this.writer.check();
   }
-  change(update) {
+  publishConversations(list) {
+    this.conversations=Object.freeze(list.map(item=>Object.freeze({...item})).sort((a,b)=>b.updated_at-a.updated_at || b.created_at-a.created_at || a.id.localeCompare(b.id)));
+    this.onConversations?.(this.conversations);
+  }
+  // The active mirror, its archive, the catalogue and audio changes share the
+  // writer fence and commit. Session credentials never enter the catalogue.
+  change(update,{sessionId=this.state?.credentials?.session_id}={}) {
     if(this.stopped)return Promise.reject(new DOMException('连接已停止','AbortError'));
     if(!this.writer?.check())return Promise.reject(this.writer?.error || new WriterOwnershipError());
     return new Promise((resolve,reject) => {
       const tx = this.db.transaction(['state','audio'],'readwrite'); const store = tx.objectStore('state');
-      let result,failure;
+      let result,failure,catalogue;
       this.writer.assert(tx,()=>{
         const read = store.get('session');
-        read.onsuccess = () => { try { if(!this.writer.check())throw this.writer.error || new WriterOwnershipError();const current = read.result || {next_seq:1,cursor:0,pending:[],runs:[]}; current.audio_pending ||= []; current.played ||= {}; current.discarded ||= {}; current.rejected_history ||= []; result = update(current,tx); store.put(result,'session'); } catch(error) { failure=error;tx.abort(); } };
+        read.onsuccess = () => {
+          const index=store.get('conversations');
+          index.onsuccess=()=>{try {
+            if(!this.writer.check())throw this.writer.error || new WriterOwnershipError();
+            const current=normalizeState(read.result || emptyState());
+            if(sessionId && current.credentials?.session_id!==sessionId)throw sessionChanged();
+            const before=activity(current);result=normalizeState(update(current,tx));
+            catalogue=Array.isArray(index.result)?index.result:[];
+            if(result.credentials?.session_id){
+              const item=metadata(result);
+              if(before!==activity(result))result.conversation.updated_at=item.updated_at=Date.now();
+              catalogue=[...catalogue.filter(entry=>entry.id!==item.id),item];
+              store.put(result,conversationKey(item.id));
+              this.migrateAudio(tx,item.id);
+            }
+            store.put(result,'session');store.put(catalogue,'conversations');
+          }catch(error){failure=error;tx.abort();}};
+        };
       },error=>{failure=error;});
-      tx.oncomplete = () => { this.state = result; resolve(result); };
+      tx.oncomplete = () => { this.state = result;this.publishConversations(catalogue);resolve(result); };
       tx.onerror = () => reject(failure || tx.error); tx.onabort = () => reject(failure || tx.error || new Error('本地持久化失败'));
+    });
+  }
+  migrateAudio(tx,sessionId) {
+    const state=tx.objectStore('state'),marker=state.get('conversation-audio-v1');
+    marker.onsuccess=()=>{
+      if(marker.result)return;
+      const audio=tx.objectStore('audio'),request=audio.openCursor();
+      request.onsuccess=()=>{
+        const cursor=request.result;
+        if(!cursor){state.put(true,'conversation-audio-v1');return;}
+        if(typeof cursor.key==='number'){
+          audio.put({...cursor.value,session_id:sessionId},[sessionId,cursor.key]);cursor.delete();
+        }
+        cursor.continue();
+      };
+    };
+  }
+  async createCredentials({token,signal}={}) {
+    const headers={'Content-Type':'application/json'};
+    if(this.authRequired){
+      token ??= await this.authenticate?.(signal);
+      if(signal?.aborted || this.stopped)throw signal?.reason || sessionChanged();
+      if(!token)throw new DOMException('已取消新建对话，原会话已保留','AbortError');
+      headers.Authorization='Bearer '+token;
+    }
+    const {response,data}=await this.request('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:uuid()})},true,signal);
+    if(!response.ok)throw new Error(response.status===401 || response.status===403?'创建会话失败，请检查登录凭证；原会话已保留':'创建会话失败，原会话已保留');
+    if(!data || typeof data.session_id!=='string' || typeof data.resume_token!=='string' || typeof data.client_stream_id!=='string')throw new Error('创建会话响应格式无效，原会话已保留');
+    return data;
+  }
+  transition(operation,{signal}={}) {
+    const perform=async()=>{
+      if(this.stopped || signal?.aborted)throw signal?.reason || sessionChanged();
+      if(!this.state?.credentials)throw new Error('会话尚未初始化');
+      const controller=this.transitionController=new AbortController();
+      const abort=()=>controller.abort(signal.reason);
+      signal?.addEventListener('abort',abort,{once:true});
+      this.transitioning=true;this.onConversations?.(this.conversations);
+      try {
+        await this.change(s=>s);
+        if(controller.signal.aborted)throw controller.signal.reason || sessionChanged();
+        return await operation(controller.signal);
+      }finally{
+        signal?.removeEventListener('abort',abort);
+        if(this.transitionController===controller)this.transitionController=null;
+        this.transitioning=false;this.onConversations?.(this.conversations);
+        if(this.pausedForTransition && this.ownsWriter()){
+          this.pausedForTransition=false;this.connect();
+        }else if(this.ownsWriter()){
+          if(!this.ws && !this.identityCheck && !this.connectionBlocked)this.connect();
+          else this.flush();
+        }
+      }
+    };
+    const result=(this.transitionChain || Promise.resolve()).then(perform);
+    this.transitionChain=result.catch(()=>{});return result;
+  }
+  newConversation({title,token,signal}={}) {
+    const clean=title===undefined?undefined:compact(title,80);
+    if(clean==='')return Promise.reject(new Error('对话名称不能为空'));
+    return this.transition(async activeSignal=>{
+      // A pending re-authentication belongs to the old connect attempt. Keep a
+      // healthy socket open while creating, but do not run two login prompts.
+      if(this.identityCheck)this.connectController?.abort();
+      const credentials=await this.createCredentials({token,signal:activeSignal});
+      if(activeSignal.aborted || this.stopped)throw activeSignal.reason || sessionChanged();
+      const state={...emptyState(),credentials};
+      if(clean!==undefined)state.conversation={title:clean,custom_title:true,created_at:Date.now(),updated_at:Date.now()};
+      await this.activateConversation(credentials.session_id,{state,signal:activeSignal});
+      return credentials.session_id;
+    },{signal});
+  }
+  switchConversation(id) {
+    return this.transition(async signal=>{
+      if(typeof id!=='string' || !this.conversations.some(item=>item.id===id))throw new Error('本机未保存此会话');
+      if(this.state.credentials.session_id!==id)await this.activateConversation(id,{signal});
+      return id;
+    });
+  }
+  renameConversation(id,title) {
+    const clean=compact(title,80);
+    if(!clean)return Promise.reject(new Error('对话名称不能为空'));
+    return this.transition(async signal=>{
+      await this.writeConversation(id,{title:clean,signal});return id;
+    });
+  }
+  async activateConversation(id,{state,signal}={}) {
+    this.pausedForTransition=true;this.sessionEpoch++;
+    this.connectController?.abort();this.clearTimers();
+    const ws=this.ws;this.ws=null;this.ready=false;ws?.close();this.onDisconnect?.();
+    // An event already inside an IDB commit belongs to the old conversation.
+    // Drain it before replacing the active mirror; later socket events are ignored.
+    await Promise.all([...this.eventChains,this.playChain]);
+    if(signal?.aborted || this.stopped)throw signal?.reason || sessionChanged();
+    this.inflight=null;this.expected=undefined;this.connectionEpoch=null;this.retryAttempt=0;
+    await this.writeConversation(id,{state,activate:true,signal});
+    this.halted=Boolean(this.state.rejection);this.connectionBlocked=false;this.identityCheck=false;
+    this.onStatus('正在恢复对话');
+  }
+  writeConversation(id,{state:newState,activate=false,title,signal}={}) {
+    if(!this.ownsWriter())return Promise.reject(this.writer?.error || new WriterOwnershipError());
+    return new Promise((resolve,reject)=>{
+      const tx=this.db.transaction(['state','audio'],'readwrite'),store=tx.objectStore('state');
+      let result,catalogue,failure,isActive=false;
+      const abort=()=>{failure=signal?.reason || sessionChanged();try{tx.abort();}catch{/* The transaction has already finished. */}};
+      signal?.addEventListener('abort',abort,{once:true});
+      this.writer.assert(tx,()=>{
+        const active=store.get('session'),archived=store.get(conversationKey(id)),index=store.get('conversations');
+        index.onsuccess=()=>{try{
+          if(signal?.aborted || this.stopped)throw signal?.reason || sessionChanged();
+          if(!this.writer.check())throw this.writer.error || new WriterOwnershipError();
+          isActive=active.result?.credentials?.session_id===id;
+          result=newState || (isActive?active.result:archived.result);
+          if(result?.credentials?.session_id!==id)throw new Error('本机未保存此会话');
+          normalizeState(result);
+          const item=metadata(result);
+          if(title!==undefined){result.conversation.title=item.title=title;result.conversation.custom_title=true;result.conversation.updated_at=item.updated_at=Date.now();}
+          catalogue=[...(Array.isArray(index.result)?index.result:[]).filter(entry=>entry.id!==id),item];
+          store.put(result,conversationKey(id));store.put(catalogue,'conversations');
+          if(activate || isActive)store.put(result,'session');
+        }catch(error){failure=error;tx.abort();}};
+      },error=>{failure=error;});
+      tx.oncomplete=()=>{signal?.removeEventListener('abort',abort);if(activate || isActive){this.state=result;this.halted=Boolean(result.rejection);this.onState(this.state);}this.publishConversations(catalogue);resolve(result);};
+      tx.onerror=tx.onabort=()=>{signal?.removeEventListener('abort',abort);reject(failure || tx.error || new Error('本机会话保存失败'));};
     });
   }
   clearTimers() {
@@ -115,15 +281,16 @@ export class DurableClient {
   }
   stop() {
     if(this.stopped)return;
-    this.stopped=true;this.connectController?.abort();this.loginController?.abort();
+    this.stopped=true;this.connectController?.abort();this.loginController?.abort();this.transitionController?.abort();
     for(const controller of this.httpControllers)controller.abort();
     this.clearTimers();const ws=this.ws;this.ws=null;this.ready=false;ws?.close();this.onDisconnect?.();this.resolveStopped?.();
     this.writer?.release().catch(error=>this.onError?.(error));
   }
   async connect({refreshIdentity=false}={}) {
-    if(!this.ownsWriter())return;
+    if(this.transitioning || !this.ownsWriter())return;
     this.connectController?.abort();const attempt=this.connectController=new AbortController();
-    const current=()=>this.ownsWriter() && this.connectController===attempt && !attempt.signal.aborted;
+    const sessionEpoch=this.sessionEpoch;
+    const current=()=>this.ownsWriter() && this.connectController===attempt && !attempt.signal.aborted && this.sessionEpoch===sessionEpoch;
     this.clearTimers();this.connectionBlocked=false;
     const previous=this.ws;this.ws=null;this.ready=false;previous?.close();if(previous)this.onDisconnect?.();
     if(this.authRequired){
@@ -170,7 +337,7 @@ export class DurableClient {
       // A connection may finish after this page was suspended and another page
       // took its lease. Fence it before it can replace the server connection.
       try { await this.change(s=>s);if(ws!==this.ws || !this.ownsWriter())return; }
-      catch(error){if(!this.stopped)this.onError(error);this.reconnect(ws);return;}
+      catch(error){if(ws===this.ws && !this.stopped){this.onError(error);this.reconnect(ws);}return;}
       try { this.send(ws,JSON.stringify({type:'session.resume',...this.state.credentials,last_server_seq:this.state.cursor})); }
       catch (error) { this.onError(error);this.reconnect(ws);return; }
       let nextPing = performance.now() + this.transport.heartbeat_interval_ms;
@@ -193,9 +360,9 @@ export class DurableClient {
       } catch (error) { this.onError(error);this.reconnect(ws);return; }
       const bytes = encodedBytes(data);queuedEvents++;queuedBytes += bytes;
       if (queuedEvents > this.transport.queue_events || queuedBytes > this.transport.queue_bytes) { this.onError(new Error('接收队列已满，重连后补发'));this.reconnect(ws);return; }
-      this.chain = this.chain.then(async () => {
+      const queued = this.chain = this.chain.then(async () => {
         if (ws !== this.ws) return;
-        if (data instanceof ArrayBuffer) { await this.receiveAudio(data); return; }
+        if (data instanceof ArrayBuffer) { await this.receiveAudio(data,ws); return; }
 
         if (event.type === 'session.ready') {
           this.expected = event.expected_client_seq;this.connectionEpoch=event.connection_epoch;this.halted=Boolean(this.state.rejection); this.ready = true;clearTimeout(this.connectTimer);
@@ -204,6 +371,7 @@ export class DurableClient {
         if (event.type === 'command.ack') {
           if(event.connection_epoch!==this.connectionEpoch || event.command_id!==this.inflight || event.command_id!==this.state.pending[0]?.command_id)return;
           await this.change(s => { if(s.pending[0]?.command_id===event.command_id){s.pending.shift();s.rejection=null;} return s; });
+          if(ws!==this.ws)return;
           this.expected=event.expected_client_seq;
           if (this.inflight === event.command_id) this.inflight = null;
           clearTimeout(this.ackTimer); this.onState(this.state); this.flush(); return;
@@ -214,6 +382,7 @@ export class DurableClient {
           if(event.connection_epoch!==this.connectionEpoch || !head || event.command_id!==head.command_id || event.command_id!==this.inflight){this.onError(new Error(`连接或控制消息被拒绝：${event.text}；待发命令未更改`));return;}
           clearTimeout(this.ackTimer);this.inflight=null;this.halted=true;this.expected=event.expected_client_seq;
           await this.change(s=>{if(s.pending[0]?.command_id===event.command_id)s.rejection={command_id:event.command_id,code:event.text,kind:rejectionKind(event.text),expected:event.expected_client_seq,epoch:event.connection_epoch,not_accepted:event.state?.not_accepted===true};return s;});
+          if(ws!==this.ws)return;
           this.onState(this.state);this.onError(new Error(`命令被拒绝：${event.text}；原命令已保留，可重试或处理明确拒绝的命令`));return;
         }
         if (event.type === 'recovery.gap') {
@@ -223,6 +392,7 @@ export class DurableClient {
             const snapshot = event.state.runs.map(r => ({id:r.run_id,status:r.status,input:r.input_text,text:r.output_text,last_output_seq:r.output_seq || 0}));
             s.runs = [...s.runs.filter(r => !snapshot.some(n => n.id === r.id) && s.audio_pending.some(a => a.generation === r.id)),...snapshot.reverse()];return s;
           });
+          if(ws!==this.ws)return;
           this.ack();this.onState(this.state);this.onError(new Error('历史逐片输出已超出保留期，已恢复任务快照'));return;
         }
         if (event.server_seq > 0) {
@@ -248,13 +418,15 @@ export class DurableClient {
             }
             s.runs = s.runs.filter((r,i) => i >= s.runs.length - 50 || s.audio_pending.some(a => a.generation === r.id)); return s;
           });
+          if(ws!==this.ws)return;
           this.ack();this.onState(this.state);
         }
         await this.onEvent(event);
-      }).catch(error => { this.onError(error); this.reconnect(ws); }).finally(() => { queuedEvents--;queuedBytes -= bytes; });
+      }).catch(error => { if(ws===this.ws && !this.stopped){this.onError(error);this.reconnect(ws);} }).finally(() => { queuedEvents--;queuedBytes -= bytes;this.eventChains.delete(queued); });
+      this.eventChains.add(queued);
     };
     ws.onclose = () => this.reconnect(ws);
-    ws.onerror = () => this.onStatus('连接错误，等待重连');
+    ws.onerror = () => {if(ws===this.ws)this.onStatus('连接错误，等待重连');};
   }
   control(body) {
     if (this.ws?.readyState !== WebSocket.OPEN) return;
@@ -263,46 +435,56 @@ export class DurableClient {
   ack() { this.control({type:'event.ack',server_seq:this.state.cursor}); }
   playAck(id,seq) { this.control({type:'playback.ack',generation_id:id,output_seq:seq}); }
   discardAck(id) { this.control({type:'playback.ack',generation_id:id,discarded:true}); }
-  async receiveAudio(data) {
+  async receiveAudio(data,ws=this.ws) {
     const view = new DataView(data);
     if (data.byteLength < 72 || view.getUint8(0) !== 2 || view.getUint8(1) !== 2) throw new Error('需要 v2 音频协议');
     const uuid = offset => { const h = Array.from(new Uint8Array(data,offset,16),n => n.toString(16).padStart(2,'0')).join(''); return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`; };
     const seq = Number(view.getBigUint64(40)), output = Number(view.getBigUint64(48)), length = view.getUint32(36), generation = uuid(4);
     if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(output) || output < 1 || length === 0 || length > 4800 || length % 2 || data.byteLength !== length + 72) throw new Error('音频帧无效');
     if (seq <= this.state.cursor) { this.ack();return; }
-    const meta = {seq,output_seq:output,generation,event_id:uuid(56),length,pts_ms:Number(view.getBigUint64(28))};
+    const sessionId=this.state.credentials.session_id;
+    const meta = {session_id:sessionId,seq,output_seq:output,generation,event_id:uuid(56),length,pts_ms:Number(view.getBigUint64(28))};
     await this.change((s,tx) => {
       if (seq <= s.cursor) return s;
       if (seq !== s.cursor + 1) throw new Error('音频事件缺口');
       const run = s.runs.find(r => r.id === generation); if (!run || output !== (run.last_output_seq || 0) + 1) throw new Error('音频输出序号缺口');
       if (s.audio_pending.reduce((n,a) => n+a.length,0)+length > 16_000_000) throw new Error('未播放音频缓存已满，请先播放或主动丢弃');
-      if (!s.discarded[generation]) tx.objectStore('audio').put({...meta,bytes:data.slice(72)},seq);
+      if (!s.discarded[generation]) tx.objectStore('audio').put({...meta,bytes:data.slice(72)},[sessionId,seq]);
       run.last_output_seq = output;s.cursor = seq;
       if (!s.discarded[generation]) s.audio_pending.push(meta);return s;
     });
+    if(ws!==this.ws)return;
     this.ack();this.onState(this.state);this.onAudio?.(meta);
   }
   audio(seq) {
-    return new Promise((resolve,reject) => { const tx = this.db.transaction('audio','readonly');const request = tx.objectStore('audio').get(seq);request.onsuccess = () => resolve(request.result);request.onerror = () => reject(request.error); });
+    const sessionId=this.state?.credentials?.session_id;
+    return new Promise((resolve,reject) => { const tx = this.db.transaction('audio','readonly');const request = tx.objectStore('audio').get([sessionId,seq]);request.onsuccess = () => resolve(request.result);request.onerror = () => reject(request.error); });
   }
   played(meta) {
-    this.finished ||= new Set();this.finished.add(meta.seq);
+    const sessionId=meta.session_id || this.state?.credentials?.session_id;
+    if(sessionId!==this.state?.credentials?.session_id)return Promise.resolve();
+    this.finished ||= new Set();this.finished.add(`${sessionId}:${meta.seq}`);
     this.playChain = (this.playChain || Promise.resolve()).then(async () => {
+      if(sessionId!==this.state?.credentials?.session_id)return;
       const updates = {}, consumed = [];
       await this.change((s,tx) => {
-        while (s.audio_pending.length && this.finished.has(s.audio_pending[0].seq)) {
+        while (s.audio_pending.length && this.finished.has(`${sessionId}:${s.audio_pending[0].seq}`)) {
           const current = s.audio_pending.shift();consumed.push(current.seq);
           s.played[current.generation] = Math.max(s.played[current.generation] || 0,current.output_seq);
-          updates[current.generation] = s.played[current.generation];tx.objectStore('audio').delete(current.seq);
+          updates[current.generation] = s.played[current.generation];tx.objectStore('audio').delete([sessionId,current.seq]);
         }return s;
-      });
-      for (const seq of consumed) this.finished.delete(seq);
+      },{sessionId});
+      for (const seq of consumed) this.finished.delete(`${sessionId}:${seq}`);
+      if(sessionId!==this.state?.credentials?.session_id)return;
       for (const [id,seq] of Object.entries(updates)) this.playAck(id,seq);this.onState(this.state);
     }).catch(this.onError);
     return this.playChain;
   }
   async discardAudio(generation) {
-    await this.change((s,tx) => { for (const a of s.audio_pending.filter(a => a.generation === generation)) tx.objectStore('audio').delete(a.seq);s.audio_pending = s.audio_pending.filter(a => a.generation !== generation);s.discarded[generation] = true;return s; });this.discardAck(generation);this.onState(this.state);
+    const sessionId=this.state?.credentials?.session_id;
+    await this.change((s,tx) => { for (const a of s.audio_pending.filter(a => a.generation === generation)) tx.objectStore('audio').delete([sessionId,a.seq]);s.audio_pending = s.audio_pending.filter(a => a.generation !== generation);s.discarded[generation] = true;return s; },{sessionId});
+    if(sessionId!==this.state?.credentials?.session_id)return;
+    this.discardAck(generation);this.onState(this.state);
   }
   validateCommand(type,fields={}) {
     if(type==='text.submit') {
@@ -323,6 +505,7 @@ export class DurableClient {
     return command;
   }
   async enqueue(type, fields = {}) {
+    if(this.transitioning)throw new Error('正在切换对话，请稍候');
     this.validateCommand(type,fields);
     if (!this.db || !this.state?.credentials) throw new Error('会话尚未初始化');
     if (this.halted) throw new Error('请先重试或处理被拒绝的命令，原消息仍在本地');
@@ -338,11 +521,13 @@ export class DurableClient {
   }
   canDiscardRejected(){return this.canResolveRejected() && this.state.pending.slice(1).every(command=>command.delivery==='never_sent');}
   async retryPending({refreshIdentity=false}={}) {
+    if(this.transitioning)throw new Error('正在切换对话，请稍候');
     if(this.inflight)throw new Error('命令正在等待确认，请稍后重试');
     await this.change(s=>{s.rejection=null;return s;});this.halted=false;this.onState(this.state);
     if(refreshIdentity || !this.ready)await this.connect({refreshIdentity});else this.flush();
   }
   async resolveRejected(text) {
+    if(this.transitioning)throw new Error('正在切换对话，请稍候');
     await this.change(s=>{
       if(!this.canResolveRejected(s))throw new Error('需要当前连接再次确认拒绝后才能处理；原命令未更改');
       const head=s.pending[0],discard=text===undefined;
@@ -358,7 +543,7 @@ export class DurableClient {
     this.halted=false;this.onState(this.state);this.flush();
   }
   async flush() {
-    if (!this.ready || this.inflight || this.halted || !this.state.pending.length) return;
+    if (this.transitioning || !this.ready || this.inflight || this.halted || !this.state.pending.length) return;
     const ws = this.ws, command = this.state.pending[0]; this.inflight = command.command_id;
     try {
       await this.change(s=>{if(s.pending[0]?.command_id!==command.command_id || s.rejection)throw new Error('待发队列已改变，保留原命令');s.pending[0].delivery='sent';return s;});
@@ -374,6 +559,6 @@ export class DurableClient {
       }
       const {audio,delivery,...body} = command; this.send(ws,JSON.stringify(body));
       this.ackTimer = setTimeout(() => this.reconnect(ws),10000);
-    } catch(error) { this.onError(error); this.reconnect(ws); }
+    } catch(error) { if(ws===this.ws && !this.stopped){this.onError(error);this.reconnect(ws);} }
   }
 }

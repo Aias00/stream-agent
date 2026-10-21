@@ -160,6 +160,49 @@ button svg {
   background: #5e8262;
   margin-left: auto;
 }
+.sidebar-middle {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #cbd6c2 transparent;
+  margin-top: 6px;
+}
+.conversation-row {
+  display: flex;
+  align-items: center;
+  border-radius: 7px;
+  margin: 3px 0;
+}
+.conversation-row.active { background: #e1e8d9; }
+.conversation-row:hover { background: #e5e9df; }
+.conversation-row > button:first-child {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  text-align: left;
+  padding: 10px 8px;
+}
+.conversation-title {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: #425c3c;
+}
+.conversation-meta {
+  display: block;
+  font-size: 10px;
+  line-height: 1.7;
+  color: #6b7960;
+  margin-top: 3px;
+}
+.conversation-rename { margin-right: 4px; flex-shrink: 0; }
+.sidebar-middle .sidebar-section-label { margin: 22px 8px 10px; }
+.sidebar-middle .task-history { overflow: visible; }
+.breadcrumb { min-width: 0; }
+.breadcrumb > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-section-label {
   display: flex;
   align-items: center;

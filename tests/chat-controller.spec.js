@@ -165,7 +165,8 @@ test('task details use authenticated read-only requests and preserve unknown act
   for (const request of requests) {
     expect(request.options.method).toBe('GET');
     expect(request.options.headers).toEqual({Authorization:'Bearer private-resume-token','X-Client-Stream':'test-stream'});
-    expect(request.json).toBe(true);expect(request.signal).toBe(signal);
+    expect(request.json).toBe(true);expect(request.signal).toBeInstanceOf(AbortSignal);
+    expect(request.signal.aborted).toBe(false);
   }
   expect(details.metrics.data.runs[0].started_at).toBe(123);
   expect(details.context.data.model_usage[0].actual_input_tokens).toBeNull();

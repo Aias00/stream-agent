@@ -2,7 +2,7 @@
 
 实时语音文字 Agent 的 Java 实现：浏览器 WebSocket → Java 网关 → gRPC 双向流 → 会话 Runtime → 可替换模型接口。支持无密钥模拟模式，以及 OpenAI 兼容的流式 Chat Completions、语音转写和语音合成。
 
-前端使用 React、TypeScript、Vite 和 assistant-ui，提供流式 Markdown 聊天、当前会话任务记录、失败重试和恢复提示；详情展示实际执行步骤、Token 用量、工具记录和 RAG 来源。页面继续复用原持久客户端，构建后随 Java JAR 提供，无需额外 Node 服务。开发与协议适配见 [前端说明](docs/frontend.md)，第三方归属见 [开源许可说明](THIRD_PARTY_NOTICES.md)。
+前端使用 React、TypeScript、Vite 和 assistant-ui，提供新建对话、历史切换、本地重命名、流式 Markdown 聊天、任务记录、失败重试和恢复提示；详情展示实际执行步骤、Token 用量、工具记录和 RAG 来源。页面继续复用原持久客户端，构建后随 Java JAR 提供，无需额外 Node 服务。开发与协议适配见 [前端说明](docs/frontend.md)，第三方归属见 [开源许可说明](THIRD_PARTY_NOTICES.md)。
 
 ![Stream Agent 浏览器工作空间](docs/images/frontend-workspace.png)
 
@@ -46,6 +46,8 @@ HTTP 默认仅监听 `127.0.0.1:8080`，内部 gRPC 仅监听 `127.0.0.1:9090`�
 文字聊天支持直接访问 `http://100.81.82.84/`，无需域名解析或 hosts 映射。服务仍可仅监听本机，由 Tailscale 将 HTTP 入口转发到 `127.0.0.1:18080`；配置方法见 [IP 入口与浏览器兼容](docs/connection-governance.md#ip-入口与浏览器兼容)。IP 入口仅供 tailnet 内使用。
 
 非 localhost 的 HTTP 页面使用 IndexedDB 写入租约保持单标签页写入，文字提交、刷新恢复、断线补发均可用。浏览器在此类页面禁止麦克风采集，因此录音按钮禁用；需要录音时使用原有 HTTPS 域名入口。文字模式不需要麦克风权限。
+
+会话列表保存在当前浏览器的 IndexedDB；新建后可切回旧会话，刷新恢复最后选中的对话。切走后已接受的任务继续执行，切回后补齐输出；未确认消息留在各自会话中，切回后继续发送。列表不提供跨设备同步，清除网站数据会移除本地目录和恢复凭据。
 
 IP HTTP 与域名 HTTPS 属于不同 Origin，各自保存独立的本地会话和发件箱。切换入口不会自动迁移原页面的历史；继续使用原入口仍可恢复其会话。
 

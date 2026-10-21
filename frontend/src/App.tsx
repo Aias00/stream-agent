@@ -35,6 +35,8 @@ import {
   MessageSquare,
   Mic,
   PanelRight,
+  Pencil,
+  Plus,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -277,7 +279,10 @@ function Sidebar({
   close: () => void;
   selectRun: (run: ChatRun) => void;
 }) {
+  const controller = useController();
   const runs = snapshot.state?.runs || [];
+  const busy = snapshot.switching || snapshot.stopped || snapshot.recording ||
+    snapshot.recordingStarting || snapshot.authPrompt || !snapshot.sessionId;
   return (
     <>
       {open && (
@@ -302,18 +307,60 @@ function Sidebar({
           你的 AI 工作空间 <span>个人</span>
         </div>
         <button
+          id="new-conversation"
           className="conversation-link"
+          disabled={busy}
           onClick={() => {
-            document.getElementById("text")?.focus();
             close();
+            controller.newConversation().catch(ignoreReportedError);
           }}
         >
-          <MessageSquare size={18} />
-          <span>当前对话</span>
-          <span className="nav-dot" />
+          {snapshot.switching ? <LoaderCircle size={18} className="spin" /> : <Plus size={18} />}
+          <span>{snapshot.switching ? "正在切换…" : "新建对话"}</span>
         </button>
+        <div className="sidebar-middle">
+          <div className="sidebar-section-label">
+            <MessageSquare size={13} /> 我的对话
+            <span>{snapshot.conversations.length.toString().padStart(2, "0")}</span>
+          </div>
+          <nav className="conversation-list" aria-label="保存的对话">
+            {snapshot.conversations.map((conversation) => (
+              <div className={`conversation-row${conversation.active ? " active" : ""}`} key={conversation.id}>
+                <button
+                  type="button"
+                  data-conversation-id={conversation.id}
+                  aria-pressed={conversation.active}
+                  disabled={busy}
+                  title={conversation.title}
+                  onClick={() => {
+                    close();
+                    controller.switchConversation(conversation.id).catch(ignoreReportedError);
+                  }}
+                >
+                  <span className="conversation-title">{conversation.title}</span>
+                  <span className="conversation-meta">
+                    {conversation.runCount} 个任务
+                    {conversation.pendingCount > 0 && ` · ${conversation.pendingCount} 条待确认`}
+                    {conversation.status === "RUNNING" || conversation.status === "CREATED" ? conversation.active ? " · 生成中" : " · 切回更新" : ""}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="conversation-rename icon-button"
+                  aria-label={`重命名对话 ${conversation.title}`}
+                  disabled={busy}
+                  onClick={() => {
+                    const title = window.prompt("对话名称（最多 80 字）", conversation.title);
+                    if (title !== null) controller.renameConversation(conversation.id, title).catch(ignoreReportedError);
+                  }}
+                >
+                  <Pencil size={13} />
+                </button>
+              </div>
+            ))}
+          </nav>
         <div className="sidebar-section-label">
-          <History size={13} /> 本轮任务{" "}
+          <History size={13} /> 当前对话任务{" "}
           <span>{runs.length.toString().padStart(2, "0")}</span>
         </div>
         <nav className="task-history" aria-label="当前会话的任务记录">
@@ -341,12 +388,13 @@ function Sidebar({
             </div>
           )}
         </nav>
+        </div>
         <div className="sidebar-footer">
           <div className="persistence-note">
             <ShieldCheck size={17} />
             <div>
               <strong>随时回来，继续对话</strong>
-              <span>刷新与重连后恢复已保存内容</span>
+              <span>此浏览器自动保存所有对话</span>
             </div>
           </div>
           <div className="profile">
@@ -459,7 +507,7 @@ function ClientAlerts({ snapshot }: { snapshot: ChatSnapshot }) {
   );
 }
 
-function Login({ visible }: { visible: boolean }) {
+function Login({ visible, cancellable, creating }: { visible: boolean; cancellable: boolean; creating: boolean }) {
   const controller = useController();
   const [token, setToken] = useState("");
   useEffect(() => {
@@ -491,9 +539,10 @@ function Login({ visible }: { visible: boolean }) {
             placeholder="访问令牌"
             required
           />
-          <button className="primary-button">
+          <button type="submit" className="primary-button">
             连接 <ArrowRight size={14} />
           </button>
+          {cancellable && <button type="button" id="cancel-identity" className="text-action" onClick={() => controller.cancelLogin().catch(ignoreReportedError)}>{creating ? "取消新建" : "取消认证"}</button>}
         </div>
       </div>
     </form>
@@ -662,7 +711,27 @@ export function App() {
     controller.getSnapshot,
   );
   useEffect(() => controller.attach(), [controller]);
-  const [draft, setDraft] = useState("");
+  const drafts = useRef(new Map<string, string>());
+  return (
+    <ControllerContext.Provider value={controller}>
+      <ConversationWorkspace key={snapshot.sessionId || "initial"} controller={controller} snapshot={snapshot} drafts={drafts.current} />
+    </ControllerContext.Provider>
+  );
+}
+
+// A runtime owns a message repository; remount it when selecting another session.
+function ConversationWorkspace({ controller, snapshot, drafts }: {
+  controller: ChatController;
+  snapshot: ChatSnapshot;
+  drafts: Map<string, string>;
+}) {
+  const draftKey = snapshot.sessionId || "initial";
+  const [draft, updateDraft] = useState(() => drafts.get(draftKey) || "");
+  const setDraft = (value: string | ((current: string) => string)) => {
+    const next = typeof value === "function" ? value(drafts.get(draftKey) || "") : value;
+    drafts.set(draftKey, next);
+    updateDraft(next);
+  };
   const [submitting, setSubmitting] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -693,7 +762,7 @@ export function App() {
     inputRef.current?.focus();
   };
   const submit = async () => {
-    if (submitting) return;
+    if (submitting || snapshot.switching || snapshot.stopped) return;
     const text = draft;
     setSubmitting(true);
     try {
@@ -707,7 +776,6 @@ export function App() {
     }
   };
   return (
-    <ControllerContext.Provider value={controller}>
       <AssistantRuntimeProvider runtime={runtime}>
         <div className={`workspace${detailsOpen ? " with-details" : ""}`}>
           <Sidebar
@@ -736,7 +804,7 @@ export function App() {
                 </button>
                 <span className="breadcrumb-home">工作空间</span>
                 <ChevronRight size={13} />
-                <strong>当前对话</strong>
+                <strong title={snapshot.conversations.find((item) => item.active)?.title}>{snapshot.conversations.find((item) => item.active)?.title || "当前对话"}</strong>
               </div>
               <div className="topbar-actions">
                 <span className="mode-badge">
@@ -794,7 +862,7 @@ export function App() {
                 )}
               </ThreadPrimitive.Viewport>
               <div className="composer-area">
-                <Login visible={snapshot.authPrompt} />
+                <Login visible={snapshot.authPrompt} cancellable={snapshot.authCancellable} creating={snapshot.switching} />
                 <RejectedCommand snapshot={snapshot} />
                 {snapshot.connectionBlocked && (
                   <button
@@ -835,6 +903,7 @@ export function App() {
                     maxLength={4000}
                     placeholder="写下你的问题，或展开一个想法…"
                     value={draft}
+                    disabled={snapshot.switching || snapshot.stopped}
                     onChange={(event) => setDraft(event.target.value)}
                     onKeyDown={(event) => {
                       if (
@@ -864,7 +933,7 @@ export function App() {
                         id="send"
                         className="send-button"
                         type="submit"
-                        disabled={submitting}
+                        disabled={submitting || snapshot.switching || snapshot.stopped}
                         aria-label="发送消息"
                       >
                         <ArrowUp size={20} />
@@ -878,7 +947,7 @@ export function App() {
                       id="record"
                       className={`text-action${snapshot.recording ? " recording" : ""}`}
                       disabled={
-                        !snapshot.canRecord || snapshot.recordingStarting
+                        !snapshot.canRecord || snapshot.recordingStarting || snapshot.switching
                       }
                       title={
                         snapshot.canRecord
@@ -911,6 +980,7 @@ export function App() {
                       id="stop"
                       className="text-action"
                       aria-label="打断回复"
+                      disabled={snapshot.switching || snapshot.stopped}
                       onClick={() =>
                         controller.interrupt().catch(ignoreReportedError)
                       }
@@ -959,6 +1029,5 @@ export function App() {
           )}
         </div>
       </AssistantRuntimeProvider>
-    </ControllerContext.Provider>
   );
 }

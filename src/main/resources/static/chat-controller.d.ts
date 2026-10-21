@@ -56,12 +56,25 @@ export interface ChatError {
   readonly message: string;
 }
 
+export interface ConversationSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly updatedAt: number;
+  readonly runCount: number;
+  readonly pendingCount: number;
+  readonly active: boolean;
+  readonly status?: string;
+}
+
 export interface ChatSnapshot {
   readonly state: ChatState | null;
+  readonly conversations: readonly ConversationSummary[];
+  readonly switching: boolean;
   readonly status: string;
   readonly config: ChatConfig;
   readonly errors: readonly ChatError[];
   readonly authPrompt: boolean;
+  readonly authCancellable: boolean;
   readonly authRequired: boolean;
   readonly sessionId: string | null;
   readonly connectionEpoch: string | number | null;
@@ -201,12 +214,17 @@ export class ChatController {
   stop(): void;
   dismissError(id: number): void;
   login(token: string): Promise<void>;
+  /** Cancels new-conversation or existing-session authentication; pending commands are preserved. */
+  cancelLogin(): Promise<void>;
+  newConversation(): Promise<void>;
+  switchConversation(id: string): Promise<void>;
+  renameConversation(id: string, title: string): Promise<void>;
   connect(options?: {refreshIdentity?: boolean}): Promise<void>;
   retryPending(options?: {refreshIdentity?: boolean}): Promise<void>;
   resolveRejected(text?: string): Promise<void>;
   enqueue(type: string, fields?: Record<string, unknown>): Promise<void>;
   retryRun(runId: string): Promise<void>;
-  /** Reads sections independently; only caller cancellation cancels the batch. */
+  /** Caller cancellation, session switching, and shutdown cancel the batch. */
   getRunDetails(runId: string, options?: {signal?: AbortSignal}): Promise<RunDetails>;
   submitText(text: string): Promise<void>;
   enablePlayback(): Promise<void>;
