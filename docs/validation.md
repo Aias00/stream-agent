@@ -1,5 +1,7 @@
 # 企业级能力首版验收记录
 
+最新补充验收见 [步骤并发与失败诊断回归](#步骤并发与失败诊断回归)：JWKS / 租户治理与认证多实例版本的 CI 已成功，101 项后端、6 项浏览器及认证六副本 / 观测冒烟全部通过。下文保留各阶段的验收记录。
+
 验证日期：2026-10-20。代码版本：`c89861b10ad3aa48e7fde4449d600b43eff7baaa`。
 
 [GitHub Actions 完整记录](https://github.com/Aias00/stream-agent/actions/runs/39493199154) 结果为 success。
@@ -62,3 +64,22 @@ CI 的 Docker / 观测栈均为临时测试资源，验证后清理，不是部�
 CI 六副本 Compose / 观测冒烟改为开启认证，模型仍为 fake；生产 IdP、真实供应商账单和外部 MCP 资源授权仍需目标环境验收。
 
 本轮本地完整验证：Maven verify 71 项、0 失败、0 错误、4 项 Docker 专项按环境跳过；Chromium 6 项全部通过。真实 MySQL、Docker 和认证六副本验证以本轮提交对应的 GitHub Actions 为准。
+
+## 步骤并发与失败诊断回归
+
+`DurableStore.step` 改为同一 fencing 事务内的原子 upsert，避免 MySQL 缺失主键 UPDATE 后 INSERT 的间隙锁竞争。新增 `DurableStepStoreTest`：12 个独立 Session / Run 同步首次写入四类步骤，检查时间字段、重复更新、旧 epoch 与过期 lease 拦截。`FailureDiagnosticsTest` 验证数据库异常链、循环 / 超长链和日志 / span 脱敏；不读取异常 message，不记录完整堆栈或 SQL 参数。
+
+本地完整 Maven verify：77 项、0 失败、0 错误、4 项 Docker 专项按环境跳过；针对性步骤 / 存储 / 诊断测试 11 项通过。新的不可变 jar 已在本机保留原有数据启动，纯文字 WebSocket → gRPC → Worker → 持久输出冒烟通过。
+
+代码版本 `94bf5d81aa3124d21e98e93ddeb8b45c76b06ad0` 的 [GitHub Actions](https://github.com/Aias00/stream-agent/actions/runs/39525769529) 已成功：
+
+| 项目 | 实际结果 |
+|---|---|
+| 完整后端 Maven verify | 101 项、0 失败、0 错误、0 跳过，包含真实 MySQL 8.4 / Docker Sandbox |
+| 认证五 JVM | H2 / MySQL 两个用例全部通过，覆盖双 Gateway、Runtime、双 Worker 的配额 / 身份刷新 / 撤权 |
+| 步骤状态回归 | H2 / MySQL 共 6 项通过，包含独立 Session 并发首写、时间语义及 fencing |
+| Chromium | 6 项通过，包含重连、刷新恢复、身份重新认证与离线发件箱 |
+| 认证六副本 Compose | 实际镜像、共享 MySQL / Redis，经入口完成纯文字任务并查询租户用量 |
+| 观测数据 | 应用启动前 Collector / Tempo 就绪；同任务三层 spans、Prometheus 六实例和持久任务指标、Grafana 仪表盘均通过 |
+
+CI 使用本地签名与 JWKS fixture、fake 模型或真实 HTTP fixture；目标生产 IdP、真实供应商、生产容量及灾备尚需环境验收。这次成功不扩大原有恢复和外部副作用保证范围。
