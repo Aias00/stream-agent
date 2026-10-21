@@ -48,7 +48,7 @@ npm ci
 npm run dev:web
 ```
 
-Vite 开发服务器仅监听本机，默认将 `/api`、WebSocket 和浏览器协议模块代理到 `http://127.0.0.1:8080`。后端使用其他端口时：
+Vite 开发服务器仅监听本机，通过源码别名加载会话控制器及其协议依赖，将 `/api`、WebSocket 和音频 worklet 等请求代理到 `http://127.0.0.1:8080`。后端使用其他端口时：
 
 ```bash
 AGENT_WEB_BACKEND=http://127.0.0.1:18080 npm run dev:web

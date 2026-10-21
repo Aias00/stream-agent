@@ -4,6 +4,8 @@
 
 前端使用 React、TypeScript、Vite 和 assistant-ui，提供流式 Markdown 聊天、当前会话任务记录、失败重试和恢复提示；详情展示实际执行步骤、Token 用量、工具记录和 RAG 来源。页面继续复用原持久客户端，构建后随 Java JAR 提供，无需额外 Node 服务。开发与协议适配见 [前端说明](docs/frontend.md)，第三方归属见 [开源许可说明](THIRD_PARTY_NOTICES.md)。
 
+![Stream Agent 浏览器工作空间](docs/images/frontend-workspace.png)
+
 ## Docker 快速启动
 
 本机只需 Docker Desktop（或 Docker Engine + Compose v2），无需安装 Java、Maven、Node.js 或数据库。在仓库根目录执行：

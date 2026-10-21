@@ -148,3 +148,9 @@ HTTP 用例使用非 localhost 的测试域名映射到 loopback，明确验证 
 本轮本地验证：默认 `mvn clean package -DskipTests` 完成前端与 Java 的干净构建；新步骤接口 3 项 H2 / 真实 WebTestClient 测试通过，覆盖持久步骤和时间、跨会话隔离、凭据及权限。最终 Chromium / 控制器验收 `npm run test:browser` 为 36 项全部通过，新增覆盖 Markdown / XSS、小屏长代码、失败后显式新任务、真实供应商 usage fixture、未上报用量及详情 403 局部降级；原认证、HTTP IP、音频、ACK 丢失、强杀重启和心跳恢复继续通过。
 
 控制器测试另覆盖 StrictMode、音频授权失败后继续文字、入队失败后仍可停止原任务、停止与异步录音资源清理、详情取消及凭据隔离。JAR 已核对包含新版 index / JS / CSS、原协议与音频模块、完整第三方许可；桌面与 390px 页面经实际 Chromium 截图检查。此处记录本地结果，实际容器与 MySQL 结果以本轮 CI 为准。
+
+新不可变 JAR 已保留原 H2 数据和 Redis 配置更新到现有 Mac mini 入口。更新前没有活动任务，优雅停机后备份数据库；新服务 readiness 为 UP，原有 7 条已完成任务仍在。实际 Chromium 通过 `http://100.81.82.84/` 完成文字任务、读取真实执行步骤与模拟模式用量说明，刷新后同一个 Run 保持唯一；390px 页面无横向溢出。该实测使用真实 IP HTTP 非安全上下文，未更换 Origin 或清空浏览器历史，模型仍为 fake。
+
+代码 `65b4779b19aa3bb64511c938771b355f9853ca5c` 的 [完整 CI](https://github.com/Aias00/stream-agent/actions/runs/39563154442) 已成功：137 项后端测试，0 失败 / 错误 / 跳过；36 项浏览器验收；步骤接口 H2 / MySQL 共 6 项验证；认证分布式文字与观测冒烟均通过。[Docker 前端与中间件验收](https://github.com/Aias00/stream-agent/actions/runs/39563154442/job/119098948117) 从源码实际完成 Node 前端构建、Java 打包、页面 / JS / CSS / 外部控制器 / 第三方许可访问，再验证 MySQL、Redis、Kafka、应用重启和全栈重建后同会话继续执行。
+
+最后补齐了 Vite 开发模式的控制器源码别名，并在实际 Chromium 中验证热更新入口的 API / WebSocket 代理、文字完成和刷新恢复。该修正仅用于 `serve`，修正前后生产 HTML / JS / CSS / 许可文件逐一校验 SHA-256 完全相同，已部署和 CI 验证的正式页面产物保持一致。页面截图见 [README](../README.md)。
