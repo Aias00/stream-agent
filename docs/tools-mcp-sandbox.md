@@ -2,15 +2,17 @@
 
 ## 受控执行链路
 
-工具默认关闭，AGENT_TOOLS_ENABLED=true 才进入规划。关闭时保持原有单次流式模型请求，没有额外规划开销。启用后，Worker 在 RAG / Memory 上下文之后调用 Chat Completions 的非流式规划接口，执行允许的工具，将 assistant.tool_calls 与 role=tool / tool_call_id 结果回填，再判断是否需要下一轮工具。结束规划后使用原流式接口输出最终回答。
+工具默认关闭。设置 AGENT_TOOLS_ENABLED=true 且会话有可用工具时，Worker 在 RAG / Memory 上下文之后，将工具目录附在同一条流式 Chat Completions 请求中，使用 tool_choice=auto。无需工具时直接转发文字增量，只调用一次模型；需要工具时按 index 累积 delta.tool_calls，完整结束并校验后执行工具，将 assistant.tool_calls 与 role=tool / tool_call_id 结果回填，再发起下一轮流式请求。
 
 仅开启实时时钟可设置 `AGENT_TOOLS_ENABLED=true` 和 `AGENT_TOOLS_ALLOWED=clock_now`。时钟返回同一次数据库取时的 `epoch_ms`、`utc_time`、`server_time` 和 `server_timezone`，供模型直接引用带时区的时间。
 
-这种设计将数据库与工具调用保留在协作式 Worker 线程，避免 Reactor 取消中断 JDBC；代价是每轮规划增加一次模型请求。一次工具调用通常需要“请求工具 → 读结果后结束规划 → 最终流式回答”三次模型请求，而不是把非流式结果伪装为供应商 token 流。默认最多 3 轮规划、8 个调用、20 秒工具预算；工具和上下文阶段占用原 90 秒 generation 预算。ASR 仍有单独上限。
+模型预算预留、数据库写入与工具调用仍在协作式 Worker 线程执行，避免 Reactor 取消中断 JDBC，也不丢失当前用户权限和 Agent 配置作用域。普通聊天一次模型请求；一次工具调用后直接回答通常两次。默认最多 3 轮带工具目录的模型请求、8 个工具调用、20 秒工具预算；上下文、工具和全部流式续轮共用原 90 秒 generation 预算。文字长度、音频片段序号和播放时间跨续轮累计，ASR 仍有单独上限。
 
-规划 HTTP 请求和工具调用共用 `AGENT_TOOLS_BUDGET_MS` 的剩余时间，没有额外的固定 10 秒规划上限。较慢的兼容模型可将本地总预算调至 `60000` 毫秒；超时或用户打断仍会取消上游请求。规划阶段只决定工具调用，无需工具时返回空内容，最终答案由后续流式请求生成。
+工具决策等待和工具调用共用 `AGENT_TOOLS_BUDGET_MS` 的剩余时间，没有额外的固定 10 秒规划上限。较慢的兼容模型可将本地总预算调至 `60000` 毫秒；超时或用户打断仍会取消上游请求。无需工具时直接输出回答，不增加规划请求。
 
-兼容供应商必须支持 `/chat/completions` 的 stream=false、tools、tool_choice、parallel_tool_calls，以及 assistant/tool 消息。普通文字接口兼容不代表工具也兼容。当前按 Chat Completions 函数契约实现，尚未增加 Responses 工具适配器；部分新 OpenAI 模型要求 Responses API，不能宣称支持所有模型。已通过 HTTP fixture 校验协议，并在本地通过 Magpie 验证真实文字问答和 clock_now 调用；其他供应商的兼容性仍需单独验证。
+兼容供应商必须支持 `/chat/completions` 的 stream=true、delta.tool_calls、tools、tool_choice、parallel_tool_calls，以及 assistant/tool 消息。普通文字接口兼容不代表工具也兼容。已经开始输出文字的直接回答不受工具决策等待超时截断，仍受模型流空闲超时和 generation 总时限保护。工具调用只在完整响应结束后交给执行器；截断流、异常 finish_reason、无效索引、重复 ID 或超长参数会在执行前失败。
+
+当前按 Chat Completions 函数契约实现，尚未增加 Responses 工具适配器；部分新 OpenAI 模型要求 Responses API，不能宣称支持所有模型。流式工具协议通过 HTTP fixture 校验，并在本地当前兼容接口实测：不调用工具的短回答只产生一次模型请求，clock_now 查询后回答产生两次模型请求。其他供应商的兼容性仍需单独验证。
 
 ## 权限和参数校验
 
@@ -20,7 +22,7 @@
 - 参数 UTF-8 最多 16 KiB，拒绝重复 JSON key，最大嵌套 24 层。Schema 最多 32K 字符，只支持本地定义，拒绝 $ref / $dynamicRef / $recursiveRef 及未知远程方言，不能借 schema 自动抓取外部 URL。
 - 正则使用 RE2/J 线性匹配，部分回溯 / lookaround 语法不支持，会拒绝相应 schema。
 - 发送给模型的活动工具最多 16 个，整个目录有大小预算。每个结果默认最多 8000 字符，工具对话 JSON 默认最多 24000 字符；超过上限明确失败，不无限增长上下文。
-- 对话预算在加入规划 / 最终回答的系统提示、assistant 工具调用和 tool 结果后校验完整消息 JSON；输入恰好达到上限可通过，超限在下一次模型请求及预留之前拒绝，不截断用户原文。ASR、规划和最终输出的 Reactor 请求可由协作信号取消；同步 MCP / Sandbox 调用仍受各自超时和执行 fence 约束。
+- 对话预算在加入工具使用系统提示、assistant 工具调用和 tool 结果后校验完整消息 JSON；输入恰好达到上限可通过，超限在下一次模型请求及预留之前拒绝，不截断用户原文。ASR 和各轮流式输出的 Reactor 请求可由协作信号取消；同步 MCP / Sandbox 调用仍受各自超时和执行 fence 约束。
 - 数学计算器只解析十进制 + - * / 与括号，有深度、运算数和精度限制；不使用 eval、反射或宿主 shell。
 - 知识 / 记忆工具从当前 Run 的 Session 获取作用域，模型参数中不能覆盖 session_id。Memory 写入另受当前 Run 的事务 fencing 保护。
 
@@ -89,13 +91,13 @@ V5 的 agent_tool_call 在外部操作之前写 STARTED，保存 Run / Session /
 
 .env.example 列出全部限制。工具默认关闭、写工具默认禁止、MCP 默认为空、Sandbox 默认关闭。工具启用后需确认模型支持本契约；fake 模型不生成工具计划，HTTP fixture 用于无凭证验证。
 
-Span 包含 agent.tool.plan、agent.tool.call、agent.mcp.catalog / call、agent.sandbox.run，只有工具名和关联 ID 等元数据，不记录参数 / 结果。持久汇总 API 增加 tool_groups，Prometheus 增加 agent_tools_persisted{status}；共享数据库副本仍取 max。台账统计包含复用请求，执行 span 计数不包含直接复用，不能把两者混为外部操作次数。
+Span 包含 agent.model.turn、agent.tool.call、agent.mcp.catalog / call、agent.sandbox.run，只有工具名和关联 ID 等元数据，不记录参数 / 结果。持久汇总 API 增加 tool_groups，Prometheus 增加 agent_tools_persisted{status}；共享数据库副本仍取 max。台账统计包含复用请求，执行 span 计数不包含直接复用，不能把两者混为外部操作次数。
 
 ## 验证与来源
 
 - ToolExecutionIntegrationTest：校验、允许列表、截断 / 重复 JSON、循环预算、不确定副作用停止及审计。
 - ToolLedgerStoreTest：H2 / MySQL 的事务回滚、fencing、相同调用 / 标准化写参数去重和 UNKNOWN 拒绝重做。
-- CompatibleToolPlanningTest：真实 HTTP 规划、函数声明、tool_call_id 回填、最终 SSE 及截断计划拒绝。
+- CompatibleToolPlanningTest：普通聊天单次 SSE 和首片实时交付、工具分片拼装及两次请求完成、tool_call_id 回填、每轮预算统计、截断 / 无效调用拒绝和取消。
 - McpIntegrationTest：真实 HTTP MCP 服务，握手、Bearer / 版本 / Session 头、分页、SSE、元数据作用域、相关性校验、超时、大正文、重定向拒绝，以及与 RAG / Memory 的组合上下文。
 - SandboxIsolationTest / SandboxAgentIntegrationTest：真实 Docker 的权限、文件 / 网络限制、时间 / 输出预算、模型调用与 Worker SIGKILL 后的独立监督。开发机无 Docker，相关测试仅在 CI 的 SANDBOX_TEST_ENABLED=true 下执行，不能将本地跳过说成已验证。
 

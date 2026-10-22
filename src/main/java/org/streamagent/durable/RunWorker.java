@@ -94,29 +94,45 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             if(work.cancelled || closed || !store.active(run))return;
             long generationStarted=System.nanoTime();
             var messages=context.prepare(run,text,execution.parent());
-            messages=agentTools.prepare(run,messages,execution.parent(),work.cancellation);
-            if(work.cancelled || closed || !store.active(run))return;
-            store.step(run,"LLM","RUNNING");
-            work.steps.add(new String[]{"LLM","RUNNING",String.valueOf(System.currentTimeMillis())});
-            var output=work.cancellation.guard(new ModelPipeline(models).output(messages,(step,state)->work.steps.add(new String[]{step,state,String.valueOf(System.currentTimeMillis())})))
-                .timeout(Duration.ofSeconds(60))
-                .takeUntilOther(reactor.core.publisher.Mono.delay(Duration.ofNanos(Math.max(1,TimeUnit.SECONDS.toNanos(90)-(System.nanoTime()-generationStarted)))).flatMap(t->reactor.core.publisher.Mono.error(new IllegalStateException("generation deadline"))));
+            var conversation=agentTools.open(run,messages,execution.parent(),work.cancellation);
+            var pipeline=new ModelPipeline(models);
             StringBuilder answer=new StringBuilder();
-            try(Stream<ServerEvent> stream=output.toStream(1)) {
-                work.stream=stream;
-                if(work.cancelled || closed)return;
-                var iterator=stream.iterator();
-                while(iterator.hasNext()) {
-                    ServerEvent event=iterator.next();
-                    flushSteps(work);
-                    if(work.cancelled || closed || Thread.currentThread().isInterrupted() || !store.active(run))return;
-                    if(event.getType().equals("text.delta"))answer.append(event.getText());
-                    if(!event.getAudio().isEmpty())Thread.sleep(Math.max(1,event.getAudio().size()*1000L/48000));
-                    if(work.cancelled || closed || !store.active(run))return;
-                    if(!store.output(run,blobs.externalize(event)))return;
+            boolean more;
+            do {
+                if(work.cancelled || closed || !store.active(run))return;
+                long remaining=TimeUnit.SECONDS.toNanos(90)-(System.nanoTime()-generationStarted);
+                if(remaining<=0)throw new IllegalStateException("generation deadline");
+                var calls=new java.util.concurrent.atomic.AtomicReference<List<Models.ToolCall>>();
+                var turnOutput=conversation.next().<String>handle((chunk,sink)->{
+                    if(!chunk.calls().isEmpty()) {
+                        if(!calls.compareAndSet(null,List.copyOf(chunk.calls())))throw new IllegalStateException("duplicate tool-call completion");
+                    }
+                    if(!chunk.content().isEmpty())sink.next(chunk.content());
+                });
+                store.step(run,"LLM","RUNNING");
+                work.steps.add(new String[]{"LLM","RUNNING",String.valueOf(System.currentTimeMillis())});
+                var output=work.cancellation.guard(pipeline.output(turnOutput,(step,state)->work.steps.add(new String[]{step,state,String.valueOf(System.currentTimeMillis())})))
+                    .timeout(Duration.ofSeconds(60))
+                    .takeUntilOther(reactor.core.publisher.Mono.delay(Duration.ofNanos(Math.max(1,TimeUnit.SECONDS.toNanos(90)-(System.nanoTime()-generationStarted))))
+                        .flatMap(t->reactor.core.publisher.Mono.error(new IllegalStateException("generation deadline"))));
+                var turnText=new StringBuilder();
+                try(Stream<ServerEvent> stream=output.toStream(1)) {
+                    work.stream=stream;
+                    if(work.cancelled || closed)return;
+                    var iterator=stream.iterator();
+                    while(iterator.hasNext()) {
+                        ServerEvent event=iterator.next();
+                        flushSteps(work);
+                        if(work.cancelled || closed || Thread.currentThread().isInterrupted() || !store.active(run))return;
+                        if(event.getType().equals("text.delta")){answer.append(event.getText());turnText.append(event.getText());}
+                        if(!event.getAudio().isEmpty())Thread.sleep(Math.max(1,event.getAudio().size()*1000L/48000));
+                        if(work.cancelled || closed || !store.active(run))return;
+                        if(!store.output(run,blobs.externalize(event)))return;
+                    }
                 }
-            }
-            flushSteps(work);
+                flushSteps(work);
+                more=conversation.continueWith(turnText.toString(),calls.get()==null?List.of():calls.get());
+            }while(more);
             if(answer.isEmpty())throw new IllegalStateException("empty answer");
             budget.flush();
             store.complete(run,answer.toString());

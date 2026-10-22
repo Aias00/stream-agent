@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class SandboxAgentIntegrationTest {
     @TestConfiguration static class Planner {
         @Bean @Primary Models sandboxPlanner(){return new Models(){
-            public Mono<Plan> plan(List<Message> messages,List<ToolSpec> tools){return Mono.just(messages.stream().anyMatch(m->m.role().equals("tool"))?new Plan("",List.of()):new Plan("",List.of(new ToolCall("call_python","function",new FunctionCall("sandbox_execute","{\"code\":\"print(6 * 7)\"}")))));}
+            public Flux<ChatChunk> chat(List<Message> messages,List<ToolSpec> tools){if(messages.stream().anyMatch(m->m.role().equals("tool")))return chat(messages).map(text->new ChatChunk(text,List.of()));return Flux.just(new ChatChunk("",List.of(new ToolCall("call_python","function",new FunctionCall("sandbox_execute","{\"code\":\"print(6 * 7)\"}")))));}
             public Flux<String> chat(List<Message> messages){assertTrue(messages.stream().anyMatch(m->m.role().equals("tool")&&m.content().contains("42")));return Flux.just("42");}
             public Mono<String> transcribe(byte[] pcm){return Mono.just("text");}
             public Flux<byte[]> synthesize(String text){return Flux.empty();}

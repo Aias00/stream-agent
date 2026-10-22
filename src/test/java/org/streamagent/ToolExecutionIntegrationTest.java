@@ -18,13 +18,13 @@ import static org.junit.jupiter.api.Assertions.*;
 class ToolExecutionIntegrationTest {
     @TestConfiguration static class Planning {
         @Bean @Primary Models planner(){return new Models(){
-            public Mono<Plan> plan(List<Message> messages,List<ToolSpec> tools) {
+            public Flux<ChatChunk> chat(List<Message> messages,List<ToolSpec> tools) {
                 String query=messages.stream().filter(m->m.role().equals("user")).reduce((a,b)->b).orElseThrow().content();
                 long count=messages.stream().filter(m->m.role().equals("tool")).count();
-                if(count>0 && !query.equals("loop"))return Mono.just(new Plan("",List.of()));
+                if(count>0 && !query.equals("loop"))return chat(messages).map(text->new ChatChunk(text,List.of()));
                 String name=query.equals("bad-result")?"bad_result_fixture":query.equals("retry")?"retry_fixture":query.equals("permanent")?"permanent_fixture":query.equals("write")?"write_fixture":query.equals("denied")?"memory_put":"math_calculate";
                 String arguments=Set.of("write","retry","permanent","bad-result").contains(query)?"{}":query.equals("invalid")?"{\"expression\":\"2\",\"expression\":\"3\"}":"{\"expression\":\"6 * 7\"}";
-                return Mono.just(new Plan("",List.of(new ToolCall("call_"+count,"function",new FunctionCall(name,arguments)))));
+                return Flux.just(new ChatChunk("",List.of(new ToolCall("call_"+count,"function",new FunctionCall(name,arguments)))));
             }
             public Flux<String> chat(List<Message> messages){return Flux.just("final answer");}
             public Mono<String> transcribe(byte[] pcm){return Mono.just("text");}

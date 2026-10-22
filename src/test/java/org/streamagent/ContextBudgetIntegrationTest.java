@@ -82,7 +82,7 @@ class ContextBudgetIntegrationTest {
         }finally{meters.close();}
     }
 
-    @Test void planningAndFinalSystemMessagesCountTowardsActualToolConversationPayloads()throws Exception {
+    @Test void toolInstructionsCountTowardsTheSingleStreamingRequestBudget()throws Exception {
         var meters=new SimpleMeterRegistry();
         try(var upstream=new Upstream();var f=new DurableStoreTest.Fixture("h2")) {
             var telemetry=new ExecutionTelemetry(Tracer.NOOP,meters);var binding=DurableStoreTest.bind(f.store);
@@ -93,26 +93,21 @@ class ContextBudgetIntegrationTest {
             var tools=new AgentTools(models,registry,engine,toolSettings,f.store,telemetry,null,null);
             var baseline=run(f,binding,1,"x");
             try(var ignored=budgets.open(baseline)) {
-                var messages=tools.prepare(baseline,List.of(new Models.Message("user","x")),"",new ExecutionCancellation());
-                models.chat(messages).collectList().block(Duration.ofSeconds(3));
+                tools.open(baseline,List.of(new Models.Message("user","x")),"",new ExecutionCancellation()).next().collectList().block(Duration.ofSeconds(3));
             }
             int overhead=TextTerms.characters(JSON.writeValueAsString(upstream.requests.getFirst().path("messages")))-1;
             String query="x".repeat(4000-overhead);var exact=run(f,binding,2,query);
             try(var ignored=budgets.open(exact)) {
-                var messages=tools.prepare(exact,List.of(new Models.Message("user",query)),"",new ExecutionCancellation());
-                assertTrue(TextTerms.characters(f.store.json(messages))<=4000);
-                models.chat(messages).collectList().block(Duration.ofSeconds(3));
+                tools.open(exact,List.of(new Models.Message("user",query)),"",new ExecutionCancellation()).next().collectList().block(Duration.ofSeconds(3));
             }
-            assertEquals(4,upstream.requests.size());var planning=upstream.requests.get(2).path("messages");var finalAnswer=upstream.requests.get(3).path("messages");
-            assertEquals(4000,TextTerms.characters(JSON.writeValueAsString(planning)));
-            assertTrue(TextTerms.characters(JSON.writeValueAsString(finalAnswer))<=4000);
-            assertEquals(query,lastUser(planning));assertEquals(query,lastUser(finalAnswer));
-            assertEquals("system",planning.get(0).path("role").asText());assertEquals("system",finalAnswer.get(0).path("role").asText());
+            assertEquals(2,upstream.requests.size());var sent=upstream.requests.getLast().path("messages");
+            assertEquals(4000,TextTerms.characters(JSON.writeValueAsString(sent)));
+            assertEquals(query,lastUser(sent));assertEquals("system",sent.get(0).path("role").asText());
             var tooLarge=run(f,binding,3,query+"x");
             try(var ignored=budgets.open(tooLarge)) {
-                assertThrows(ContextBudget.Exceeded.class,()->tools.prepare(tooLarge,List.of(new Models.Message("user",tooLarge.text())),"",new ExecutionCancellation()));
+                assertThrows(ContextBudget.Exceeded.class,()->tools.open(tooLarge,List.of(new Models.Message("user",tooLarge.text())),"",new ExecutionCancellation()).next());
             }
-            assertEquals(4,upstream.requests.size(),"the 4001-character planning payload must never reach the provider");
+            assertEquals(2,upstream.requests.size(),"the 4001-character payload must never reach the provider");
             assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?",Integer.class,tooLarge.id()));
         }finally{meters.close();}
     }

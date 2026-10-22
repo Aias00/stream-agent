@@ -21,16 +21,43 @@ import static org.junit.jupiter.api.Assertions.*;
 class CompatibleToolPlanningTest {
     static final ObjectMapper JSON=new ObjectMapper();static final List<JsonNode> REQUESTS=new CopyOnWriteArrayList<>();
     static final AtomicInteger planningCancelled=new AtomicInteger();
+    static volatile Sinks.Empty<Void> finishPlain=Sinks.empty();
+    static final AtomicInteger fragmentStarted=new AtomicInteger();
+    static String frame(Map<String,Object> delta,String reason) {
+        try {
+            var choice=new LinkedHashMap<String,Object>();choice.put("index",0);choice.put("delta",delta);choice.put("finish_reason",reason);
+            return "data: "+JSON.writeValueAsString(Map.of("choices",List.of(choice)))+"\n\n";
+        }catch(Exception e){throw new IllegalStateException(e);}
+    }
+    static String tool(int index,String id,String name,String arguments) {
+        var call=new LinkedHashMap<String,Object>();call.put("index",index);
+        if(id!=null){call.put("id",id);call.put("type","function");}
+        var function=new LinkedHashMap<String,Object>();if(name!=null)function.put("name",name);if(arguments!=null)function.put("arguments",arguments);
+        call.put("function",function);return frame(Map.of("tool_calls",List.of(call)),null);
+    }
+    static Flux<String> ending(String reason) {
+        return Flux.just(frame(Map.of(),reason),"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":2}}\n\n","data: [DONE]\n\n");
+    }
     static final DisposableServer SERVER=HttpServer.create().host("127.0.0.1").port(0).route(routes->routes.post("/v1/chat/completions",(request,response)->request.receive().aggregate().asString().flatMapMany(body->{
         try {
             JsonNode value=JSON.readTree(body);REQUESTS.add(value);
-            if(value.path("stream").asBoolean())return response.header("Content-Type","text/event-stream").sendString(Flux.just("data: {\"choices\":[{\"delta\":{\"content\":\"42\"},\"finish_reason\":\"stop\"}]}\n\n","data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":2}}\n\n","data: [DONE]\n\n"));
-            if(body.contains("delayed-plan"))return response.header("Content-Type","application/json").sendString(Mono.just("{\"choices\":[{\"message\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}").delayElement(Duration.ofSeconds(11)));
-            if(body.contains("budget-timeout-plan"))return response.header("Content-Type","application/json").sendString(Mono.<String>never().doOnCancel(planningCancelled::incrementAndGet));
-            if(body.contains("incomplete-plan"))return response.header("Content-Type","application/json").sendString(Mono.just("{\"choices\":[{\"message\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}"));
+            if(!value.path("stream").asBoolean())return response.status(400).send();
+            response.header("Content-Type","text/event-stream");
+            Flux<String> answer=Flux.just(frame(Map.of("content","42"),null)).concatWith(ending("stop"));
+            if(body.contains("plain-hello"))return response.sendString(Flux.just(frame(Map.of("content","42"),null)).concatWith(finishPlain.asMono().thenMany(ending("stop"))));
+            if(body.contains("delayed-plan"))return response.sendString(Mono.delay(Duration.ofSeconds(11)).thenMany(answer));
+            if(body.contains("budget-timeout-plan"))return response.sendString(Flux.<String>never().doOnCancel(planningCancelled::incrementAndGet));
+            String first=tool(0,"call_calc","math_calculate","{\"expression\":\"6 ");
+            if(body.contains("cancel-fragment"))return response.sendString(Flux.just(first).doOnNext(ignored->fragmentStarted.incrementAndGet()).concatWith(Flux.<String>never()).doOnCancel(planningCancelled::incrementAndGet));
+            if(body.contains("incomplete-plan"))return response.sendString(Flux.just(first,frame(Map.of(),"length"),"data: [DONE]\n\n"));
+            if(body.contains("truncated-tool"))return response.sendString(Flux.just(first));
+            if(body.contains("missing-tool-finish"))return response.sendString(Flux.just(first,"data: [DONE]\n\n"));
+            if(body.contains("oversized-tool"))return response.sendString(Flux.just(tool(0,"call_calc","math_calculate","x".repeat(16385))).concatWith(ending("tool_calls")));
+            if(body.contains("invalid-index"))return response.sendString(Flux.just(tool(-1,"call_calc","math_calculate","{}" )).concatWith(ending("tool_calls")));
+            if(body.contains("duplicate-id"))return response.sendString(Flux.just(tool(0,"same","math_calculate","{}"),tool(1,"same","math_calculate","{}")).concatWith(ending("tool_calls")));
             boolean hasResult=false;for(var message:value.path("messages"))if(message.path("role").asText().equals("tool"))hasResult=true;
-            String reply=hasResult?"{\"choices\":[{\"message\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}":"{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":[{\"id\":\"call_calc\",\"type\":\"function\",\"function\":{\"name\":\"math_calculate\",\"arguments\":\"{\\\"expression\\\":\\\"6 * 7\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
-            return response.header("Content-Type","application/json").sendString(Mono.just(reply));
+            if(hasResult)return response.sendString(answer);
+            return response.sendString(Flux.just(tool(0,"call_calc","math_","{\"expression\":"),tool(0,null,"calculate","\"6 * 7\"}")).concatWith(ending("tool_calls")));
         }catch(Exception ex){return response.status(500).send();}
     }))).bindNow();
     @DynamicPropertySource static void configure(DynamicPropertyRegistry properties){properties.add("agent.models.base-url",()->"http://127.0.0.1:"+SERVER.port()+"/v1");}
@@ -38,6 +65,19 @@ class CompatibleToolPlanningTest {
     @LocalServerPort int port;
     @Autowired ToolLedger ledger;
     @Autowired org.springframework.jdbc.core.JdbcTemplate db;
+    @Test void ordinaryChatWithAvailableToolsUsesOneStreamingRequest()throws Exception {
+        REQUESTS.clear();finishPlain=Sinks.empty();
+        try(var peer=new WirePeer(port)) {
+            peer.text("plain-hello");String run=peer.await("generation.started").path("run_id").asText();
+            assertEquals("42",peer.await("text.delta").path("text").asText(),"text must arrive before the upstream stream completes");
+            assertEquals(1,REQUESTS.size(),"ordinary chat must not pay for a separate planning call");
+            assertTrue(REQUESTS.getFirst().path("stream").asBoolean());assertTrue(REQUESTS.getFirst().has("tools"));
+            assertEquals("RUNNING",db.queryForObject("SELECT status FROM agent_run WHERE run_id=?",String.class,run));
+            finishPlain.tryEmitEmpty();peer.await("generation.completed");
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?",Integer.class,run));
+            assertTrue(ledger.calls(peer.credentials.path("session_id").asText(),run).isEmpty());
+        }finally{finishPlain.tryEmitEmpty();}
+    }
     @Test void slowPlanningUsesConfiguredBudgetInsteadOfFixedTenSeconds()throws Exception {
         try(var peer=new WirePeer(port)) {
             peer.text("delayed-plan");
@@ -68,16 +108,34 @@ class CompatibleToolPlanningTest {
     @Test void usesChatCompletionsToolsAndStreamsFinalAnswer()throws Exception {
         REQUESTS.clear();try(var peer=new WirePeer(port)) {
             peer.text("calculate");String run=peer.await("generation.started").path("run_id").asText();assertEquals("42",peer.await("text.final").path("text").asText());peer.await("generation.completed");
-            assertEquals(3,REQUESTS.size());assertFalse(REQUESTS.get(0).path("stream").asBoolean());assertFalse(REQUESTS.get(0).path("parallel_tool_calls").asBoolean());assertEquals("math_calculate",REQUESTS.get(0).path("tools").get(0).path("function").path("name").asText());
+            assertEquals(2,REQUESTS.size());assertTrue(REQUESTS.get(0).path("stream").asBoolean());assertFalse(REQUESTS.get(0).path("parallel_tool_calls").asBoolean());assertEquals("math_calculate",REQUESTS.get(0).path("tools").get(0).path("function").path("name").asText());
             assertTrue(REQUESTS.stream().allMatch(r->r.path("max_completion_tokens").asInt()==2048));
-            assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?",Integer.class,run));
-            assertEquals(100,db.queryForObject("SELECT SUM(actual_input_tokens) FROM agent_model_usage WHERE run_id=?",Integer.class,run));
-            var last=REQUESTS.getLast();assertTrue(last.path("stream_options").path("include_usage").asBoolean());assertTrue(last.path("stream").asBoolean());assertFalse(last.has("tools"));
+            assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?",Integer.class,run));
+            assertEquals(200,db.queryForObject("SELECT SUM(actual_input_tokens) FROM agent_model_usage WHERE run_id=?",Integer.class,run));
+            var last=REQUESTS.getLast();assertTrue(last.path("stream_options").path("include_usage").asBoolean());assertTrue(last.path("stream").asBoolean());assertTrue(last.has("tools"));
             assertTrue(java.util.stream.StreamSupport.stream(last.path("messages").spliterator(),false).anyMatch(m->m.path("role").asText().equals("tool") && m.path("tool_call_id").asText().equals("call_calc") && m.path("content").asText().contains("42")));
             assertEquals("COMPLETED",ledger.calls(peer.credentials.path("session_id").asText(),run).getFirst().get("status"));
         }
     }
-    @Test void rejectsTruncatedPlanningBeforeAnyToolExecutes()throws Exception {
-        try(var peer=new WirePeer(port)){peer.text("incomplete-plan");String run=peer.await("generation.started").path("run_id").asText();peer.await("generation.failed");assertTrue(ledger.calls(peer.credentials.path("session_id").asText(),run).isEmpty());}
+    @Test void rejectsIncompleteOrInvalidStreamedCallsBeforeAnyToolExecutes()throws Exception {
+        for(String query:List.of("incomplete-plan","truncated-tool","missing-tool-finish","oversized-tool","invalid-index","duplicate-id")) {
+            try(var peer=new WirePeer(port)){
+                peer.text(query);String run=peer.await("generation.started").path("run_id").asText();peer.await("generation.failed");
+                assertTrue(ledger.calls(peer.credentials.path("session_id").asText(),run).isEmpty(),query);
+            }
+        }
+    }
+    @Test void cancellationStopsAnIncompleteToolStreamBeforeAnyToolExecutes()throws Exception {
+        int started=fragmentStarted.get(),cancelled=planningCancelled.get();
+        try(var peer=new WirePeer(port)) {
+            peer.text("cancel-fragment");String run=peer.await("generation.started").path("run_id").asText();
+            long deadline=System.nanoTime()+Duration.ofSeconds(3).toNanos();
+            while(fragmentStarted.get()==started && System.nanoTime()<deadline)Thread.sleep(10);
+            assertTrue(fragmentStarted.get()>started);peer.interrupt(run);peer.await("generation.cancelled");
+            deadline=System.nanoTime()+Duration.ofSeconds(3).toNanos();
+            while(planningCancelled.get()==cancelled && System.nanoTime()<deadline)Thread.sleep(10);
+            assertTrue(planningCancelled.get()>cancelled);
+            assertTrue(ledger.calls(peer.credentials.path("session_id").asText(),run).isEmpty());
+        }
     }
 }

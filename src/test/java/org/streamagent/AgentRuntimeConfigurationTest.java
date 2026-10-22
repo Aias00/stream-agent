@@ -32,14 +32,23 @@ class AgentRuntimeConfigurationTest {
         final reactor.netty.DisposableServer server=reactor.netty.http.server.HttpServer.create().host("127.0.0.1").port(0).route(routes->routes.post("/v1/chat/completions",(request,response)->request.receive().aggregate().asString().flatMapMany(body->{
             try {
                 var value=JSON.readTree(body);requests.add(value);
-                if(value.path("stream").asBoolean())return response.header("Content-Type","text/event-stream").sendString(reactor.core.publisher.Mono.just("data: {\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"));
                 boolean called=false;for(var message:value.path("messages"))if(message.path("role").asText().equals("tool"))called=true;
-                String result=called?"{\"choices\":[{\"message\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}":"{\"choices\":[{\"message\":{\"tool_calls\":[{\"id\":\"runtime_clock\",\"type\":\"function\",\"function\":{\"name\":\"clock_now\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
-                return response.header("Content-Type","application/json").sendString(reactor.core.publisher.Mono.just(result));
+                var delta=called?Map.of("content","answer"):Map.of("tool_calls",List.of(Map.of("index",0,"id","runtime_clock","type","function","function",Map.of("name","clock_now","arguments","{}"))));
+                String result="data: "+JSON.writeValueAsString(Map.of("choices",List.of(Map.of("index",0,"delta",delta,"finish_reason",called?"stop":"tool_calls"))))+"\n\ndata: [DONE]\n\n";
+                return response.header("Content-Type","text/event-stream").sendString(reactor.core.publisher.Mono.just(result));
             }catch(Exception ex){return response.status(500).send();}
         }))).bindNow();
         ModelSettings settings(){var settings=new ModelSettings();settings.setChatModel("fixture");settings.setBaseUrl("http://127.0.0.1:"+server.port()+"/v1");return settings;}
         @Override public void close(){server.disposeNow();}
+    }
+    static void consume(AgentTools.Conversation conversation) {
+        boolean more;
+        do {
+            var chunks=conversation.next().collectList().block(Duration.ofSeconds(3));
+            String text=chunks.stream().map(Models.ChatChunk::content).collect(java.util.stream.Collectors.joining());
+            var calls=chunks.stream().flatMap(chunk->chunk.calls().stream()).toList();
+            more=conversation.continueWith(text,calls);
+        }while(more);
     }
     static Stream<String> databases(){return DurableStoreTest.databases();}
     static ToolSettings tools(){return new ToolSettings(true,false,List.of("clock_now","math_calculate","retry_fixture"),8,3,20000,8000,24000,"");}
@@ -150,29 +159,27 @@ class AgentRuntimeConfigurationTest {
             var context=new ContextService(knowledge,memory,f.store,f.db,telemetry,false,false,16000,JSON);var binding=DurableStoreTest.bind(f.store);
             var baseline=run(f,binding,1,"x");
             try(var ignored=budget.open(baseline)) {
-                var messages=tools.prepare(baseline,context.prepare(baseline,"x",""),"",new org.streamagent.durable.ExecutionCancellation());
-                provider.chat(messages).collectList().block(Duration.ofSeconds(3));
+                consume(tools.open(baseline,context.prepare(baseline,"x",""),"",new org.streamagent.durable.ExecutionCancellation()));
             }
-            assertEquals(3,upstream.requests.size());
+            assertEquals(2,upstream.requests.size());
             int overhead=0;for(var request:upstream.requests)overhead=Math.max(overhead,TextTerms.characters(JSON.writeValueAsString(request.path("messages")))-TextTerms.characters(prompt)-1);
             String exact="x".repeat(4000-overhead-TextTerms.characters(prompt));var current=run(f,binding,2,exact);
             try(var ignored=budget.open(current)) {
-                var messages=tools.prepare(current,context.prepare(current,exact,""),"",new org.streamagent.durable.ExecutionCancellation());
-                provider.chat(messages).collectList().block(Duration.ofSeconds(3));
+                consume(tools.open(current,context.prepare(current,exact,""),"",new org.streamagent.durable.ExecutionCancellation()));
             }
-            assertEquals(6,upstream.requests.size());int largest=0;
-            for(var request:upstream.requests.subList(3,6)) {
+            assertEquals(4,upstream.requests.size());int largest=0;
+            for(var request:upstream.requests.subList(2,4)) {
                 int characters=TextTerms.characters(JSON.writeValueAsString(request.path("messages")));largest=Math.max(largest,characters);
                 assertTrue(characters<=4000);assertTrue(request.path("messages").toString().contains(prompt));
             }
-            assertEquals(4000,largest);var finalAnswer=upstream.requests.get(5).path("messages");
+            assertEquals(4000,largest);var finalAnswer=upstream.requests.get(3).path("messages");
             assertTrue(java.util.stream.StreamSupport.stream(finalAnswer.spliterator(),false).anyMatch(message->message.path("role").asText().equals("tool")),"final provider conversation includes a real validated clock result");
             var oversized=run(f,binding,3,exact+"x");
             try(var ignored=budget.open(oversized)) {
                 var messages=context.prepare(oversized,oversized.text(),"");
-                assertThrows(ContextBudget.Exceeded.class,()->tools.prepare(oversized,messages,"",new org.streamagent.durable.ExecutionCancellation()));
+                assertThrows(ContextBudget.Exceeded.class,()->consume(tools.open(oversized,messages,"",new org.streamagent.durable.ExecutionCancellation())));
             }
-            assertTrue(upstream.requests.size()<=7);
+            assertTrue(upstream.requests.size()<=5);
             for(var request:upstream.requests)assertTrue(TextTerms.characters(JSON.writeValueAsString(request.path("messages")))<=4000,"an oversized serialized conversation must not reach the provider");
         }
     }

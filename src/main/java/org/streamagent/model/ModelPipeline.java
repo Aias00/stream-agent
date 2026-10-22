@@ -7,30 +7,31 @@ import java.util.*;
 
 public final class ModelPipeline {
     private final Models models;
+    // One pipeline per run; audio sequence and answer limits span tool/model turns.
+    private final int[] segment = {0};
+    private final long[] audioBytes = {0};
+    private int characters;
     public ModelPipeline(Models models) { this.models = models; }
-        public Flux<ServerEvent> output(List<Models.Message> messages, java.util.function.BiConsumer<String,String> progress) {
+        public Flux<ServerEvent> output(Flux<String> text, java.util.function.BiConsumer<String,String> progress) {
             StringBuilder pending = new StringBuilder();
-            int[] segment = {0};
-            long[] audioBytes = {0};
-            return models.chat(messages).publishOn(reactor.core.scheduler.Schedulers.boundedElastic(), 1).doOnComplete(() -> progress.accept("LLM", "COMPLETED")).concatMap(delta -> {
+            return text.publishOn(reactor.core.scheduler.Schedulers.boundedElastic(), 1).doOnComplete(() -> progress.accept("LLM", "COMPLETED")).concatMap(delta -> {
                 if (delta.length() > 16384) return Flux.error(new IllegalStateException("oversized text delta"));
                 pending.append(delta);
                 if (pending.length() > 32000) return Flux.error(new IllegalStateException("text segment too long"));
                 int boundary = sentenceBoundary(pending);
                 Flux<ServerEvent> speech = Flux.empty();
                 if (boundary > 0) {
-                    String text = pending.substring(0, boundary); pending.delete(0, boundary);
-                    speech = speech(text, segment[0]++, audioBytes, progress);
+                    String sentence = pending.substring(0, boundary); pending.delete(0, boundary);
+                    speech = speech(sentence, segment[0]++, audioBytes, progress);
                 }
                 return Flux.concat(Flux.just(ServerEvent.newBuilder().setType("text.delta").setText(delta).build()), speech);
             }, 1).concatWith(Flux.defer(() -> pending.isEmpty() ? Flux.empty() : speech(pending.toString(), segment[0]++, audioBytes, progress)))
-                .scanWith(() -> new Counted(null, 0), (state, event) -> {
-                    int count = state.characters() + event.getText().length();
-                    if (count > 16000) throw new IllegalStateException("model answer exceeds limit");
-                    return new Counted(event, count);
-                }).skip(1).map(Counted::event);
+                .map(event -> {
+                    characters+=event.getText().length();
+                    if (characters > 16000) throw new IllegalStateException("model answer exceeds limit");
+                    return event;
+                });
         }
-        record Counted(ServerEvent event, int characters) { }
         int sentenceBoundary(StringBuilder text) {
             for (int i = 0; i < text.length(); i++) if ("。！？!?；;\n".indexOf(text.charAt(i)) >= 0) return i + 1;
             if (text.length() >= 120) {

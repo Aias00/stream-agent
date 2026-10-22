@@ -110,4 +110,4 @@ V4 增加 Session 隔离的知识文档 / 分块、长期事实与 Run context p
 
 ## 8. 工具执行
 
-工具默认关闭；启用后用有界 Chat Completions 规划和服务端允许列表执行，再生成最终流式回答。V5 保存调用台账，工具进度进入可靠事件日志。MCP 和容器 Sandbox 的开启条件、协议子集及副作用边界见 [工具 / MCP / Sandbox](tools-mcp-sandbox.md)。
+工具默认关闭；启用后在同一条流式 Chat Completions 请求中自动选择回答或工具调用。无需工具只发一次请求；需要工具则收齐并校验调用参数，按服务端允许列表执行，将结果回填后继续流式回答。V5 保存调用台账，工具进度进入可靠事件日志。MCP 和容器 Sandbox 的开启条件、协议子集及副作用边界见 [工具 / MCP / Sandbox](tools-mcp-sandbox.md)。

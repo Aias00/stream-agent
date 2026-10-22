@@ -70,7 +70,7 @@ class McpIntegrationTest {
     @AfterAll static void close()throws Exception {SERVER.stop(0);THREADS.shutdownNow();Files.deleteIfExists(CONFIG);}
     @TestConfiguration static class Planner {
         @Bean @Primary Models mcpPlanner(){return new Models(){
-            public Mono<Plan> plan(List<Message> messages,List<ToolSpec> tools){return Mono.just(messages.stream().anyMatch(m->m.role().equals("tool"))?new Plan("",List.of()):new Plan("",List.of(new ToolCall("call_mcp","function",new FunctionCall("mcp_fixture_echo","{\"message\":\"hello\"}")))));}
+            public Flux<ChatChunk> chat(List<Message> messages,List<ToolSpec> tools){if(messages.stream().anyMatch(m->m.role().equals("tool")))return chat(messages).map(text->new ChatChunk(text,List.of()));return Flux.just(new ChatChunk("",List.of(new ToolCall("call_mcp","function",new FunctionCall("mcp_fixture_echo","{\"message\":\"hello\"}")))));}
             public Flux<String> chat(List<Message> messages){assertTrue(messages.stream().anyMatch(m->m.role().equals("system") && m.content().contains("manual://mcp") && m.content().contains("简体中文")));return Flux.just("MCP fixture complete");}
             public Mono<String> transcribe(byte[] pcm){return Mono.just("text");}
             public Flux<byte[]> synthesize(String text){return Flux.empty();}

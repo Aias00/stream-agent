@@ -18,7 +18,7 @@ class ExecutionControlsTest {
         var settings=new ModelSettings();settings.setChatModel("fixture");settings.setBaseUrl("http://127.0.0.1:1");settings.setMaxInputTokens(64);
         var models=new CompatibleModels(settings,new ObjectMapper());var messages=List.of(new Models.Message("user","large".repeat(100)));
         assertThrows(ModelBudget.Exceeded.class,()->models.chat(messages));
-        assertThrows(ModelBudget.Exceeded.class,()->models.plan(messages,List.of()));
+        assertThrows(ModelBudget.Exceeded.class,()->models.chat(messages,List.of()));
     }
     @Test void retriesOnlyExplicitTransientReadFailures(){
         assertTrue(ToolEngine.retryable(false,new java.io.IOException(),1,2));

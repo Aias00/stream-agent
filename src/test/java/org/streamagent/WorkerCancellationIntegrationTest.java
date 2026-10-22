@@ -33,11 +33,10 @@ class WorkerCancellationIntegrationTest {
             routes.post("/v1/chat/completions",(request,response)->request.receive().aggregate().asString().flatMapMany(body->{
                 try {
                     var value=json.readTree(body);
-                    if(value.path("stream").asBoolean())return response.header("Content-Type","text/event-stream").sendString(Mono.just("data: {\"choices\":[{\"delta\":{\"content\":\"next answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"));
                     String query="";for(var message:value.path("messages"))if(message.path("role").asText().equals("user"))query=message.path("content").asText();
                     Mono<String> reply=query.equals("slow")?Mono.<String>never().doOnSubscribe(ignored->requested.countDown()).doOnCancel(upstreamCancelled::countDown)
-                        :Mono.just("{\"choices\":[{\"message\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}");
-                    return response.header("Content-Type","application/json").sendString(reply);
+                        :Mono.just("data: {\"choices\":[{\"delta\":{\"content\":\"next answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+                    return response.header("Content-Type","text/event-stream").sendString(reply);
                 }catch(Exception ex){return response.status(500).send();}
             }));
         }).bindNow();

@@ -25,7 +25,7 @@ class TenantAuthorizationIntegrationTest {
     static final List<List<Models.ToolSpec>> CATALOGS=new CopyOnWriteArrayList<>();
     @TestConfiguration static class Planning {
         @Bean @Primary Models planner(){return new Models(){
-            public Mono<Plan> plan(List<Message> messages,List<ToolSpec> tools){CATALOGS.add(tools);return Mono.just(new Plan("",List.of()));}
+            public Flux<ChatChunk> chat(List<Message> messages,List<ToolSpec> tools){CATALOGS.add(tools);return chat(messages).map(text->new ChatChunk(text,List.of()));}
             public Flux<String> chat(List<Message> messages){PROMPTS.add(messages);return Flux.just("tenant response");}
             public Mono<String> transcribe(byte[] pcm){return Mono.just("text");}
             public Flux<byte[]> synthesize(String text){return Flux.empty();}
