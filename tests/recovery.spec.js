@@ -92,3 +92,34 @@ test('heartbeat detects an open but silent connection and replays text without d
   });
   expect(delays).toEqual([500,2000,15000,30000]);
 });
+
+test('server probes keep a background page connected with its heartbeat timer suspended',async ({page,context}) => {
+  test.setTimeout(90000);
+  let connections=0,probes=0,replies=0;
+  await page.addInitScript(()=>{
+    const interval=window.setInterval.bind(window);
+    // Deterministically model background throttling without depending on Chrome's grace period.
+    window.setInterval=(callback,delay,...args)=>interval(delay===1000?()=>{}:callback,delay,...args);
+  });
+  await page.routeWebSocket('**/ws',route=>{
+    connections++;
+    const server=route.connectToServer();
+    server.onMessage(message=>{
+      if(typeof message==='string' && JSON.parse(message).type==='heartbeat.ping')probes++;
+      route.send(message);
+    });
+    route.onMessage(message=>{
+      if(typeof message==='string' && JSON.parse(message).type==='heartbeat')replies++;
+      server.send(message);
+    });
+  });
+  await page.goto(origin);await expect(page.locator('#status')).toContainText('已连接');
+  const foreground=await context.newPage();await foreground.goto('about:blank');await foreground.bringToFront();
+  // Four server probes span 60 seconds, beyond the unchanged 45-second idle deadline.
+  await expect.poll(()=>replies,{timeout:70000,intervals:[1000]}).toBeGreaterThanOrEqual(4);
+  expect(probes).toBeGreaterThanOrEqual(4);expect(connections).toBe(1);
+  await expect(page.locator('#status')).toContainText('已连接');
+  await expect(page.locator('#pending')).toContainText('本地未确认命令 0');
+  expect(await page.locator('[data-run-id]').count()).toBe(0);
+  await foreground.close();
+});

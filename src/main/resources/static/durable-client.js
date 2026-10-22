@@ -446,6 +446,8 @@ export class DurableClient {
       let event;
       try {
         if (typeof data === 'string') event = JSON.parse(data);
+        // Network events still run when a background tab's timer is throttled.
+        if (event?.type === 'heartbeat.ping') { this.send(ws,JSON.stringify({type:'heartbeat',request_id:event.request_id}));return; }
         if (event?.type === 'heartbeat.pong') { if (ping && event.request_id === ping.id) ping = null;return; }
       } catch (error) { this.onError(error);this.reconnect(ws);return; }
       const bytes = encodedBytes(data);queuedEvents++;queuedBytes += bytes;

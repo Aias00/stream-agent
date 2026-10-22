@@ -30,7 +30,9 @@ HTTP 非安全上下文没有 Web Locks 和 `crypto.randomUUID()`。客户端用
 
 浏览器在 WebSocket 打开后每 15 秒发送 `{"type":"heartbeat","request_id":"UUID"}`。Gateway 将其转为 protobuf heartbeat，经 `SessionService.Connect` 到达 Runtime；Runtime 返回 `heartbeat.pong`，保留相同 request_id。只有匹配当前探测 ID 的 pong 才算成功。心跳不落库、不进入 Kafka、不分配 server_seq，也不能代替事件接收 ACK。
 
-浏览器直接处理 pong，避免被 IndexedDB 的业务处理队列阻塞。每次只允许一个待响应探测，45 秒内无对应 pong 主动废弃连接并安排重连，不等待 WebSocket 关闭握手结束。计时使用单调时钟。实际检测时长最多为心跳间隔 + 等待超时 + 一次计时器调度延迟；浏览器休眠 / 后台节流会延长该时间，不能保证后台精确秒级检测。
+Runtime 在 `session.ready` 后也每 15 秒发送非持久 `heartbeat.ping`，携带 request_id。浏览器直接在 WebSocket 消息回调中回复同 ID 的 `heartbeat`，由 Runtime 返回 `heartbeat.pong`；无需等待浏览器定时器或 IndexedDB 业务队列。这样后台标签页即使被节流到每分钟才运行一次定时器，仍可通过网络消息维持连接。服务端发送探测本身不会续期，必须收到客户端上行消息；心跳仍不能替代事件 ACK。
+
+浏览器直接处理 pong，避免被 IndexedDB 的业务处理队列阻塞。浏览器主动探测每次只允许一个待响应请求，45 秒内无对应 pong 主动废弃连接并安排重连，不等待 WebSocket 关闭握手结束。计时使用单调时钟。实际检测时长最多为心跳间隔 + 等待超时 + 一次计时器调度延迟；操作系统休眠或整个页面被冻结时，网络回调也无法执行，连接仍会超时，并在恢复后重连补发。
 
 Gateway / Runtime 连续 45 秒没有上行消息也会关闭连接；Runtime 要求连接创建后 10 秒内完成 session.resume，其他消息不能无限延长未认证连接的寿命。浏览器同样限制建连及历史恢复等待时间，默认 10 秒。大规模历史重放可调高此值。事件 ACK 30 秒没有进展时，即使心跳正常，也会关闭慢连接释放资源。
 
@@ -92,6 +94,6 @@ Spring 属性均以 `agent.transport.` 开头，对应环境变量见 [.env.exam
 
 ## 验证
 
-`ConnectionGovernanceTest` 走真实 WebSocket / gRPC，验证心跳关联且不改变持久游标、空闲与未 resume 超时、命令突发限制、超大 UTF-8 输入拒绝、连接限额和释放，以及不 ACK 时只交付 32 条、Worker 仍完成、重连恢复全部文字。浏览器 recovery.spec.js 模拟 WebSocket 保持打开但服务端消息被丢弃，验证心跳触发重连、命令幂等重发及文字恢复。RestartRecoveryTest 额外覆盖文件数据库上的连续换连接和取消，失败时 CI 保留子进程日志。原有强杀重启、Redis 回源和音频恢复测试继续作为回归检查。
+`ConnectionGovernanceTest` 走真实 WebSocket / gRPC，验证心跳关联且不改变持久游标、仅响应服务端探测即可保持连接、停止响应后仍会超时、未 resume 超时、命令突发限制、超大 UTF-8 输入拒绝、连接限额和释放，以及不 ACK 时只交付 32 条、Worker 仍完成、重连恢复全部文字。浏览器 recovery.spec.js 模拟 WebSocket 保持打开但服务端消息被丢弃，验证心跳触发重连、命令幂等重发及文字恢复；另暂停浏览器心跳定时器，将页面放在后台，验证超过原有 45 秒超时窗口仍保持同一连接。client-lifecycle.spec.js 验证业务队列阻塞也不会延迟回应服务端探测。RestartRecoveryTest 额外覆盖文件数据库上的连续换连接和取消，失败时 CI 保留子进程日志。原有强杀重启、Redis 回源和音频恢复测试继续作为回归检查。
 
 `tests/http-ip.spec.js` 使用映射到 loopback 的测试域名，运行真实非安全 HTTP 上下文，明确检查 Web Locks / `randomUUID` 不可用，再验证文字提交、刷新、断线补发、双标签页互斥及原页面关闭后的接管。另将旧页面冻结并模拟租约到期，新页面接管后恢复旧页面，检查旧页面无法修改发件箱或增加任务。该测试无需开发者将 HTTP Origin 标记为安全，也不跳过浏览器安全检查。

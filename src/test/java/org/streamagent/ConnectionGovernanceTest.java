@@ -41,6 +41,24 @@ class ConnectionGovernanceTest {
             assertNotNull(peer.closed.get(6,TimeUnit.SECONDS));
         }
     }
+    @Test void serverProbesKeepTimerThrottledClientsAliveWithoutDurableWrites()throws Exception {
+        try(var peer=new WirePeer(port)) {
+            long end=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(6500);
+            while(System.nanoTime()<end) {
+                var probe=peer.await("heartbeat.ping",2);
+                assertEquals(0,probe.path("server_seq").asLong());
+                assertFalse(probe.path("request_id").asText().isBlank());
+                peer.raw(Map.of("type","heartbeat","request_id",probe.path("request_id").asText()));
+                assertEquals(probe.path("request_id"),peer.await("heartbeat.pong",2).path("request_id"));
+                assertFalse(peer.closed.isDone());
+            }
+            assertEquals(0,peer.cursor);
+            assertEquals(0,peer.snapshot().path("server_seq").asLong());
+            assertEquals(1,peer.next);
+            // Server probes alone must not keep an unresponsive client alive.
+            assertNotNull(peer.closed.get(6,TimeUnit.SECONDS));
+        }
+    }
     @Test void missingAckBoundsDeliveryButWorkerCompletesAndReplayRecoversEverything()throws Exception {
         try(var peer=new WirePeer(port)) {
             peer.autoAck=false;peer.text("slow client");

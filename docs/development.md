@@ -96,7 +96,7 @@ JSON 公共字段：type、session_id、run_id / generation_id、event_id、serv
 
 模型兼容契约仍为 Chat Completions SSE、WAV transcription multipart、PCM speech。截断流、HTTP 错误、超时会使任务失败，供应商错误正文不传到页面。模型阶段、最终历史和任务状态已落库；只从成功任务重建模型上下文。
 
-WS / RPC 显式队列默认 128 项 / 4 MiB；Worker 本实例最多 16 个活动任务，回复最多 16000 字符、音频最多 120 秒。生成阶段总时限 90 秒，ASR 另有 25 秒上限。网页每 15 秒经 Runtime 探测心跳，45 秒无匹配 pong 重连；服务端上行空闲超时 45 秒，事件 ACK 30 秒无进展关闭。gRPC 配置 30 秒 keepalive / 10 秒响应超时，双向手动流控。连接限额、命令令牌桶和指数退避见 [连接治理](connection-governance.md)。慢连接可以断开并补发持久事件，不再用断连取消任务。
+WS / RPC 显式队列默认 128 项 / 4 MiB；Worker 本实例最多 16 个活动任务，回复最多 16000 字符、音频最多 120 秒。生成阶段总时限 90 秒，ASR 另有 25 秒上限。网页每 15 秒经 Runtime 探测心跳，45 秒无匹配 pong 重连；Runtime 在会话就绪后也每 15 秒下发 `heartbeat.ping`，网页通过消息回调立即回应，避免后台定时器节流造成误断线。服务端上行空闲超时仍为 45 秒，事件 ACK 30 秒无进展关闭。gRPC 配置 30 秒 keepalive / 10 秒响应超时，双向手动流控。连接限额、命令令牌桶和指数退避见 [连接治理](connection-governance.md)。慢连接可以断开并补发持久事件，不再用断连取消任务。
 
 运行 `mvn verify`，以及 `npm ci && npx playwright install chromium && npm run test:browser`。CI 使用 MySQL 服务执行 Store 契约，并运行真实嵌入式 Kafka 和 Chromium 恢复测试；具体测试证据见 reliability.md。
 

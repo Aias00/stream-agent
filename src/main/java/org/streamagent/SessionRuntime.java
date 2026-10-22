@@ -46,7 +46,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
         int pendingBytes;
         final java.util.concurrent.atomic.AtomicInteger inboundBytes=new java.util.concurrent.atomic.AtomicInteger();
         final long openedAt=System.nanoTime();
-        long lastInput=openedAt, ackProgress=lastInput;
+        long lastInput=openedAt, ackProgress=lastInput, lastProbeAt=openedAt;
         long rateAt=lastInput;
         double tokens=settings.commandBurst();
         long cursor, received;
@@ -145,6 +145,11 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             if(at-(binding==null?openedAt:lastInput)>TimeUnit.MILLISECONDS.toNanos(binding==null?settings.connectTimeoutMs():settings.heartbeatTimeoutMs())) {terminate("connection idle timeout");return;}
             if(cursor>received && at-ackProgress>TimeUnit.MILLISECONDS.toNanos(settings.ackTimeoutMs())) {terminate("event ACK timeout");return;}
             if(binding!=null && (!store.owns(binding) || !callerReadable())){terminate("stale or expired session or current identity");return;}
+            // Background browser timers may be throttled beyond the input timeout.
+            if(readySent && at-lastProbeAt>=TimeUnit.MILLISECONDS.toNanos(settings.heartbeatIntervalMs())) {
+                lastProbeAt=at;
+                send(ServerEvent.newBuilder().setType("heartbeat.ping").setRequestId(java.util.UUID.randomUUID().toString()).build());
+            }
             flush();
             if(binding==null||!pending.isEmpty())return;
             if(!store.owns(binding)){terminate("stale connection");return;}

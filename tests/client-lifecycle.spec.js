@@ -30,6 +30,34 @@ async function subject(page){
   });
 }
 
+test('server heartbeat is answered with timers paused and the business queue blocked',async({page})=>{
+  let socket;const heartbeats=[];
+  await page.routeWebSocket('**/ws',route=>{
+    socket=route;
+    route.onMessage(message=>{
+      const event=JSON.parse(message);
+      if(event.type==='session.resume')route.send(JSON.stringify({type:'session.ready',expected_client_seq:1,connection_epoch:1}));
+      if(event.type==='heartbeat')heartbeats.push(event);
+    });
+  });
+  await subject(page);
+  await page.evaluate(()=>{
+    delete subject.openSocket;subject.authRequired=false;
+    subject.transport.connect_timeout_ms=3000;
+    Object.assign(subject.state,{cursor:0,played:{},discarded:{}});
+    subject.change=async fn=>subject.state=fn(subject.state);subject.flush=()=>{};subject.ack=()=>{};
+    subject.connect();
+  });
+  await expect.poll(()=>page.evaluate(()=>subject.ready)).toBe(true);
+  await page.evaluate(()=>{clearInterval(subject.heartbeat);subject.chain=new Promise(()=>{});});
+  socket.send(JSON.stringify({type:'heartbeat.ping',request_id:'server-probe',server_seq:0}));
+  await expect.poll(()=>heartbeats).toEqual([{type:'heartbeat',request_id:'server-probe'}]);
+  expect(await page.evaluate(()=>errors)).toEqual([]);
+  expect(await page.evaluate(()=>subject.state.cursor)).toBe(0);
+  expect(await page.evaluate(()=>subject.state.pending)).toEqual([{command_id:'keep-this-id',client_seq:1,text:'queued'}]);
+  await page.evaluate(()=>subject.stop());
+});
+
 test('idle recovery retries do not accumulate errors and preserve pending commands',async({page})=>{
   let connections=0,pongs=0;
   await page.routeWebSocket('**/ws',socket=>{
