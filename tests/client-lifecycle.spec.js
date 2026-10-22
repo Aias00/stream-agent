@@ -30,6 +30,38 @@ async function subject(page){
   });
 }
 
+test('idle recovery retries do not accumulate errors and preserve pending commands',async({page})=>{
+  let connections=0,pongs=0;
+  await page.routeWebSocket('**/ws',socket=>{
+    const attempt=++connections;
+    socket.onMessage(message=>{
+      const event=JSON.parse(message);
+      if(event.type==='session.resume')socket.send(JSON.stringify({type:'session.ready',expected_client_seq:1,connection_epoch:attempt}));
+      if(event.type==='heartbeat'){
+        if(attempt<=3)socket.send(JSON.stringify({type:'recovery.error',text:'Connection interrupted, overloaded, or superseded; reconnect to replay committed output.'}));
+        else {pongs++;socket.send(JSON.stringify({type:'heartbeat.pong',request_id:event.request_id}));}
+      }
+    });
+  });
+  await subject(page);
+  await page.evaluate(()=>{
+    window.statuses=[];subject.onStatus=status=>statuses.push(status);
+    delete subject.openSocket;subject.authRequired=false;
+    subject.transport={...subject.transport,heartbeat_interval_ms:100,heartbeat_timeout_ms:500,connect_timeout_ms:3000};
+    subject.state.played={};subject.state.discarded={};
+    // Isolate socket lifecycle from IndexedDB persistence and command submission.
+    subject.change=async fn=>subject.state=fn(subject.state);subject.flush=()=>{};subject.ack=()=>{};
+    subject.connect();
+  });
+  await expect.poll(()=>pongs,{timeout:12000}).toBeGreaterThanOrEqual(7);
+  expect(connections).toBe(4);
+  expect(await page.evaluate(()=>errors)).toEqual([]);
+  expect(await page.evaluate(()=>statuses.filter(status=>status.includes('连接中断')).length)).toBe(3);
+  expect(await page.evaluate(()=>statuses.at(-1))).toBe('已连接 · 历史已恢复');
+  expect(await page.evaluate(()=>subject.state.pending)).toEqual([{command_id:'keep-this-id',client_seq:1,text:'queued'}]);
+  await page.evaluate(()=>subject.stop());
+});
+
 test('initial config and session creation time out without waiting for a browser network failure',async({page})=>{
   for(const path of ['/api/config','/api/sessions']){
     await subject(page);await page.route(origin+path,()=>{});

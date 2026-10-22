@@ -50,7 +50,7 @@ public class WebSocketConfig {
                     } catch (Exception ex) { call.cancel("serialization failure", ex); }
                 }
                 public void onError(Throwable t) {
-                    org.slf4j.LoggerFactory.getLogger(WebSocketConfig.class).debug("RPC ended: {}",io.grpc.Status.fromThrowable(t));
+                    org.slf4j.LoggerFactory.getLogger(WebSocketConfig.class).info("RPC ended: {}",io.grpc.Status.fromThrowable(t).getCode());
                     onNext(ServerEvent.newBuilder().setType("recovery.error").setText("Connection interrupted, overloaded, or superseded; reconnect to replay committed output.").build());
                     events.tryEmitComplete();
                 }

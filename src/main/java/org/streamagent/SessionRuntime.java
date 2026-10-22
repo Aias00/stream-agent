@@ -191,7 +191,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
         void terminate(String reason) {
           synchronized(out) {
             if(closed)return;
-            LOG.debug("Closing RPC: {}",reason);
+            LOG.info("Closing RPC: {}",reason);
             try{out.onError(Status.FAILED_PRECONDITION.withDescription(reason).asRuntimeException());}finally{close();}
           }
         }

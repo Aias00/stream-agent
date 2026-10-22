@@ -466,7 +466,8 @@ export class DurableClient {
           if (this.inflight === event.command_id) this.inflight = null;
           clearTimeout(this.ackTimer); this.onState(this.state); this.flush(); return;
         }
-        if (event.type === 'recovery.error') { this.onError(new Error(event.text));this.reconnect(ws);return; }
+        // Recoverable disconnects belong in connection status, not permanent error cards.
+        if (event.type === 'recovery.error') { this.reconnect(ws);return; }
         if (event.type === 'command.nack') {
           const head=this.state.pending[0];
           if(event.connection_epoch!==this.connectionEpoch || !head || event.command_id!==head.command_id || event.command_id!==this.inflight){this.onError(new Error(`连接或控制消息被拒绝：${event.text}；待发命令未更改`));return;}
