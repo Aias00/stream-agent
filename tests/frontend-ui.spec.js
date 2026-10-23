@@ -33,7 +33,7 @@ test.beforeAll(async()=>{
     let body='';request.on('data',chunk=>body+=chunk);request.on('end',()=>{
       const input=JSON.parse(body).messages.filter(message=>message.role==='user').at(-1)?.content || '';
       if(input.includes('首次失败后重试') && !failedOnce){failedOnce=true;response.writeHead(503,{'Content-Type':'application/json'});response.end('{"error":{"message":"fixture private upstream detail"}}');return;}
-      const answer=input.includes('渲染安全检查')?markdown:input.includes('小屏检查')?'```text\n'+'long_content_'.repeat(80)+'\n```':'重试后的完整回复';
+      const answer=input.includes('纵向滚动检查')?Array.from({length:80},(_,i)=>`第 ${i+1} 段：消息区域应当可以独立滚动，输入框应当始终留在窗口内。`).join('\n\n'):input.includes('渲染安全检查')?markdown:input.includes('小屏检查')?'```text\n'+'long_content_'.repeat(80)+'\n```':'重试后的完整回复';
       response.writeHead(200,{'Content-Type':'text/event-stream'});
       const usage=input.includes('真实用量检查')?'data: '+JSON.stringify({choices:[],usage:{prompt_tokens:7,completion_tokens:11,total_tokens:18}})+'\n\n':'';
       response.end('data: '+JSON.stringify({choices:[{delta:{content:answer}}]})+'\n\n'+usage+'data: [DONE]\n\n');
@@ -86,6 +86,33 @@ test('a narrow viewport keeps long code inside the conversation and leaves the c
   const bounds=await page.locator('#text').boundingBox();expect(bounds.x).toBeGreaterThanOrEqual(0);expect(bounds.x+bounds.width).toBeLessThanOrEqual(391);
   await submit(page,'小屏第二次提交');await completed(page);await expect(page.locator('[data-run-id]')).toHaveCount(2);
 });
+
+for(const viewport of [{width:1280,height:800},{width:1280,height:500},{width:390,height:664}]) {
+  test(`long conversations keep the composer inside ${viewport.width}x${viewport.height} and scroll internally`,async({page})=>{
+    await page.setViewportSize(viewport);await page.goto(origin);await expect(page.locator('#status')).toContainText('已连接');
+    await submit(page,'纵向滚动检查');await completed(page);
+    for(let i=1;i<20;i++){
+      await submit(page,`任务历史 ${i}`);await expect(page.locator('[data-run-id]')).toHaveCount(i+1);await completed(page);
+    }
+    const layout=await page.evaluate(()=>{
+      const workspace=document.querySelector('.workspace'),main=document.querySelector('.main-workspace'),log=document.querySelector('#log'),input=document.querySelector('#text');
+      return {height:innerHeight,mainHeight:main.getBoundingClientRect().height,inputTop:input.getBoundingClientRect().top,inputBottom:input.getBoundingClientRect().bottom,workspaceScroll:workspace.scrollTop,logHeight:log.clientHeight,logContent:log.scrollHeight,pageHeight:document.documentElement.scrollHeight};
+    });
+    expect(layout.mainHeight).toBeLessThanOrEqual(layout.height+1);
+    expect(layout.inputTop).toBeGreaterThanOrEqual(0);expect(layout.inputBottom).toBeLessThanOrEqual(layout.height);
+    expect(layout.workspaceScroll).toBe(0);expect(layout.pageHeight).toBeLessThanOrEqual(layout.height+1);
+    expect(layout.logHeight).toBeGreaterThan(0);expect(layout.logContent).toBeGreaterThan(layout.logHeight);
+    // Verify real wheel scrolling rather than only checking overflow CSS.
+    await page.locator('#log').evaluate(log=>{log.scrollTop=0;});
+    await page.locator('#log').hover();await page.mouse.wheel(0,500);
+    await expect.poll(()=>page.locator('#log').evaluate(log=>log.scrollTop)).toBeGreaterThan(0);
+    const bounds=await page.locator('#text').boundingBox();expect(bounds.y+bounds.height).toBeLessThanOrEqual(viewport.height);
+    if(viewport.width>=760){
+      await page.getByRole('button',{name:'切换任务概览',exact:true}).click();
+      expect(await page.locator('.main-workspace').evaluate(main=>main.getBoundingClientRect().height)).toBeLessThanOrEqual(viewport.height+1);
+    }
+  });
+}
 
 
 test('task insights show persisted model usage and actual steps without inventing sources or missing usage',async({page})=>{
