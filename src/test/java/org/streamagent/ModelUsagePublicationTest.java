@@ -47,6 +47,42 @@ class ModelUsagePublicationTest {
             verify(db,times(2)).update(eq(UPDATE),any(Object[].class));
         }
     }
+    @Test void closeFailureRecordsProviderUsageAndQueuesFrozenCompensation() {
+        var meters=new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        try(var f=new DurableStoreTest.Fixture("h2")) {
+            var binding=DurableStoreTest.bind(f.store);
+            var run=f.store.claim(f.store.accept(binding,DurableStoreTest.command(1,"close retry")).runId(),"worker",60000);
+            var db=spy(f.db);var fail=new AtomicBoolean(true);
+            doAnswer(call->{if(fail.get())throw new IllegalStateException("database unavailable");return call.callRealMethod();}).when(db).update(eq(UPDATE),any(Object[].class));
+            try(var retries=new org.streamagent.infrastructure.persistence.ModelUsageRetries(db,meters)) {
+                var budget=new ModelBudget(db,f.store,new ModelSettings());
+                org.springframework.test.util.ReflectionTestUtils.setField(budget,"meters",meters);
+                org.springframework.test.util.ReflectionTestUtils.setField(budget,"usageRetries",retries);
+                var scope=budget.open(run);var ticket=ModelBudget.reserve(1,1,"chat");ticket.usage(usage(7));
+                try{assertThrows(IllegalStateException.class,scope::close);}finally{scope.close();}
+                assertEquals(1,meters.get("agent.model.usage.persistence").tag("outcome","write_error").counter().count());
+                assertEquals(14,meters.get("agent.model.tokens").tags("type","actual_input","kind","all").counter().count());
+                assertNull(meters.find("agent.model.usage.missing").counter());
+                assertEquals(1,meters.get("agent.model.usage.retry.pending").gauge().value());
+                fail.set(false);retries.retry();
+                assertEquals(0,meters.get("agent.model.usage.retry.pending").gauge().value());
+                assertEquals(1,meters.get("agent.model.usage.persistence").tag("outcome","recovered").counter().count());
+                assertEquals(7L,f.db.queryForObject("SELECT actual_output_tokens FROM agent_model_usage WHERE run_id=?",Long.class,run.id()));
+            }
+        }finally{meters.close();}
+    }
+    @Test void compensationHasBoundedAttemptsAndCapacity() {
+        var meters=new io.micrometer.core.instrument.simple.SimpleMeterRegistry();var db=mock(JdbcTemplate.class);
+        when(db.update(anyString(),any(Object[].class))).thenThrow(new IllegalStateException("database unavailable"));
+        try(var retries=new org.streamagent.infrastructure.persistence.ModelUsageRetries(db,meters)) {
+            assertTrue(retries.defer("call","run",2,1));
+            retries.retry();retries.retry();retries.retry();retries.retry();
+            verify(db,times(3)).update(anyString(),any(Object[].class));
+            assertEquals(1,meters.get("agent.model.usage.persistence").tag("outcome","exhausted").counter().count());
+            for(int i=0;i<1024;i++)assertTrue(retries.defer("call-"+i,"run",2,1));
+            assertFalse(retries.defer("overflow","run",2,1));
+        }finally{meters.close();}
+    }
     @Test void concurrentUsageCallbacksNeverPersistAHalfPublishedPair()throws Exception {
         try(var f=new DurableStoreTest.Fixture("h2");var threads=Executors.newVirtualThreadPerTaskExecutor()) {
             var binding=DurableStoreTest.bind(f.store);

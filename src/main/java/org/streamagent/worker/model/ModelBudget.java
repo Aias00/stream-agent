@@ -12,6 +12,7 @@ import java.util.*;
 @org.streamagent.bootstrap.deployment.EnabledRole("worker")
 public class ModelBudget {
     public static class Exceeded extends IllegalStateException {public Exceeded(String message){super(message);}}
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.infrastructure.persistence.ModelUsageRetries usageRetries;
     private static final ThreadLocal<Scope> CURRENT=new ThreadLocal<>();
     @org.springframework.beans.factory.annotation.Autowired(required=false) private io.micrometer.core.instrument.MeterRegistry meters;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.TenantGovernance governance;
@@ -84,13 +85,29 @@ public class ModelBudget {
             if(closed)return;closed=true;
             for(var ticket:tickets)ticket.seal();
             CURRENT.remove();
-            try{if(policy!=null)policy.close();}finally{if(permissions!=null)permissions.close();}
-            flush();
-            if(meters!=null)for(var ticket:tickets) {
-                var usage=ticket.reported;
-                if(usage==null)meters.counter("agent.model.usage.missing").increment();
-                else {meters.counter("agent.model.tokens","type","actual_input","kind","all").increment(usage.input());meters.counter("agent.model.tokens","type","actual_output","kind","all").increment(usage.output());}
+            RuntimeException failure=null;
+            try{if(policy!=null)policy.close();}catch(RuntimeException ex){failure=ex;}
+            try{if(permissions!=null)permissions.close();}catch(RuntimeException ex){if(failure==null)failure=ex;else failure.addSuppressed(ex);}
+            try{flush();}catch(RuntimeException ex){
+                if(meters!=null)meters.counter("agent.model.usage.persistence","outcome","write_error").increment();
+                org.slf4j.LoggerFactory.getLogger(ModelBudget.class).warn("Usage persistence failed run_id={} error_detail={}",run.id(),org.streamagent.infrastructure.observability.FailureDiagnostics.describe(ex));
+                for(var ticket:tickets) {
+                    var usage=ticket.reported;
+                    if(usage!=null && !usage.equals(ticket.persisted)) {
+                        boolean deferred=usageRetries!=null && usageRetries.defer(ticket.id,run.id(),usage.input(),usage.output());
+                        if(!deferred)org.slf4j.LoggerFactory.getLogger(ModelBudget.class).warn("Usage compensation unavailable run_id={} call_id={}",run.id(),ticket.id);
+                    }
+                }
+                if(failure==null)failure=ex;else failure.addSuppressed(ex);
+            }finally {
+                // Provider reporting and persistence are separate facts, even when the database is unavailable.
+                if(meters!=null)for(var ticket:tickets) {
+                    var usage=ticket.reported;
+                    if(usage==null)meters.counter("agent.model.usage.missing").increment();
+                    else {meters.counter("agent.model.tokens","type","actual_input","kind","all").increment(usage.input());meters.counter("agent.model.tokens","type","actual_output","kind","all").increment(usage.output());}
+                }
             }
+            if(failure!=null)throw failure;
         }
     }
 }

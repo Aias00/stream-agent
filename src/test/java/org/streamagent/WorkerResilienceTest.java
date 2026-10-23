@@ -66,6 +66,24 @@ class WorkerResilienceTest {
             }finally{release.countDown();}
         }
     }
+    @Test void shutdownDoesNotWaitForClaimSqlAndLateClaimCannotStartExecution()throws Exception {
+        var store=mock(DurableStore.class);var telemetry=mock(ExecutionTelemetry.class);var models=mock(Models.class);var budget=mock(ModelBudget.class);
+        var entered=new CountDownLatch(1);var release=new CountDownLatch(1);var run=Running.run("late");
+        when(store.candidates()).thenReturn(List.of(run.id()));
+        when(store.claim(run.id(),"worker",10000)).thenAnswer(call->{entered.countDown();assertTrue(release.await(5,TimeUnit.SECONDS));return run;});
+        var worker=new RunWorker(store,models,mock(AudioStorage.class),10000,telemetry,"worker",0,1,mock(ContextService.class),mock(AgentTools.class),budget);
+        try(var threads=Executors.newVirtualThreadPerTaskExecutor()) {
+            worker.start();var poll=threads.submit(worker::poll);
+            try {
+                assertTrue(entered.await(2,TimeUnit.SECONDS));
+                threads.submit(worker::close).get(1,TimeUnit.SECONDS);
+                assertFalse(worker.isRunning());
+                worker.poll();verify(store,times(1)).candidates();
+            }finally{release.countDown();poll.get(5,TimeUnit.SECONDS);worker.close();}
+            verifyNoInteractions(models,budget);verify(store,never()).traceParent(anyString());
+            verify(telemetry).event("worker.claim","abandoned");
+        }
+    }
     @Test void failurePersistenceUnavailableStillReleasesLocalExecutionSlot() {
         var store=mock(DurableStore.class);var telemetry=mock(ExecutionTelemetry.class);
         var run=Running.run("failed-start");when(store.candidates()).thenReturn(List.of(run.id()));

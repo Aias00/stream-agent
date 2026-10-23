@@ -41,6 +41,9 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
     @Value("${agent.worker.renew-ms:2000}") private long renewMs=2000;
     private final Map<String, Work> running = new ConcurrentHashMap<>();
     private volatile boolean closed,draining,started;
+    private final Object lifecycle=new Object();
+    private final java.util.concurrent.atomic.AtomicBoolean polling=new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicBoolean stopping=new java.util.concurrent.atomic.AtomicBoolean();
     private final long drainMs;
     private final int maxActive;
     private static final class Work {
@@ -74,29 +77,41 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
         telemetry.gauge("agent.worker.active",v->running.size(),this);
     }
     @Scheduled(fixedDelayString="${agent.worker.poll-ms:100}")
-    public synchronized void poll() {
-        if(closed || draining || !started)return;
-        if(notifications!=null && !notifications.available())return;
-        reconcile();
-        for(String id:store.candidates()) {
-            if(notifications!=null && !notifications.available())break;
-            if(running.size()>=maxActive)break;
-            var run=measure(observations,CLAIM,()->store.claim(id,owner,lease));if(run==null)continue;
-            var work=new Work(run);
-            work.task=new FutureTask<>(()-> { execute(work); return null; }) {
-                @Override protected void done() {
-                    running.remove(run.id(),work);
-                    try{get();}
-                    catch(ExecutionException failure){
-                        telemetry.event("worker.dispatch","error");
-                        LOG.warn("Worker task escaped execution boundary run_id={} error_detail={}",run.id(),org.streamagent.infrastructure.observability.FailureDiagnostics.describe(failure.getCause()));
+    public void poll() {
+        if(closed || draining || !started || !polling.compareAndSet(false,true))return;
+        try {
+            if(closed || draining)return;
+            if(notifications!=null && !notifications.available())return;
+            reconcile();
+            if(closed || draining)return;
+            for(String id:store.candidates()) {
+                if(closed || draining)return;
+                if(notifications!=null && !notifications.available())break;
+                if(running.size()>=maxActive)break;
+                var run=measure(observations,CLAIM,()->store.claim(id,owner,lease));if(run==null)continue;
+                var work=new Work(run);
+                work.task=new FutureTask<>(()-> { execute(work); return null; }) {
+                    @Override protected void done() {
+                        running.remove(run.id(),work);
+                        try{get();}
+                        catch(ExecutionException failure){
+                            telemetry.event("worker.dispatch","error");
+                            LOG.warn("Worker task escaped execution boundary run_id={} error_detail={}",run.id(),org.streamagent.infrastructure.observability.FailureDiagnostics.describe(failure.getCause()));
+                        }
+                        catch(CancellationException ignored){}
+                        catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
                     }
-                    catch(CancellationException ignored){}
-                    catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+                };
+                synchronized(lifecycle) {
+                    if(closed || draining) {
+                        telemetry.event("worker.claim","abandoned");
+                        // The claim already committed. Do not start a model; leave fenced lease recovery to the store.
+                        return;
+                    }
+                    running.put(id,work);threads.execute(work.task);
                 }
-            };
-            running.put(id,work); threads.execute(work.task);
-        }
+            }
+        }finally{polling.set(false);}
     }
     public void renew() {
         var executor=renewalThreads;if(closed || executor==null)return;
@@ -125,8 +140,11 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             throw new IllegalArgumentException("invalid worker recovery limits");
     }
     public void reconcile() {
-        for(var work:running.values())try{if(!store.active(work.run))cancel(work);}
-        catch(RuntimeException failure){report("worker.reconcile",work.run,failure);}
+        for(var work:running.values()) {
+            if(closed || draining)return;
+            try{if(!store.active(work.run))cancel(work);}
+            catch(RuntimeException failure){report("worker.reconcile",work.run,failure);}
+        }
     }
     private void cancel(Work work) {
         try{work.cancel();}catch(RuntimeException failure){report("worker.cancel",work.run,failure);}
@@ -236,29 +254,32 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             store.step(work.run,key,step[1]);
         }
     }
-    @Override public synchronized void start(){
-        if(started || closed)return;
-        if(renewConcurrency<1 || renewConcurrency>32 || renewMs<10 || renewMs>=lease)throw new IllegalArgumentException("invalid worker renewal limits");
-        renewalThreads=new ThreadPoolExecutor(renewConcurrency,renewConcurrency,0,TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<>(maxActive),Thread.ofVirtual().name("worker-renew-",0).factory(),new ThreadPoolExecutor.AbortPolicy());
-        started=true;
-        renewalTimer.scheduleWithFixedDelay(()->{try{renew();}catch(RuntimeException failure){LOG.warn("Worker renewal dispatch failed error_detail={}",org.streamagent.infrastructure.observability.FailureDiagnostics.describe(failure));}},renewMs,renewMs,TimeUnit.MILLISECONDS);
+    @Override public void start(){
+        synchronized(lifecycle) {
+            if(started || closed || draining)return;
+            if(renewConcurrency<1 || renewConcurrency>32 || renewMs<10 || renewMs>=lease)throw new IllegalArgumentException("invalid worker renewal limits");
+            renewalThreads=new ThreadPoolExecutor(renewConcurrency,renewConcurrency,0,TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(maxActive),Thread.ofVirtual().name("worker-renew-",0).factory(),new ThreadPoolExecutor.AbortPolicy());
+            started=true;
+            renewalTimer.scheduleWithFixedDelay(()->{try{renew();}catch(RuntimeException failure){LOG.warn("Worker renewal dispatch failed error_detail={}",org.streamagent.infrastructure.observability.FailureDiagnostics.describe(failure));}},renewMs,renewMs,TimeUnit.MILLISECONDS);
+        }
     }
     @Override public boolean isRunning(){return started && !closed;}
     @Override public int getPhase(){return Integer.MAX_VALUE;}
     @Override public void stop(){close();}
     @Override public void stop(Runnable callback){try{close();}finally{callback.run();}}
-    @PreDestroy public synchronized void close() {
-        if(closed)return;
-        draining=true;
+    @PreDestroy public void close() {
         long end=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(drainMs),renewAt=0;
+        if(!stopping.compareAndSet(false,true))return;
+        synchronized(lifecycle){draining=true;}
+        if(closed)return;
         try {
-            while(!running.isEmpty() && System.nanoTime()<end) {
+            while((!running.isEmpty() || polling.get()) && System.nanoTime()<end) {
                 if(System.nanoTime()>=renewAt){renew();renewAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(Math.max(100,lease/3));}
                 try{Thread.sleep(100);}catch(InterruptedException ex){Thread.currentThread().interrupt();break;}
             }
         }finally {
-            closed=true;
+            synchronized(lifecycle){closed=true;}
             renewalTimer.shutdown();
             var renewals=renewalThreads;if(renewals!=null){renewals.getQueue().clear();renewals.shutdown();}
             try{running.values().forEach(this::cancel);}finally{threads.shutdown();}

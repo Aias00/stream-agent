@@ -450,15 +450,17 @@ public class DurableStore {
     /** Bounded admission budget; a JDBC operation already in flight follows its own timeout. */
     public synchronized int recoverExpired(int batch,long workBudgetMs) {
         if(batch<1 || batch>256 || workBudgetMs<1 || workBudgetMs>5000)throw new IllegalArgumentException("invalid recovery limits");
-        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(workBudgetMs);
         long at=now();
         var expired=expiredPage(recoveryCursor,at,batch);
         if(expired.isEmpty() && !recoveryCursor.equals(RECOVERY_START)) {
             recoveryCursor=RECOVERY_START;expired=expiredPage(recoveryCursor,at,batch);
         }
-        int recovered=0;
+        // Candidate selection follows JDBC timeouts; the processing budget starts after selection.
+        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(workBudgetMs);
+        int recovered=0;boolean attempted=false;
         for(var row:expired) {
-            if(System.nanoTime()>=deadline)break;
+            if(attempted && System.nanoTime()>=deadline)break;
+            attempted=true;
             recoveryCursor=new RecoveryCursor(((Number)row.get("lease_until")).longValue(),(String)row.get("run_id"));
             recovered+=transaction(()-> {
                 String session=(String)row.get("session_id"),id=(String)row.get("run_id");

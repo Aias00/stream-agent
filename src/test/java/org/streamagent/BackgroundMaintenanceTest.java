@@ -31,6 +31,17 @@ class BackgroundMaintenanceTest {
             for(String id:ids)assertEquals("RECOVERY_REQUIRED",f.store.run(id).status());
         }
     }
+    @ParameterizedTest @MethodSource("databases") void slowCandidateQueryDoesNotConsumeTheProcessingBudget(String backend) {
+        try(var f=new DurableStoreTest.Fixture(backend)) {
+            String id=expired(f,"slow candidate selection");
+            var db=org.mockito.Mockito.spy(f.db);
+            org.mockito.Mockito.doAnswer(call->{Thread.sleep(30);return call.callRealMethod();}).when(db)
+                .queryForList(org.mockito.ArgumentMatchers.startsWith("SELECT run_id,session_id,lease_until"),org.mockito.ArgumentMatchers.any(Object[].class));
+            var store=new org.streamagent.infrastructure.persistence.DurableStore(db,new TransactionTemplate(new DataSourceTransactionManager(db.getDataSource())),new com.fasterxml.jackson.databind.ObjectMapper());
+            assertEquals(1,store.recoverExpired(1,1));
+            assertEquals("RECOVERY_REQUIRED",store.run(id).status());
+        }
+    }
     @ParameterizedTest @MethodSource("databases") void recoverySkipsLockedSessionsAndContinuesOtherSessions(String backend)throws Exception {
         try(var f=new DurableStoreTest.Fixture(backend);var threads=Executors.newVirtualThreadPerTaskExecutor()) {
             String locked=expired(f,"locked"),other=expired(f,"other");
