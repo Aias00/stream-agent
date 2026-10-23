@@ -114,6 +114,16 @@ test('a hanging identity check aborts and retries with the pending command intac
   expect(await page.evaluate(()=>subject.state.pending)).toEqual([{command_id:'keep-this-id',client_seq:1,text:'queued'}]);
 });
 
+for(const option of ['refreshIdentity','renewIdentity'])test(`503 during ${option} retries without prompting or losing pending work`,async({page})=>{
+  await subject(page);let checks=0;
+  await page.route('**/api/sessions/fixture-session',route=>{checks++;return route.fulfill({status:checks===1?503:200,contentType:'application/json',body:'{}'});});
+  await page.evaluate(option=>{window.prompts=0;subject.authenticate=async()=>{prompts++;return null;};subject.connect({[option]:true});},option);
+  await expect.poll(()=>page.evaluate(()=>opens),{timeout:5000}).toBe(1);
+  expect(await page.evaluate(()=>prompts)).toBe(0);expect(checks).toBe(2);
+  expect(await page.evaluate(()=>subject.identityToken)).toBe('fixture-token');
+  expect(await page.evaluate(()=>subject.state.pending)).toEqual([{command_id:'keep-this-id',client_seq:1,text:'queued'}]);
+});
+
 test('login waiting has no HTTP deadline and a hanging identity refresh retries',async({page})=>{
   await subject(page);let refreshes=0;
   await page.route('**/api/sessions/fixture-session',route=>route.fulfill({status:401,contentType:'application/json',body:'{}'}));

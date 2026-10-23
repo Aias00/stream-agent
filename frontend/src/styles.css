@@ -19,6 +19,10 @@
   --border: #e5e7df;
   --paper: #fdfdfb;
 }
+.account-login-fields { display: grid; gap: 12px; border: 0; padding: 0; margin: 16px 0; min-width: 0; }
+.account-login-fields label { display: grid; gap: 6px; }
+.account-login-fields input { min-width: 0; width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--paper); }
+.account-login-fields .primary-button { justify-self: start; }
 * {
   box-sizing: border-box;
 }
@@ -1123,7 +1127,7 @@ button svg {
 .account-gate-admin { display: inline-flex; align-items: center; gap: 8px; color: #7e8d7d; font-size: 12px; margin-top: 24px; }
 .profile > div { min-width: 0; }
 .profile strong, .profile > div > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.account-actions { display: flex; gap: 12px; padding: 0 3px 17px; }
+.account-actions { display: flex; flex-wrap: wrap; gap: 12px; padding: 0 3px 17px; }
 .account-actions button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 2px; background: none; color: #728172; font-size: 11px; }
 .account-actions button:hover { color: var(--green); }
 @media (max-width: 600px) {

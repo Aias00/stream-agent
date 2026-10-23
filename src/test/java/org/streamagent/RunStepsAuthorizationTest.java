@@ -33,6 +33,10 @@ class RunStepsAuthorizationTest {
             fixture=new DurableStoreTest.Fixture(backend);
             var security=new SessionSecurity(fixture.db,new ObjectMapper(),true,SessionSecurityTest.SECRET,"test-issuer","test-app");
             ReflectionTestUtils.setField(fixture.store,"security",security);
+            var transaction=new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(fixture.db.getDataSource()));
+            var governance=new org.streamagent.security.TenantGovernance(fixture.db,transaction,true,100,100000,200000);
+            ReflectionTestUtils.setField(fixture.store,"governance",governance);
+            context.registerBean(org.streamagent.security.TenantGovernance.class,()->governance);
             var controller=new ContextController(fixture.store,tasks,null,null,null,null,new TaskMetrics(fixture.db,meters));
             context.registerBean(SessionSecurity.class,()->security);context.registerBean(ContextController.class,()->controller);
             context.register(WebConfiguration.class);context.refresh();

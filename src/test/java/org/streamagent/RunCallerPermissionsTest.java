@@ -42,7 +42,7 @@ class RunCallerPermissionsTest {
             var context=new ContextService(retriever,memory,f.store,f.db,telemetry,true,true,16000,JSON);ReflectionTestUtils.setField(context,"security",security);
             var tools=new ToolSettings(true,true,List.of("math_calculate","memory_put"),8,3,20000,8000,24000,"");
             var registry=new ToolRegistry(tools,f.store,knowledge,memory,JSON);ReflectionTestUtils.setField(registry,"security",security);var available=registry.snapshot(run.sessionId());assertEquals(2,available.size());
-            var engine=new ToolEngine(new ToolLedger(f.db,f.store),f.store,tools,telemetry);ReflectionTestUtils.setField(engine,"security",security);
+            var engine=new ToolEngine(new ToolLedger(f.db,f.store),f.store,tools,telemetry,new ToolConcurrency(f.db,f.store,new ToolConcurrencySettings(),telemetry));ReflectionTestUtils.setField(engine,"security",security);
             var budget=new ModelBudget(f.db,f.store,new ModelSettings());ReflectionTestUtils.setField(budget,"security",security);
             try(var ignored=budget.open(run)) {
                 assertEquals(NARROW,security.identity(run.sessionId()).permissions());assertTrue(registry.snapshot(run.sessionId()).isEmpty());

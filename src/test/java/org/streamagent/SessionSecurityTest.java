@@ -12,6 +12,21 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SessionSecurityTest {
+    @Test void databaseFailureDuringLocalIdentityVerificationIsNotAnInvalidCredential() {
+        try(var f=new DurableStoreTest.Fixture("h2")) {
+            var security=new SessionSecurity(f.db,new ObjectMapper(),true,SECRET,"test-issuer","test-app");
+            var local=org.mockito.Mockito.mock(org.streamagent.security.UserLogins.class);
+            var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+            beans.registerSingleton("local",local);
+            org.springframework.test.util.ReflectionTestUtils.setField(security,"logins",beans.getBeanProvider(org.streamagent.security.UserLogins.class));
+            org.mockito.Mockito.when(local.enabled()).thenReturn(true);
+            var outage=new org.springframework.jdbc.CannotGetJdbcConnectionException("fixture unavailable");
+            org.mockito.Mockito.when(local.identity("sa_fixture")).thenThrow(outage);
+            assertSame(outage,assertThrows(org.springframework.jdbc.CannotGetJdbcConnectionException.class,()->security.verify("Bearer sa_fixture")));
+            org.mockito.Mockito.doThrow(new org.streamagent.security.UserLogins.Rejected(401,"invalid_login")).when(local).identity("sa_fixture");
+            assertThrows(DurableStore.ProtocolException.class,()->security.verify("Bearer sa_fixture"));
+        }
+    }
     static final String SECRET="test-secret-at-least-thirty-two-bytes-long";
     static String token(String tenant,String user,String scope,String issuer,String audience,long expires)throws Exception {
         var claims=new JWTClaimsSet.Builder().issuer(issuer).audience(audience).subject(user).claim("tenant_id",tenant).claim("scope",scope).claim("display_name","Alice").claim("locale","zh-CN").claim("email","must-not-enter-context@example.com").expirationTime(new Date(expires)).build();

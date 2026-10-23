@@ -27,8 +27,74 @@ spec:
               service:
                 name: agent-gateway
                 port: {name: http}
+          - path: /invite.html
+            pathType: Exact
+            backend:
+              service:
+                name: agent-gateway
+                port: {name: http}
+          - path: /invite.js
+            pathType: Exact
+            backend:
+              service:
+                name: agent-gateway
+                port: {name: http}
+          - path: /invite.css
+            pathType: Exact
+            backend:
+              service:
+                name: agent-gateway
+                port: {name: http}
           - path: /api/sessions
             pathType: Prefix
+            backend:
+              service:
+                name: agent-gateway
+                port: {name: http}
+          - path: /api/identity
+            pathType: Exact
+            backend:
+              service:
+                name: agent-gateway
+                port: {name: http}
+          - path: /api/login
+            pathType: Prefix
+            backend:
+              service:
+                name: agent-gateway
+                port: {name: http}
+          - path: /api/tenant-admin
+            pathType: Prefix
+            backend:
+              service:
+                name: agent-gateway
+                port: {name: http}
+          - path: /assets
+            pathType: Prefix
+            backend:
+              service:
+                name: agent-gateway
+                port: {name: http}
+          - path: /chat-controller.js
+            pathType: Exact
+            backend:
+              service:
+                name: agent-gateway
+                port: {name: http}
+          - path: /client-ownership.js
+            pathType: Exact
+            backend:
+              service:
+                name: agent-gateway
+                port: {name: http}
+          - path: /account-storage.js
+            pathType: Exact
+            backend:
+              service:
+                name: agent-gateway
+                port: {name: http}
+          - path: /third-party-notices.txt
+            pathType: Exact
             backend:
               service:
                 name: agent-gateway

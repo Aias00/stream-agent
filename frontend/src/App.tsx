@@ -52,6 +52,9 @@ import {
   type ChatRun,
   type ChatSnapshot,
 } from "/chat-controller.js";
+import { UserAccountLogin } from "./UserAccountLogin";
+import { TenantManagement } from "./TenantManagement";
+import { AccountSecurity } from "./AccountSecurity";
 
 const ControllerContext = createContext<ChatController | null>(null);
 const labels: Record<string, string> = {
@@ -463,6 +466,8 @@ function Sidebar({
             <span className={`connection-dot${snapshot.ready ? " online" : ""}`} />
           </div>
           {snapshot.account && <div className="account-actions">
+            {snapshot.config.user_login?.enabled&&<AccountSecurity accountKey={snapshot.account.accountKey}/>}
+            <TenantManagement controller={controller} />
             <button type="button" id="switch-account" onClick={() => controller.logoutAccount().catch(ignoreReportedError)}><RotateCcw size={13} />切换账户</button>
             <button type="button" id="logout-account" onClick={() => controller.logoutAccount().catch(ignoreReportedError)}><LogOut size={13} />退出登录</button>
           </div>}
@@ -566,10 +571,12 @@ function ClientAlerts({ snapshot }: { snapshot: ChatSnapshot }) {
 
 function Login({ visible, cancellable, creating, accountGate = false }: { visible: boolean; cancellable: boolean; creating: boolean; accountGate?: boolean }) {
   const controller = useController();
+  const snapshot = useSyncExternalStore(controller.subscribe,controller.getSnapshot);
   const [token, setToken] = useState("");
   useEffect(() => {
     if (!visible) setToken("");
   }, [visible]);
+  if(snapshot.config.user_login?.enabled)return <UserAccountLogin controller={controller} snapshot={snapshot} visible={visible} cancellable={cancellable} creating={creating} />;
   return (
     <form
       id="identity-login"
@@ -780,9 +787,9 @@ function AccountWorkspace({ restart }: { restart: () => void }) {
   useEffect(() => {
     if (!snapshot.accountLoggedOut) return;
     let current = true;
-    controller.logoutAccount({broadcast:false}).catch(ignoreReportedError).finally(() => {
+    controller.logoutAccount({broadcast:false}).then(() => {
       if (current) restart();
-    });
+    }).catch(ignoreReportedError);
     return () => { current = false; };
   }, [controller, snapshot.accountLoggedOut]);
   const drafts = useRef(new Map<string, string>());
@@ -794,12 +801,13 @@ function AccountWorkspace({ restart }: { restart: () => void }) {
   }
   return (
     <ControllerContext.Provider value={controller}>
-      {snapshot.accountLocked ? <AccountGate snapshot={snapshot} /> : <ConversationWorkspace key={`${snapshot.accountEpoch}:${snapshot.sessionId || "initial"}`} controller={controller} snapshot={snapshot} drafts={drafts.current} />}
+      {snapshot.accountLocked ? <AccountGate snapshot={snapshot} restart={restart} /> : <ConversationWorkspace key={`${snapshot.accountEpoch}:${snapshot.sessionId || "initial"}`} controller={controller} snapshot={snapshot} drafts={drafts.current} />}
     </ControllerContext.Provider>
   );
 }
 
-function AccountGate({ snapshot }: { snapshot: ChatSnapshot }) {
+function AccountGate({ snapshot, restart }: { snapshot: ChatSnapshot; restart: () => void }) {
+  const controller=useController();
   return <main id="account-gate" className="account-gate" aria-label="账户登录">
     <a className="brand" href="/"><BrandMark /><span>stream<span className="brand-light">agent</span><span className="brand-period">.</span></span></a>
     <section className="account-gate-card">
@@ -808,9 +816,11 @@ function AccountGate({ snapshot }: { snapshot: ChatSnapshot }) {
       <h1>验证身份，继续对话。</h1>
       <p className="account-gate-description">登录成功后恢复此账户保存在当前浏览器的历史与待确认消息。切换账户后，各自的对话独立保存。</p>
       <Login visible={snapshot.authPrompt} cancellable={false} creating={false} accountGate />
+      {snapshot.logoutPending && <p role="status">正在退出服务器登录会话…</p>}
+      {snapshot.logoutError && <div role="alert"><p>{snapshot.logoutError}</p><button id="retry-server-logout" disabled={snapshot.logoutPending} onClick={()=>controller.retryLogout().then(restart).catch(ignoreReportedError)}>重试服务器退出</button></div>}
       {!snapshot.authPrompt && !snapshot.stopped && <p id="status" className="account-gate-status" role="status"><LoaderCircle size={15} className="spin" />{snapshot.status}</p>}
       <ClientAlerts snapshot={snapshot} />
-      <p className="account-gate-note">验证成功前不会打开本地会话历史。退出登录不会删除已保存的对话或停止已接受的任务。</p>
+      <p className="account-gate-note">验证成功前不会打开本地会话历史。退出登录不会删除已保存的对话。{snapshot.config.user_login?.enabled ? '账号登录退出后会撤销该登录会话，并取消由它接受的活动任务。' : '已接受的任务继续执行。'}</p>
     </section>
     <a className="account-gate-admin" href="/admin/" target="_blank" rel="noopener noreferrer"><ShieldCheck size={14} />管理后台<ArrowRight size={13} /></a>
   </main>;

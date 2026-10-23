@@ -48,6 +48,7 @@ export interface ChatConfig {
   readonly mode: string;
   readonly server_tts: boolean;
   readonly auth_required?: boolean;
+  readonly user_login?: {readonly enabled: boolean;readonly externalJwt: boolean;readonly oidc?: boolean};
   readonly [key: string]: unknown;
 }
 
@@ -72,6 +73,8 @@ export interface ChatSnapshot {
   readonly accountLocked: boolean;
   readonly accountEpoch: number;
   readonly accountLoggedOut: boolean;
+  readonly logoutError?: string | null;
+  readonly logoutPending?: boolean;
   readonly state: ChatState | null;
   readonly conversations: readonly ConversationSummary[];
   readonly switching: boolean;
@@ -212,6 +215,7 @@ export interface RunDetails {
 }
 
 export class ChatController {
+  tenantAdminRequest<T>(path: string, options?: RequestInit): Promise<T>;
   constructor();
   readonly subscribe: (listener: () => void) => () => void;
   readonly getSnapshot: () => ChatSnapshot;
@@ -224,7 +228,9 @@ export class ChatController {
   /** Clears loaded account state and waits for durable storage ownership to be released. */
   logoutAccount(options?: {broadcast?: boolean}): Promise<void>;
   dismissError(id: number): void;
-  login(token: string): Promise<void>;
+  login(token: string, csrf?: string): Promise<void>;
+  renewLogin(token: string, csrf: string, signal?: AbortSignal): Promise<void>;
+  retryLogout(): Promise<unknown>;
   /** Cancels new-conversation or existing-session authentication; pending commands are preserved. */
   cancelLogin(): Promise<void>;
   newConversation(agentId?: string): Promise<void>;

@@ -44,9 +44,9 @@ python3 scripts/evaluate-rag.py /path/to/labels.jsonl --url http://127.0.0.1:180
 | `AGENT_TOOLS_MAX_ROUNDS` | 3 | 规划轮数，1–8 |
 | `AGENT_TOOLS_BUDGET_MS` | 20000 | 规划、调用和退避共用的总时限 |
 
-仅只读工具的网络 I/O、超时、HTTP 429/5xx，以及明确标记的临时不可用 / sandbox 忙等错误可重试。MCP 429/5xx 进入该分类；协议错误、参数错误、MCP 404 会话失效、业务 isError、结果超限不重试。写工具不自动重试；外部结果未知时仍停任务，保留 UNKNOWN 和原有幂等台账。
+仅只读工具的网络 I/O、超时、HTTP 429/5xx，以及明确标记的临时不可用 / sandbox 忙 / 共享工具容量满额等错误可重试。MCP 429/5xx 进入该分类；协议错误、参数错误、MCP 404 会话失效、业务 isError、结果超限不重试。写工具不自动重试；外部结果未知时仍停任务，保留 UNKNOWN 和原有幂等台账。
 
-每次实际调用前检查执行 fence / deadline，并持久化 attempts；结果 API `/api/sessions/{session}/runs/{run}/tools` 返回该计数。进程在计数落库后、网络请求前崩溃时，它代表已获准尝试次数，不是远端已执行次数。模型换 call id 再请求算新逻辑调用，也消耗 maxCalls；最坏实际调用数为 maxCalls × (1 + retries)，同时受总时限限制。重启不会自动重新执行未完成工具调用。`agent.operations` 的 operation=`agent.tool.retry` 记录安排的重试。
+工具实际执行还受[跨 Worker 并发准入](tools-mcp-sandbox.md#跨-worker-并发准入)限制，退避不占用工具许可。每次实际调用前检查执行 fence / deadline，并持久化 attempts；结果 API `/api/sessions/{session}/runs/{run}/tools` 返回该计数。容量拒绝会消耗只读重试预算，但不会增加 attempts；该计数仅在获得许可并完成调用前校验后增加。进程在计数落库后、网络请求前崩溃时，它代表已获准尝试次数，不是远端已执行次数。模型换 call id 再请求算新逻辑调用，也消耗 maxCalls；最坏实际调用数为 maxCalls × (1 + retries)，同时受总时限限制。重启不会自动重新执行未完成工具调用。`agent.operations` 的 operation=`agent.tool.retry` 记录安排的重试。
 
 ## token 消耗如何控制与审计
 

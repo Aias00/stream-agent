@@ -51,7 +51,7 @@ async function startServer(auth) {
     java,
     [
       "-jar",
-      "target/stream-agent-0.1.0-SNAPSHOT.jar",
+      (process.env.AGENT_TEST_JAR || "target/stream-agent-0.1.0-SNAPSHOT.jar"),
       `--server.port=${port}`,
       "--agent.grpc.port=0",
       "--agent.models.mode=compatible",

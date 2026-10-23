@@ -89,7 +89,7 @@ class ContextBudgetIntegrationTest {
             var memory=new MemoryService(f.db,f.store,new DeploymentSettings("all"));var knowledge=new KnowledgeService(f.db,f.store,JSON);
             var settings=upstream.settings();var models=new CompatibleModels(settings,JSON);var budgets=new ModelBudget(f.db,f.store,settings);
             var toolSettings=new ToolSettings(true,false,List.of("clock_now"),8,3,20000,8000,4000,"");
-            var registry=new ToolRegistry(toolSettings,f.store,knowledge,memory,JSON);var engine=new ToolEngine(new ToolLedger(f.db,f.store),f.store,toolSettings,telemetry);
+            var registry=new ToolRegistry(toolSettings,f.store,knowledge,memory,JSON);var engine=new ToolEngine(new ToolLedger(f.db,f.store),f.store,toolSettings,telemetry,new ToolConcurrency(f.db,f.store,new ToolConcurrencySettings(),telemetry));
             var tools=new AgentTools(models,registry,engine,toolSettings,f.store,telemetry,null,null);
             var baseline=run(f,binding,1,"x");
             try(var ignored=budgets.open(baseline)) {

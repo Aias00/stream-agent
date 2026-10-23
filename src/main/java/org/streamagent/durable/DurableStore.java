@@ -66,7 +66,7 @@ public class DurableStore {
     public void revoke(String session) {
         sessionTransaction(session,()-> {
             for(var row:db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')",session))cancelRun(session,(String)row.get("run_id"),"session_revoked");
-            db.update("UPDATE agent_session SET identity_expires_at=-1,token_hash='',connection_epoch=connection_epoch+1 WHERE session_id=?",session);return null;
+            db.update("UPDATE agent_session SET identity_expires_at=-1,token_hash='',connection_epoch=connection_epoch+1,connection_lease_until=0 WHERE session_id=?",session);return null;
         });
     }
     private Map<String,Object> lock(String session) {
@@ -75,6 +75,10 @@ public class DurableStore {
         return rows.getFirst();
     }
     private long number(Map<String,Object> row, String key) { return ((Number) row.get(key)).longValue(); }
+    private void requireBinding(Map<String,Object> row,Binding binding,long expected) {
+        if(number(row,"connection_epoch")!=binding.epoch() || governance!=null && governance.enabled() && number(row,"connection_lease_until")<=now())
+            throw new ProtocolException("stale_connection",expected);
+    }
     public void authenticate(String session, String token, String stream) {
         if(security!=null)security.identity(session);
         authenticateCapability(session,token,stream);
@@ -96,31 +100,83 @@ public class DurableStore {
                     for(var active:db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')",session))cancelRun(session,(String)active.get("run_id"),"permissions_changed");
                 }
             }catch(java.io.IOException ex){throw org.streamagent.security.SessionSecurity.denied();}
-            security.bind(session,identity);db.update("UPDATE agent_session SET connection_epoch=connection_epoch+1 WHERE session_id=?",session);return null;
+            security.bind(session,identity);db.update("UPDATE agent_session SET connection_epoch=connection_epoch+1,connection_lease_until=0 WHERE session_id=?",session);return null;
         });
         if(governance==null)refresh.get();else governance.session(session,refresh);
     }
     public Binding attach(String session, String token, String stream, long cursor) {
-        return transaction(() -> {
+        java.util.function.Supplier<Binding> attach=()->transaction(() -> {
             var row = lock(session); authenticate(session, token, stream);
             if(security!=null)security.require(session,"runs:read");
             long high = number(row,"server_seq");
             if (cursor < 0 || cursor > high) throw new ProtocolException("invalid_server_cursor", 0);
             long epoch = number(row,"connection_epoch") + 1;
-            db.update("UPDATE agent_session SET connection_epoch=? WHERE session_id=?", epoch, session);
+            long until=0;
+            if(governance!=null && governance.enabled()) {
+                long at=now();governance.checkConnectionAdmission(session,at);until=at+governance.connectionLeaseMs();
+            }
+            db.update("UPDATE agent_session SET connection_epoch=?,connection_lease_until=? WHERE session_id=?",epoch,until,session);
             return new Binding(session, epoch, number(row,"client_seq") + 1, high, number(row,"event_floor"));
         });
+        return governance==null?attach.get():governance.session(session,attach);
     }
     public boolean owns(Binding binding) {
         if(security!=null && security.enabled()){try{security.require(binding.sessionId(),"runs:read");}catch(ProtocolException ex){return false;}}
+        if(governance!=null && governance.enabled())return db.queryForObject("SELECT COUNT(*) FROM agent_session WHERE session_id=? AND connection_epoch=? AND connection_lease_until>?",Integer.class,binding.sessionId(),binding.epoch(),now())==1;
         return db.queryForObject("SELECT connection_epoch FROM agent_session WHERE session_id=?", Long.class, binding.sessionId()) == binding.epoch();
+    }
+    public long connectionRenewMs(){return governance==null || !governance.enabled()?Long.MAX_VALUE:governance.connectionLeaseMs()/3;}
+    public record ConnectionCheckpoint(long highWater,long validUntil){}
+    /** Timed replay only: admission already verified the identity; every authorization revocation fences its epoch.
+     * Command transactions still perform full identity and policy checks. Never renew an expired or replaced lease. */
+    public Map<Binding,ConnectionCheckpoint> connectionCheckpoints(Collection<Binding> bindings,Collection<Binding> renew) {
+        if(bindings.size()>512 || renew.size()>512 || !bindings.containsAll(renew))throw new IllegalArgumentException("invalid checkpoint batch");
+        if(bindings.isEmpty())return Map.of();
+        var ids=new TreeSet<String>();for(var binding:bindings)ids.add(binding.sessionId());
+        var renewing=new TreeMap<String,Long>();for(var binding:renew)renewing.merge(binding.sessionId(),binding.epoch(),Math::max);
+        java.util.function.Supplier<Map<Binding,ConnectionCheckpoint>> read=()->{
+            boolean leased=connectionRenewMs()!=Long.MAX_VALUE;boolean authenticated=security!=null && security.enabled();
+            if(leased && !renewing.isEmpty())db.queryForList("SELECT session_id FROM agent_session WHERE session_id IN ("+String.join(",",Collections.nCopies(renewing.size(),"?"))+") ORDER BY session_id FOR UPDATE",String.class,renewing.keySet().toArray());
+            if(leased && !renewing.isEmpty()) {
+                long at=now();
+                var args=new ArrayList<Object>();args.add(at+governance.connectionLeaseMs());args.add(at);
+                args.addAll(renewing.keySet());for(var entry:renewing.entrySet()){args.add(entry.getKey());args.add(entry.getValue());}
+                if(authenticated)args.add(at);
+                db.update("UPDATE agent_session SET connection_lease_until=? WHERE connection_lease_until>? AND session_id IN ("+String.join(",",Collections.nCopies(renewing.size(),"?"))+") AND connection_epoch=CASE session_id "+"WHEN ? THEN ? ".repeat(renewing.size())+"ELSE -1 END"+(authenticated?" AND identity_expires_at>?":""),args.toArray());
+            }
+            var rows=db.queryForList("SELECT session_id,connection_epoch,connection_lease_until,server_seq,identity_expires_at FROM agent_session WHERE session_id IN ("+String.join(",",Collections.nCopies(ids.size(),"?"))+")",ids.toArray());
+            long checkedAt=now();
+            var indexed=new HashMap<String,Map<String,Object>>();for(var row:rows)indexed.put((String)row.get("session_id"),row);
+            var result=new HashMap<Binding,ConnectionCheckpoint>();
+            for(var binding:bindings) {
+                var row=indexed.get(binding.sessionId());if(row==null || number(row,"connection_epoch")!=binding.epoch())continue;
+                long until=leased?number(row,"connection_lease_until"):Long.MAX_VALUE;
+                if(authenticated)until=Math.min(until,number(row,"identity_expires_at"));
+                if(until<=checkedAt)continue;
+                result.put(binding,new ConnectionCheckpoint(number(row,"server_seq"),until));
+            }
+            return Map.copyOf(result);
+        };
+        if(renewing.isEmpty() || connectionRenewMs()==Long.MAX_VALUE)return read.get();
+        var tenants=db.queryForList("SELECT DISTINCT tenant_id FROM agent_session WHERE session_id IN ("+String.join(",",Collections.nCopies(renewing.size(),"?"))+") ORDER BY tenant_id",String.class,renewing.keySet().toArray());
+        return tenants.isEmpty()?Map.of():governance.connectionRenewals(tenants,read);
+    }
+    public boolean renewConnection(Binding binding) {
+        if(governance==null || !governance.enabled())return true;
+        return governance.session(binding.sessionId(),()->sessionTransaction(binding.sessionId(),()->{
+            long at=now();if(!owns(binding))return false;
+            return db.update("UPDATE agent_session SET connection_lease_until=? WHERE session_id=? AND connection_epoch=? AND connection_lease_until>?",at+governance.connectionLeaseMs(),binding.sessionId(),binding.epoch(),at)==1;
+        }));
+    }
+    public void detach(Binding binding) {
+        if(governance!=null && governance.enabled())db.update("UPDATE agent_session SET connection_lease_until=0 WHERE session_id=? AND connection_epoch=?",binding.sessionId(),binding.epoch());
     }
     public Accepted accept(Binding b,Command c){return accept(b,c,null);}
     public Accepted accept(Binding b, Command c,org.streamagent.security.SessionSecurity.Identity caller) {
         if (c.id() == null || !c.id().matches("[A-Za-z0-9_-]{1,64}") || c.seq() < 1) throw new ProtocolException("invalid_command", 0);
         java.util.function.Supplier<Accepted> accept=()->transaction(() -> {
             var session = lock(b.sessionId()); long expected = number(session,"client_seq") + 1;
-            if (number(session,"connection_epoch") != b.epoch()) throw new ProtocolException("stale_connection", expected);
+            requireBinding(session,b,expected);
             if(security!=null)security.require(b.sessionId(),c.type().equals("interrupt")?"runs:cancel":"runs:execute");
             if(security!=null && caller!=null)security.requireCaller(b.sessionId(),caller,c.type().equals("interrupt")?"runs:cancel":"runs:execute",false);
             String fingerprint = fingerprint(c);
@@ -147,8 +203,9 @@ public class DurableStore {
                 if(governance!=null)governance.checkAdmission(b.sessionId());
                 for (var old : db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')", b.sessionId())) cancelRun(b.sessionId(), (String)old.get("run_id"), "superseded");
                 run = UUID.randomUUID().toString(); long at = now();
-                String callerPermissions=security!=null && security.enabled()?json(new TreeSet<>((caller==null?security.identity(b.sessionId()):caller).permissions())):null;
-                db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,input_audio,output_text,created_at,updated_at,trace_parent,caller_permissions_json) VALUES(?,?,?,'CREATED',?,?, '',?,?,?,?)", run,b.sessionId(),c.id(),text == null ? "" : text,audio,at,at,org.streamagent.observability.ExecutionTelemetry.validParent(c.traceParent())?c.traceParent():"",callerPermissions);
+                var submitter=security!=null && security.enabled()?(caller==null?security.identity(b.sessionId()):caller):null;
+                String callerPermissions=submitter==null?null:json(new TreeSet<>(submitter.permissions()));
+                db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,input_audio,output_text,created_at,updated_at,trace_parent,caller_permissions_json,login_session_id) VALUES(?,?,?,'CREATED',?,?, '',?,?,?,?,?)", run,b.sessionId(),c.id(),text == null ? "" : text,audio,at,at,org.streamagent.observability.ExecutionTelemetry.validParent(c.traceParent())?c.traceParent():"",callerPermissions,submitter==null?null:submitter.loginSession());
                 append(b.sessionId(), ServerEvent.newBuilder().setType("run.created").setGenerationId(run).setCommandId(c.id()).setText(text == null ? "" : text));
             }
             db.update("INSERT INTO agent_command(command_id,session_id,client_seq,fingerprint,run_id) VALUES(?,?,?,?,?)",c.id(),b.sessionId(),c.seq(),fingerprint,run);
@@ -176,6 +233,7 @@ public class DurableStore {
         }
     }
     public ServerEvent append(String session, ServerEvent.Builder event) {
+        if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("output append requires a transaction");
         // Caller holds session row lock and transaction; sequence rolls back with the event.
         long seq = db.queryForObject("SELECT server_seq FROM agent_session WHERE session_id=?",Long.class,session) + 1;
         String id = UUID.randomUUID().toString();
@@ -185,7 +243,11 @@ public class DurableStore {
         }
         ServerEvent built = event.setSessionId(session).setServerSeq(seq).setEventId(id).build();
         db.update("UPDATE agent_session SET server_seq=? WHERE session_id=?",seq,session);
-        db.update("INSERT INTO agent_event(event_id,session_id,server_seq,event_payload,created_at,run_id,output_seq) VALUES(?,?,?,?,?,?,?)",id,session,seq,built.toByteArray(),now(),built.getGenerationId(),built.getOutputSeq());
+        long emittedAt=now();
+        db.update("INSERT INTO agent_event(event_id,session_id,server_seq,event_payload,created_at,run_id,output_seq) VALUES(?,?,?,?,?,?,?)",id,session,seq,built.toByteArray(),emittedAt,built.getGenerationId(),built.getOutputSeq());
+        // INSERT ... SELECT uses the current registry view in MySQL's locking write statement.
+        // No per-event cursor can skip a transaction that commits later than another Session.
+        db.update("INSERT INTO agent_output_active(scope_key,session_id,target_seq,next_at) SELECT scope_key,?,?,? FROM agent_output_projection_scope ON DUPLICATE KEY UPDATE target_seq=GREATEST(target_seq,VALUES(target_seq))",session,seq,emittedAt);
         if (!Set.of("text.delta","audio.chunk").contains(built.getType()))
             db.update("INSERT INTO agent_outbox(event_id,session_id,server_seq) VALUES(?,?,?)",id,session,seq);
         return built;
@@ -209,7 +271,7 @@ public class DurableStore {
     public void acknowledge(Binding binding,long received,long sent) {
         transaction(()-> {
             var row=lock(binding.sessionId());
-            if(number(row,"connection_epoch")!=binding.epoch())throw new ProtocolException("stale_connection",0);
+            requireBinding(row,binding,0);
             if(received<0 || received>sent || received>number(row,"server_seq"))throw new ProtocolException("invalid_event_ack",0);
             if(received>number(row,"received_seq"))db.update("UPDATE agent_session SET received_seq=? WHERE session_id=?",received,binding.sessionId());
             return null;
@@ -218,7 +280,7 @@ public class DurableStore {
     public void played(Binding binding,String runId,long outputSeq) {
         transaction(()-> {
             var row=lock(binding.sessionId());
-            if(number(row,"connection_epoch")!=binding.epoch())throw new ProtocolException("stale_connection",0);
+            requireBinding(row,binding,0);
             Run run=run(runId);if(run==null||!run.sessionId().equals(binding.sessionId()))throw new ProtocolException("invalid_playback_ack",0);
             long previous=db.queryForObject("SELECT played_output_seq FROM agent_run WHERE run_id=?",Long.class,runId);
             if(outputSeq<=previous)return null;
@@ -233,13 +295,30 @@ public class DurableStore {
     }
     public void discarded(Binding binding,String runId) {
         transaction(()-> {
-            var row=lock(binding.sessionId());if(number(row,"connection_epoch")!=binding.epoch())throw new ProtocolException("stale_connection",0);
+            var row=lock(binding.sessionId());requireBinding(row,binding,0);
             if(db.update("UPDATE agent_run SET playback_discarded=1 WHERE session_id=? AND run_id=?",binding.sessionId(),runId)!=1)throw new ProtocolException("invalid_playback_ack",0);return null;
         });
     }
     public List<String> sessions() {return db.queryForList("SELECT session_id FROM agent_session ORDER BY session_id",String.class);}
+    /** Keyset paging keeps maintenance work bounded independently of historical session count. */
+    public List<String> sessionPage(String after,int limit) {
+        if(after==null || limit<1 || limit>1024)throw new IllegalArgumentException("invalid session page");
+        return db.queryForList("SELECT session_id FROM agent_session WHERE session_id>? ORDER BY session_id LIMIT ?",String.class,after,limit);
+    }
+    /** Disjoint primary-key ranges cover the entire ID space without hashing every stored row. */
+    public List<String> sessionPage(int shard,String after,int limit) {
+        if(shard<0 || shard>=org.streamagent.output.OutputMaintenance.SHARDS || after==null || limit<1 || limit>1024)throw new IllegalArgumentException("invalid maintenance shard page");
+        String digits="0123456789abcdef";var parameters=new ArrayList<Object>();parameters.add(after);
+        StringBuilder sql=new StringBuilder("SELECT session_id FROM agent_session WHERE session_id>?");
+        if(shard>0){sql.append(" AND session_id>=?");parameters.add(digits.substring(shard,shard+1));}
+        if(shard<15){sql.append(" AND session_id<?");parameters.add(digits.substring(shard+1,shard+2));}
+        sql.append(" ORDER BY session_id LIMIT ?");parameters.add(limit);return db.queryForList(sql.toString(),String.class,parameters.toArray());
+    }
     public long highWater(String session) {return db.queryForObject("SELECT server_seq FROM agent_session WHERE session_id=?",Long.class,session);}
     public long floor(String session) {return db.queryForObject("SELECT event_floor FROM agent_session WHERE session_id=?",Long.class,session);}
+    public boolean hasActiveRun(String session) {
+        return db.queryForObject("SELECT COUNT(*) FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')",Integer.class,session)>0;
+    }
     public int trim(String session,long retentionMs) {
         if(retentionMs<=0)return 0;
         return transaction(()-> {
@@ -265,16 +344,22 @@ public class DurableStore {
         return result.isEmpty()?null:result.getFirst();
     }
     public String traceParent(String id){return db.queryForObject("SELECT trace_parent FROM agent_run WHERE run_id=?",String.class,id);}
-    public List<String> candidates() { return db.queryForList("SELECT run_id FROM agent_run WHERE status='CREATED' ORDER BY created_at LIMIT 32",String.class); }
+    public List<String> candidates() {
+        if(governance!=null && governance.enabled())return governance.candidates(now());
+        return db.queryForList("SELECT run_id FROM agent_run WHERE status='CREATED' ORDER BY created_at,run_id LIMIT 32",String.class);
+    }
     public Run claim(String id, String owner, long lease) {
         Run initial = run(id); if (initial == null) return null;
-        return transaction(() -> {
+        java.util.function.Supplier<Run> claim=()->transaction(() -> {
             lock(initial.sessionId()); Run current = run(id);
             if (!current.status().equals("CREATED")) return null;
+            long at=now();if(governance!=null && !governance.canExecute(current.sessionId(),at))return null;
             db.update("UPDATE agent_run SET status='RUNNING',owner_id=?,execution_epoch=execution_epoch+1,lease_until=?,started_at=?,updated_at=? WHERE run_id=?",owner,now()+lease,now(),now(),id);
+            if(governance!=null)governance.dispatched(current.sessionId(),at);
             append(current.sessionId(),ServerEvent.newBuilder().setType("generation.started").setGenerationId(id).setRequestId(current.commandId()));
             return run(id);
         });
+        return governance==null?claim.get():governance.session(initial.sessionId(),claim);
     }
     public boolean active(Run run) {
         if(security!=null && security.enabled()){try{security.identity(run.sessionId());}catch(ProtocolException ex){return false;}}

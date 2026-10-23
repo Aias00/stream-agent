@@ -1,0 +1,432 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+tests:
+  - name: login cleanup failures retain worker and table scope
+    interval: 1m
+    input_series:
+      - series: 'agent_login_cleanup_failures_total{job="stream-agent",instance="worker-a",table="tokens"}'
+        values: '0+1x10'
+      - series: 'agent_login_cleanup_failures_total{job="stream-agent",instance="worker-b",table="tokens"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AgentLoginCleanupFailures
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AgentLoginCleanupFailures
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a, table: tokens}
+            exp_annotations: {summary: "Login cleanup is failing for this worker and table"}
+  - name: login cleanup staleness ignores disabled workers and clears on recovery
+    interval: 1m
+    input_series:
+      - series: 'agent_login_cleanup_last_success{job="stream-agent",instance="worker-a",table="tokens"}'
+        values: '1+0x6 420+60x3'
+      - series: 'agent_login_cleanup_last_success{job="stream-agent",instance="worker-a",table="sessions"}'
+        values: '0+60x10'
+      - series: 'agent_login_cleanup_last_success{job="stream-agent",instance="worker-b",table="tokens"}'
+        values: '0+60x10'
+      - series: 'agent_login_cleanup_last_success{job="stream-agent",instance="disabled",table="tokens"}'
+        values: '0+0x10'
+      - series: 'agent_login_cleanup_enabled{job="stream-agent",instance="worker-a"}'
+        values: '1+0x10'
+      - series: 'agent_login_cleanup_enabled{job="stream-agent",instance="worker-b"}'
+        values: '1+0x10'
+      - series: 'agent_login_cleanup_enabled{job="stream-agent",instance="disabled"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AgentLoginCleanupStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a, table: tokens}
+            exp_annotations: {summary: "Login cleanup has not succeeded recently for this worker and table"}
+      - eval_time: 8m
+        alertname: AgentLoginCleanupStale
+        exp_alerts: []
+  - name: database failures become firing after two minutes and clear after recovery
+    interval: 1m
+    input_series:
+      - series: 'agent_database_unavailable_responses_total{instance="gateway-a"}'
+        values: '0+1x5 5+0x10'
+      - series: 'agent_database_unavailable_responses_total{instance="gateway-b"}'
+        values: '0+0x16'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AgentDatabaseUnavailableResponses
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AgentDatabaseUnavailableResponses
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable"}
+      - eval_time: 11m
+        alertname: AgentDatabaseUnavailableResponses
+        exp_alerts: []
+  - name: idle traffic never fires
+    interval: 1m
+    input_series:
+      - series: 'agent_database_unavailable_responses_total{instance="gateway-a"}'
+        values: '0+0x12'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AgentDatabaseUnavailableResponses
+        exp_alerts: []
+  - name: counter reset still detects subsequent failures
+    interval: 1m
+    input_series:
+      - series: 'agent_database_unavailable_responses_total{instance="gateway-a"}'
+        values: '10 11 0 1 2 3'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentDatabaseUnavailableResponses
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable"}
+  - name: a single increment can fire within the rolling window then clears
+    interval: 1m
+    input_series:
+      - series: 'agent_database_unavailable_responses_total{instance="gateway-a"}'
+        values: '0 1+0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentDatabaseUnavailableResponses
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable"}
+      - eval_time: 8m
+        alertname: AgentDatabaseUnavailableResponses
+        exp_alerts: []
+  - name: Kubernetes and Compose scrape failures fire but unrelated jobs do not
+    interval: 1m
+    input_series:
+      - series: 'up{job="stream-agent-pods",instance="runtime-a",namespace="stream-agent",pod="runtime-a"}'
+        values: '0+0x4'
+      - series: 'up{job="stream-agent",instance="gateway-a"}'
+        values: '0+0x4'
+      - series: 'up{job="unrelated-service",instance="other"}'
+        values: '0+0x4'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentScrapeUnavailable
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent-pods, instance: runtime-a, namespace: stream-agent, pod: runtime-a}
+            exp_annotations: {summary: "Agent metrics scrape unavailable"}
+          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-a}
+            exp_annotations: {summary: "Agent metrics scrape unavailable"}
+  - name: a healthy replica must not mask another replica's stale aggregate
+    interval: 1m
+    input_series:
+      - series: 'agent_tasks_aggregate_timestamp{instance="stalled"}'
+        values: '0+0x6'
+      - series: 'agent_tasks_aggregate_timestamp{instance="healthy"}'
+        values: '0+60x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentAggregateStale
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: stalled}
+            exp_annotations: {summary: "Durable task metric snapshot is stale"}
+  - name: replicas reporting the same shared backlog are not summed
+    interval: 1m
+    input_series:
+      - series: 'agent_delivery_unreceived{instance="gateway-a"}'
+        values: '6000+0x8'
+      - series: 'agent_delivery_unreceived{instance="runtime-a"}'
+        values: '6000+0x8'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: AgentDeliveryBacklog
+        exp_alerts: []
+  - name: shared backlog above the threshold fires after its hold period
+    interval: 1m
+    input_series:
+      - series: 'agent_delivery_unreceived{instance="gateway-a"}'
+        values: '10001+0x8'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentDeliveryBacklog
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AgentDeliveryBacklog
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Unreceived durable output exceeds 10000 events"}
+  - name: release errors and deferred work alert separately by instance and recover
+    interval: 1m
+    input_series:
+      - series: 'agent_operations_total{job="stream-agent-pods",instance="runtime-a",operation="runtime.connection_release",outcome="error"}'
+        values: '0+1x5 5+0x10'
+      - series: 'agent_operations_total{job="stream-agent-pods",instance="runtime-b",operation="runtime.connection_release",outcome="deferred"}'
+        values: '0+1x5 5+0x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AgentConnectionReleaseFallback
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AgentConnectionReleaseFallback
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent-pods, instance: runtime-a}
+            exp_annotations: {summary: "Connection lease releases are falling back to expiry"}
+          - exp_labels: {severity: warning, job: stream-agent-pods, instance: runtime-b}
+            exp_annotations: {summary: "Connection lease releases are falling back to expiry"}
+      - eval_time: 11m
+        alertname: AgentConnectionReleaseFallback
+        exp_alerts: []
+  - name: successful releases and unrelated deferred operations do not trigger release fallback
+    interval: 1m
+    input_series:
+      - series: 'agent_operations_total{job="stream-agent-pods",instance="runtime-a",operation="runtime.connection_release",outcome="success"}'
+        values: '0+100x8'
+      - series: 'agent_operations_total{job="stream-agent-pods",instance="runtime-a",operation="other",outcome="deferred"}'
+        values: '0+100x8'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AgentConnectionReleaseFallback
+        exp_alerts: []
+  - name: one stalled release queue is not masked by a healthy replica and clears after drain
+    interval: 1m
+    input_series:
+      - series: 'agent_runtime_release_pending{job="stream-agent-pods",instance="runtime-a"}'
+        values: '10 10 10 10 0 0'
+      - series: 'agent_runtime_release_pending{job="stream-agent-pods",instance="runtime-b"}'
+        values: '0+0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AgentConnectionReleaseBacklog
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: AgentConnectionReleaseBacklog
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent-pods, instance: runtime-a}
+            exp_annotations: {summary: "Connection lease release queue has not emptied for two minutes"}
+      - eval_time: 4m
+        alertname: AgentConnectionReleaseBacklog
+        exp_alerts: []
+  - name: a short disconnect burst does not trigger a sustained release backlog
+    interval: 1m
+    input_series:
+      - series: 'agent_runtime_release_pending{job="stream-agent",instance="runtime-a"}'
+        values: '100 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentConnectionReleaseBacklog
+        exp_alerts: []
+
+  - name: password hash rejection keeps instance scope and clears after recovery
+    interval: 1m
+    input_series:
+      - series: 'agent_login_hash_rejections_total{job="stream-agent",instance="gateway-a",operation="verify"}'
+        values: '0+1x5 5+0x10'
+      - series: 'agent_login_hash_rejections_total{job="stream-agent",instance="gateway-b",operation="encode"}'
+        values: '0+0x16'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AgentLoginHashCapacityRejected
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AgentLoginHashCapacityRejected
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-a}
+            exp_annotations: {summary: "Password hashing capacity is rejecting requests on this instance"}
+      - eval_time: 11m
+        alertname: AgentLoginHashCapacityRejected
+        exp_alerts: []
+
+  - name: tool release failures alert per worker and ignore normal absent permits
+    interval: 1m
+    input_series:
+      - series: 'agent_operations_total{job="stream-agent",instance="worker-a",operation="agent.tool.release",outcome="error"}'
+        values: '0+1x5 5+0x10'
+      - series: 'agent_operations_total{job="stream-agent",instance="worker-b",operation="agent.tool.release",outcome="released"}'
+        values: '0+10x16'
+      - series: 'agent_operations_total{job="stream-agent",instance="worker-c",operation="agent.tool.release",outcome="absent"}'
+        values: '0+1x16'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AgentToolPermitReleaseFailures
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AgentToolPermitReleaseFailures
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a}
+            exp_annotations: {summary: "Tool permit releases are failing on this worker"}
+      - eval_time: 11m
+        alertname: AgentToolPermitReleaseFailures
+        exp_alerts: []
+
+  - name: OIDC logout service failures alert per instance while invalid and duplicate requests do not
+    interval: 1m
+    input_series:
+      - series: 'agent_operations_total{job="stream-agent",instance="gateway-a",operation="agent.oidc.backchannel.logout",outcome="unavailable"}'
+        values: '0+1x5 5+0x10'
+      - series: 'agent_operations_total{job="stream-agent",instance="gateway-b",operation="agent.oidc.backchannel.logout",outcome="invalid"}'
+        values: '0+10x16'
+      - series: 'agent_operations_total{job="stream-agent",instance="gateway-b",operation="agent.oidc.backchannel.logout",outcome="duplicate"}'
+        values: '0+10x16'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AgentOidcBackchannelLogoutFailures
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AgentOidcBackchannelLogoutFailures
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-a}
+            exp_annotations: {summary: "OIDC backchannel logout cannot process requests on this instance"}
+      - eval_time: 11m
+        alertname: AgentOidcBackchannelLogoutFailures
+        exp_alerts: []
+  - name: OIDC logout busy requests alert while accepted and disabled outcomes do not
+    interval: 1m
+    input_series:
+      - series: 'agent_operations_total{job="stream-agent",instance="gateway-c",operation="agent.oidc.backchannel.logout",outcome="busy"}'
+        values: '0+1x10'
+      - series: 'agent_operations_total{job="stream-agent",instance="gateway-d",operation="agent.oidc.backchannel.logout",outcome="accepted"}'
+        values: '0+10x10'
+      - series: 'agent_operations_total{job="stream-agent",instance="gateway-d",operation="agent.oidc.backchannel.logout",outcome="disabled"}'
+        values: '0+10x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AgentOidcBackchannelLogoutFailures
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AgentOidcBackchannelLogoutFailures
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-c}
+            exp_annotations: {summary: "OIDC backchannel logout cannot process requests on this instance"}
+
+  - name: SCIM service failures retain instance scope and ignore client rejections
+    interval: 1m
+    input_series:
+      - series: 'agent_scim_http_responses_total{job="stream-agent",instance="gateway-a",outcome="busy"}'
+        values: '0+1x5 5+0x10'
+      - series: 'agent_scim_http_responses_total{job="stream-agent",instance="gateway-b",outcome="limited"}'
+        values: '0+100x16'
+      - series: 'agent_scim_http_responses_total{job="stream-agent",instance="gateway-b",outcome="unauthorized"}'
+        values: '0+100x16'
+      - series: 'agent_scim_http_responses_total{job="stream-agent",instance="gateway-b",outcome="invalid"}'
+        values: '0+100x16'
+      - series: 'agent_scim_http_responses_total{job="stream-agent",instance="gateway-b",outcome="conflict"}'
+        values: '0+100x16'
+      - series: 'agent_scim_http_responses_total{job="stream-agent",instance="gateway-b",outcome="success"}'
+        values: '0+100x16'
+      - series: 'agent_scim_http_responses_total{job="stream-agent",instance="gateway-b",outcome="not_found"}'
+        values: '0+100x16'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AgentScimServiceFailures
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AgentScimServiceFailures
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-a}
+            exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
+      - eval_time: 11m
+        alertname: AgentScimServiceFailures
+        exp_alerts: []
+  - name: shared SCIM budget errors alert without HTTP responses and deduplicate overlapping failures
+    interval: 1m
+    input_series:
+      - series: 'agent_scim_mutation_admission_total{job="stream-agent",instance="gateway-a",outcome="unavailable"}'
+        values: '0+1x5 5+0x10'
+      - series: 'agent_scim_http_responses_total{job="stream-agent",instance="gateway-a",outcome="unavailable"}'
+        values: '0+1x5 5+0x10'
+      - series: 'agent_scim_mutation_admission_total{job="stream-agent",instance="gateway-c",outcome="unavailable"}'
+        values: '0+1x5 5+0x10'
+      - series: 'agent_scim_mutation_admission_total{job="stream-agent",instance="gateway-b",outcome="accepted"}'
+        values: '0+100x16'
+      - series: 'agent_scim_mutation_admission_total{job="stream-agent",instance="gateway-b",outcome="limited"}'
+        values: '0+100x16'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentScimServiceFailures
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-a}
+            exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
+          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-c}
+            exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
+      - eval_time: 11m
+        alertname: AgentScimServiceFailures
+        exp_alerts: []
+  - name: SCIM counter reset still detects subsequent service failures
+    interval: 1m
+    input_series:
+      - series: 'agent_scim_http_responses_total{job="stream-agent",instance="gateway-a",outcome="unavailable"}'
+        values: '10 11 0 1 2 3'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentScimServiceFailures
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-a}
+            exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
+  - name: sustained identity classification fallback waits five minutes and clears on recovery
+    interval: 1m
+    input_series:
+      - series: 'agent_operations_total{job="stream-agent",instance="runtime-a",operation="runtime.identity_check",outcome="deferred"}'
+        values: '0+120x8 960+0x10'
+      - series: 'agent_operations_total{job="stream-agent",instance="runtime-b",operation="runtime.identity_check",outcome="deferred"}'
+        values: '0+30x18'
+      - series: 'agent_operations_total{job="stream-agent",instance="runtime-c",operation="runtime.connection_checkpoint",outcome="error"}'
+        values: '0+1200x18'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: AgentIdentityVerificationFallback
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: AgentIdentityVerificationFallback
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: runtime-a}
+            exp_annotations: {summary: "Runtime identity classification is persistently falling back to HTTP verification"}
+      - eval_time: 14m
+        alertname: AgentIdentityVerificationFallback
+        exp_alerts: []
+  - name: one identity fallback burst and absent SCIM traffic never fire
+    interval: 1m
+    input_series:
+      - series: 'agent_operations_total{job="stream-agent",instance="runtime-a",operation="runtime.identity_check",outcome="deferred"}'
+        values: '0 6000+0x14'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AgentIdentityVerificationFallback
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: AgentScimServiceFailures
+        exp_alerts: []
+  - name: database pool waiting retains instance and pool and clears on recovery
+    interval: 1m
+    input_series:
+      - series: 'hikaricp_connections_pending{job="stream-agent",instance="worker-a",pool="HikariPool-1"}'
+        values: '1+0x6 0+0x3'
+      - series: 'hikaricp_connections_pending{job="stream-agent",instance="worker-b",pool="HikariPool-1"}'
+        values: '0+0x10'
+      - series: 'hikaricp_connections_pending{job="stream-agent",instance="worker-a",pool="HikariPool-2"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentDatabasePoolWaiting
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: AgentDatabasePoolWaiting
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a, pool: HikariPool-1}
+            exp_annotations: {summary: "Database connection requests have remained queued for five minutes"}
+      - eval_time: 7m
+        alertname: AgentDatabasePoolWaiting
+        exp_alerts: []
+  - name: database pool short bursts and interrupted waits do not fire
+    interval: 1m
+    input_series:
+      - series: 'hikaricp_connections_pending{job="stream-agent",instance="bursty",pool="HikariPool-1"}'
+        values: '8 0 8 0 8 0 8 0 8 0 8'
+      - series: 'hikaricp_connections_pending{job="stream-agent",instance="interrupted",pool="HikariPool-1"}'
+        values: '1+0x3 0 1+0x3 0 1'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AgentDatabasePoolWaiting
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: AgentDatabasePoolWaiting
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: AgentDatabasePoolWaiting
+        exp_alerts: []

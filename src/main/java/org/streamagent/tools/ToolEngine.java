@@ -22,10 +22,11 @@ public class ToolEngine {
     private final DurableStore store;
     private final ToolSettings settings;
     private final ExecutionTelemetry telemetry;
-    public ToolEngine(ToolLedger ledger,DurableStore store,ToolSettings settings,ExecutionTelemetry telemetry){this.ledger=ledger;this.store=store;this.settings=settings;this.telemetry=telemetry;}
+    private final ToolConcurrency concurrency;
+    public ToolEngine(ToolLedger ledger,DurableStore store,ToolSettings settings,ExecutionTelemetry telemetry,ToolConcurrency concurrency){this.ledger=ledger;this.store=store;this.settings=settings;this.telemetry=telemetry;this.concurrency=concurrency;}
     public static boolean retryable(boolean writes,Exception failure,int attempt,int retries) {
         if(writes || attempt>retries || failure instanceof com.fasterxml.jackson.core.JsonProcessingException || failure instanceof java.nio.charset.CharacterCodingException)return false;
-        if(failure instanceof ToolFailure f)return !f.uncertain() && Set.of("sandbox_busy","sandbox_backend_unavailable","upstream_unavailable").contains(f.code());
+        if(failure instanceof ToolFailure f)return !f.uncertain() && Set.of("tool_capacity_exceeded","sandbox_busy","sandbox_backend_unavailable","upstream_unavailable").contains(f.code());
         return failure instanceof TransientFailure || failure instanceof java.io.IOException || failure instanceof java.util.concurrent.TimeoutException
             || failure instanceof org.springframework.web.reactive.function.client.WebClientRequestException
             || failure instanceof org.springframework.web.reactive.function.client.WebClientResponseException e && (e.getStatusCode().value()==429 || e.getStatusCode().is5xxServerError());
@@ -45,12 +46,15 @@ public class ToolEngine {
                 if(definition==null || policy!=null && !policy.allowedTools().contains(name))throw new IllegalArgumentException("tool not allowed");
                 if(!store.active(run) || System.nanoTime()>=deadline)throw new CancellationException("tool deadline or execution fence");
                 var parsed=definition.validator().parse(arguments);
-                Object value=null;
+                Object value=null;int attempted=0;
                 for(int attempt=1;;attempt++) {
                     if(!store.active(run) || System.nanoTime()>=deadline)throw new CancellationException("tool retry fenced or timed out");
                     if(security!=null)security.requireTool(run.sessionId(),name,definition.writes());
-                    ledger.attempt(run,started.id(),attempt);
-                    try {
+                    try(var permit=concurrency.acquire(run,started.id(),name,deadline)) {
+                        // Database lock waits count against the budget. Recheck cancellation and authorization after admission.
+                        if(!store.active(run) || System.nanoTime()>=deadline || Thread.currentThread().isInterrupted())throw new CancellationException("tool admission fenced or timed out");
+                        if(security!=null)security.requireTool(run.sessionId(),name,definition.writes());
+                        ledger.attempt(run,started.id(),++attempted);
                         var identity=security==null?null:security.identity(run.sessionId());
                         invoked=true;value=definition.invoker().invoke(new ToolRegistry.Invocation(run,started.id(),deadline,span.parent(),identity==null?"":identity.tenant(),identity==null?"":identity.user()),parsed);break;
                     }

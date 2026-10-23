@@ -38,8 +38,17 @@ class AdminConsoleHttpTest {
         assertEquals(2,JSON.readTree(call("GET","/agents",null,cookie,null,null).body()).path("items").size());assertEquals(404,call("GET","/agents/missing",null,cookie,null,null).statusCode());
         assertEquals(409,call("PUT","/tenants/tenant/users/user/permissions",Map.of("revision",0,"permissions",List.of("runs:read")),cookie,csrf,base()).statusCode());
         assertEquals(409,call("PUT","/tenants/tenant/quota",Map.of("maxActiveRuns",1,"dailyTokens",100,"monthlyTokens",1000),cookie,csrf,base()).statusCode());
+        assertEquals(409,call("PUT","/tenants/tenant/resources",Map.of("maxConnections",1,"maxRunningRuns",1),cookie,csrf,base()).statusCode());
+        assertEquals(409,call("PUT","/tenants/tenant/organization",OrganizationHttpTest.organization("tenant"),cookie,csrf,base()).statusCode());
+        assertEquals(409,call("PUT","/tenants/tenant/roles/reader",OrganizationHttpTest.role("reader",0,List.of("runs:read")),cookie,csrf,base()).statusCode());
+        assertEquals(409,call("PUT","/tenants/tenant/members/alice",OrganizationHttpTest.member("alice","reader"),cookie,csrf,base()).statusCode());
         assertEquals(200,call("GET","/tenants?limit=1&offset=0",null,cookie,null,null).statusCode());assertEquals(400,call("GET","/tenants?limit=101",null,cookie,null,null).statusCode());
         var audit=call("GET","/audit",null,cookie,null,null);assertEquals(200,audit.statusCode());assertTrue(audit.body().contains("agent_config_created"));assertTrue(audit.body().contains("admin:"));assertFalse(audit.body().contains("Configured through actual HTTP."));
+        var cursorPage=call("GET","/audit?cursor=&limit=1",null,cookie,null,null);assertEquals(200,cursorPage.statusCode());
+        String cursor=JSON.readTree(cursorPage.body()).path("nextCursor").asText();assertFalse(cursor.isEmpty());
+        assertEquals(200,call("GET","/audit?limit=1&cursor="+cursor,null,cookie,null,null).statusCode());
+        assertEquals(400,call("GET","/audit?cursor="+cursor+"&offset=1",null,cookie,null,null).statusCode());
+        assertEquals(400,call("GET","/audit?cursor=invalid",null,cookie,null,null).statusCode());
         assertEquals(204,call("POST","/logout",null,cookie,csrf,base()).statusCode());assertEquals(401,call("GET","/session",null,cookie,null,null).statusCode());
     }
 }

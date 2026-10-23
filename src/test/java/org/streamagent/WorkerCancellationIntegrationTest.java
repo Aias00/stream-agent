@@ -49,7 +49,7 @@ class WorkerCancellationIntegrationTest {
             var context=new ContextService(knowledge,memory,f.store,f.db,telemetry,false,false,16000,json);
             var settings=new ToolSettings(stage==Stage.PLANNING,false,List.of("clock_now"),8,3,20000,8000,24000,"");
             var registry=new ToolRegistry(settings,f.store,knowledge,memory,json);
-            var engine=new ToolEngine(new ToolLedger(f.db,f.store),f.store,settings,telemetry);
+            var engine=new ToolEngine(new ToolLedger(f.db,f.store),f.store,settings,telemetry,new ToolConcurrency(f.db,f.store,new ToolConcurrencySettings(),telemetry));
             var tools=new AgentTools(models,registry,engine,settings,f.store,telemetry,null,null);
             AudioStorage audio=new AudioStorage(){public ServerEvent externalize(ServerEvent event){return event;}public ServerEvent hydrate(ServerEvent event){return event;}};
             var worker=new RunWorker(f.store,models,audio,10000,telemetry,"cancel-fixture",0,1,context,tools,budgets);

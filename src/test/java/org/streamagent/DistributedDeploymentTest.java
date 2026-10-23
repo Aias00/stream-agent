@@ -52,7 +52,7 @@ class DistributedDeploymentTest {
                 .redirectErrorStream(true).redirectOutput(directory.resolve("certificate.log").toFile()).start();
             assertTrue(cert.waitFor(20,TimeUnit.SECONDS));assertEquals(0,cert.exitValue());
         }
-        void start(String name,String role,int http,int grpc,String target,String... modelOverrides)throws Exception {
+        int start(String name,String role,int http,int grpc,String target,String... modelOverrides)throws Exception {
             var args=new ArrayList<>(List.of(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-Xmx192m","-cp",System.getProperty("surefire.test.class.path",System.getProperty("java.class.path")),"org.streamagent.Application",
                 "--agent.deployment.role="+role,"--server.port="+http,"--agent.grpc.port="+grpc,"--agent.grpc.target="+target,
                 "--agent.grpc.service-key=cluster-fixture-key","--agent.grpc.tls-enabled=true","--agent.grpc.certificate="+directory.resolve("cert.pem"),"--agent.grpc.private-key="+directory.resolve("key.pem"),"--agent.grpc.trust-certificate="+directory.resolve("cert.pem"),
@@ -66,7 +66,12 @@ class DistributedDeploymentTest {
             long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(60);
             while(System.nanoTime()<end) {
                 if(!process.isAlive())throw new AssertionError("node failed: "+Files.readString(log));
-                try {var response=HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+http+"/actuator/health/readiness")).timeout(Duration.ofSeconds(2)).build(),HttpResponse.BodyHandlers.discarding());if(response.statusCode()==200)return;}catch(Exception ignored){}
+                if(http==0) {
+                    var assigned=java.util.regex.Pattern.compile("Netty started on port ([0-9]+)").matcher(Files.readString(log));
+                    if(assigned.find())http=Integer.parseInt(assigned.group(1));
+                    else {Thread.sleep(100);continue;}
+                }
+                try {var response=HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+http+"/actuator/health/readiness")).timeout(Duration.ofSeconds(2)).build(),HttpResponse.BodyHandlers.discarding());if(response.statusCode()==200)return http;}catch(Exception ignored){}
                 Thread.sleep(100);
             }
             throw new AssertionError("node readiness timeout: "+Files.readString(log));
@@ -100,14 +105,14 @@ class DistributedDeploymentTest {
     @ParameterizedTest @MethodSource("databases") @Timeout(240)
     void recoversAcrossGatewaysWorkersAndRuntimeUsingSharedState(String backend)throws Exception {
         try(var cluster=new Cluster(backend,true)) {
-            int grpc=port(), runtimeHttp=port(), gateway1=port(), gateway2=port();String target="dns:///localhost:"+grpc;
-            cluster.start("runtime","runtime",runtimeHttp,grpc,"");
+            int grpc=port();String target="dns:///localhost:"+grpc;
+            cluster.start("runtime","runtime",0,grpc,"");
             var channel=NettyChannelBuilder.forAddress("localhost",grpc).sslContext(GrpcSslContexts.forClient().trustManager(cluster.directory.resolve("cert.pem").toFile()).keyManager(cluster.directory.resolve("cert.pem").toFile(),cluster.directory.resolve("key.pem").toFile()).build()).build();
             try {
                 var denied=new CompletableFuture<Status>();SessionServiceGrpc.newStub(channel).connect(new io.grpc.stub.StreamObserver<ServerEvent>(){public void onNext(ServerEvent e){}public void onError(Throwable e){denied.complete(Status.fromThrowable(e));}public void onCompleted(){denied.complete(Status.OK);}});
                 assertEquals(Status.Code.UNAUTHENTICATED,denied.get(10,TimeUnit.SECONDS).getCode());
             }finally{channel.shutdownNow();channel.awaitTermination(3,TimeUnit.SECONDS);}
-            cluster.start("gateway1","gateway",gateway1,0,target);cluster.start("gateway2","gateway",gateway2,0,target);
+            int gateway1=cluster.start("gateway1","gateway",0,0,target),gateway2=cluster.start("gateway2","gateway",0,0,target);
             JsonNode credentials;String first;long cursor;
             var http=HttpClient.newHttpClient();
             String jwt=SessionSecurityTest.token("cluster-tenant","cluster-user","runs:read runs:execute runs:cancel","test-issuer","test-app",System.currentTimeMillis()+600000);
@@ -119,7 +124,7 @@ class DistributedDeploymentTest {
                 credentials=peer.credentials;first=send(peer,"queued before workers");assertEquals("CREATED",cluster.store.run(first).status());cursor=peer.cursor;cluster.kill("gateway1");
             }
             try(var peer=new WirePeer("http://127.0.0.1:"+gateway2,credentials,cursor)) {
-                cluster.start("worker1","worker",port(),0,"");cluster.start("worker2","worker",port(),0,"");
+                cluster.start("worker1","worker",0,0,"");cluster.start("worker2","worker",0,0,"");
                 awaitRun(peer,"generation.completed",first);assertEquals(1,cluster.store.run(first).epoch());
                 String crashed=send(peer,"worker crash "+"任务".repeat(100));awaitRun(peer,"text.delta",crashed);
                 String owner=cluster.store.run(crashed).owner();assertTrue(Set.of("worker1","worker2").contains(owner));cluster.kill(owner);
@@ -127,7 +132,7 @@ class DistributedDeploymentTest {
                 peer.acks.clear();peer.command("run.retry",Map.of("run_id",crashed));var retryAck=peer.acks.poll(5,TimeUnit.SECONDS);assertNotNull(retryAck);String retry=retryAck.path("run_id").asText();assertNotEquals(crashed,retry);awaitRun(peer,"generation.completed",retry);
                 String detached=send(peer,"runtime crash "+"恢复".repeat(30));awaitRun(peer,"text.delta",detached);long received=peer.cursor;
                 cluster.kill("runtime");long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);while(!cluster.store.run(detached).status().equals("COMPLETED") && System.nanoTime()<end)Thread.sleep(100);
-                assertEquals("COMPLETED",cluster.store.run(detached).status());cluster.start("runtime-restarted","runtime",runtimeHttp,grpc,"");awaitReady(gateway2);
+                assertEquals("COMPLETED",cluster.store.run(detached).status());cluster.start("runtime-restarted","runtime",0,grpc,"");awaitReady(gateway2);
                 try(var resumed=new WirePeer("http://127.0.0.1:"+gateway2,credentials,received)) {
                     assertTrue(resumed.durable.stream().anyMatch(e->e.path("type").asText().equals("generation.completed") && e.path("run_id").asText().equals(detached)));
                     long expected=received+1;for(var event:resumed.durable)assertEquals(expected++,event.path("server_seq").asLong());

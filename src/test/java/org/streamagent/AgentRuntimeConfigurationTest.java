@@ -126,7 +126,7 @@ class AgentRuntimeConfigurationTest {
             var memory=new MemoryService(f.db,f.store,new DeploymentSettings("all"));var knowledge=new KnowledgeService(f.db,f.store,JSON);
             var registry=new ToolRegistry(tools,f.store,knowledge,memory,JSON);var attempts=new AtomicInteger();
             registry.register("retry_fixture","A transient read",JSON.readTree("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"),false,(invocation,args)->{attempts.incrementAndGet();throw new java.io.IOException("temporary");});
-            var ledger=new ToolLedger(f.db,f.store);var engine=new ToolEngine(ledger,f.store,tools,telemetry);var binding=DurableStoreTest.bind(f.store);
+            var ledger=new ToolLedger(f.db,f.store);var engine=new ToolEngine(ledger,f.store,tools,telemetry,new ToolConcurrency(f.db,f.store,new ToolConcurrencySettings(),telemetry));var binding=DurableStoreTest.bind(f.store);
             var saved=config.update(policy(config.get(),"",true,0,1,16000,64,64000,List.of("retry_fixture"),1,0),"admin");
             var first=run(f,binding,1,"tools");
             var call=new Models.ToolCall("retry_1","function",new Models.FunctionCall("retry_fixture","{}"));
@@ -154,7 +154,7 @@ class AgentRuntimeConfigurationTest {
             // serialized length at a whole-second boundary between the measured requests.
             var clockStore=org.mockito.Mockito.spy(f.store);
             org.mockito.Mockito.doReturn(f.store.now()).when(clockStore).now();
-            var registry=new ToolRegistry(toolSettings,clockStore,knowledge,memory,JSON);var engine=new ToolEngine(new ToolLedger(f.db,f.store),f.store,toolSettings,telemetry);
+            var registry=new ToolRegistry(toolSettings,clockStore,knowledge,memory,JSON);var engine=new ToolEngine(new ToolLedger(f.db,f.store),f.store,toolSettings,telemetry,new ToolConcurrency(f.db,f.store,new ToolConcurrencySettings(),telemetry));
             var tools=new AgentTools(provider,registry,engine,toolSettings,f.store,telemetry,null,null);
             var context=new ContextService(knowledge,memory,f.store,f.db,telemetry,false,false,16000,JSON);var binding=DurableStoreTest.bind(f.store);
             var baseline=run(f,binding,1,"x");

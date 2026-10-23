@@ -46,11 +46,11 @@ class AuthenticatedDeploymentTest {
     @ParameterizedTest @MethodSource("databases") @Timeout(240)
     void enforcesIdentityQuotaAndRevocationAcrossAuthenticatedRoles(String backend)throws Exception {
         try(var cluster=new DistributedDeploymentTest.Cluster(backend)) {
-            int grpc=DistributedDeploymentTest.port(),runtime=DistributedDeploymentTest.port(),gateway1=DistributedDeploymentTest.port(),gateway2=DistributedDeploymentTest.port();
-            String target="dns:///localhost:"+grpc,base1="http://127.0.0.1:"+gateway1,base2="http://127.0.0.1:"+gateway2;
-            cluster.start("auth-runtime","runtime",runtime,grpc,"",settings());
-            cluster.start("auth-gateway1","gateway",gateway1,0,target,settings());
-            cluster.start("auth-gateway2","gateway",gateway2,0,target,settings());
+            int grpc=DistributedDeploymentTest.port();String target="dns:///localhost:"+grpc;
+            cluster.start("auth-runtime","runtime",0,grpc,"",settings());
+            int gateway1=cluster.start("auth-gateway1","gateway",0,0,target,settings());
+            int gateway2=cluster.start("auth-gateway2","gateway",0,0,target,settings());
+            String base1="http://127.0.0.1:"+gateway1,base2="http://127.0.0.1:"+gateway2;
             assertEquals(401,createResponse(gateway1,null).statusCode());
             assertEquals(401,createResponse(gateway2,"Bearer invalid-jwt").statusCode());
             String wrongIssuer=SessionSecurityTest.token("tenant-a","alice",SCOPES,"wrong-issuer","test-app",System.currentTimeMillis()+600000);
@@ -100,8 +100,8 @@ class AuthenticatedDeploymentTest {
                 }
                 String independent=DistributedDeploymentTest.send(otherTenant,"other tenant has its own admission slot");
                 assertEquals("CREATED",cluster.store.run(independent).status());
-                cluster.start("auth-worker1","worker",DistributedDeploymentTest.port(),0,"",settings());
-                cluster.start("auth-worker2","worker",DistributedDeploymentTest.port(),0,"",settings());
+                cluster.start("auth-worker1","worker",0,0,"",settings());
+                cluster.start("auth-worker2","worker",0,0,"",settings());
                 DistributedDeploymentTest.awaitRun(resumed,"generation.completed",queued);
                 DistributedDeploymentTest.awaitRun(otherTenant,"generation.completed",independent);
                 assertTrue(Set.of("auth-worker1","auth-worker2").contains(cluster.store.run(queued).owner()));

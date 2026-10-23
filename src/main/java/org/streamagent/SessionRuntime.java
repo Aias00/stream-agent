@@ -5,10 +5,11 @@ import io.grpc.stub.*;
 import org.streamagent.durable.*;
 import org.streamagent.proto.*;
 import java.io.ByteArrayOutputStream;
+import java.util.*;
 import java.util.concurrent.*;
 
 /** RPC owns a connection, not task execution. Durable events are always read in DB order. */
-public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
+public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase implements AutoCloseable {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(SessionRuntime.class);
     private final DurableStore store;
     private final org.streamagent.output.OutputLog log;
@@ -17,59 +18,147 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
     private final org.streamagent.observability.ExecutionTelemetry telemetry;
     private final org.streamagent.security.SessionSecurity security;
     private final Semaphore connections;
+    private final ConnectionReleases releases;
+    private final ScheduledThreadPoolExecutor timer=new ScheduledThreadPoolExecutor(2,Thread.ofPlatform().name("runtime-timer-",0).factory());
+    private final ThreadFactory connectionThreads=Thread.ofVirtual().name("runtime-connection-",0).factory();
+    private final java.util.Set<Connection> attached=ConcurrentHashMap.newKeySet();
+    private final RuntimeMaintenanceSettings maintenance;
+    private final ExecutorService maintenanceThreads=Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("runtime-maintenance-",0).factory());
+    private final Semaphore maintenanceSlots;
+    private final Semaphore identityChecks;
+    private int maintenanceCursor;
+    private volatile boolean stopped;
     public SessionRuntime(DurableStore store, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs, TransportSettings settings, org.streamagent.observability.ExecutionTelemetry telemetry) {this(store,log,blobs,settings,telemetry,null);}
-    public SessionRuntime(DurableStore store, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs, TransportSettings settings, org.streamagent.observability.ExecutionTelemetry telemetry,org.streamagent.security.SessionSecurity security) {this.telemetry=telemetry;this.store=store;this.log=log;this.blobs=blobs;this.settings=settings;this.security=security;this.connections=new Semaphore(settings.maxConnections());}
-    @Override public StreamObserver<ClientEvent> connect(StreamObserver<ServerEvent> response) {
+    public SessionRuntime(DurableStore store, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs, TransportSettings settings, org.streamagent.observability.ExecutionTelemetry telemetry,org.streamagent.security.SessionSecurity security) {this(store,log,blobs,settings,telemetry,security,new RuntimeMaintenanceSettings());}
+    public SessionRuntime(DurableStore store, org.streamagent.output.OutputLog log, org.streamagent.output.AudioStorage blobs, TransportSettings settings, org.streamagent.observability.ExecutionTelemetry telemetry,org.streamagent.security.SessionSecurity security,RuntimeMaintenanceSettings maintenance) {
+        this.telemetry=telemetry;this.store=store;this.log=log;this.blobs=blobs;this.settings=settings;this.security=security;this.connections=new Semaphore(settings.maxConnections());
+        this.maintenance=maintenance;this.maintenanceSlots=new Semaphore(maintenance.concurrency());identityChecks=new Semaphore(maintenance.concurrency());timer.setRemoveOnCancelPolicy(true);
+        releases=new ConnectionReleases(store,telemetry,Math.min(settings.maxConnections(),8192),2);
+        telemetry.gauge("agent.runtime.connections",v->attached.size(),this);
+        telemetry.gauge("agent.runtime.connection.slots.inuse",v->settings.maxConnections()-connections.availablePermits(),this);
+        telemetry.gauge("agent.runtime.maintenance.active",v->maintenance.concurrency()-maintenanceSlots.availablePermits(),this);
+        telemetry.gauge("agent.runtime.identity.check.active",v->maintenance.concurrency()-identityChecks.availablePermits(),this);
+        timer.scheduleWithFixedDelay(this::scheduleMaintenance,maintenance.intervalMs(),maintenance.intervalMs(),TimeUnit.MILLISECONDS);
+    }
+    private record PendingCheck(Connection connection,DurableStore.Binding binding,boolean renew){}
+    private synchronized void scheduleMaintenance() {
+        if(stopped || attached.isEmpty())return;
+        var snapshot=attached.toArray(Connection[]::new);int visited=0;
+        while(visited<snapshot.length && !stopped) {
+            if(!maintenanceSlots.tryAcquire())return;
+            var batch=new ArrayList<PendingCheck>();long at=System.nanoTime();
+            while(visited<snapshot.length && batch.size()<maintenance.batchSize()) {
+                int index=Math.floorMod(maintenanceCursor++,snapshot.length);visited++;var connection=snapshot[index];
+                if(connection.closed || at<connection.nextPollAt || !connection.drainPending.compareAndSet(false,true))continue;
+                var binding=connection.binding;
+                batch.add(new PendingCheck(connection,binding,binding!=null && store.connectionRenewMs()!=Long.MAX_VALUE && at-connection.connectionRenewedAt>=TimeUnit.MILLISECONDS.toNanos(store.connectionRenewMs())));
+            }
+            if(batch.isEmpty()){maintenanceSlots.release();continue;}
+            try{maintenanceThreads.execute(()->maintain(batch));}
+            catch(RejectedExecutionException ex){maintenanceSlots.release();batch.forEach(check->check.connection().drainPending.set(false));}
+        }
+    }
+    private void maintain(List<PendingCheck> batch) {
+        long observedAt=System.nanoTime();
+        try {
+            var bindings=batch.stream().map(PendingCheck::binding).filter(Objects::nonNull).toList();
+            var renewing=batch.stream().filter(PendingCheck::renew).map(PendingCheck::binding).toList();
+            var checkpoints=bindings.isEmpty()?Map.<DurableStore.Binding,DurableStore.ConnectionCheckpoint>of():store.connectionCheckpoints(bindings,renewing);
+            if(!bindings.isEmpty())telemetry.event("runtime.connection_checkpoint","success");
+            for(var check:batch)check.connection().maintenanceResult(check,check.binding()==null?null:checkpoints.get(check.binding()),observedAt,false);
+        }catch(RuntimeException ex){
+            telemetry.event("runtime.connection_checkpoint","error");
+            for(var check:batch)check.connection().maintenanceResult(check,null,observedAt,true);
+        }finally{
+            maintenanceSlots.release();
+            // Refill a freed slot immediately. Waiting for the next timer tick would cap
+            // coverage at concurrency * batchSize / interval (only 5120 sessions/s by default).
+            scheduleMaintenance();
+        }
+    }
+    @Override public synchronized StreamObserver<ClientEvent> connect(StreamObserver<ServerEvent> response) {
         var rpc=(ServerCallStreamObserver<ServerEvent>)response;
-        if(!connections.tryAcquire()) {
+        if(stopped || !connections.tryAcquire()) {
             response.onError(Status.RESOURCE_EXHAUSTED.withDescription("connection limit").asRuntimeException());
             return new StreamObserver<>() {public void onNext(ClientEvent e){} public void onError(Throwable t){} public void onCompleted(){}};
         }
-        rpc.disableAutoRequest();
-        var state=new Connection(response);
-        rpc.request(1);
-        ((ServerCallStreamObserver<ServerEvent>)response).setOnCancelHandler(state::close);
+        final Connection state;
+        try{rpc.disableAutoRequest();state=new Connection(response);}
+        catch(RuntimeException | Error failure){connections.release();throw failure;}
+        attached.add(state);
+        try {
+            rpc.setOnCancelHandler(state::close);
+            if(!state.closed)rpc.request(1);
+        }catch(RuntimeException | Error failure){state.close();throw failure;}
         return new StreamObserver<>() {
             public void onNext(ClientEvent event) {state.submit(event.getSerializedSize(),()-> {try{state.handle(event);}finally{if(!state.closed)rpc.request(1);}});}
             public void onError(Throwable t) {state.close();}
-            public void onCompleted() {synchronized(response){if(!state.closed){response.onCompleted();state.close();}}}
+            public void onCompleted() {synchronized(response){if(!state.closed){try{response.onCompleted();}finally{state.close();}}}}
         };
+    }
+    @Override public synchronized void close(){
+        stopped=true;attached.forEach(Connection::close);timer.shutdown();maintenanceThreads.shutdown();releases.close();
     }
     private final class Connection {
         final StreamObserver<ServerEvent> out;
-        final ScheduledThreadPoolExecutor loop=new ScheduledThreadPoolExecutor(1);
+        final ThreadPoolExecutor loop=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,
+            new LinkedBlockingQueue<>(settings.queueEvents()),connectionThreads) {
+                @Override protected void terminated(){connections.release();}
+            };
+        final java.util.concurrent.atomic.AtomicBoolean drainPending=new java.util.concurrent.atomic.AtomicBoolean();
         final ByteArrayOutputStream audio=new ByteArrayOutputStream();
-        DurableStore.Binding binding;
+        volatile DurableStore.Binding binding;
         org.streamagent.security.SessionSecurity.Identity caller;
 
         final java.util.ArrayDeque<ServerEvent> pending=new java.util.ArrayDeque<>();
         int pendingBytes;
+        boolean outputAuthorizationPending;
         final java.util.concurrent.atomic.AtomicInteger inboundBytes=new java.util.concurrent.atomic.AtomicInteger();
         final long openedAt=System.nanoTime();
         long lastInput=openedAt, ackProgress=lastInput, lastProbeAt=openedAt;
         long rateAt=lastInput;
         double tokens=settings.commandBurst();
         long cursor, received;
+        volatile long nextPollAt;
+        volatile long connectionRenewedAt=openedAt;
+        long checkpointAt,checkpointValidUntil;
+        int pollDelayMs=100;
+        boolean activeRun;
         boolean overrun, readySent;
         volatile boolean closed;
         Connection(StreamObserver<ServerEvent> out) {
-            this.out=out;loop.setRemoveOnCancelPolicy(true);
-            loop.scheduleWithFixedDelay(()->safe(this::drain),100,100,TimeUnit.MILLISECONDS);
+            this.out=out;
+        }
+        void maintenanceResult(PendingCheck check,DurableStore.ConnectionCheckpoint checkpoint,long observedAt,boolean failed) {
+            try{loop.execute(()->{
+                try{safe(()->{
+                    if(failed){terminate("connection storage unavailable; reconnect to retry");return;}
+                    if(check.binding()!=binding){nextPollAt=0;return;}
+                    if(binding!=null && checkpoint==null){terminateStale("stale or expired connection");return;}
+                    if(check.renew())connectionRenewedAt=observedAt;
+                    if(checkpoint!=null && fresh(checkpoint,observedAt)){checkpointAt=observedAt;checkpointValidUntil=checkpoint.validUntil();}
+                    // Also pace unbound streams, exhausted ACK windows and blocked consumers.
+                    nextPollAt=Math.max(nextPollAt,System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(maintenance.intervalMs()));
+                    drain(checkpoint,observedAt);
+                });}finally{drainPending.set(false);}
+            });}catch(RejectedExecutionException ex){drainPending.set(false);if(!closed)terminate("connection queue full");}
         }
         void submit(int bytes, Runnable action) {
             if(closed)return;
             if(loop.getQueue().size()>=settings.queueEvents() || inboundBytes.addAndGet(bytes)>settings.queueBytes()) {terminate("connection queue full");return;}
-            try{loop.execute(()-> {try{safe(action);}finally{inboundBytes.addAndGet(-bytes);}});}catch(RejectedExecutionException ignored){}
+            try{loop.execute(()-> {try{safe(action);}finally{inboundBytes.addAndGet(-bytes);}});}
+            catch(RejectedExecutionException ex){inboundBytes.addAndGet(-bytes);if(!closed)terminate("connection queue full");}
         }
         void safe(Runnable action) {
             if(closed)return;
             try{action.run();}
-            catch(org.streamagent.security.TenantGovernance.Limited ex){send(ServerEvent.newBuilder().setType("command.nack").setText("tenant_quota_exceeded").build());}
+            catch(org.streamagent.security.TenantGovernance.Limited ex){if(binding==null)terminate("tenant connection quota exceeded");else send(ServerEvent.newBuilder().setType("command.nack").setText("tenant_quota_exceeded").build());}
             catch(DurableStore.ProtocolException ex) {
                 send(ServerEvent.newBuilder().setType("command.nack").setText(ex.code).setExpectedClientSeq(ex.expected).build());
             }catch(Exception ex){terminate("output storage or payload unavailable; reconnect to retry");}
         }
         void handle(ClientEvent event) throws RuntimeException {
+            if(!event.hasHeartbeat()){nextPollAt=0;pollDelayMs=100;}
             lastInput=System.nanoTime();
             if(event.getSerializedSize()>settings.maxFrameBytes()+1024) {terminate("message too large");return;}
             if(event.hasResume()) {
@@ -77,10 +166,13 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
                 var r=event.getResume();
                 String proof=r.getIdentityToken();
                 if(security!=null) {
-                    caller=security.currentCaller(r.getSessionId(),proof.startsWith("Bearer ")?proof:"Bearer "+proof,"runs:read",true);
+                    try{caller=security.currentCaller(r.getSessionId(),proof.startsWith("Bearer ")?proof:"Bearer "+proof,"runs:read",true);}
+                    catch(DurableStore.ProtocolException failure){if(security.enabled()){terminateIdentity();return;}throw failure;}
                     if(security.enabled())store.refreshIdentity(r.getSessionId(),r.getResumeToken(),r.getClientStreamId(),caller);
                 }
                 binding=store.attach(r.getSessionId(),r.getResumeToken(),r.getClientStreamId(),r.getLastServerSeq());cursor=r.getLastServerSeq();
+                connectionRenewedAt=System.nanoTime();
+                activeRun=store.hasActiveRun(binding.sessionId());
                 received=cursor;
                 if(cursor<binding.floor()) {
                     var snapshot=store.snapshot(binding.sessionId());cursor=((Number)snapshot.get("server_seq")).longValue();
@@ -91,7 +183,13 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
                 return;
             }
             if(binding==null)throw new DurableStore.ProtocolException("resume_required",0);
-            if(!store.owns(binding) || !callerReadable()){terminate("stale connection or current identity expired");return;}
+            // A pong carries no resource data. Use a recent fenced checkpoint only when there is
+            // no queued output to flush; resource commands and ACK writes keep their full checks.
+            if(event.hasHeartbeat() && event.getHeartbeat().length()<=64 && pending.isEmpty() && ((ServerCallStreamObserver<ServerEvent>)out).isReady()
+                && System.nanoTime()-checkpointAt<=TimeUnit.MILLISECONDS.toNanos(maintenance.maxCheckpointAgeMs()) && System.currentTimeMillis()<checkpointValidUntil) {
+                send(ServerEvent.newBuilder().setType("heartbeat.pong").setRequestId(event.getHeartbeat()).build());return;
+            }
+            if(!store.owns(binding) || !callerReadable()){terminateStale("stale connection or current identity expired");return;}
             if(event.hasHeartbeat()) {
                 if(event.getHeartbeat().length()>64){terminate("heartbeat ID too long");return;}
                 send(ServerEvent.newBuilder().setType("heartbeat.pong").setRequestId(event.getHeartbeat()).build());return;
@@ -139,31 +237,60 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             send(ServerEvent.newBuilder().setType("command.nack").setCommandId(command.id()).setText(code).setExpectedClientSeq(expected)
                 .setStateJson(store.json(java.util.Map.of("not_accepted",notAccepted))).build());
         }
-        void drain() {
+        void drain() {drain(null,0);}
+        boolean fresh(DurableStore.ConnectionCheckpoint checkpoint,long observedAt) {
+            return checkpoint==null || System.nanoTime()-observedAt<=TimeUnit.MILLISECONDS.toNanos(maintenance.maxCheckpointAgeMs()) && System.currentTimeMillis()<checkpoint.validUntil();
+        }
+        void drain(DurableStore.ConnectionCheckpoint checkpoint,long observedAt) {
             if(closed)return;
+            if(!fresh(checkpoint,observedAt)){nextPollAt=0;return;}
             long at=System.nanoTime();
             if(at-(binding==null?openedAt:lastInput)>TimeUnit.MILLISECONDS.toNanos(binding==null?settings.connectTimeoutMs():settings.heartbeatTimeoutMs())) {terminate("connection idle timeout");return;}
             if(cursor>received && at-ackProgress>TimeUnit.MILLISECONDS.toNanos(settings.ackTimeoutMs())) {terminate("event ACK timeout");return;}
-            if(binding!=null && (!store.owns(binding) || !callerReadable())){terminate("stale or expired session or current identity");return;}
+            if(checkpoint==null && binding!=null && store.connectionRenewMs()!=Long.MAX_VALUE && at-connectionRenewedAt>=TimeUnit.MILLISECONDS.toNanos(store.connectionRenewMs())) {
+                if(!store.renewConnection(binding)){terminateStale("connection lease expired");return;}
+                connectionRenewedAt=at;
+            }
+            if(checkpoint==null && binding!=null && (!store.owns(binding) || !callerReadable())){terminateStale("stale or expired session or current identity");return;}
             // Background browser timers may be throttled beyond the input timeout.
             if(readySent && at-lastProbeAt>=TimeUnit.MILLISECONDS.toNanos(settings.heartbeatIntervalMs())) {
                 lastProbeAt=at;
                 send(ServerEvent.newBuilder().setType("heartbeat.ping").setRequestId(java.util.UUID.randomUUID().toString()).build());
             }
-            flush();
+            long outputObservedAt=checkpoint==null?System.nanoTime():observedAt;
+            synchronized(out){outputAuthorizationPending=false;flush();}
             if(binding==null||!pending.isEmpty())return;
-            if(!store.owns(binding)){terminate("stale connection");return;}
+            if(checkpoint==null && !store.owns(binding)){terminateStale("stale connection");return;}
             for(int batch=0;batch<8;batch++) {
                 if(!((ServerCallStreamObserver<ServerEvent>)out).isReady())return;
                 long available=32-(cursor-received);
                 if(available<=0)return;
-                var events=log.read(binding.sessionId(),cursor,(int)Math.min(32,available));
-                if(events.isEmpty()){ready();return;}
+                List<ServerEvent> events;
+                try{events=checkpoint!=null && checkpoint.highWater()<=cursor?List.<ServerEvent>of():checkpoint==null?log.read(binding.sessionId(),cursor,(int)Math.min(32,available)):log.read(binding.sessionId(),cursor,(int)Math.min(32,available),checkpoint.highWater());}
+                catch(org.streamagent.output.OutputReadAdmission.Deferred deferred){nextPollAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(deferred.retryMs());return;}
+                if(events.isEmpty()){
+                    ready();nextPollAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(activeRun?100:pollDelayMs);
+                    pollDelayMs=activeRun?100:Math.min(1000,pollDelayMs*2);return;
+                }
+                pollDelayMs=100;nextPollAt=0;
                 for(var event:events) {
                     if(!((ServerCallStreamObserver<ServerEvent>)out).isReady() || !pending.isEmpty())return;
                     if(event.getServerSeq()!=cursor+1){terminate("event sequence gap");return;}
+                    switch(event.getType()) {
+                        case "run.created","generation.started" -> activeRun=true;
+                        case "generation.completed","generation.failed","generation.cancelled","run.recovery_required" -> activeRun=false;
+                        default -> {}
+                    }
+                    var hydrated=blobs.hydrate(event);
+                    if(!fresh(checkpoint,observedAt) || System.nanoTime()-outputObservedAt>TimeUnit.MILLISECONDS.toNanos(maintenance.maxCheckpointAgeMs())) {
+                        // A remote object may take longer than the authorization checkpoint.
+                        // Reuse the bounded response queue, but do not flush until a fresh
+                        // checkpoint (or an explicitly authorized command) permits delivery.
+                        if(cursor==received)ackProgress=System.nanoTime();
+                        enqueue(hydrated,false);cursor=event.getServerSeq();nextPollAt=0;return;
+                    }
                     if(cursor==received)ackProgress=System.nanoTime();
-                    send(blobs.hydrate(event));cursor=event.getServerSeq();if(closed)return;
+                    send(hydrated);cursor=event.getServerSeq();if(closed)return;
                 }
                 ready();
             }
@@ -175,32 +302,50 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase {
             }
         }
         void send(ServerEvent event) {
+            enqueue(event,true);
+        }
+        void enqueue(ServerEvent event,boolean flushNow) {
             synchronized(out) {
                 if(closed)return;
-                if(security!=null && security.enabled() && caller!=null && caller.expiresAt()<=System.currentTimeMillis()){terminate("current identity expired");return;}
+                if(security!=null && security.enabled() && caller!=null && caller.expiresAt()<=System.currentTimeMillis()){terminateIdentity();return;}
                 var built=event.toBuilder().setSessionId(binding==null?"":binding.sessionId()).setConnectionEpoch(binding==null?0:binding.epoch()).build();
                 if(pending.size()>=settings.queueEvents() || (long)pendingBytes+built.getSerializedSize()>settings.queueBytes()) {terminate("response queue full");return;}
-                pending.add(built);pendingBytes+=built.getSerializedSize();flush();
+                if(!flushNow)outputAuthorizationPending=true;
+                pending.add(built);pendingBytes+=built.getSerializedSize();if(flushNow)flush();
             }
         }
         void flush() {
             synchronized(out) {
+                if(outputAuthorizationPending)return;
                 try {
                     while(!closed && !pending.isEmpty() && ((ServerCallStreamObserver<ServerEvent>)out).isReady()) {
-                        if(security!=null && security.enabled() && caller!=null && caller.expiresAt()<=System.currentTimeMillis()){terminate("current identity expired");return;}
+                        if(security!=null && security.enabled() && caller!=null && caller.expiresAt()<=System.currentTimeMillis()){terminateIdentity();return;}
                         var event=pending.remove();pendingBytes-=event.getSerializedSize();out.onNext(event);
                     }
                 }catch(RuntimeException ex){close();}
             }
         }
-        void terminate(String reason) {
+        void terminateStale(String reason){
+            if(security==null || !security.enabled() || caller==null){terminate(reason);return;}
+            if(!identityChecks.tryAcquire()){telemetry.event("runtime.identity_check","deferred");terminate(reason);return;}
+            try{if(!callerReadable())terminateIdentity();else terminate(reason);}finally{identityChecks.release();}
+        }
+        void terminateIdentity(){end(IdentityFailure.rejected());}
+        void terminate(String reason) {LOG.debug("Closing RPC: {}",reason);end(Status.FAILED_PRECONDITION.withDescription(reason).asRuntimeException());}
+        void end(RuntimeException failure) {
           synchronized(out) {
             if(closed)return;
-            LOG.info("Closing RPC: {}",reason);
-            try{out.onError(Status.FAILED_PRECONDITION.withDescription(reason).asRuntimeException());}finally{close();}
+            try{out.onError(failure);}finally{close();}
           }
         }
         // Do not interrupt an in-flight JDBC operation when a transport disconnects.
-        void close(){synchronized(out){if(closed)return;closed=true;loop.shutdown();pending.clear();connections.release();}}
+        void close(){synchronized(out){
+            if(closed)return;closed=true;pending.clear();attached.remove(this);
+            // Serialize lease release after any in-flight attach, without JDBC on a Netty callback.
+            loop.getQueue().clear();
+            try{loop.execute(()->{if(binding!=null)releases.release(binding);});}
+            catch(RejectedExecutionException ignored){}
+            loop.shutdown();
+        }}
     }
 }

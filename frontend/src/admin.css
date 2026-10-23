@@ -513,6 +513,9 @@
   color: #89937f;
   margin-top: 17px !important;
 }
+.admin-account-user-id {
+  overflow-wrap: anywhere;
+}
 .admin-definition {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1193,6 +1196,8 @@
     display: none;
   }
   .admin-sidebar nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     flex-direction: row;
     gap: 0;
     margin-top: 13px;

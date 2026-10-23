@@ -107,7 +107,7 @@ test.beforeAll(async () => {
     java,
     [
       "-jar",
-      "target/stream-agent-0.1.0-SNAPSHOT.jar",
+      (process.env.AGENT_TEST_JAR || "target/stream-agent-0.1.0-SNAPSHOT.jar"),
       `--server.port=${port}`,
       "--agent.grpc.port=0",
       "--agent.models.mode=fake",
@@ -246,9 +246,9 @@ test("explicit account switching preserves the owner outbox while another accoun
     const timer=setTimeout(()=>finish('timeout'),4000);
     socket.onopen=()=>socket.send(JSON.stringify({type:'session.resume',...credentials,last_server_seq:0,identity_token:jwt}));
     socket.onmessage=event=>{if(typeof event.data==='string'){const message=JSON.parse(event.data);events.push(message);if(message.type==='session.ready'||message.type==='text.delta')finish('leaked');if(message.type==='command.nack'&&message.text==='unauthorized'&&Number(message.server_seq||0)===0)finish('denied');}};
-    socket.onclose=()=>finish('closed');socket.onerror=()=>finish('denied');
+    socket.onclose=event=>finish(`closed:${event.code}`);socket.onerror=()=>finish('transport-error');
   }),{credentials:c,jwt:token('bob')});
-  expect(stolenResume.result).toBe('denied');
+  expect(stolenResume.result).toBe('closed:4401');
   expect(stolenResume.events.every(event=>event.type!=='session.ready'&&event.type!=='text.delta')).toBe(true);
   await submit(page, "Bob自己的对话");
   await complete(page);

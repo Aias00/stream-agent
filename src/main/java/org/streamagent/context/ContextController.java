@@ -14,6 +14,7 @@ import java.util.function.Supplier;
 @RequestMapping("/api/sessions/{session}")
 public class ContextController {
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.security.SessionSecurity security;
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.security.TenantGovernance governance;
     private final DurableStore store;
     private final DatabaseTasks tasks;
     private final KnowledgeService knowledge;
@@ -23,10 +24,10 @@ public class ContextController {
     private final org.streamagent.observability.TaskMetrics metrics;
     public ContextController(DurableStore store,DatabaseTasks tasks,KnowledgeService knowledge,MemoryService memory,ContextService context,org.streamagent.tools.ToolLedger tools,org.streamagent.observability.TaskMetrics metrics){this.tools=tools;this.metrics=metrics;this.store=store;this.tasks=tasks;this.knowledge=knowledge;this.memory=memory;this.context=context;}
     private <T>Mono<T> authorized(String session,String token,String stream,Supplier<T> work){return tasks.call(()-> {
-        try{return store.sessionTransaction(session,()-> {
+        try{return governance.session(session,()->store.sessionTransaction(session,()-> {
             store.authenticate(session,token.replaceFirst("^Bearer ",""),stream);
             try{return work.get();}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.FORBIDDEN);}catch(IllegalArgumentException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"invalid context request");}
-        });}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}
+        }));}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}
     });}
     public record Document(String title,String source,String content){}
     public record Search(String query,Integer top_k){}

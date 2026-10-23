@@ -8,12 +8,13 @@ import java.util.concurrent.*;
 import java.util.concurrent.Flow;
 
 /** Byte budget and whole-response deadline, including servers that never close a response body. */
-final class BoundedHttp {
+public final class BoundedHttp {
     private BoundedHttp(){}
-    static HttpResponse<byte[]> send(HttpClient client,HttpRequest request,long timeoutMs,int limit)throws Exception {
+    public static HttpResponse<byte[]> send(HttpClient client,HttpRequest request,long timeoutMs,int limit)throws Exception {
         var future=client.sendAsync(request,info->new Body(limit));
         try{return future.get(timeoutMs,TimeUnit.MILLISECONDS);}
         catch(TimeoutException ex){future.cancel(true);throw new java.net.http.HttpTimeoutException("remote response deadline");}
+        catch(InterruptedException ex){future.cancel(true);Thread.currentThread().interrupt();throw ex;}
         catch(ExecutionException ex){if(ex.getCause() instanceof java.io.IOException io)throw io;throw new IllegalStateException("remote response unavailable",ex.getCause());}
     }
     private static final class Body implements HttpResponse.BodySubscriber<byte[]> {

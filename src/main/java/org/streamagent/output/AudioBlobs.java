@@ -1,7 +1,6 @@
 package org.streamagent.output;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
 import org.streamagent.proto.ServerEvent;
 import com.google.protobuf.ByteString;
 import java.nio.*;
@@ -12,7 +11,6 @@ import java.util.HexFormat;
 import static java.nio.file.StandardOpenOption.*;
 
 /** Immutable, content-addressed object storage on a durable local/shared volume. */
-@Component
 public class AudioBlobs implements AudioStorage {
     private final Path root;
     public AudioBlobs(@Value("${agent.output.blob-dir:./data/audio}") String root) { this.root=Path.of(root); }

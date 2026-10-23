@@ -13,11 +13,12 @@ public class TaskMetrics {
     private final JdbcTemplate db;
     private volatile Map<String,Long> counts=Map.of();
     private volatile Map<String,Long> toolCounts=Map.of();
-    private volatile long collectedAt, pendingOutbox, unreceived;
+    private volatile long collectedAt, pendingOutbox, unreceived, toolPermits;
     public TaskMetrics(JdbcTemplate db,MeterRegistry meters) {
         this.db=db;
         for(String status:STATUSES)Gauge.builder("agent.tasks.persisted",this,v->counts.getOrDefault(status,0L)).tag("status",status).register(meters);
         for(String status:Set.of("STARTED","COMPLETED","FAILED","UNKNOWN"))Gauge.builder("agent.tools.persisted",this,v->toolCounts.getOrDefault(status,0L)).tag("status",status).register(meters);
+        Gauge.builder("agent.tools.permits",this,v->toolPermits).register(meters);
         Gauge.builder("agent.tasks.aggregate.timestamp",this,v->collectedAt/1000.0).register(meters);
         Gauge.builder("agent.outbox.pending",this,v->pendingOutbox).register(meters);
         Gauge.builder("agent.delivery.unreceived",this,v->unreceived).register(meters);
@@ -62,6 +63,8 @@ public class TaskMetrics {
         pendingOutbox=db.queryForObject("SELECT COUNT(*) FROM agent_outbox WHERE published=0",Long.class);
         unreceived=db.queryForObject("SELECT COALESCE(SUM(server_seq-received_seq),0) FROM agent_session",Long.class);
         var tools=new HashMap<String,Long>();db.query("SELECT status,COUNT(*) FROM agent_tool_call GROUP BY status",r->{if(Set.of("STARTED","COMPLETED","FAILED","UNKNOWN").contains(r.getString(1)))tools.put(r.getString(1),r.getLong(2));});toolCounts=Map.copyOf(tools);
+        long databaseAt=db.queryForObject("SELECT CURRENT_TIMESTAMP(3)",java.sql.Timestamp.class).getTime();
+        toolPermits=db.queryForObject("SELECT COUNT(*) FROM agent_tool_permit WHERE lease_until>?",Long.class,databaseAt);
         counts=Map.copyOf(next);collectedAt=System.currentTimeMillis();
     }
 }

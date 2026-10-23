@@ -2,7 +2,7 @@
 
 ## 1. 目标与设计依据
 
-面向浏览器实现文字聊天、实时语音输入、实时转写、流式文字回复、语音播放、多轮对话与用户随时打断。Agent 能按需检索知识及调用业务工具。本文描述目标架构；当前实现已包含模型兼容适配、持久任务、命令顺序和事件恢复。具体一致性协议见 [消息顺序与重启恢复](reliability.md)，逐片可靠交付与 Redis 设计见 [输出重放](output-replay.md)。性能目标仍需真实模型压测验证。
+面向浏览器实现文字聊天、实时语音输入、实时转写、流式文字回复、语音播放、多轮对话与用户随时打断。Agent 能按需检索知识及调用业务工具。第 2 节描述当前工作区的实际架构；第 3–9 节保留后续交互、协议与运维设计，其中未实现能力不得作为部署契约。当前实现已包含模型兼容适配、持久任务、命令顺序和事件恢复。具体一致性协议见 [消息顺序与重启恢复](reliability.md)，逐片可靠交付与 Redis 设计见 [输出重放](output-replay.md)。性能目标仍需真实模型压测验证。
 
 默认场景为中文网页助手或客服，单会话允许一个活动输入轮次，文字和语音共享历史；新输入可取消旧回复。第一阶段采用 ASR → LLM / 工具 → TTS 的级联架构，便于独立调试、供应商替换及故障降级。原生语音到语音模型作为后续适配方向。
 
@@ -19,45 +19,68 @@
 
 ## 2. 总体架构与技术选择
 
+当前采用同一 Java 21 / Spring Boot 工程、同一构建产物，通过 `agent.deployment.role=all|gateway|runtime|worker` 启用角色。Gateway 提供 HTTP / WebSocket 入口，Runtime 维护会话连接和重放，Worker 独立领取持久任务。三个角色可分别扩容；内置账号和企业 OIDC 可同时启用，绑定规则见[用户登录](user-login.md)与[OIDC 登录](oidc-login.md)。
+
 ```mermaid
 flowchart LR
-    UI[浏览器：录音 / 字幕 / 播放 / AEC] <-->|WSS：控制 JSON + 音频二进制| GW[Connection Gateway]
-    UI -->|HTTPS：会话与短期票据| API[Session API]
-    GW <-->|gRPC 双向流| RT[Session Runtime / Agent]
-    RT <-->|gRPC 双向流| ASR[ASR Adapter / 推理服务]
-    RT --> LLM[LLM Adapter：流式生成]
-    RT <-->|gRPC 流式| TTS[TTS Adapter / 推理服务]
-    RT --> TOOL[工具执行器 / 可选 RAG]
-    RT --> DB[(MySQL：状态 / 消息 / 事件 / Outbox)]
-    API --> DB
-    GW --> REDIS[(Redis：路由租约 / 配额)]
-    RT --> REDIS
+    UI[浏览器 React / IndexedDB / AudioWorklet] <-->|WebSocket 控制与音频| GW[Gateway]
+    UI -->|HTTP /api/sessions| GW
+    GW <-->|gRPC 双向流| RT[Session Runtime]
+    GW --> DB[(MySQL 权威状态)]
+    RT <--> DB
+    WK[Worker] <-->|领取任务 / 租约 / 持久输出| DB
+    WK -->|HTTP 模型适配| MODEL[ASR / LLM / TTS]
+    WK --> TOOLS[工具 / MCP / Sandbox]
+    WK --> CONTEXT[RAG / Memory]
+    CONTEXT --> DB
+    WK -->|输出异步投影| REDIS[(Redis Streams 缓存)]
+    RT -->|输出重放读取| REDIS
+    WK --> AUDIO[(共享卷或私有 S3 音频 Blob)]
+    RT --> AUDIO
     DB --> RELAY[Outbox Relay]
-    RELAY --> K[Kafka]
-    K --> WORK[归档 / 摘要 / 分析 / 审计消费者]
-    WORK --> OBJ[(对象存储：按需录音)]
+    RELAY --> K[Kafka 可选业务事件]
 ```
 
-| 层 | 推荐选择 | 职责与边界 |
+| 层 | 当前实现 | 职责与边界 |
 |---|---|---|
-| 客户端 | TypeScript + AudioWorklet，界面框架按项目偏好确定 | 采集、重采样、回声消除、缓冲播放、字幕和本地停止播放 |
-| 接入 | Java 21、Spring Boot、Reactor Netty、grpc-java | WSS、鉴权、限流、连接生命周期、双向背压、轻量路由 |
-| 会话与 Agent | Java 21、显式状态机、供应商无关接口 | 轮次调度、上下文、工具循环、取消；Spring AI 可用于模型 / 工具适配 |
-| 推理适配 | ASR / TTS 独立服务，按 SDK 需要选 Java 或 Python | 隔离 GPU / 模型依赖；供应商原生 WS / HTTP 接口由 Adapter 转换 |
-| 数据 | MySQL、Redis、Kafka、S3 兼容对象存储 | 持久事实、短期路由、异步事件及可选音频归档 |
-| 观测 | OpenTelemetry、Prometheus、Grafana | 跨连接、RPC、推理及异步任务关联 |
+| 客户端 | React、TypeScript、AudioWorklet、IndexedDB | 音频采集与播放，持久发件箱、正文及连续输出游标；静态资源随 JAR 分发 |
+| 接入 | Spring WebFlux / Reactor Netty、grpc-java | `/ws` 与 `/api/sessions`，协议桥接；内部 RPC 支持服务密钥和 mTLS |
+| 会话 | SessionRuntime、有界串行队列与共享维护调度 | 命令准入、连接 epoch、批量检查与续租、输出 ACK 与重放 |
+| 执行 | RunWorker、虚拟线程、SQL 任务领取 | 持久任务独立于连接，执行 lease / epoch fencing；每 Worker 活动数有界 |
+| 推理 | Models 接口、fake 与 CompatibleModels | HTTP Chat Completions SSE（文字与工具选择共用流）、WAV multipart 转写、PCM 语音合成；尚无独立 ASR / TTS gRPC 服务 |
+| 数据 | MySQL / Flyway、Redis Streams、可选 Kafka | MySQL 保存事实、租约、配额、权限与 Outbox；Redis 保存可重建输出缓存 |
+| 音频 | AudioStorage / AudioBlobs / S3AudioStorage | 内容寻址音频保存于共享卷或私有 S3；已补条件写入、校验和离线引用清理；在线 GC 与 S3 自动联合恢复待补 |
+| 观测 | OpenTelemetry、Prometheus、Grafana | 连接、执行、数据库、缓存与异步事件的指标和追踪 |
 
-部署初期 API、Gateway、Runtime 可放同一工程，保持模块边界；生产按连接数、活动推理数分别扩容。首期无需同时部署 ShenYu、Higress、Envoy：已有企业网关时复用其 TLS / 身份能力，模型网关及 MCP 接入按实际需要增加。
+H2 文件库仅供单实例；分布式角色共享 MySQL 与音频存储。Redis 停机时通过有界数据库回源保持输出读取，重启后由活跃投影与历史修复补齐；缓存 TTL 不删除数据库事实。Kafka 不参与任务领取或逐片输出交付，关闭它会保留待发 Outbox。输出音频已有[私有 S3 后端](audio-storage.md)；已提供[离线引用清理与隔离副本](audio-gc.md)；归档、摘要、分析消费者、在线 GC 及 S3 自动联合恢复仍需后续实现。
+
+### 模型与工具执行链路
+
+Worker 为每个 Run 建立独立 AgentTools.Conversation 与 ModelPipeline。启用工具时，首个 Chat Completions SSE 请求同时承载文字回答或工具选择；无需工具的回答直接增量交付，不再额外先发一个规划请求。工具调用参数分片由适配器完整组装并校验后，交给 ToolEngine 执行，将 assistant 调用与 tool 结果按 tool_call_id 写回有界上下文，再发下一轮流式请求。
+
+模型只能选择当前用户 / Agent 已获授权的工具。每次执行仍经过服务端权限复核、共享数据库并发许可、调用台账、超时和执行 epoch fencing；工具结果不扩大权限。模型轮数、调用总数、上下文、token 和整轮期限共同约束循环。取消信号贯穿模型流和任务执行；不确定的外部写副作用保留 UNKNOWN，不自动重复。多轮共享同一个输出流水线，文字及音频片段序号和总量限制跨工具轮次累计。
+
+### 单区域企业部署约束
+
+- 在线连接数、活动任务数及外部模型 / 工具并发分别限额。所有副本的 JDBC 池、回源额度和投影预算合计后，仍须为迁移、管理与故障处理留余量；进程级额度不会自动成为集群总额度。
+- 租户连接与运行上限由数据库事务协调；候选任务每租户取最早一个，过滤已满额租户，再按最近派发时间排序。现有机制尚未证明热点积压下的严格公平性或等待时间上界。
+- 内置密码与 OIDC 均归入当前权限检查；组织角色、用户上限与身份授权取交集，撤权推进连接 fencing。生产 IdP、TLS / Ingress、撤权压力及长期稳定性仍需目标环境验收。
+- [万连接短时记录](capacity.md)包含双 Gateway / Runtime / Worker、fake 模型和 Redis 故障阶段；它不证明万路模型推理、跨主机高可用或生产延迟 SLA。
+- [加密备份与隔离恢复](database-recovery.md)已提供校验和隔离闸门；生产恢复启用、PITR 及数据库 / 音频联合恢复仍需补齐。
+
+当前架构的实现入口为 `DeploymentSettings`、`SessionController`、`SessionRuntime`、`RunWorker`、`DurableStore`、`OutputLog` 与 `TenantGovernance`。具体运行参数以 `application.properties`、部署清单和对应专项文档为准，以下设计预算不替代实际参数。
 
 ### 三种协议的职责
 
 - **WebSocket**：浏览器双向音频、文字与控制消息统一通道。音频用 Binary，避免 Base64。常见 gRPC-Web 不提供浏览器原生双向流能力，不能直接替代此通道。文字首期共用 WS；若后续需要纯文本轻量接口，可加 HTTP 上行 + SSE 下行。
-- **gRPC**：Gateway 与 Runtime、Runtime 与 ASR / TTS 的强类型流式契约，使用 deadline、取消、状态码及流控。一个逻辑会话一条 Gateway–Runtime RPC；复用少量 ManagedChannel，通过实测调整 HTTP/2 stream 上限。
+- **gRPC**：当前用于 Gateway 与 Runtime 的强类型双向流契约；Worker 经 HTTP 调用模型。未来独立 ASR / TTS 服务可另行引入 gRPC，需补充 IDL、实现与验收。内部流使用取消、状态码及流控。一个逻辑会话一条 Gateway–Runtime RPC；复用少量 ManagedChannel，通过实测调整 HTTP/2 stream 上限。
 - **Kafka**：最终转写、轮次完成 / 取消、工具审计、摘要和归档任务。逐帧音频和逐 token 回复通过直接链路传递，避免持久日志、消费 Lag 和 rebalance 增加实时延迟。
 
 WS 在 TCP 丢包时存在队头阻塞。后续若面向移动弱网、需要抖动控制和媒体自适应，可将媒体迁到 WebRTC，保持会话及 Agent 协议语义稳定。
 
-## 3. 会话、轮次与完整流程
+## 3. 后续交互设计：会话、轮次与完整流程
+
+本节及以下协议示例保留目标设计。当前创建接口为 `POST /api/sessions`，返回 `session_id`、`resume_token`、`client_stream_id` 和 `agent_id`；浏览器通过 `/ws` 恢复握手，校验恢复凭据及启用认证后的当前身份。当前没有 `/v1/sessions/{id}/tickets` 接口。语音在结束录音后封装 WAV 转写，尚未提供服务端流式 ASR partial 或 VAD endpointing。模型和工具由 Worker 执行，任务输出先入可靠日志，再由 Runtime 读取并经 Gateway 交付。以下实时 ASR、短期票据等目标需单独实现后才能使用。
 
 核心标识：`tenant_id`、`session_id`、`connection_epoch`、`turn_id`、`generation_id`、`event_id`、`trace_id`。租户从已验证身份派生，客户端字段仅供一致性检查。`connection_epoch` 防止旧连接继续写入，`generation_id` 标识一次可取消回复；两者作用不同。
 
@@ -181,13 +204,13 @@ Outbox Relay 在 Kafka ACK 后标记已发送；崩溃可能重复发送。生�
 
 Kafka 故障时 Outbox 保留待发记录，实时链路继续，但需设置磁盘 / backlog 告警与准入上限。MySQL 无法提交可靠轮次状态时拒绝新轮次并给出可重试错误，避免向用户报告已可靠完成。
 
-Redis 保存租约、gateway 路由及配额，不充当历史和事件正文唯一来源。模型上下文从持久消息加摘要构建，限制 token 预算，保留必要工具调用 / 结果配对；向量库仅在首期场景确有知识检索时引入。
+当前 Redis 保存可重建输出缓存；连接和执行租约、租户配额由 MySQL 协调。后续若引入 Redis 路由，需单独实现并验证，不能替代数据库 fencing。模型上下文从持久消息加摘要构建，限制 token 预算，保留必要工具调用 / 结果配对；向量库仅在首期场景确有知识检索时引入。
 
-录音默认不持久化；启用后由采集侧将有序分片流写对象存储，Kafka 只传引用。归档失败有独立重试和缺段标记，不拖慢音频主链路。保留期初始建议：事件 7 天、文本 30 天，录音按业务同意策略单独配置；删除任务需覆盖 DB、对象、投影及保留期内的受限备份流程。
+当前输出音频以内容寻址 Blob 保存到持久卷或私有 S3 并由事件引用，需随数据库保留；尚无 S3 录音归档与自动 Blob GC。以下为后续录音归档设计：采集侧将有序分片流写对象存储，Kafka 只传引用。归档失败有独立重试和缺段标记，不拖慢音频主链路。保留期初始建议：事件 7 天、文本 30 天，录音按业务同意策略单独配置；删除任务需覆盖 DB、对象、投影及保留期内的受限备份流程。
 
 ## 7. 断线恢复、路由与扩缩容
 
-连接心跳起点为 15 s、45 s 未收到有效回应视为失活，代理 idle timeout 应大于探测窗口；浏览器后台节流需实测。Redis 路由使用带 owner token 的 TTL 租约，续租和删除做 compare-and-set。持久 owner_epoch 是写入 fencing，不能仅依赖 TTL 阻止双 owner。
+连接心跳起点为 15 s、45 s 未收到有效回应视为失活，代理 idle timeout 应大于探测窗口；浏览器后台节流需实测。当前连接续租与 fencing 使用 MySQL，不依赖 Redis 路由。未来引入 Redis 路由时，应使用带 owner token 的 TTL 租约，续租和删除做 compare-and-set。持久 owner_epoch 是写入 fencing，不能仅依赖 TTL 阻止双 owner。
 
 重连步骤：重新鉴权 → 取得新 connection_epoch / owner_epoch → fencing 旧 owner → 读取会话状态及事件高水位 → 重放客户端 ACK 后的 durable_seq → 接续高水位之后的实时事件。客户端按 event_id 去重；实时订阅与历史读取衔接需在 Runtime 串行 mailbox 内建立屏障，避免切换窗口漏事件。
 
@@ -264,6 +287,6 @@ JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户�
 
 租户治理在 Session 之上增加 tenant policy 锁、跨 Session 活跃任务上限和 UTC 日 / 月 token 预留；身份源可使用 HTTPS JWKS 的 RS256，Session 内只保存验证后的身份快照。管理员撤权会 fencing 连接和任务，并将未知副作用保留为 UNKNOWN。
 
-已实现的[管理后台](admin-console.md)可配置多个 Agent，共用部署模型供应商、分别设置提示词、上下文 / token 预算与工具范围。Session 在创建时固定绑定 Agent，执行开始固定读取一次配置；用户服务端策略仍逐次与原始 JWT scope 取交集，Agent 访问撤权会即时取消并 fence 对应会话。后台使用独立 Cookie、Origin 与 CSRF 校验，默认关闭；没有租户管理员委派、跨 Agent 编排或用户密码系统。
+已实现的[管理后台](admin-console.md)可配置多个 Agent，共用部署模型供应商、分别设置提示词、上下文 / token 预算与工具范围。Session 在创建时固定绑定 Agent，执行开始固定读取一次配置；用户服务端策略仍逐次与原始 JWT scope 取交集，Agent 访问撤权会即时取消并 fence 对应会话。后台使用独立 Cookie、Origin 与 CSRF 校验，默认关闭；另有[租户管理员委派](tenant-administration.md)，通过当前用户身份维护受限的组织成员和角色。内置密码与 OIDC 登录已接入，跨 Agent 编排仍未实现。
 
 认证会话还要求当前登录 JWT 与 Session 所有者一致：HTTP 使用额外身份请求头，WebSocket / gRPC resume 携带身份凭证；仅恢复 token 不再放行。V12 保存 Run 提交者权限上限，Worker 对 Session / 用户策略与该上限取交集。浏览器在验证身份前不读取聊天分区，按账号保存历史与发件箱，退出清理内存并保留同账号可恢复数据，详见[多用户隔离](user-isolation.md)。

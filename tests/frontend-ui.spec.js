@@ -42,7 +42,7 @@ test.beforeAll(async()=>{
   await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));
   const directory=mkdtempSync(join(tmpdir(),'stream-agent-ui-')),port=await unusedPort();origin=`http://127.0.0.1:${port}`;
   const fd=openSync(join(directory,'server.log'),'a');
-  server=spawn(java,['-jar','target/stream-agent-0.1.0-SNAPSHOT.jar',`--server.port=${port}`,'--agent.grpc.port=0','--agent.models.mode=compatible',`--agent.models.base-url=http://127.0.0.1:${upstream.address().port}/v1`,'--agent.models.chat-model=fixture','--agent.models.tts-enabled=false','--agent.kafka.enabled=false',`--spring.datasource.url=jdbc:h2:file:${join(directory,'database')};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`],{stdio:['ignore',fd,fd]});closeSync(fd);
+  server=spawn(java,['-jar',(process.env.AGENT_TEST_JAR || 'target/stream-agent-0.1.0-SNAPSHOT.jar'),`--server.port=${port}`,'--agent.grpc.port=0','--agent.models.mode=compatible',`--agent.models.base-url=http://127.0.0.1:${upstream.address().port}/v1`,'--agent.models.chat-model=fixture','--agent.models.tts-enabled=false','--agent.kafka.enabled=false',`--spring.datasource.url=jdbc:h2:file:${join(directory,'database')};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`],{stdio:['ignore',fd,fd]});closeSync(fd);
   await expect.poll(async()=>{try{return(await fetch(origin+'/api/config')).status;}catch{return 0;}},{timeout:25000}).toBe(200);
 });
 test.afterAll(async()=>{if(server && server.exitCode===null){const exited=once(server,'exit');server.kill('SIGTERM');await exited;}if(upstream){upstream.closeAllConnections();await new Promise(resolve=>upstream.close(resolve));}});

@@ -1,0 +1,91 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
+import { loginRequest, loginError } from "./UserAccountLogin";
+import "./tenant-management.css";
+
+class AccountSessionError extends Error {}
+interface Session { authenticated:boolean; accountKey:string; csrfToken:string; hasPassword:boolean }
+export function AccountSecurity({accountKey}:{accountKey:string}) {
+  const [open,setOpen]=useState(false);
+  return <><button type="button" id="account-security" onClick={()=>setOpen(true)}>账号安全</button>{open&&createPortal(<SecurityDialog key={accountKey} accountKey={accountKey} close={()=>setOpen(false)}/>,document.body)}</>;
+}
+function SecurityDialog({accountKey,close}:{accountKey:string;close:()=>void}) {
+  const ref=useRef<HTMLDialogElement>(null),pending=useRef<AbortController|null>(null);
+  const [session,setSession]=useState<Session|null>(null),[busy,setBusy]=useState(true),[error,setError]=useState("");
+  const [current,setCurrent]=useState(""),[next,setNext]=useState(""),[confirm,setConfirm]=useState("");
+  async function checkedSession(signal:AbortSignal) {
+    const value=await loginRequest<Session>("/session",undefined,undefined,signal);
+    if(!value.authenticated)throw new AccountSessionError("登录会话已失效，请重新登录。");
+    if(value.accountKey!==accountKey)throw new AccountSessionError("浏览器登录状态属于其他账户，请重新登录当前账户后再修改密码。");
+    return value;
+  }
+  useEffect(()=>{
+    ref.current?.showModal();const action=new AbortController();pending.current=action;
+    checkedSession(action.signal).then(value=>{if(!action.signal.aborted)setSession(value);}).catch(reason=>{if(!action.signal.aborted)setError(reason instanceof AccountSessionError?reason.message:loginError(reason));}).finally(()=>{if(!action.signal.aborted)setBusy(false);});
+    return()=>action.abort();
+  },[accountKey]);
+  useEffect(()=>()=>pending.current?.abort(),[]);
+  async function submit(event:FormEvent) {
+    event.preventDefault();if(busy||!session?.hasPassword)return;
+    if(next!==confirm||Array.from(next).length<15||Array.from(next).length>128){setError("请确认两次新密码一致，长度为 15–128 个字符。");return;}
+    if(current===next){setError("新密码须与当前密码不同。");return;}
+    pending.current?.abort();const action=new AbortController();pending.current=action;setBusy(true);setError("");
+    const password=current,newPassword=next;setCurrent("");setNext("");setConfirm("");
+    try {
+      const fresh=await checkedSession(action.signal);
+      await loginRequest("/password/change",{currentPassword:password,newPassword,accountKey},fresh.csrfToken,action.signal);
+      if(!action.signal.aborted)location.reload();
+    }catch(reason){if(!action.signal.aborted)setError(reason instanceof AccountSessionError?reason.message:loginError(reason));}
+    finally{if(!action.signal.aborted)setBusy(false);}
+  }
+  return <dialog ref={ref} className="tenant-admin-dialog" aria-label="账号安全" onCancel={event=>{event.preventDefault();if(!busy)close();}}>
+    <header><h1>账号安全</h1><button type="button" disabled={busy} onClick={close}>关闭</button></header>
+    <div className="tenant-admin-content">
+      {busy&&!session&&<p role="status">正在验证当前账户…</p>}
+      {error&&<p role="alert">{error}</p>}
+      {session&&!session.hasPassword&&<p>此账户未设置本地密码。请通过企业身份源管理登录凭据。</p>}
+      {session&&<LoginSessions accountKey={accountKey}/>}
+      {session?.hasPassword&&<form onSubmit={submit}>
+        <p>修改后将撤销此账户的现有登录并停止相关活动任务，随后重新载入当前账户。已保存的对话仍会保留。</p>
+        <fieldset disabled={busy}><legend>修改密码</legend>
+          <label>当前密码<input name="currentPassword" type="password" autoComplete="current-password" required maxLength={256} value={current} onChange={event=>setCurrent(event.target.value)}/></label>
+          <label>新密码<input name="newPassword" type="password" autoComplete="new-password" required maxLength={256} value={next} onChange={event=>setNext(event.target.value)}/></label>
+          <label>确认新密码<input name="confirmPassword" type="password" autoComplete="new-password" required maxLength={256} value={confirm} onChange={event=>setConfirm(event.target.value)}/></label>
+          <button type="submit">{busy?"正在更新…":"更新密码"}</button>
+        </fieldset>
+      </form>}
+    </div>
+  </dialog>;
+}
+
+interface LoginSession { id:string; source:string; createdAt:number; expiresAt:number; current:boolean }
+interface SessionPage { items:LoginSession[]; nextCursor:string }
+function LoginSessions({accountKey}:{accountKey:string}) {
+  const [page,setPage]=useState<SessionPage|null>(null),[cursors,setCursors]=useState([""]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[revision,setRevision]=useState(0);
+  const pending=useRef<AbortController|null>(null),cursor=cursors[cursors.length-1];
+  useEffect(()=>{
+    const action=new AbortController();pending.current=action;setBusy(true);setError("");setPage(null);
+    loginRequest<SessionPage>(`/sessions?accountKey=${encodeURIComponent(accountKey)}&cursor=${encodeURIComponent(cursor)}`,undefined,undefined,action.signal).then(value=>{if(!action.signal.aborted)setPage(value);}).catch(reason=>{if(!action.signal.aborted)setError(loginError(reason));}).finally(()=>{if(!action.signal.aborted)setBusy(false);});
+    return()=>action.abort();
+  },[accountKey,cursor,revision]);
+  useEffect(()=>()=>pending.current?.abort(),[]);
+  async function revoke(id?:string) {
+    if(!id&&!window.confirm("撤销本账户的其他所有登录，并停止由它们接受的活动任务？当前登录会保留。"))return;
+    pending.current?.abort();const action=new AbortController();pending.current=action;setBusy(true);setError("");
+    try {
+      const session=await loginRequest<Session>("/session",undefined,undefined,action.signal);
+      if(!session.authenticated||session.accountKey!==accountKey)throw new AccountSessionError("登录账户已变更，请重新登录当前账户。");
+      await loginRequest(id?`/sessions/${encodeURIComponent(id)}/revoke`:"/sessions/revoke-others",{accountKey},session.csrfToken,action.signal);
+      if(!action.signal.aborted){if(!id)setCursors([""]);setRevision(value=>value+1);}
+    }catch(reason){if(!action.signal.aborted)setError(reason instanceof AccountSessionError?reason.message:loginError(reason));}
+    finally{if(!action.signal.aborted)setBusy(false);}
+  }
+  return <section aria-label="登录会话"><h2>登录会话</h2><p>可撤销本账户的其他登录，同时停止由该登录接受的活动任务。当前登录请使用侧栏退出。</p>
+    {error&&<p role="alert">{error}</p>}{busy&&<p role="status">正在更新登录会话…</p>}
+    {page&&<ul>{page.items.map(item=><li key={item.id} data-login-session={item.id}>
+      <span>{item.current?"当前登录":"其他登录"} · {item.source==="oidc"?"企业登录":"密码登录"} · {new Date(item.createdAt).toLocaleString()} · 到期 {new Date(item.expiresAt).toLocaleString()}</span>
+      {!item.current&&<button type="button" disabled={busy} onClick={()=>revoke(item.id)}>撤销此登录</button>}
+    </li>)}</ul>}
+    <div className="tenant-admin-actions"><button type="button" disabled={busy||!page} onClick={()=>revoke()}>撤销其他所有登录</button><button type="button" disabled={busy} onClick={()=>setRevision(value=>value+1)}>刷新登录会话</button><button type="button" disabled={busy||cursors.length===1} onClick={()=>setCursors(value=>value.slice(0,-1))}>上一页登录</button><button type="button" disabled={busy||!page?.nextCursor} onClick={()=>setCursors(value=>[...value,page!.nextCursor])}>下一页登录</button></div>
+  </section>;
+}

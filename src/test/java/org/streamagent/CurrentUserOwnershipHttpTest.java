@@ -69,9 +69,12 @@ class CurrentUserOwnershipHttpTest {
 
     static final class RawSocket implements AutoCloseable {
         final BlockingQueue<JsonNode> events=new LinkedBlockingQueue<>();final WebSocket socket;
+        final CompletableFuture<Integer> closed=new CompletableFuture<>();
         RawSocket(String base,JsonNode credentials,String proof)throws Exception {
             socket=HttpClient.newHttpClient().newWebSocketBuilder().buildAsync(URI.create(base.replace("http:","ws:")+"/ws"),new WebSocket.Listener(){
                 final StringBuilder buffer=new StringBuilder();public void onOpen(WebSocket socket){socket.request(1);}
+                public CompletionStage<?> onClose(WebSocket socket,int code,String reason){closed.complete(code);return null;}
+                public void onError(WebSocket socket,Throwable failure){closed.completeExceptionally(failure);}
                 public CompletionStage<?> onText(WebSocket socket,CharSequence text,boolean last){buffer.append(text);if(last){try{events.add(JSON.readTree(buffer.toString()));}catch(Exception ex){throw new IllegalStateException(ex);}buffer.setLength(0);}socket.request(1);return null;}
             }).join();
             var resume=new LinkedHashMap<String,Object>();resume.put("type","session.resume");resume.put("session_id",credentials.path("session_id").asText());resume.put("resume_token",credentials.path("resume_token").asText());resume.put("client_stream_id",credentials.path("client_stream_id").asText());resume.put("last_server_seq",0);if(proof!=null)resume.put("identity_token",proof);
@@ -83,8 +86,9 @@ class CurrentUserOwnershipHttpTest {
         long expires=System.currentTimeMillis()+120000;String alice=token("tenant-W","alice",SCOPES,expires),bob=token("tenant-W","bob",SCOPES,expires);var credentials=create(alice);seed(credentials);String session=credentials.path("session_id").asText();
         long epoch=db.queryForObject("SELECT connection_epoch FROM agent_session WHERE session_id=?",Long.class,session);
         for(String proof:Arrays.asList(null,bob))try(var socket=new RawSocket(base(),credentials,proof)) {
-            var event=socket.events.poll(3,TimeUnit.SECONDS);assertNotNull(event);assertEquals(0,event.path("server_seq").asLong());assertFalse(event.toString().contains("PRIVATE_USER"));assertFalse(event.path("type").asText().equals("session.ready"));assertEquals(epoch,db.queryForObject("SELECT connection_epoch FROM agent_session WHERE session_id=?",Long.class,session));
+            assertEquals(4401,socket.closed.get(3,TimeUnit.SECONDS));for(var event:socket.events){assertEquals(0,event.path("server_seq").asLong());assertFalse(event.toString().contains("PRIVATE_USER"));assertFalse(event.path("type").asText().equals("session.ready"));}assertEquals(epoch,db.queryForObject("SELECT connection_epoch FROM agent_session WHERE session_id=?",Long.class,session));
         }
+        var invalidCapability=credentials.deepCopy();invalidCapability.put("resume_token","invalid");try(var socket=new RawSocket(base(),invalidCapability,alice)){var rejected=socket.events.poll(3,TimeUnit.SECONDS);assertNotNull(rejected);assertEquals("command.nack",rejected.path("type").asText());assertEquals("unauthorized",rejected.path("text").asText());assertFalse(socket.closed.isDone());assertEquals(epoch,db.queryForObject("SELECT connection_epoch FROM agent_session WHERE session_id=?",Long.class,session));}
         var reader=credentials.deepCopy();reader.put("identity_token",token("tenant-W","alice","runs:read",expires));
         try(var peer=new WirePeer(base(),reader,0)) {
             peer.text("must not execute");var nack=peer.await("command.nack");assertEquals("unauthorized",nack.path("text").asText());assertTrue(nack.path("state").path("not_accepted").asBoolean());assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_run WHERE session_id=?",Integer.class,session));

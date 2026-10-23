@@ -1,10 +1,10 @@
 # 身份、租户治理与工具授权
 
-当前实现提供可选 JWT 认证、持久化 Session 身份、服务端用户权限上限与 Agent 访问范围、工具输出结构校验，以及租户并发和 token 预留配额。可通过默认关闭的[管理后台](admin-console.md)配置多个 Agent 与用户权限。默认 `AGENT_AUTH_ENABLED=false` 用于本地匿名演示；正式启用时所有 Gateway、Runtime、Worker 必须使用一致配置，不能混入关闭认证的副本。
+当前实现提供可选外部 JWT 认证与[内置账号登录](user-login.md)、持久化 Session 身份、组织成员与角色、服务端用户权限上限与 Agent 访问范围、工具输出结构校验，以及租户并发和 token 预留配额。可通过默认关闭的[管理后台](admin-console.md)配置多个 Agent、组织角色与用户权限。默认 `AGENT_AUTH_ENABLED=false` 用于本地匿名演示；正式启用时所有 Gateway、Runtime、Worker 必须使用一致配置，不能混入关闭认证的副本。
 
 ## 身份源与 Session 凭据
 
-服务使用 Nimbus / Spring Security 校验 JWT，支持两种互斥配置：
+外部身份使用 Nimbus / Spring Security 校验 JWT，支持两种互斥配置。可与内置登录共存；仅内置登录时这些外部参数全部留空：
 
 ```sh
 AGENT_AUTH_ENABLED=true
@@ -45,7 +45,42 @@ tenant_id / sub 为 1–128 位标识，仅接受字母、数字和 `_.:@-`，�
 
 快照、会话指标、知识 / 记忆、任务上下文和工具台账在同一 Session 事务内鉴权并读取或修改。租户用量查询先取租户锁，再取 Session 锁后鉴权；管理阻断与这些操作串行：已取得锁并通过授权的操作先完成，等待阻断提交的请求取得锁后重新检查身份并拒绝访问。
 
-当前提供 JWT / JWKS 接入契约与平台管理后台，尚未对接具体生产 IdP，也没有 OIDC 浏览器跳转、账号注册、组织成员管理或租户管理员委派。登录系统负责签发本服务所需的 bearer token，不能让浏览器自行签名；管理后台也不签发用户 JWT。
+当前提供 JWT / JWKS 接入契约、内置账号、OIDC 授权码登录及组织成员管理，尚未对接具体生产 IdP，也没有自助注册。已有[租户管理员委派](tenant-administration.md)，分别限定成员 / 角色 / 普通账号 / 已有密码重置 / 审计能力和授权上限。外部 JWT 由可信身份源签发；内置账号与 OIDC 登录均由应用签发可撤销的短期 opaque bearer，浏览器不能自行签名。OIDC 配置及身份绑定见[企业登录](oidc-login.md)。
+
+## 组织成员与角色
+
+V15 增加按租户隔离的组织、角色、成员及角色分配。外部身份先通过 JWT 签名、issuer、audience 和过期校验，内置身份校验访问凭据及登录会话有效性；成员以已验证的 `(tenant_id, subject)` 匹配，不从 JWT 的角色名称、邮箱或页面字段自动创建、关联或授权。
+
+每个组织可以先保持 `managed=false` 配置成员和角色，再启用成员校验。未配置组织的既有租户默认沿用原策略，以保留迁移后的会话与活动任务。启用 `managed=true` 后，缺失或停用的成员被拒绝，成员只能取得已启用角色的授权。停用组织会拒绝该组织所有用户，独立的管理 Cookie 仍可用于恢复配置。
+
+启用成员校验后的有效权限计算为：已验证 JWT scope ∩ 已启用角色的权限并集 ∩ 逐用户权限上限 ∩ Run 提交者权限快照（执行时）。角色不能增加 JWT 未授予的 scope。Agent 访问范围为角色允许范围与逐用户范围的交集；任一角色的 `allowedAgents=null` 代表该角色允许全部 Agent，空集合代表不授予 Agent 访问。没有已启用角色时，成员没有业务权限和 Agent 访问。Session 所有者校验保持不变，同角色成员不能读取彼此的会话。
+
+在完成组织与成员配置后，可在全部角色开启强制组织模式：
+
+```sh
+AGENT_AUTH_ENABLED=true
+AGENT_ORGANIZATION_REQUIRE_MANAGED=true
+```
+
+该模式还会拒绝未知租户或 `managed=false` 的租户；不能通过未受管租户绕过成员策略。关闭用户认证时不能开启强制组织模式。设置已接入两套 Compose 和 Kubernetes ConfigMap，所有 Gateway、Runtime、Worker 必须一致。
+
+组织、角色和成员更新使用 `revision` 和租户行锁处理并发，冲突返回 409，页面保留草稿；审计、策略及撤权在同一事务中提交。启用或切换组织校验、停用组织、改变角色授权、改变成员角色或状态，会取消受影响活动任务、将未确认的工具副作用保留为 UNKNOWN、递增连接 epoch 并清零租约。仅修改名称不取消任务。未受管组织中的角色与成员可先暂存，直到启用校验才影响授权。
+
+每组织最多 64 个角色，每成员最多 32 个角色，每角色最多 128 个 scope、64 个 Agent。成员目录使用用户 ID 主键游标分页，每页最多 100 个成员。MySQL 身份、角色和外键采用区分大小写的列；H2 保持相同键语义。角色和成员通过停用保留记录，没有硬删除或自动身份联邦。
+
+管理路径均位于 `/api/admin/console/tenants/{tenant}`：
+
+| 路径 | 操作 |
+|---|---|
+| `/organization` | GET / PUT 组织状态、成员校验及版本 |
+| `/roles` | GET 角色目录 |
+| `/roles/{role}` | PUT 创建或更新角色及版本 |
+| `/members?after={user}&limit=50` | GET 成员主键分页 |
+| `/members/{user}` | GET / PUT 成员、角色分配及版本 |
+
+以上全局后台操作要求独立管理 Cookie，写操作同时校验 Origin 和 CSRF，并要求用户认证已启用；用户 JWT 或业务 scope 不能替代管理员身份。内置账号密码与 OIDC 浏览器登录使用该授权基础，企业 subject 由管理员明确绑定，不按邮箱或组名自动授权。部分组织管理可通过[租户管理员委派](tenant-administration.md)交给指定成员，须单独校验数据库委派。受限账号维护与已有密码重置已接入独立委派，不能管理管理员、超范围账号或 SSO-only 密码入口。已支持委派范围内的[本地账号邀请](account-invitations.md)，由管理员自行交付链接；自助找回密码尚未开放，目标生产 IdP 仍需验收。
+
+升级时先完成 V15 迁移及所有角色的代码升级，再启用组织策略或强制组织模式；旧版本不会执行组织授权。迁移本身不改变旧会话、任务、凭据和 token 配额。全量在线组织撤权和每次鉴权的数据库读取成本仍需按万连接目标压测，当前没有分布式权限缓存或自动身份同步。
 
 ## 身份刷新、过期与撤销
 
@@ -78,6 +113,35 @@ Session 所有者可通过已鉴权 `DELETE /api/sessions/{id}` 撤销本 Sessio
 
 ## 租户并发与 token 配额
 
+### 在线连接与执行名额
+
+启用认证后，V14 迁移增加独立的在线连接与执行并发上限。默认每租户 256 条有效连接、4 个执行中任务；原 `maxActiveRuns` 仍限制排队与执行中的任务总数。匿名演示继续使用进程级连接和 Worker 上限。
+
+```sh
+AGENT_TENANT_MAX_CONNECTIONS=256
+AGENT_TENANT_MAX_RUNNING_RUNS=4
+AGENT_TENANT_CONNECTION_LEASE_MS=30000
+```
+
+前两个值是新租户的持久策略默认值，已有租户通过管理后台的“租户配额 → 在线连接与执行并发”更新。V14 为既有租户初始化 256 / 4，部署环境默认值不会覆盖已存策略。租约时长是所有 Runtime 必须一致的部署配置，范围 3000–300000ms，默认 30 秒，每三分之一时长续租。裸 Java、两套 Compose 和 Kubernetes ConfigMap 均提供参数。
+
+升级时先让旧 Runtime 停止准入、旧 Worker 停止领取并完成 drain，再切换到新版本；旧连接需要重连。旧程序不识别 V14 的连接租约与执行名额，混合版本期间不能认为新上限已全面生效。迁移保留既有会话、任务和原 token 策略，不把既有连接视为已经取得新租约。
+
+连接准入按数据库时间检查同租户未过期租约，在租户锁下完成计数与 Session 绑定。同一 Session 的重连替换旧 epoch，不额外占名额；旧连接释放和续租均不能修改新 epoch。续租也经过租户锁，防止过期与并发准入竞争时超卖。租约过期后禁止提交命令或确认输出，必须重新连接；正常断开异步释放，进程崩溃后由租约过期释放。未 resume 的物理连接仍由进程级上限和超时保护，不计为租户的有效连接。
+
+Worker 每轮为每个有可执行名额的租户提供一个最早排队任务，优先选择最近最少获得派发的租户；满额租户在候选分页之前排除。领取时再次持有租户锁检查跨 Worker 执行数，因此旧候选和多个 Worker 不能绕过上限。任务先进入 CREATED 队列，等待名额不导致任务失败；候选选择不承诺租户权重或完成时延，所有权与输出 fencing 仍由数据库决定。
+
+降低上限不会中断已有连接或任务，后续准入等待占用降到上限以下；重连也需重新通过准入。运行额度变更后，Worker 已读取的候选列表不构成执行许可：实际领取仍在租户事务锁内按当前上限复核。降低运行额度不撤销已有有效执行租约，任务可正常续租并结束；占用等于新上限时仍不能领取新任务。管理员可通过封禁单独执行即时撤权。禁用用户、缩小权限和撤销 Session 同时清零连接租约。上限控制的是有效逻辑连接及执行租约，不能撤销已发生的外部工具副作用。
+
+管理接口使用已有独立管理 Cookie、Origin 和 CSRF：
+
+- `GET /api/admin/console/tenants/{tenant}/resources`
+- `PUT /api/admin/console/tenants/{tenant}/resources`，正文为 `{"maxConnections":256,"maxRunningRuns":4}`，写入 `resources_updated` 审计。
+
+`tenant-usage` 在原 token 配额与用量之外返回 `resources` 和有效 `connections` 数。用户仍须拥有 `tenant:usage`，不能经此修改策略。数据库不可用时不允许凭本地缓存超卖名额。后续仍需批量续租、工具并发配额和目标规模下的公平性、数据库压力与故障测试。
+
+### 排队总量与 token 预算
+
 每个租户首次出现时创建持久化治理行，初始默认值由以下配置给出：
 
 ```sh
@@ -101,7 +165,7 @@ AGENT_TENANT_MONTHLY_TOKENS=20000000
 | `PUT /api/admin/tenants/{tenant}/quota` | 正文为 maxActiveRuns、dailyTokens、monthlyTokens，更新持久化租户策略 |
 | `PUT /api/admin/tenants/{tenant}/identity-block` | 正文为 user_id、blocked；user_id 为空阻断整个租户，否则阻断该用户 |
 
-阻断与 Session 创建、刷新和任务准入共用租户锁，防止并发绕过。阻断会清空目标 Session 的 token_hash、递增连接 epoch、取消活动任务，并将进行中的工具调用标为 UNKNOWN。只有 RUNNING 步骤改为 CANCELLED；已完成或失败步骤的状态和时间保留，避免覆盖真实执行审计。阻断、解封和配额变更写入 `agent_admin_audit`。解封不会恢复旧 Session，用户需重新登录建立新 Session。当前未提供租户管理员委派或细粒度管理角色，审计记录也不等同于完整的企业审计平台。
+阻断与 Session 创建、刷新和任务准入共用租户锁，防止并发绕过。阻断会清空目标 Session 的 token_hash、递增连接 epoch、取消活动任务，并将进行中的工具调用标为 UNKNOWN。只有 RUNNING 步骤改为 CANCELLED；已完成或失败步骤的状态和时间保留，避免覆盖真实执行审计。阻断、解封和配额变更写入 `agent_admin_audit`。解封不会恢复旧 Session，用户需重新登录建立新 Session。配额、封禁和逐用户上限仍由全局后台管理；当前租户委派覆盖范围内的普通成员 / 角色 / 登录账号、单独授权的已有密码重置及管理审计。审计记录不等同于完整的企业审计平台。
 
 ## 多租户数据边界
 
@@ -137,3 +201,24 @@ schema 仅验证结构，无法证明事实正确或防止提示注入。工具�
 资源 API 的身份 / 权限检查与知识、记忆读写在同一 Session 事务内完成，避免操作等待锁期间发生撤权后仍按旧权限提交。已经发送给外部模型或工具的数据无法收回；写结果不确定仍保留 UNKNOWN。
 
 浏览器会在重连前检查原 Session 身份。网络失败或身份检查 5xx 使用退避重试；401 提示输入新的 JWT，刷新只允许原 tenant/sub。用户切换或会话已撤销时会停止并显示重新登录入口，保留原待发命令；不会新建另一个用户的 Session 来发送它们。配额或权限拒绝后，待发命令可在条件恢复后由用户点击“重试未确认命令”。JWT 只用于认证请求，不写入 IndexedDB。
+
+## 内置账号登录
+
+除外部 JWT/JWKS 身份外，可启用内置账号密码和企业 OIDC 登录，使用数据库共享的可撤销登录会话与短期访问凭据。这些身份共用组织、成员、角色、用户权限上限、Agent 范围和租户配额。首次改密、跨账号 Cookie 处理及退出撤销见[用户登录](user-login.md)，企业授权跳转、subject 绑定及生命周期边界见[OIDC 登录](oidc-login.md)。
+
+
+## 租户共享知识 ACL
+
+共享知识库支持本租户成员 / 角色读者和显式 Agent 范围，scope 与原 Run 权限上限仍必须满足。检索前过滤、会话依赖登记、事务撤权与历史访问约束见[共享知识与撤权](shared-knowledge.md)。管理权限由全局后台显式授予；可通过独立 `knowledge` 委派允许租户成员维护 Agent 范围内的共享库，旧 / 新范围及当前授权在同一事务复核。
+
+## API 响应缓存边界
+
+Gateway 的 `ApiResponseHeaders` 按框架解码后的首个路径段识别 `/api`，在响应提交前统一设置 `Cache-Control: no-store`、`Pragma: no-cache` 和 `X-Content-Type-Options: nosniff`。该保护独立于认证开关，覆盖匿名开发模式的 Session 恢复凭据、私有正文，以及路由 / 请求绑定错误。登录控制器保留自己的 Cookie、Origin、CSRF 与其他安全响应头；统一缓存策略不替代这些校验。静态页面和资源不受此 API 过滤器影响。
+
+代理 / CDN 应保留这些响应头，不为 API 启用强制缓存；客户端 IndexedDB 的受控离线持久化仍遵循现有账号隔离规则，`no-store` 不会删除已经保存的客户端数据。
+
+## 成员分配并发修改
+
+同一成员的修改按租户事务锁和 revision 复核。两个管理实例提交相同旧 revision 时只允许一个成功，失败方重新读取后再提交，不能自动合并角色分配或覆盖最新授权。成功的收权修改与旧连接 fencing、运行任务失效及成功审计同事务提交；冲突提交不再次推进连接 epoch 或产生成功审计。
+
+`OrganizationAccessTest` 在 H2 / MySQL 中让两个服务实例同时将运行中的 writer 改为 reader 或 denied，验证单一赢家、角色不混合、revision 和连接 epoch 各仅前进一次、旧 writer / Run 失效，成功审计只新增一条。该回归使用同一 JVM 的独立管理服务对象，不代替多主机撤权压力测试。

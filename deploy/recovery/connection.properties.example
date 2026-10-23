@@ -1,0 +1,14 @@
+# Copy outside the repository, chmod 600, and fill from the secret manager.
+# Java Properties format: literal backslashes must be escaped as \\.
+host=mysql.internal.example
+port=3306
+database=stream_agent
+user=backup_operator
+password=replace-from-secret-manager
+sslMode=VERIFY_IDENTITY
+# Custom CA deployments: provide a PEM CA for native clients and a matching
+# JVM trust store for JDBC. Omit these for a publicly trusted server certificate.
+# sslCa=/private/mysql-ca.pem
+# trustCertificateKeyStoreUrl=file:/private/mysql-truststore.p12
+# trustCertificateKeyStorePassword=replace-from-secret-manager
+# sslMode=DISABLED is accepted only for explicit loopback fixture hosts.

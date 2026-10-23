@@ -2,7 +2,7 @@
 
 ## 当前链路与隔离
 
-Worker 在 ASR（如有）之后、LLM 之前执行 RAG 和 Memory 阶段，将相关引用、用户记忆、有限历史与当前问题组合为模型消息。知识与记忆均存储在共享数据库，严格按 Session 过滤，不存在默认全局知识库或跨用户记忆池。
+Worker 在 ASR（如有）之后、LLM 之前执行 RAG 和 Memory 阶段，将相关引用、用户记忆、有限历史与当前问题组合为模型消息。知识与记忆存储在共享数据库；私有知识和记忆按 Session 过滤。另支持显式授权的租户共享知识库，先过滤 ACL，再与私有知识合并排序，见[共享知识与撤权](shared-knowledge.md)。不存在默认全局知识库或跨用户记忆池。
 
 HTTP 接口以 `/api/sessions/{session}` 为前缀，需要 `Authorization: Bearer <resume_token>` 与 `X-Client-Stream`。服务端先验证 Session 凭证，再执行读写；不能通过其他文档 ID、记忆 key 或 run ID 越过作用域。Source 仅作为来源标签保存，不自动抓取 URL，因此不会由文档字段发起网络请求。
 

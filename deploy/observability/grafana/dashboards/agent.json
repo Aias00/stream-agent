@@ -2,7 +2,7 @@
   "uid": "stream-agent",
   "title": "Stream Agent 执行与可靠交付",
   "schemaVersion": 40,
-  "version": 1,
+  "version": 2,
   "refresh": "15s",
   "time": {
     "from": "now-1h",
@@ -143,6 +143,139 @@
           "refId": "A",
           "expr": "time() - max(agent_tasks_aggregate_timestamp)",
           "legendFormat": "{{status}}{{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Redis 输出熔断 / 探测状态",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "agent_output_cache_open",
+          "legendFormat": "{{instance}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "数据库输出读取准入与延后 / 秒",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(outcome) (rate(agent_output_fallback_requests_total[5m]))",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "登录状态清理删除记录 / 秒",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(agent_login_cleanup_deleted_total[5m])",
+          "legendFormat": "{{job}} / {{instance}} / {{table}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "登录状态清理失败 / 秒",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(agent_login_cleanup_failures_total[5m])",
+          "legendFormat": "{{job}} / {{instance}} / {{table}}"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "登录状态清理最近一批是否满批",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "agent_login_cleanup_batch_full",
+          "legendFormat": "{{job}} / {{instance}} / {{table}}"
+        }
+      ],
+      "description": "1 表示最近一次成功清理删除了 1000 条；失败不会改写该值。请结合成功时间和失败率判断。"
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "距最近成功登录清理 / 秒",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(time() - agent_login_cleanup_last_success) and (agent_login_cleanup_last_success > 0)",
+          "legendFormat": "{{job}} / {{instance}} / {{table}}"
         }
       ]
     }

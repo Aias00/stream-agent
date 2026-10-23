@@ -30,6 +30,8 @@ jobs:
       REDIS_TEST_PORT: 6379
       MYSQL_TEST_URL: jdbc:mysql://127.0.0.1:3306/stream_agent
       SANDBOX_TEST_ENABLED: "true"
+      RECOVERY_AGE_BIN: /usr/bin/age
+      RECOVERY_MYSQL_BIN_DIR: /usr/bin
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -41,23 +43,69 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Validate database budget calculator and example
+        run: |
+          node --test scripts/check-database-budget.test.mjs
+          node scripts/check-database-budget.mjs --plan deploy/database/budget.example.json
       - name: Validate observability configuration
         run: |
           GRAFANA_ADMIN_PASSWORD=ci-config-validation docker compose -f deploy/observability/compose.yml config --quiet
           docker run --rm --entrypoint promtool -v "$PWD/deploy/observability:/etc/prometheus:ro" prom/prometheus:v3.2.1 check config /etc/prometheus/prometheus.yml
+          docker run --rm --entrypoint promtool -w /etc/prometheus -v "$PWD/deploy/observability:/etc/prometheus:ro" prom/prometheus:v3.2.1 test rules alerts.test.yml
       - name: Validate distributed Compose
         env:
           AGENT_DB_PASSWORD: ci-validation
           MYSQL_ROOT_PASSWORD: ci-validation
           AGENT_REDIS_PASSWORD: ci-validation
           AGENT_GRPC_SERVICE_KEY: ci-validation
-        run: docker compose -f deploy/distributed/compose.yml config --quiet
+        run: |
+          docker compose -f deploy/distributed/compose.yml config --quiet
+          AGENT_SCIM_CONFIG_FILE=/tmp/scim-config-validation.yml docker compose -f compose.yml -f deploy/scim/compose.local.yml config --quiet
+          AGENT_SCIM_CONFIG_FILE=/tmp/scim-config-validation.yml docker compose -f deploy/distributed/compose.yml -f deploy/scim/compose.distributed.yml config --quiet
       - run: kubectl kustomize deploy/kubernetes > /tmp/stream-agent-kubernetes.yml
+      - run: kubectl kustomize deploy/kubernetes-s3 > /tmp/stream-agent-kubernetes-s3.yml
+      - run: kubectl kustomize deploy/kubernetes-scim > /tmp/stream-agent-kubernetes-scim.yml
+      - run: kubectl kustomize deploy/kubernetes-s3-scim > /tmp/stream-agent-kubernetes-s3-scim.yml
+      - name: Check rendered workloads against database budget
+        run: |
+          python3 -m pip install PyYAML==6.0.2
+          python3 scripts/check-kubernetes-budget.test.py
+          for manifest in /tmp/stream-agent-kubernetes.yml /tmp/stream-agent-kubernetes-s3.yml /tmp/stream-agent-kubernetes-scim.yml /tmp/stream-agent-kubernetes-s3-scim.yml; do
+            python3 scripts/check-kubernetes-budget.py --plan deploy/database/budget.example.json --manifest "$manifest"
+          done
       - run: docker pull python:3.12-alpine
       - run: npm ci
       - name: Build React frontend for the Java application
         run: npm run build:web
+      - name: Install native recovery and Redis fault test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y age mysql-client redis-server
       - run: mvn -B -Dfrontend.skip=true verify
+      - name: Validate packaged multi-process SCIM governance
+        env:
+          AGENT_SCIM_TEST_JAR: ${{ github.workspace }}/target/stream-agent-0.1.0-SNAPSHOT.jar
+        run: mvn -B -Dfrontend.skip=true -Dtest=ScimMultiProcessTest test
+      - name: Validate packaged offline audio maintenance CLIs
+        env:
+          AGENT_TRANSFER_TEST_JAR: ${{ github.workspace }}/target/stream-agent-0.1.0-SNAPSHOT.jar
+          AGENT_GC_TEST_JAR: ${{ github.workspace }}/target/stream-agent-0.1.0-SNAPSHOT.jar
+        run: mvn -B -Dfrontend.skip=true -Dtest=AudioTransferTest,AudioGcTest test
+      - name: Validate native distributed load fixture
+        run: |
+          node --check scripts/load-connections.mjs
+          python3 - <<'PYTHON'
+          import json, os, pathlib, subprocess, tempfile
+          descriptor, name = tempfile.mkstemp(prefix="native-load-", suffix=".json", dir=os.environ["RUNNER_TEMP"])
+          os.close(descriptor)
+          config = pathlib.Path(name)
+          try:
+              config.write_text(json.dumps({"javaHome": os.environ["JAVA_HOME"], "jar": "target/stream-agent-0.1.0-SNAPSHOT.jar", "redisBinary": "/usr/bin/redis-server", "mysqlBinary": "/usr/bin/mysql", "mysql": {"host": "127.0.0.1", "port": 3306, "user": "root", "password": "test-password"}}))
+              subprocess.run(["python3", "scripts/load-native-distributed.py", "--config", str(config), "--connections", "100", "--idle-ms", "1000", "--active-runs", "8", "--phase-hold-ms", "1000", "--report-parent", os.environ["RUNNER_TEMP"]], check=True)
+              subprocess.run(["python3", "scripts/load-native-distributed.py", "--config", str(config), "--connections", "1000", "--idle-ms", "1000", "--active-runs", "32", "--activity-distribution", "hot-cold", "--activity-rounds", "2", "--phase-hold-ms", "1000", "--report-parent", os.environ["RUNNER_TEMP"]], check=True)
+          finally:
+              config.unlink(missing_ok=True)
+          PYTHON
       - run: node --check src/main/resources/static/pcm-worklet.js
       - run: node --check src/main/resources/static/durable-client.js
       - run: node --check src/main/resources/static/client-ownership.js

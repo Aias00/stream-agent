@@ -2,6 +2,18 @@
 
 输出重放与 Redis 设计见 [可靠输出日志](output-replay.md)。消息顺序、事务及恢复机制见 [消息顺序与重启恢复](reliability.md)。本次升级需要客户端与服务端同步更新，不再接受旧的无会话 / 无序号命令。
 
+浏览器验收开始前应完成 JAR 打包。Playwright 的全局准备步骤为 Java 服务创建只读 JAR 副本，记录 SHA-256，并在本轮测试及重启用例结束后清理；复制过程中源 JAR 变化会拒绝启动。可用 `AGENT_TEST_JAR` 指定已构建的输入 JAR。这样后续 Maven 重打包不会破坏运行进程对嵌套依赖的延迟读取；前端静态 fixture 仍需保持其源文件及构建目录稳定。负载复现与采样边界见[连接容量验证](capacity.md)。
+
+## Apple Silicon 本机构建
+
+本机验证发现 `protoc-gen-grpc-java:1.71.0:osx-aarch_64` 实际为 x86_64 可执行文件，无 Rosetta 的 ARM64 macOS 无法运行。可单独覆盖代码生成器版本，保持 gRPC 运行时依赖为 1.71.0：
+
+```bash
+mvn -Dgrpc.codegen.version=1.78.0 verify
+```
+
+`grpc.codegen.version` 默认跟随 `grpc.version`，Linux CI 与既有部署的默认版本不变。跳过前端构建时追加 `-Dfrontend.skip=true`，该选项不会生成完整前端资源。
+
 ## 1. 会话与连接
 
 `POST /api/sessions`：
@@ -19,6 +31,8 @@
 ```
 
 启用认证时服务端同时校验当前 JWT 与 Session 所有者，刷新该所有者的权限；然后校验恢复凭据，递增 connection_epoch，按序补发历史；追上连接建立时的高水位后发送 session.ready，携带 expected_client_seq。之后客户端重发未确认命令。同一权限的重连会隔离旧连接而不取消任务；当前 JWT 缩小权限时沿身份刷新逻辑取消活动任务并 fence 旧输出。
+
+明确的当前身份失效可通过应用私有 WS 关闭码 4401 要求身份续验；它不是标准 WebSocket 身份码。客户端仍以 HTTP 复核结果决定是否重新认证，保留待发命令和原会话，不把内部 RPC 鉴权或存储错误当成用户身份拒绝。分类复核满额时回退普通恢复路径，见[连接治理](connection-governance.md)。
 
 `GET /api/sessions/{id}` 返回任务快照，Header 使用 `Authorization: Bearer <resume_token>` 和 `X-Client-Stream: <client_stream_id>`；启用认证还必须携带 `X-Identity-Token: Bearer <当前JWT>`。快照包含 server_seq、expected_client_seq 和最近 20 个任务；浏览器正常恢复使用事件重放。
 
@@ -111,3 +125,15 @@ V4 增加 Session 隔离的知识文档 / 分块、长期事实与 Run context p
 ## 8. 工具执行
 
 工具默认关闭；启用后在同一条流式 Chat Completions 请求中自动选择回答或工具调用。无需工具只发一次请求；需要工具则收齐并校验调用参数，按服务端允许列表执行，将结果回填后继续流式回答。V5 保存调用台账，工具进度进入可靠事件日志。MCP 和容器 Sandbox 的开启条件、协议子集及副作用边界见 [工具 / MCP / Sandbox](tools-mcp-sandbox.md)。
+
+
+
+V20 增加租户共享知识库、用户 / 角色 ACL、显式 Agent 范围和 Session 历史依赖。全局后台维护共享策略 / 文档，普通 Session 搜索与 Worker 自动召回使用同一授权过滤。事务撤权、库版本与升级索引边界见[共享知识库](shared-knowledge.md)。
+
+## 输出回源故障测试工具
+
+完整本机回归中，`REDIS_TEST_PORT` 仅指向共享服务，不能替代 `REDIS_TEST_BIN`；当 redis-server 不在 PATH 时，两者都需明确设置。
+
+`RedisRecoveryTest` 会在随机 loopback 端口启动、停止并重启独立 Redis，必须安装 `redis-server` 或通过 `REDIS_TEST_BIN` 指定可执行路径；它不会停掉 `REDIS_TEST_PORT` 对应的共享服务。该专项验证真实网络故障、缓存熔断与恢复，`OutputFallbackIntegrationTest` 验证低额度下真实 WS 仍连续交付。CI 已声明安装 Redis 服务端二进制；本机缺少该工具时测试会失败，不会静默跳过。保护配置、指标与每进程预算见[输出回源保护](output-replay.md#9-redis-故障与输出回源准入)。
+
+原生分布式压力与 Redis 故障工具为 `scripts/load-native-distributed.py`，需要私有 JSON 配置，只允许 loopback MySQL 测试实例，自动创建 / 删除自己的随机库和进程。多入口负载、阶段控制、均匀心跳采样及复现步骤见[容量验证](capacity.md)。CI 已声明百连接检查，真实 IdP / 模型与生产容量另行验收。

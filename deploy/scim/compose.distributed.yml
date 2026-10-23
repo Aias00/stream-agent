@@ -1,0 +1,18 @@
+# Apply after deploy/distributed/compose.yml. All roles use identical configuration.
+x-scim: &scim
+  environment:
+    SPRING_CONFIG_ADDITIONAL_LOCATION: file:/run/secrets/scim.yml
+  volumes:
+    - type: bind
+      source: ${AGENT_SCIM_CONFIG_FILE:?Set an absolute readable SCIM YAML path}
+      target: /run/secrets/scim.yml
+      read_only: true
+      bind:
+        create_host_path: false
+services:
+  gateway:
+    <<: *scim
+  runtime:
+    <<: *scim
+  worker:
+    <<: *scim

@@ -6,6 +6,16 @@
 
 新增独立[管理后台](docs/admin-console.md)：配置多个 Agent 的提示词、工具和预算，管理租户配额、用户权限上限与允许的 Agent，查看操作审计。后台默认关闭；需配置本机生成的私有管理密钥后启用，没有默认密码。每个对话固定绑定一个 Agent，各 Agent 共用部署的模型供应商，运行中的任务保持自己的执行配置。
 
+后台现可配置[组织成员与角色](docs/security-tenancy.md#组织成员与角色)，按租户分配 scope 与 Agent 范围。角色授权与已验证身份、逐用户上限取交集；停用成员或改变角色授权会取消相关任务并隔离旧连接。可先配置成员后启用校验，或在完成配置后开启 `AGENT_ORGANIZATION_REQUIRE_MANAGED=true` 拒绝未知租户。支持[内置账号密码](docs/user-login.md)与[企业 OIDC 登录](docs/oidc-login.md)，两种入口可明确绑定同一应用账号；目标生产身份源仍需配置与验收。
+
+可选 [SCIM Users 同步](docs/scim-provisioning.md)默认关闭，使用独立租户凭据和显式 OIDC subject 扩展，支持账号新建、增停用、删除、分页查询及原子 PATCH。同步服务只能维护自己创建的普通账号，不接管已有手工账号；目标企业目录的字段映射与批量同步仍需联调。
+
+支持[租户管理员委派](docs/tenant-administration.md)：全局管理员分别指定成员、角色、账号、已有密码重置和审计能力及授权上限。受委派成员只能维护范围内的普通用户，管理员及其关联角色受保护；创建 / 重置强制改密，受共享限流和事务复核约束。企业绑定、配额和再次委派仍由全局后台管理。
+
+连接维护已改为有界批量检查与续租，空闲连接跳过事件读取。本机隔离 MySQL / Redis、认证及 fake 模型部署完成万连接短时验证；配置、复现脚本、实测数据与验收边界见[连接容量验证](docs/capacity.md)。生产多副本与长期稳定性仍需目标环境验收。
+
+工具调用受数据库共享的集群、租户及工具名并发许可约束，Worker 扩容不扩大统一配置的额度；默认分别为 32 / 4 / 8。满额时有界失败，只读重试在退避期间释放许可，写调用不自动重试，见[工具并发准入](docs/tools-mcp-sandbox.md#跨-worker-并发准入)。
+
 ![Stream Agent 浏览器工作空间](docs/images/frontend-workspace.png)
 
 ## Docker 快速启动
@@ -41,7 +51,7 @@ HTTP 默认仅监听 `127.0.0.1:8080`，内部 gRPC 仅监听 `127.0.0.1:9090`�
 ./scripts/dev.sh -Dspring-boot.run.arguments="--server.port=18080 --agent.grpc.port=19090"
 ```
 
-默认仅供本机匿名开发，会话使用恢复凭据校验。启用认证后支持 JWT / JWKS、租户与用户绑定、当前登录用户校验、浏览器账号分区、资源权限和租户配额，配置见[身份与租户治理](docs/security-tenancy.md)；具体生产身份源仍需接入。首次启动由 Flyway 建表，文件数据库保存在 `data/`。请保留该目录以便重启恢复。
+默认仅供本机匿名开发，会话使用恢复凭据校验。启用认证后支持 JWT / JWKS、租户与用户绑定、当前登录用户校验、浏览器账号分区、资源权限和租户配额，配置见[身份与租户治理](docs/security-tenancy.md)；可启用[内置账号密码](docs/user-login.md)，具体生产 SSO 身份源仍需接入。首次启动由 Flyway 建表，文件数据库保存在 `data/`。请保留该目录以便重启恢复。
 
 需要管理页面时，按[首次启用](docs/admin-console.md#首次启用)设置 `AGENT_ADMIN_CONSOLE_ENABLED=true` 和至少 32 字节的私有 `AGENT_ADMIN_KEY`，重建容器或重启裸 Java 后打开 `/admin/`。默认使用 Secure Cookie，HTTPS 代理需配置准确的 `AGENT_ADMIN_PUBLIC_ORIGIN`；本机 HTTP 开发才显式设置 `AGENT_ADMIN_COOKIE_SECURE=false`。用户权限功能还需开启 JWT 认证。
 
@@ -97,7 +107,7 @@ cp .env.example .env
 - 同事务 Outbox，可选 Kafka relay，Broker ACK 后标记、失败重试；输入 / 输出及模型处理均有上限。
 - Gateway / Runtime / Worker 可独立部署，内部 RPC 支持 mTLS、服务密钥、负载均衡和就绪检查。
 - 持久 trace context、阶段追踪、数据库权威任务 / 工具汇总、Prometheus / Tempo / Grafana 配置与实际采集验证。
-- Session 隔离的 BM25 知识召回、版本化 Memory、TTL / 删除、有界上下文及来源审计。
+- Session 私有及租户 ACL 共享的 BM25 知识召回、版本化 Memory、TTL / 删除、有界上下文及来源审计。
 - 默认关闭的受控工具循环、MCP HTTP 客户端、可选 Python 容器 Sandbox；调用台账与结果不确定性处理。
 - 不向页面暴露密钥、供应商错误正文或完整上游配置。
 - 多个可配置 Agent、固定 Session 绑定与执行配置快照；管理会话、CSRF、审计、用户 JWT 权限上限与 Agent 访问范围。
@@ -157,7 +167,7 @@ export AGENT_REDIS_PORT=6379
 ./scripts/dev.sh
 ```
 
-默认 `AGENT_AUDIO_BLOB_DIR=./data/audio`，该目录和数据库都需要保留。初版使用本地 / 共享持久卷，不是 S3。Redis 可停止或清空，可靠日志仍在数据库中。`AGENT_OUTPUT_RETENTION_MS=0` 默认不清理，Redis 自身的 TTL 不影响可靠日志。
+默认 `AGENT_AUDIO_BLOB_DIR=./data/audio`，该目录和数据库都需要保留。默认使用本地 / 共享持久卷，可显式切换[私有 S3 后端](docs/audio-storage.md)。Redis 可停止或清空，可靠日志仍在数据库中。`AGENT_OUTPUT_RETENTION_MS=0` 默认不清理，Redis 自身的 TTL 不影响可靠日志。
 
 详见 [输出重放与 Redis Streams](docs/output-replay.md)。完整事务边界、状态机、重放与故障矩阵见 [消息顺序与重启恢复](docs/reliability.md)。
 
@@ -172,7 +182,7 @@ export AGENT_REDIS_PORT=6379
 | `frontend/` | React / assistant-ui 工作空间、消息与任务视图 |
 | `src/main/resources/static/` | UI 控制器、IndexedDB 客户端、采集和 PCM 播放 |
 
-当前 ASR 是整段识别，还没有 partial、VAD 自动打断。已实现工具 / MCP / 可选容器沙箱、Session 隔离的 RAG 与 Memory；已支持 JWT 租户 / 用户身份和 Session 资源隔离；完整组织账号管理、租户共享知识库、S3 适配器及 Blob GC 尚未实现。目标系统见[架构方案](docs/architecture.md)，当前协议见[开发协议](docs/development.md)。
+当前 ASR 是整段识别，还没有 partial、VAD 自动打断。已实现工具 / MCP / 可选容器沙箱、Session 隔离的 RAG 与 Memory；已支持外部 JWT、内置账号、OIDC 授权码登录、组织角色、租户成员 / 角色 / 普通账号 / 共享知识库管理委派和 Session 资源隔离；已支持[本地账号一次性邀请](docs/account-invitations.md)，由管理员自行交付链接；邀请邮件投递、自助找回密码、生产目录生命周期联调与 S3 自动联合恢复仍待补齐；已补默认关闭的 [SCIM Users 同步](docs/scim-provisioning.md)，支持明确 subject 绑定的账号增停用、查询和 PATCH；已有可选的[身份源后台退出](docs/oidc-backchannel-logout.md)，不等同于 SCIM 或全局 SSO 退出；已有[停写窗口下的音频孤儿回收](docs/audio-gc.md)，在线 GC 和隔离副本最终销毁仍待补齐。目标系统见[架构方案](docs/architecture.md)，当前协议见[开发协议](docs/development.md)。
 
 连接存活和背压已补齐：双向心跳、gRPC keepalive、手动流控、32 条 ACK 窗口、连接 / 队列 / 命令限额和重连退避。配置及验证边界见 [连接治理](docs/connection-governance.md)。
 
@@ -180,10 +190,12 @@ export AGENT_REDIS_PORT=6379
 
 分布式运行支持 all / gateway / runtime / worker 角色，内部 RPC 可启用 mTLS。源码镜像、Compose、多副本 Kubernetes 模板及故障语义见 [分布式部署](docs/distributed-deployment.md)。
 
-知识与长期记忆按 Session 持久化，Worker 支持中英文 BM25 召回、有界上下文及来源追溯。API、配额、TTL 和能力边界见 [RAG 与 Memory](docs/rag-memory.md)。
+私有知识与长期记忆按 Session 持久化；另有[租户共享知识库与 ACL 撤权](docs/shared-knowledge.md)，管理入口位于全局后台的组织页面，也可显式委派到聊天页的租户管理。Worker 支持中英文 BM25 召回、有界上下文及来源追溯。API、配额、TTL 和能力边界见 [RAG 与 Memory](docs/rag-memory.md)。
 
 受控工具规划、持久调用台账、MCP Streamable HTTP 与可选 Python 容器沙箱见 [工具 / MCP / Sandbox](docs/tools-mcp-sandbox.md)。这些执行能力默认关闭，按服务器允许列表和预算开启；不会授予模型任意宿主执行权限。
 
 召回质量评测、只读工具重试及持久 token 预算的参数和边界见 [执行控制说明](docs/execution-controls.md)。
 
 JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户上下文见 [身份与租户隔离](docs/security-tenancy.md)。
+
+数据库与本地音频可使用[加密备份和隔离恢复工具](docs/database-recovery.md)，支持内容指纹、音频引用、旧运行状态隔离与恢复缓存命名空间。当前不自动开放恢复库或执行生产切换。

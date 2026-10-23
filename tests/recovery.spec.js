@@ -14,7 +14,7 @@ async function stop() {
 }
 async function start() {
   const fd = openSync(join(directory,`server-${Date.now()}.log`),'a');
-  processHandle = spawn(java,['-jar','target/stream-agent-0.1.0-SNAPSHOT.jar',`--server.port=${port}`,'--agent.grpc.port=0','--agent.models.mode=fake','--agent.kafka.enabled=false','--agent.worker.lease-ms=1000','--agent.worker.renew-ms=200',`--spring.datasource.url=jdbc:h2:file:${join(directory,'database')};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`],{stdio:['ignore',fd,fd]});
+  processHandle = spawn(java,['-jar',(process.env.AGENT_TEST_JAR || 'target/stream-agent-0.1.0-SNAPSHOT.jar'),`--server.port=${port}`,'--agent.grpc.port=0','--agent.models.mode=fake','--agent.kafka.enabled=false','--agent.worker.lease-ms=1000','--agent.worker.renew-ms=200',`--spring.datasource.url=jdbc:h2:file:${join(directory,'database')};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`],{stdio:['ignore',fd,fd]});
   closeSync(fd);
   await expect.poll(async () => { try { return (await fetch(origin+'/api/config')).status; } catch (_) { return 0; } },{timeout:25000}).toBe(200);
 }

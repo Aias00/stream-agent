@@ -1,0 +1,12 @@
+{
+  "javaHome": "/path/to/jdk21",
+  "jar": "target/stream-agent-0.1.0-SNAPSHOT.jar",
+  "redisBinary": "/path/to/redis-server",
+  "mysqlBinary": "/path/to/mysql",
+  "mysql": {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "capacity_fixture_admin",
+    "password": "replace-in-private-copy"
+  }
+}

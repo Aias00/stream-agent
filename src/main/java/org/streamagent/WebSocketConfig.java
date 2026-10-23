@@ -31,6 +31,7 @@ public class WebSocketConfig {
         return new SimpleUrlHandlerMapping(Map.of("/ws", handler), -1);
     }
     private Mono<Void> handle(WebSocketSession session, GrpcTransport transport, ObjectMapper mapper, TransportSettings settings) {
+        var startedCall=new java.util.concurrent.atomic.AtomicReference<ClientCallStreamObserver<ClientEvent>>();
         try {
             // Demo binds HTTP to loopback; reject cross-origin browser connections.
             String origin = session.getHandshakeInfo().getHeaders().getOrigin();
@@ -38,9 +39,11 @@ public class WebSocketConfig {
             if (origin != null && !(allowedOrigins.isEmpty()?origin.equals("http://"+host):allowedOrigins.contains(origin))) return session.close(CloseStatus.POLICY_VIOLATION);
             Sinks.Many<ServerEvent> events = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(settings.queueEvents()));
             var bufferedBytes=new java.util.concurrent.atomic.AtomicLong();
+            var closingStatus=new java.util.concurrent.atomic.AtomicReference<>(CloseStatus.NORMAL);
+            Sinks.One<Boolean> identityClosed=Sinks.one();
             var observer = new ClientResponseObserver<ClientEvent, ServerEvent>() {
                 ClientCallStreamObserver<ClientEvent> call;
-                public void beforeStart(ClientCallStreamObserver<ClientEvent> stream) { call = stream; stream.disableAutoRequestWithInitial(1); }
+                public void beforeStart(ClientCallStreamObserver<ClientEvent> stream) { call = stream; startedCall.set(stream);stream.disableAutoRequestWithInitial(1); }
                 public void onNext(ServerEvent e) {
                     try {
                         long bytes=bufferedBytes.addAndGet(e.getSerializedSize());
@@ -51,6 +54,7 @@ public class WebSocketConfig {
                 }
                 public void onError(Throwable t) {
                     org.slf4j.LoggerFactory.getLogger(WebSocketConfig.class).info("RPC ended: {}",io.grpc.Status.fromThrowable(t).getCode());
+                    if(IdentityFailure.matches(t)){closingStatus.set(new CloseStatus(4401,"identity verification required"));identityClosed.tryEmitValue(true);events.tryEmitComplete();return;}
                     onNext(ServerEvent.newBuilder().setType("recovery.error").setText("Connection interrupted, overloaded, or superseded; reconnect to replay committed output.").build());
                     events.tryEmitComplete();
                 }
@@ -97,7 +101,7 @@ public class WebSocketConfig {
                                 try(var span=transport.telemetry().open("agent.gateway.command","",Map.of())) {input.onNext(built.toBuilder().setTraceParent(span.parent()).build());}
                             }else input.onNext(built);
                         }).then(),1).then();
-            return Mono.firstWithSignal(receive, session.send(events.asFlux().limitRate(1).map(e -> {
+            return Mono.firstWithSignal(receive, session.send(events.asFlux().limitRate(1).takeUntilOther(identityClosed.asMono()).map(e -> {
                     bufferedBytes.addAndGet(-e.getSerializedSize());
                     observer.call.request(1);
                     if (!e.getAudio().isEmpty()) {
@@ -110,9 +114,13 @@ public class WebSocketConfig {
                     }
                     try { return session.textMessage(mapper.writeValueAsString(org.streamagent.durable.EventJson.fields(e))); }
                     catch (Exception ex) { throw new IllegalStateException("serialization failure", ex); }
-                })))
+                })).then(Mono.defer(()->session.close(closingStatus.get()))))
                 .doOnError(error -> org.slf4j.LoggerFactory.getLogger(WebSocketConfig.class).debug("WebSocket bridge failed",error))
                 .doFinally(signal -> observer.call.cancel("websocket closed", null));
-        }catch(Exception ex){return Mono.error(ex);}
+        }catch(Exception ex){
+            var call=startedCall.get();
+            if(call!=null)try{call.cancel("websocket setup failed",ex);}catch(RuntimeException ignored){}
+            return Mono.error(ex);
+        }
     }
 }

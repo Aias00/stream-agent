@@ -95,6 +95,16 @@ async function fixture(page, { enabled = true, disabled = false } = {}) {
       updated_at: 0,
     },
     quota: { maxActiveRuns: 10, dailyTokens: 100000, monthlyTokens: 3000000 },
+    resources: { maxConnections: 256, maxRunningRuns: 4 },
+    organization: { tenantId: "engineering", revision: 0, name: "engineering", managed: false, enabled: true, updatedAt: 0 },
+    roles: [],
+    members: {},
+    accounts: [],
+    accountConflict: false,
+    organizationConflict: false,
+    libraries: [],
+    sharedDocuments: {},
+    knowledgeConflict: false,
   };
   await page.route("**/api/admin/console/**", async (route) => {
     const request = route.request(),
@@ -235,6 +245,72 @@ async function fixture(page, { enabled = true, disabled = false } = {}) {
     if (path === "/tenants/engineering/quota") {
       if (method === "PUT") state.quota = request.postDataJSON();
       return json(state.quota);
+    }
+    if (path === "/tenants/engineering/resources") {
+      if (method === "PUT") state.resources = request.postDataJSON();
+      return json(state.resources);
+    }
+    if (path === "/tenants/engineering/organization") {
+      if (method === "PUT") {
+        if (state.organizationConflict || request.postDataJSON().revision !== state.organization.revision) return json({ error: "revision_conflict" },409);
+        state.organization = { ...request.postDataJSON(), revision: state.organization.revision + 1, updatedAt: Date.now() };
+      }
+      return json(state.organization);
+    }
+    if (path === "/tenants/engineering/knowledge") return json({items:state.libraries});
+    if (path.startsWith("/tenants/engineering/knowledge/")) {
+      const parts=path.split("/"), id=decodeURIComponent(parts[4]), library=state.libraries.find(item=>item.id===id);
+      if(parts[5]==="documents") {
+        if(method==="GET")return json({items:state.sharedDocuments[id]||[]});
+        const revision=method==="DELETE"?Number(new URL(request.url()).searchParams.get("revision")):request.postDataJSON().revision;
+        if(state.knowledgeConflict||revision!==library?.revision)return json({error:"revision_conflict"},409);
+        if(method==="POST") {
+          const body=request.postDataJSON(), doc={document_id:`doc-${Date.now()}`,title:body.title,source:body.source,created_at:Date.now()};
+          state.sharedDocuments[id]=[...(state.sharedDocuments[id]||[]),doc];library.revision++;return json(doc,201);
+        }
+        state.sharedDocuments[id]=(state.sharedDocuments[id]||[]).filter(item=>item.document_id!==parts[6]);library.revision++;return json({deleted:true});
+      }
+      const body=request.postDataJSON();
+      if(state.knowledgeConflict||body.revision!==(library?.revision||0))return json({error:"revision_conflict"},409);
+      const saved={...body,revision:body.revision+1,updatedAt:Date.now()};state.libraries=[...state.libraries.filter(item=>item.id!==id),saved];return json(saved);
+    }
+    if (path === "/tenants/engineering/roles") return json({ items: state.roles });
+    if (path === "/tenants/engineering/accounts") {
+      if (method === "POST") {
+        const body=request.postDataJSON();
+        if(state.accounts.some(a=>a.loginName===body.loginName.toLowerCase()))return json({error:"revision_conflict"},409);
+        const account={userId:`account:${state.accounts.length+1}`,loginName:body.loginName.toLowerCase(),displayName:body.displayName,enabled:true,hasPassword:Boolean(body.password),passwordChangeRequired:Boolean(body.password),revision:1,updatedAt:Date.now()};
+        state.accounts.push(account);return json(account,201);
+      }
+      return json({items:state.accounts,hasMore:false,nextCursor:""});
+    }
+    if (path.startsWith("/tenants/engineering/accounts/")) {
+      const user=decodeURIComponent(path.split("/")[4]),account=state.accounts.find(a=>a.userId===user),body=request.postDataJSON();
+      if(!account)return json({error:"not_found"},404);
+      if(state.accountConflict || body.revision!==account.revision)return json({error:"revision_conflict"},409);
+      if(path.endsWith("/password"))Object.assign(account,{hasPassword:true,passwordChangeRequired:true});
+      else Object.assign(account,{displayName:body.displayName,enabled:body.enabled});
+      account.revision++;return json(account);
+    }
+    if (path.startsWith("/tenants/engineering/roles/")) {
+      const body=request.postDataJSON(), old=state.roles.find(role=>role.id===body.id);
+      if ((old?.revision || 0) !== body.revision) return json({ error: "revision_conflict" },409);
+      const saved={ ...body, revision: body.revision+1, updatedAt: Date.now() };
+      state.roles=[...state.roles.filter(role=>role.id!==saved.id),saved];return json(saved);
+    }
+    if (path === "/tenants/engineering/members") {
+      const url=new URL(request.url()), after=url.searchParams.get("after") || "", limit=Number(url.searchParams.get("limit") || 50);
+      const ids=Object.keys(state.members).sort().filter(id=>id>after), page=ids.slice(0,limit);
+      return json({ items:page.map(id=>state.members[id]), hasMore:ids.length>limit, nextCursor:ids.length>limit?page.at(-1):"" });
+    }
+    if (path.startsWith("/tenants/engineering/members/")) {
+      const user=decodeURIComponent(path.split("/").at(-1));
+      if (method === "PUT") {
+        const body=request.postDataJSON();
+        if ((state.members[user]?.revision || 0) !== body.revision) return json({ error: "revision_conflict" },409);
+        state.members[user]={ ...body, revision:body.revision+1, updatedAt:Date.now() };
+      }
+      return json(state.members[user] || { userId:user, revision:0, displayName:user, enabled:false, roleIds:[], updatedAt:0 });
     }
     if (path === "/audit") {
       if (state.expire) {
@@ -434,6 +510,7 @@ test("anonymous deployments keep user and quota writes disabled while agent conf
   await page.locator("#admin-nav-quota").click();
   await page.getByRole("button", { name: /engineering/ }).click();
   await expect(page.locator("#admin-quota-save")).toBeDisabled();
+  await expect(page.locator("#admin-resources-save")).toBeDisabled();
   expect(state.writes).toHaveLength(0);
 });
 
@@ -454,6 +531,89 @@ test("tenant budgets validate monthly against daily limits before saving", async
     page.getByText("租户配额已保存。", { exact: true }),
   ).toBeVisible();
   expect(state.quota.maxActiveRuns).toBe(4);
+});
+
+test("tenant connection and execution limits validate and save independently from token budgets", async ({ page }) => {
+  const state = await fixture(page);
+  await login(page);
+  await page.locator("#admin-nav-quota").click();
+  await page.getByRole("button", { name: /engineering/ }).click();
+  await page.locator("input[name=maxConnections]").fill("0");
+  await page.locator("#admin-resources-save").click();
+  expect(state.writes).toHaveLength(0);
+  await page.locator("input[name=maxConnections]").fill("1000");
+  await page.locator("input[name=maxRunningRuns]").fill("8");
+  await page.locator("#admin-resources-save").click();
+  await expect(page.getByText("租户资源上限已保存。", { exact: true })).toBeVisible();
+  expect(state.resources).toEqual({ maxConnections: 1000, maxRunningRuns: 8 });
+  expect(state.quota.maxActiveRuns).toBe(10);
+  expect(state.errors).toEqual([]);
+});
+
+test("organization roles and provisioned members persist before enabling membership checks", async ({ page }) => {
+  const state=await fixture(page);await login(page);
+  await page.locator("#admin-nav-organization").click();await page.getByRole("button", { name:/engineering/ }).click();
+  await page.locator("input[name=organizationName]").fill("工程团队");await page.locator("#admin-organization-save").click();
+  await expect(page.getByText("组织策略已保存。", { exact:true })).toBeVisible();expect(state.organization.managed).toBe(false);
+  await page.locator("input[name=roleId]").fill("writer");await page.locator("input[name=roleName]").fill("工程编辑者");
+  await page.getByRole("checkbox", { name:"角色权限 run:create", exact:true }).check();
+  await page.getByRole("checkbox", { name:"角色 Agent default", exact:true }).check();await page.locator("#admin-role-save").click();
+  await expect(page.getByText("组织角色已保存。", { exact:true })).toBeVisible();
+  await page.locator("input[name=roleName]").fill("未保存的角色名称");
+  await expect(page.getByText("组织角色已保存。", { exact:true })).toHaveCount(0);
+  await page.locator("input[name=memberLookup]").fill("alice@example.test");await page.getByRole("button", { name:"加载或新增成员", exact:true }).click();
+  await page.locator("input[name=memberDisplayName]").fill("Alice <img src=x>");await page.locator("input[name=memberEnabled]").check();
+  await page.getByRole("checkbox", { name:"成员角色 writer", exact:true }).check();await page.locator("#admin-member-save").click();
+  await expect(page.getByText("组织成员已保存。", { exact:true })).toBeVisible();expect(state.members["alice@example.test"].roleIds).toEqual(["writer"]);
+  await page.locator("input[name=organizationManaged]").check();
+  await expect(page.getByText("组织策略已保存。", { exact:true })).toHaveCount(0);
+  await page.locator("#admin-organization-save").click();
+  await expect.poll(()=>state.organization.managed).toBe(true);
+  expect(state.roles[0].permissions).toEqual(["run:create"]);expect(state.roles[0].allowedAgents).toEqual(["default"]);
+  expect(state.roles[0].name).toBe("工程编辑者");await expect(page.locator("input[name=roleName]")).toHaveValue("未保存的角色名称");
+  expect(state.writes.every(write=>write.csrf==="fixture-csrf")).toBe(true);
+  await page.reload();await page.locator("#admin-nav-organization").click();await page.getByRole("button", { name:/engineering/ }).click();
+  await expect(page.locator("input[name=organizationManaged]")).toBeChecked();await expect(page.getByText("Alice <img src=x> · alice@example.test", { exact:true })).toBeVisible();
+  expect(await page.locator("img[src=x]").count()).toBe(0);expect(state.errors).toEqual([]);
+});
+
+test("organization conflicts preserve the draft until explicit reload", async ({ page }) => {
+  const state=await fixture(page);await login(page);await page.locator("#admin-nav-organization").click();await page.getByRole("button", { name:/engineering/ }).click();
+  state.organizationConflict=true;await page.locator("input[name=organizationName]").fill("未提交的组织名称");await page.locator("#admin-organization-save").click();
+  await expect(page.getByRole("alert")).toContainText("配置已被其他管理员修改");await expect(page.locator("input[name=organizationName]")).toHaveValue("未提交的组织名称");
+  state.organizationConflict=false;state.organization={ ...state.organization,revision:1,name:"其他管理员的组织名称" };
+  await page.getByRole("button", { name:"重新加载组织", exact:true }).click();await expect(page.locator("input[name=organizationName]")).toHaveValue("其他管理员的组织名称");
+  expect(state.errors).toEqual([]);
+});
+
+test("organization and member writes remain disabled without user authentication", async ({ page }) => {
+  const state=await fixture(page,{ enabled:false });state.organization.revision=1;
+  state.roles=[{ id:"reader",revision:1,name:"Reader",enabled:true,permissions:[],allowedAgents:[],updatedAt:0 }];
+  await login(page);await page.locator("#admin-nav-organization").click();await page.getByRole("button", { name:/engineering/ }).click();
+  await expect(page.locator("#admin-organization-save")).toBeDisabled();await expect(page.locator("#admin-role-save")).toBeDisabled();
+  await page.locator("input[name=memberLookup]").fill("alice");await page.getByRole("button", { name:"加载或新增成员", exact:true }).click();
+  await expect(page.locator("#admin-member-save")).toBeDisabled();expect(state.writes).toHaveLength(0);expect(state.errors).toEqual([]);
+});
+
+test("audit cursor navigation supports back, refresh and tenant filter reset",async({page})=>{
+  await fixture(page);const seen=[];
+  await page.route(/\/api\/admin\/console\/audit\?/,route=>{
+    const url=new URL(route.request().url());const cursor=url.searchParams.get("cursor");seen.push({cursor,tenant:url.searchParams.get("tenant")});
+    return route.fulfill({json:{items:[{auditId:cursor?"older":"first",actorId:"operator",tenantId:"engineering",userId:cursor?"older-user":"first-user",action:"user_permissions_updated",details:{},createdAt:100}],limit:50,offset:0,hasMore:!cursor,nextCursor:cursor?"":"fixture-next"}});
+  });
+  await login(page);await page.locator("#admin-nav-audit").click();
+  await expect(page.locator(".admin-audit-entry")).toContainText("first-user");
+  await page.getByRole("button",{name:"下一页",exact:true}).click();
+  await expect(page.locator(".admin-audit-entry")).toContainText("older-user");
+  await expect(page.getByRole("button",{name:"下一页",exact:true})).toBeDisabled();
+  await page.getByRole("button",{name:"上一页",exact:true}).click();
+  await expect(page.locator(".admin-audit-entry")).toContainText("first-user");
+  await page.getByRole("button",{name:"下一页",exact:true}).click();
+  await expect(page.locator(".admin-audit-entry")).toContainText("older-user");
+  await page.getByRole("button",{name:"刷新审计记录"}).click();
+  await expect(page.locator(".admin-audit-entry")).toContainText("first-user");
+  await page.locator('input[name="auditTenant"]').fill("other-tenant");await page.getByRole("button",{name:"筛选",exact:true}).click();
+  await expect.poll(()=>seen.at(-1)).toEqual({cursor:"",tenant:"other-tenant"});
 });
 
 test("audit values remain text on mobile and an expired session clears privileged content", async ({
@@ -483,4 +643,45 @@ test("audit values remain text on mobile and an expired session clears privilege
   );
   await expect(page.locator("#admin-login-key")).toHaveValue("");
   expect(state.errors).toEqual([]);
+});
+
+test("login account management clears passwords and preserves conflicting profile drafts",async({page})=>{
+  const state=await fixture(page);state.organization.revision=1;state.organization.managed=true;
+  state.roles=[{id:"member",revision:1,name:"Member",enabled:true,permissions:[],allowedAgents:[],updatedAt:0}];
+  await login(page);await page.locator("#admin-nav-accounts").click();await page.getByRole("button",{name:/engineering/}).click();
+  await page.locator("input[name=accountLoginName]").fill("Alice");await page.locator("input[name=accountDisplayName]").fill("Alice <img src=x>");
+  await page.getByRole("checkbox",{name:"账号角色 member",exact:true}).check();
+  const secret="initial admin account password 123";await page.locator("input[name=accountPassword]").fill(secret);await page.locator("input[name=accountPasswordConfirm]").fill(secret);
+  await page.locator("#admin-account-save").click();await expect(page.getByText("登录账号已保存。",{exact:true})).toBeVisible();
+  await expect(page.locator("input[name=accountPassword]")).toHaveValue("");await expect(page.locator("input[name=accountPasswordConfirm]")).toHaveValue("");
+  expect(state.writes.find(w=>w.path.endsWith("/accounts")).body.roleIds).toEqual(["member"]);
+  state.accountConflict=true;await page.locator("input[name=accountDisplayName]").fill("conflicting account draft");await page.locator("#admin-account-save").click();
+  await expect(page.getByRole("alert")).toContainText("配置已被其他管理员修改");await expect(page.locator("input[name=accountDisplayName]")).toHaveValue("conflicting account draft");
+  state.accountConflict=false;await page.getByRole("button",{name:"重新加载账号",exact:true}).click();await page.getByRole("button",{name:/Alice <img src=x> · alice/}).click();
+  await page.locator("input[name=accountEnabled]").uncheck();await page.locator("#admin-account-save").click();await expect.poll(()=>state.accounts[0].enabled).toBe(false);
+  await expect(page.locator("input[name=accountPassword]")).toBeVisible();await page.locator("input[name=accountPassword]").fill(secret);await page.locator("input[name=accountPasswordConfirm]").fill(secret);
+  await page.locator("#admin-account-reset").click();await expect(page.getByText("密码已重置，旧登录已撤销；用户下次登录须修改密码。",{exact:true})).toBeVisible();
+  await expect(page.locator("input[name=accountPassword]")).toHaveValue("");expect(state.writes.at(-1).body.mustChangePassword).toBe(true);
+  expect(await page.locator("img[src=x]").count()).toBe(0);expect(state.errors).toEqual([]);
+  await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+});
+
+
+test("shared knowledge policy and documents persist with explicit reader and Agent scope", async ({page}) => {
+  const state=await fixture(page);state.organization={...state.organization,revision:1,managed:true};state.roles=[{id:"reader",revision:1,name:"Reader",enabled:true,permissions:["knowledge:read"],allowedAgents:["default"],updatedAt:0}];
+  await login(page);await page.locator("#admin-nav-organization").click();await page.getByRole("button",{name:/engineering/}).click();
+  const panel=page.getByRole("region",{name:"共享知识库"});
+  await panel.locator("input[name=libraryId]").fill("team");await panel.locator("input[name=libraryName]").fill("团队手册");await panel.locator("textarea[name=libraryReaders]").fill("alice, bob");
+  await expect(panel.getByRole("button",{name:"保存知识库",exact:true})).toBeDisabled();
+  await panel.getByLabel("知识库 Agent default",{exact:true}).check();await panel.getByLabel("知识库读者角色 reader",{exact:true}).check();await panel.getByRole("button",{name:"保存知识库",exact:true}).click();
+  await expect(panel.getByLabel("选择知识库")).toHaveValue("team");await expect(panel.locator("input[name=libraryId]")).toHaveAttribute("readonly","");
+  expect(state.libraries[0].readUsers).toEqual(["alice","bob"]);expect(state.libraries[0].readRoles).toEqual(["reader"]);expect(state.libraries[0].allowedAgents).toEqual(["default"]);
+  await panel.locator("input[name=sharedDocumentTitle]").fill("Orchid manual");await panel.locator("textarea[name=sharedDocumentContent]").fill("orchid shared content");await panel.getByRole("button",{name:"添加共享文档",exact:true}).click();
+  await expect(panel.getByRole("button",{name:"删除共享文档 Orchid manual",exact:true})).toBeVisible();expect(state.libraries[0].revision).toBe(2);
+  await page.screenshot({path:test.info().outputPath("shared-knowledge-desktop.png"),fullPage:true});
+  await page.setViewportSize({width:390,height:844});await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  await page.screenshot({path:test.info().outputPath("shared-knowledge-mobile.png"),fullPage:true});await page.setViewportSize({width:1280,height:720});
+  state.knowledgeConflict=true;await panel.locator("input[name=libraryName]").fill("保留未保存草稿");await panel.getByRole("button",{name:"保存知识库",exact:true}).click();await expect(panel.getByRole("alert")).toContainText("配置已被其他管理员修改");await expect(panel.locator("input[name=libraryName]")).toHaveValue("保留未保存草稿");
+  state.knowledgeConflict=false;await panel.getByRole("button",{name:"重新加载知识库",exact:true}).click();await expect(panel.locator("input[name=libraryName]")).toHaveValue("团队手册");
+  await panel.getByRole("button",{name:"删除共享文档 Orchid manual",exact:true}).click();await expect(panel.getByRole("button",{name:"删除共享文档 Orchid manual",exact:true})).toHaveCount(0);expect(state.libraries[0].revision).toBe(3);expect(state.errors).toEqual([]);
 });

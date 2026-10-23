@@ -1,0 +1,12 @@
+ALTER TABLE agent_user_account ADD invitation_hash VARCHAR(64) NULL;
+ALTER TABLE agent_user_account ADD invitation_expires BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_user_account ADD invitation_revision BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_user_account ADD invitation_member_revision BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_user_account ADD invitation_org_revision BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_user_account ADD invitation_roles_hash VARCHAR(64) NULL;
+ALTER TABLE agent_user_account ADD invitation_issuer VARCHAR(128) NULL;
+ALTER TABLE agent_user_account ADD invitation_grant_revision BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_user_account ADD invitation_issuer_revision BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE agent_user_account ADD invitation_target_grant_revision BIGINT NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX account_invitation_hash ON agent_user_account(invitation_hash);
+CREATE INDEX account_pending_invitations ON agent_user_account(tenant_id,invitation_expires);

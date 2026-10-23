@@ -16,19 +16,81 @@ public class TenantGovernance {
     public record Policy(int maxActiveRuns,long dailyTokens,long monthlyTokens) {
         public Policy {if(maxActiveRuns<1 || maxActiveRuns>10000 || dailyTokens<1 || monthlyTokens<dailyTokens)throw new IllegalArgumentException("invalid tenant quota");}
     }
+    public record Resources(int maxConnections,int maxRunningRuns) {
+        public Resources {if(maxConnections<1 || maxConnections>100000 || maxRunningRuns<1 || maxRunningRuns>10000)throw new IllegalArgumentException("invalid tenant resources");}
+    }
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final boolean enabled;
     private final Policy defaults;
+    private final TenantResourceSettings resourceDefaults;
     private final org.streamagent.admin.AdminAudit adminAudit;
+    public TenantGovernance(JdbcTemplate db,TransactionTemplate tx,boolean enabled,int active,long daily,long monthly) {
+        this(db,tx,enabled,active,daily,monthly,new TenantResourceSettings());
+    }
+    @org.springframework.beans.factory.annotation.Autowired
     public TenantGovernance(JdbcTemplate db,TransactionTemplate tx,@Value("${agent.auth.enabled:false}")boolean enabled,
-        @Value("${agent.tenant.max-active-runs:16}")int active,@Value("${agent.tenant.daily-tokens:1000000}")long daily,@Value("${agent.tenant.monthly-tokens:20000000}")long monthly) {
-        this.db=db;this.tx=tx;this.enabled=enabled;defaults=new Policy(active,daily,monthly);adminAudit=new org.streamagent.admin.AdminAudit(db,new com.fasterxml.jackson.databind.ObjectMapper());
+        @Value("${agent.tenant.max-active-runs:16}")int active,@Value("${agent.tenant.daily-tokens:1000000}")long daily,
+        @Value("${agent.tenant.monthly-tokens:20000000}")long monthly,TenantResourceSettings resources) {
+        this.db=db;this.tx=tx;this.enabled=enabled;this.resourceDefaults=resources;defaults=new Policy(active,daily,monthly);adminAudit=new org.streamagent.admin.AdminAudit(db,new com.fasterxml.jackson.databind.ObjectMapper());
     }
     private void ensure(String tenant) {
-        // Insert outside the locked transaction: unique violation must not poison a MySQL transaction.
-        try{db.update("INSERT INTO agent_tenant_policy(tenant_id,max_active_runs,daily_tokens,monthly_tokens,updated_at) VALUES(?,?,?,?,?)",tenant,defaults.maxActiveRuns(),defaults.dailyTokens(),defaults.monthlyTokens(),System.currentTimeMillis());}
-        catch(org.springframework.dao.DuplicateKeyException ignored){}
+        db.update("INSERT INTO agent_tenant_policy(tenant_id,max_active_runs,daily_tokens,monthly_tokens,updated_at,max_connections,max_running_runs) VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE tenant_id=tenant_id",
+            tenant,defaults.maxActiveRuns(),defaults.dailyTokens(),defaults.monthlyTokens(),System.currentTimeMillis(),resourceDefaults.maxConnections(),resourceDefaults.maxRunningRuns());
+    }
+    public boolean enabled(){return enabled;}
+    public long connectionLeaseMs(){return resourceDefaults.connectionLeaseMs();}
+    /** Renewal must serialize with admission even when multiple sessions are renewed together. */
+    public <T>T connectionRenewals(Collection<String> tenants,Supplier<T> action) {
+        var sorted=new TreeSet<>(tenants);if(sorted.isEmpty() || sorted.size()>512)throw new IllegalArgumentException("invalid renewal tenants");sorted.forEach(TenantGovernance::validateId);
+        return tx.execute(status->{
+            var locked=db.queryForList("SELECT tenant_id FROM agent_tenant_policy WHERE tenant_id IN ("+String.join(",",Collections.nCopies(sorted.size(),"?"))+") ORDER BY tenant_id FOR UPDATE",String.class,sorted.toArray());
+            if(locked.size()!=sorted.size())throw new IllegalStateException("connection tenant not found");return action.get();
+        });
+    }
+    public Resources resourceDefaults(){return new Resources(resourceDefaults.maxConnections(),resourceDefaults.maxRunningRuns());}
+    public Resources resources(String tenant) {
+        validateId(tenant);
+        var rows=db.query("SELECT max_connections,max_running_runs FROM agent_tenant_policy WHERE tenant_id=?",(r,i)->new Resources(r.getInt(1),r.getInt(2)),tenant);
+        return rows.isEmpty()?resourceDefaults():rows.getFirst();
+    }
+    public Resources updateResources(String tenant,Resources policy,String actor) {
+        return tenant(tenant,()->{
+            db.update("UPDATE agent_tenant_policy SET max_connections=?,max_running_runs=?,updated_at=? WHERE tenant_id=?",policy.maxConnections(),policy.maxRunningRuns(),System.currentTimeMillis(),tenant);
+            adminAudit.record(actor,tenant,"","resources_updated",Map.of("maxConnections",policy.maxConnections(),"maxRunningRuns",policy.maxRunningRuns()));return policy;
+        });
+    }
+    /** Caller holds the tenant lock; reconnection replaces the same Session's lease. */
+    public void checkConnectionAdmission(String session,long at) {
+        if(!enabled)return;
+        String tenant=db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);
+        long count=db.queryForObject("SELECT COUNT(*) FROM agent_session WHERE tenant_id=? AND session_id<>? AND connection_lease_until>?",Long.class,tenant,session,at);
+        if(count>=resources(tenant).maxConnections())throw new Limited();
+    }
+    public boolean canExecute(String session,long at) {
+        if(!enabled)return true;
+        String tenant=db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);
+        long count=db.queryForObject("SELECT COUNT(*) FROM agent_run r JOIN agent_session s ON s.session_id=r.session_id WHERE s.tenant_id=? AND r.status='RUNNING' AND r.lease_until>?",Long.class,tenant,at);
+        return count<resources(tenant).maxRunningRuns();
+    }
+    public void dispatched(String session,long at) {
+        if(enabled)db.update("UPDATE agent_tenant_policy SET last_dispatch_at=? WHERE tenant_id=(SELECT tenant_id FROM agent_session WHERE session_id=?)",at,session);
+    }
+    public List<String> candidates(long at) {
+        return db.queryForList("""
+            WITH queued AS (
+                SELECT r.run_id,r.created_at,s.tenant_id,
+                    ROW_NUMBER() OVER (PARTITION BY s.tenant_id ORDER BY r.created_at,r.run_id) AS tenant_rank
+                FROM agent_run r JOIN agent_session s ON s.session_id=r.session_id WHERE r.status='CREATED'
+            ), executing AS (
+                SELECT s.tenant_id,COUNT(*) AS running FROM agent_run r JOIN agent_session s ON s.session_id=r.session_id
+                WHERE r.status='RUNNING' AND r.lease_until>? GROUP BY s.tenant_id
+            )
+            SELECT q.run_id FROM queued q JOIN agent_tenant_policy p ON p.tenant_id=q.tenant_id
+            LEFT JOIN executing e ON e.tenant_id=q.tenant_id
+            WHERE q.tenant_rank=1 AND COALESCE(e.running,0)<p.max_running_runs
+            ORDER BY p.last_dispatch_at,q.created_at,q.run_id LIMIT 32
+            """,String.class,at);
     }
     public <T>T session(String session,Supplier<T> work) {
         if(!enabled)return work.get();
@@ -68,7 +130,8 @@ public class TenantGovernance {
     /** Reads usage after the caller has acquired the tenant lock; used to compose tenant -> session authorization transactions. */
     Map<String,Object> usageUnderTenantLock(String session) {
         String tenant=db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);
-        return Map.of("tenant_id",tenant,"policy",policy(tenant),"usage",db.queryForList("SELECT period_key,reserved_tokens FROM agent_tenant_usage WHERE tenant_id=? ORDER BY period_key DESC LIMIT 64",tenant));
+        long at=db.queryForObject("SELECT CURRENT_TIMESTAMP(3)",java.sql.Timestamp.class).getTime();
+        return Map.of("tenant_id",tenant,"policy",policy(tenant),"resources",resources(tenant),"connections",db.queryForObject("SELECT COUNT(*) FROM agent_session WHERE tenant_id=? AND connection_lease_until>?",Long.class,tenant,at),"usage",db.queryForList("SELECT period_key,reserved_tokens FROM agent_tenant_usage WHERE tenant_id=? ORDER BY period_key DESC LIMIT 64",tenant));
     }
     public void update(String tenant,Policy policy){update(tenant,policy,"legacy-ops");}
     public void update(String tenant,Policy policy,String actor){tenant(tenant,()->{db.update("UPDATE agent_tenant_policy SET max_active_runs=?,daily_tokens=?,monthly_tokens=?,updated_at=? WHERE tenant_id=?",policy.maxActiveRuns(),policy.dailyTokens(),policy.monthlyTokens(),System.currentTimeMillis(),tenant);adminAudit.record(actor,tenant,"","quota_updated",Map.of("maxActiveRuns",policy.maxActiveRuns(),"dailyTokens",policy.dailyTokens(),"monthlyTokens",policy.monthlyTokens()));return null;});}
@@ -88,7 +151,7 @@ public class TenantGovernance {
                     db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='identity_revoked',finished_at=? WHERE session_id=? AND status='STARTED'",at,session);
                     db.update("UPDATE agent_step SET status='CANCELLED',finished_at=?,updated_at=? WHERE status='RUNNING' AND run_id IN (SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING'))",at,at,session);
                     db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE session_id=? AND status IN ('CREATED','RUNNING')",at,at,session);
-                    db.update("UPDATE agent_session SET token_hash='',identity_expires_at=-1,connection_epoch=connection_epoch+1 WHERE session_id=?",session);
+                    db.update("UPDATE agent_session SET token_hash='',identity_expires_at=-1,connection_epoch=connection_epoch+1,connection_lease_until=0 WHERE session_id=?",session);
                 }
             }
             adminAudit.record(actor,tenant,user,blocked?"identity_blocked":"identity_unblocked",Map.of("blocked",blocked));return null;

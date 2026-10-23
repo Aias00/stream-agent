@@ -1,0 +1,49 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: agent-(gateway|runtime|worker)
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: unused
+      spec:
+        template:
+          spec:
+            containers:
+              - name: agent
+                env:
+                  - name: SPRING_CONFIG_ADDITIONAL_LOCATION
+                    value: file:/run/secrets/scim/scim.yml
+                volumeMounts:
+                  - name: scim-config
+                    mountPath: /run/secrets/scim
+                    readOnly: true
+            volumes:
+              - name: scim-config
+                secret:
+                  secretName: agent-scim
+                  defaultMode: 0440
+                  items:
+                    - key: scim.yml
+                      path: scim.yml
+  - target:
+      group: networking.k8s.io
+      version: v1
+      kind: Ingress
+      name: agent
+    patch: |-
+      - op: add
+        path: /spec/rules/0/http/paths/-
+        value:
+          path: /api/scim/v2
+          pathType: Prefix
+          backend:
+            service:
+              name: agent-gateway
+              port:
+                name: http

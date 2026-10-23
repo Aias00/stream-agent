@@ -24,9 +24,38 @@
 - 发送给模型的活动工具最多 16 个，整个目录有大小预算。每个结果默认最多 8000 字符，工具对话 JSON 默认最多 24000 字符；超过上限明确失败，不无限增长上下文。
 - 对话预算在加入工具使用系统提示、assistant 工具调用和 tool 结果后校验完整消息 JSON；输入恰好达到上限可通过，超限在下一次模型请求及预留之前拒绝，不截断用户原文。ASR 和各轮流式输出的 Reactor 请求可由协作信号取消；同步 MCP / Sandbox 调用仍受各自超时和执行 fence 约束。
 - 数学计算器只解析十进制 + - * / 与括号，有深度、运算数和精度限制；不使用 eval、反射或宿主 shell。
-- 知识 / 记忆工具从当前 Run 的 Session 获取作用域，模型参数中不能覆盖 session_id。Memory 写入另受当前 Run 的事务 fencing 保护。
+- 知识 / 记忆工具从当前 Run 的 Session 获取作用域，模型参数中不能覆盖 session_id。知识检索还合并该租户对当前用户 / Agent 授权的共享库，登记会话依赖以执行后续撤权；见[共享知识](shared-knowledge.md)。Memory 写入另受当前 Run 的事务 fencing 保护。
 
 提示词明确把工具结果、RAG 引用和 Memory 当作不可信数据。提示层防护无法保证消除 prompt injection，真正的执行权限来自这些服务端限制。没有注册任意 HTTP、文件系统或宿主命令工具。
+
+## 跨 Worker 并发准入
+
+所有经 `ToolEngine` 执行的内置工具、MCP 调用和 Sandbox 调用，均需先获得 MySQL / H2 中的共享许可。限制相互取交集，不随 Worker 副本数增加：
+
+| 环境变量 | 默认值 | 用途 |
+|---|---:|---|
+| `AGENT_TOOLS_CONCURRENCY_MAX_CONCURRENT` | 32 | 整个部署全部工具的许可总量，1–1024 |
+| `AGENT_TOOLS_CONCURRENCY_MAX_TENANT_CONCURRENT` | 4 | 每租户全部工具的许可总量，1–1024 |
+| `AGENT_TOOLS_CONCURRENCY_MAX_TOOL_CONCURRENT` | 8 | 每个已注册工具名跨租户的许可总量，1–1024 |
+| `AGENT_TOOLS_CONCURRENCY_EXPIRY_GRACE_MS` | 5000 | 工具总预算截止后的崩溃回收余量，1000–30000ms |
+
+V18 添加容量锁与许可表。准入事务按“容量锁 → Session”锁定，校验当前 Run / epoch 与 STARTED 台账归属，使用数据库时间清理过期许可并检查三个上限；提交后才执行工具，不持有事务等待外部 I/O。释放也先取得同一容量锁，避免过期清理、扫描与删除形成 InnoDB 间隙锁死锁。已有外层数据库事务时拒绝准入，避免调用方将外部 I/O 纳入长事务。租户来自 Session，模型参数不能指定；租户及工具键以 SHA-256 保存，保持大小写区分。匿名部署的会话共享空租户额度。
+
+满额返回 `tool_capacity_exceeded`，不建立无界等待队列。只读调用可按既有预算、退避与重试次数重试；每次尝试单独申请，退避期间释放许可。写调用不自动重试，未调用时被容量拒绝记为 FAILED、`outcome_uncertain=false`、attempts=0。同一 Run 内再次请求相同写参数仍复用原台账结果；新 Run 不继承此去重。数据库准入失败时拒绝执行，不降级为进程内限流。
+
+数据库等待也消耗工具预算；获得许可后再次检查有效执行者、权限、截止时间与线程中断，再记录尝试并调用。许可在 invoker 返回后的 finally 中释放，使用随机 permit token 防止旧执行者删除替代许可。只有释放事务提交成功才标记本地许可关闭；失败后同一许可可再次 close，串行化并发 close，并以原 token 安全重试。数据库持续不可用且调用方无法重试时，仍由许可到期回收兜底。任务取消或 Run 租约失效不会提前清空仍可能在运行的许可。Worker 崩溃时，许可保留至原工具预算截止加回收余量，下一次准入回收；没有为已失效 Run 自动延长许可。
+
+这些是应用侧有期限的准入许可，不能保证失联后远端操作已经停止。MCP 使用有界 HTTP；超时或线程中断会取消本地交换，但远端写仍可能继续。自定义 invoker 必须遵守 `deadlineNanos` / `remainingMs()`，禁止返回后继续后台执行；需要远端严格并发或副作用隔离时，还需服务方限流、幂等键 / fencing 与核对。未遵守期限的工具或长时间进程暂停可能超过许可期限；不能将它描述为外部服务的严格互斥锁。
+
+所有 Worker 必须使用一致配置。改变共享限制应停止新任务、排空调用后统一更新并重启 Worker；降额不会强制中断既有调用。当前无管理页面动态配置或按工具名自定义额度，亦不保证各租户严格公平排队；租户上限用于限制单租户占用。MCP 启动时的目录发现及规划模型请求不属于工具执行许可，Sandbox 原有单进程上限仍额外生效。
+
+全局容量行会串行化短小的准入和释放事务，实际吞吐受数据库延迟与锁竞争影响，需在目标工具负载下压测；万连接空闲测试不能替代此项。
+
+配置类已补显式构造绑定，`OperationalSettingsBindingTest` 校验非默认工具总量 / 租户 / 工具名上限和过期余量不会被无参构造忽略，非法覆盖值会阻止启动。部署配置与手工构造设置的测试需分别核验，不能仅依据默认值回归判断覆盖值已生效。
+
+许可释放另记录 `agent_operations_total{operation="agent.tool.release",outcome="released|absent|error"}`：released 为事务提交且删除匹配 token 的行，absent 为事务成功但原 token 已不存在（例如许可过期后被替代），error 为释放事务异常；同一许可成功 close 后重复 close 不重复计数。外层事务内 close 的调用约束错误不计作数据库释放故障。AgentToolPermitReleaseFailures 按 job / instance 的 error 五分钟速率连续两分钟大于零告警；正常 absent 不触发。指标不含 tenant / tool / call 标识。数据库持续不可用时仍依赖修复或租约到期后的清理，不因指标存在而宣称名额已归还。
+
+Prometheus `agent_tools_permits` 使用数据库时间统计未过期许可，默认随持久指标每 5 秒刷新；同一数据库的副本取 max，不能相加。`agent_operations_total` 的 operation=`agent.tool.admission`、outcome=`accepted / global_limited / tenant_limited / tool_limited / duplicate_limited` 为逐实例事件计数，可对速率求和。许可可能覆盖取消后未返回的调用，数值不是供应商确认的运行数；时间新鲜度由 `agent_tasks_aggregate_timestamp` 判断。无 tenant / tool / run 高基数标签。
 
 ## 持久台账与失败语义
 
@@ -50,6 +79,8 @@ V5 的 agent_tool_call 在外部操作之前写 STARTED，保存 Run / Session /
 ## MCP Streamable HTTP
 
 通过 AGENT_MCP_CONFIG 指定运维配置文件，参考 [config/mcp.example.json](../config/mcp.example.json)。文件由管理员控制，不能是模型输入。
+
+根 Compose、分布式 Compose 与 Kubernetes ConfigMap 已转发工具开关、允许列表、调用 / 轮数 / 时间 / 结果 / 上下文预算、重试和共享并发参数。`AGENT_MCP_CONFIG` 只指定容器内路径；使用 MCP 时还须将配置文件以只读方式挂载到 Worker，并单独注入 `token_env` 指定的密钥。模板不会把宿主路径或凭据文件自动挂入容器，亦未启用 Sandbox broker。
 
 ```json
 {
@@ -97,6 +128,8 @@ Span 包含 agent.model.turn、agent.tool.call、agent.mcp.catalog / call、agen
 
 - ToolExecutionIntegrationTest：校验、允许列表、截断 / 重复 JSON、循环预算、不确定副作用停止及审计。
 - ToolLedgerStoreTest：H2 / MySQL 的事务回滚、fencing、相同调用 / 标准化写参数去重和 UNKNOWN 拒绝重做。
+- ToolConcurrencyTest：H2 / MySQL 双节点共享总量 / 租户 / 工具上限、并发释放与再次准入、释放事务失败后重试及同许可并发 close、大小写隔离、预算内锁等待、取消不提前回收、过期许可和旧 token、数据库故障拒绝调用、只读退避释放、写拒绝无副作用及 V17→V18 升级保留。
+- BoundedHttpCancellationTest：线程中断取消在途 HTTP 交换并保留中断状态。
 - CompatibleToolPlanningTest：普通聊天单次 SSE 和首片实时交付、工具分片拼装及两次请求完成、tool_call_id 回填、每轮预算统计、截断 / 无效调用拒绝和取消。
 - McpIntegrationTest：真实 HTTP MCP 服务，握手、Bearer / 版本 / Session 头、分页、SSE、元数据作用域、相关性校验、超时、大正文、重定向拒绝，以及与 RAG / Memory 的组合上下文。
 - SandboxIsolationTest / SandboxAgentIntegrationTest：真实 Docker 的权限、文件 / 网络限制、时间 / 输出预算、模型调用与 Worker SIGKILL 后的独立监督。开发机无 Docker，相关测试仅在 CI 的 SANDBOX_TEST_ENABLED=true 下执行，不能将本地跳过说成已验证。

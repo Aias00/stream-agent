@@ -42,11 +42,15 @@ import {
   type Quota,
   type Tenant,
   type TenantUser,
+  type TenantResources,
   type UserPolicy,
 } from "./admin-api";
 import "./admin.css";
+import { useResource } from "./admin-resource";
+import { OrganizationAdmin } from "./OrganizationAdmin";
+import { AccountAdmin } from "./AccountAdmin";
 
-type Tab = "agent" | "users" | "quota" | "audit";
+type Tab = "agent" | "organization" | "accounts" | "users" | "quota" | "audit";
 const navigation = [
   {
     id: "agent" as const,
@@ -54,6 +58,8 @@ const navigation = [
     subtitle: "行为与执行边界",
     icon: Bot,
   },
+  { id: "organization" as const, label: "组织与角色", subtitle: "成员与角色授权", icon: ShieldCheck },
+  { id: "accounts" as const, label: "登录账号", subtitle: "内置账号与凭据", icon: Users },
   {
     id: "users" as const,
     label: "用户权限",
@@ -193,41 +199,6 @@ function AuthenticationNote({ enabled }: { enabled: boolean }) {
       身份认证并重启服务。Agent 配置仍可正常使用。
     </Notice>
   ) : null;
-}
-
-function useResource<T>(api: AdminApi, path: string | null) {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState(true);
-  const [version, setVersion] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    setBusy(true);
-    setError(null);
-    setData(null);
-    if (path === null) {
-      setBusy(false);
-      return () => controller.abort();
-    }
-    api<T>(path, { signal: controller.signal })
-      .then((value) => {
-        if (!controller.signal.aborted) setData(value);
-      })
-      .catch((reason) => {
-        if (!controller.signal.aborted) setError(reason);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setBusy(false);
-      });
-    return () => controller.abort();
-  }, [api, path, version]);
-  return {
-    data,
-    setData,
-    error,
-    busy,
-    reload: () => setVersion((value) => value + 1),
-  };
 }
 
 function ResourceError({
@@ -1184,6 +1155,29 @@ function UsersPage({ api, overview }: { api: AdminApi; overview: Overview }) {
   );
 }
 
+function OrganizationPage({ api, overview }: { api: AdminApi; overview: Overview }) {
+  const [tenant, setTenant] = useState("");
+  return <div className="admin-form">
+    <AuthenticationNote enabled={overview.authenticationEnabled} />
+    <Card title="选择组织租户" description="先建立组织，再配置角色与成员；启用成员校验后，仅已启用的成员可访问。">
+      <TenantChooser api={api} value={tenant} onChange={setTenant} />
+    </Card>
+    {tenant && <OrganizationAdmin key={tenant} api={api} tenant={tenant} overview={overview} />}
+  </div>;
+}
+
+function AccountsPage({ api, overview }: { api: AdminApi; overview: Overview }) {
+  const [tenant, setTenant] = useState("");
+  return <div className="admin-form">
+    <AuthenticationNote enabled={overview.authenticationEnabled} />
+    <Card title="选择账号租户" description="先在组织与角色页面建立组织及角色，再为成员创建登录账号。">
+      <TenantChooser api={api} value={tenant} onChange={setTenant} />
+    </Card>
+    {!overview.userLoginEnabled && <p className="admin-footnote">当前部署未开放账号密码登录；可以先配置账号，启用登录后生效。</p>}
+    {tenant && <AccountAdmin key={tenant} api={api} tenant={tenant} enabled={overview.authenticationEnabled} oidcConfigured={Boolean(overview.oidcConfigured)} loginEnabled={Boolean(overview.userLoginEnabled)} />}
+  </div>;
+}
+
 function QuotaEditor({
   api,
   tenant,
@@ -1229,7 +1223,7 @@ function QuotaEditor({
         <form onSubmit={save}>
           <fieldset className="admin-field-grid" disabled={!enabled || busy}>
             <legend className="admin-sr-only">租户配额</legend>
-            <Field label="最大并发任务数">
+            <Field label="最大活动任务数（含排队）">
               <input
                 name="maxActiveRuns"
                 type="number"
@@ -1282,7 +1276,7 @@ function QuotaEditor({
             </Field>
           </fieldset>
           <p className="admin-footnote">
-            达到预算或并发上限时，服务端会拒绝新的任务请求。
+            达到活动任务总量或 Token 预算上限时会拒绝新任务；仅执行名额用满时，已接受的任务继续排队。
           </p>
           <div className="admin-row-actions">
             <button
@@ -1322,23 +1316,81 @@ function QuotaPage({ api, overview }: { api: AdminApi; overview: Overview }) {
       <Card
         title="为每个租户设定预算"
         eyebrow="RESOURCE LIMITS"
-        description="限制同时执行的任务数与 Token 消耗。"
+        description="分别限制在线连接、执行并发、排队任务与 Token 消耗。"
       >
         <TenantChooser api={api} value={tenant} onChange={setTenant} />
       </Card>
       {tenant && (
-        <QuotaEditor
-          key={tenant}
+        <ResourceLimitsEditor
+          key={`resources-${tenant}`}
           api={api}
           tenant={tenant}
           enabled={overview.authenticationEnabled}
         />
       )}
+      {tenant && <QuotaEditor key={tenant} api={api} tenant={tenant} enabled={overview.authenticationEnabled} />}
     </div>
   );
 }
 
+function ResourceLimitsEditor({ api, tenant, enabled }: { api: AdminApi; tenant: string; enabled: boolean }) {
+  const resource = useResource<TenantResources>(api, `${tenantPath(tenant)}/resources`);
+  const [form, setForm] = useState<TenantResources | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [success, setSuccess] = useState(false);
+  useEffect(() => { if (resource.data) setForm(resource.data); }, [resource.data]);
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!form || busy) return;
+    setBusy(true);setError(null);setSuccess(false);
+    try {
+      setForm(await api<TenantResources>(`${tenantPath(tenant)}/resources`, { method: "PUT", body: JSON.stringify(form) }));
+      setSuccess(true);
+    } catch (reason) { setError(reason); }
+    finally { setBusy(false); }
+  }
+  if (resource.busy) return <Busy />;
+  if (resource.error) return <ResourceError error={resource.error} reload={resource.reload} />;
+  return form && (
+    <Card title="在线连接与执行并发" description={`租户：${tenant}`}>
+      <form onSubmit={save}>
+        <fieldset className="admin-field-grid" disabled={!enabled || busy}>
+          <legend className="admin-sr-only">租户资源上限</legend>
+          <Field label="最大在线连接数">
+            <input name="maxConnections" type="number" min={1} max={100000} step={1} required value={form.maxConnections}
+              onChange={event => { setForm({ ...form, maxConnections: event.target.valueAsNumber });setSuccess(false); }} />
+          </Field>
+          <Field label="最大执行中任务数">
+            <input name="maxRunningRuns" type="number" min={1} max={10000} step={1} required value={form.maxRunningRuns}
+              onChange={event => { setForm({ ...form, maxRunningRuns: event.target.valueAsNumber });setSuccess(false); }} />
+          </Field>
+        </fieldset>
+        <p className="admin-footnote">上限在所有实例间共享。执行名额用满时任务继续排队；降低上限不会中断已有连接或任务，新名额会等待占用降到上限以内。</p>
+        <div className="admin-row-actions">
+          <button id="admin-resources-save" className="admin-button primary" disabled={!enabled || busy}>
+            {busy ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}保存资源上限
+          </button>
+        </div>
+        {error != null && <div className="admin-result"><Notice tone="error">{adminError(error)}</Notice></div>}
+        {success && <div className="admin-result"><Notice tone="success">租户资源上限已保存。</Notice></div>}
+      </form>
+    </Card>
+  );
+}
+
 const auditLabels: Record<string, string> = {
+  organization_updated: "更新组织策略",
+  organization_role_updated: "更新组织角色",
+  organization_member_updated: "更新组织成员",
+  account_created: "创建登录账号",
+  account_updated: "更新登录账号",
+  account_password_reset: "重置账号密码",
+  account_password_changed: "用户修改密码",
+  account_oidc_binding_updated: "更新企业身份绑定",
+  user_login: "用户登录",
+  user_logout: "用户退出",
+  resources_updated: "更新租户资源上限",
   agent_config_updated: "更新 Agent 配置",
   user_permissions_updated: "更新用户权限",
   user_blocked: "禁用用户",
@@ -1348,12 +1400,13 @@ const auditLabels: Record<string, string> = {
   admin_logout: "管理员退出",
 };
 function AuditPage({ api }: { api: AdminApi }) {
-  const [offset, setOffset] = useState(0);
+  const [cursors, setCursors] = useState([""]);
+  const offset=(cursors.length-1)*50;
   const [tenant, setTenant] = useState("");
   const [input, setInput] = useState("");
   const resource = useResource<Page<AuditEntry>>(
     api,
-    `/audit?limit=50&offset=${offset}${tenant ? `&tenant=${encodeURIComponent(tenant)}` : ""}`,
+    `/audit?limit=50&cursor=${encodeURIComponent(cursors[cursors.length-1])}${tenant ? `&tenant=${encodeURIComponent(tenant)}` : ""}`,
   );
   return (
     <Card
@@ -1365,7 +1418,7 @@ function AuditPage({ api }: { api: AdminApi }) {
         className="admin-id-form"
         onSubmit={(event) => {
           event.preventDefault();
-          setOffset(0);
+          setCursors([""]);
           setTenant(input.trim());
         }}
       >
@@ -1383,7 +1436,7 @@ function AuditPage({ api }: { api: AdminApi }) {
           type="button"
           className="admin-button subtle"
           aria-label="刷新审计记录"
-          onClick={resource.reload}
+          onClick={()=>{setCursors([""]);resource.reload();}}
         >
           <RefreshCw size={16} />
         </button>
@@ -1426,9 +1479,9 @@ function AuditPage({ api }: { api: AdminApi }) {
           </div>
           <Pager
             offset={offset}
-            hasMore={resource.data?.hasMore || false}
+            hasMore={Boolean(resource.data?.hasMore && resource.data.nextCursor)}
             busy={resource.busy}
-            onChange={setOffset}
+            onChange={next=>setCursors(old=>next<offset?old.slice(0,-1):resource.data?.nextCursor?[...old,resource.data.nextCursor]:old)}
           />
         </>
       )}
@@ -1586,6 +1639,10 @@ function Dashboard({
                 <div key={tab}>
                   {tab === "agent" ? (
                     <AgentSettings api={api} overview={overview.data} />
+                  ) : tab === "organization" ? (
+                    <OrganizationPage api={api} overview={overview.data} />
+                  ) : tab === "accounts" ? (
+                    <AccountsPage api={api} overview={overview.data} />
                   ) : tab === "users" ? (
                     <UsersPage api={api} overview={overview.data} />
                   ) : tab === "quota" ? (

@@ -1,8 +1,63 @@
 groups:
   - name: stream-agent
     rules:
+      - alert: AgentScimServiceFailures
+        expr: sum by (job, instance) (rate(agent_scim_http_responses_total{outcome=~"busy|unavailable"}[5m])) > 0 or sum by (job, instance) (rate(agent_scim_mutation_admission_total{outcome="unavailable"}[5m])) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
+      - alert: AgentIdentityVerificationFallback
+        expr: sum by (job, instance) (rate(agent_operations_total{operation="runtime.identity_check",outcome="deferred"}[5m])) > 1
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Runtime identity classification is persistently falling back to HTTP verification"}
+      - alert: AgentOidcBackchannelLogoutFailures
+        expr: sum by (job, instance) (rate(agent_operations_total{operation="agent.oidc.backchannel.logout",outcome=~"unavailable|busy"}[5m])) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "OIDC backchannel logout cannot process requests on this instance"}
+      - alert: AgentToolPermitReleaseFailures
+        expr: sum by (job, instance) (rate(agent_operations_total{operation="agent.tool.release",outcome="error"}[5m])) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Tool permit releases are failing on this worker"}
+      - alert: AgentLoginHashCapacityRejected
+        expr: sum by (job, instance) (rate(agent_login_hash_rejections_total[5m])) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Password hashing capacity is rejecting requests on this instance"}
+      - alert: AgentLoginCleanupFailures
+        expr: sum by (job, instance, table) (rate(agent_login_cleanup_failures_total[5m])) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Login cleanup is failing for this worker and table"}
+      - alert: AgentLoginCleanupStale
+        expr: time() - agent_login_cleanup_last_success > 180 and on (job, instance) agent_login_cleanup_enabled == 1
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Login cleanup has not succeeded recently for this worker and table"}
+      - alert: AgentConnectionReleaseFallback
+        expr: sum by (job, instance) (rate(agent_operations_total{operation="runtime.connection_release",outcome=~"error|deferred"}[5m])) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Connection lease releases are falling back to expiry"}
+      - alert: AgentConnectionReleaseBacklog
+        expr: agent_runtime_release_pending > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Connection lease release queue has not emptied for two minutes"}
+      - alert: AgentDatabaseUnavailableResponses
+        expr: sum(rate(agent_database_unavailable_responses_total[5m])) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable"}
+      - alert: AgentDatabasePoolWaiting
+        expr: hikaricp_connections_pending > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Database connection requests have remained queued for five minutes"}
       - alert: AgentScrapeUnavailable
-        expr: up{job="stream-agent"} == 0
+        expr: up{job=~"stream-agent|stream-agent-pods"} == 0
         for: 2m
         labels: {severity: warning}
         annotations: {summary: "Agent metrics scrape unavailable"}
@@ -12,7 +67,7 @@ groups:
         labels: {severity: warning}
         annotations: {summary: "Agent execution errors exceed 3 per minute"}
       - alert: AgentAggregateStale
-        expr: time() - max(agent_tasks_aggregate_timestamp) > 30
+        expr: time() - agent_tasks_aggregate_timestamp > 30
         for: 2m
         labels: {severity: warning}
         annotations: {summary: "Durable task metric snapshot is stale"}

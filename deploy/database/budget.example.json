@@ -1,0 +1,9 @@
+{
+  "maxConnections": 256,
+  "reservedConnections": 32,
+  "workloads": [
+    {"name": "gateway", "maxReplicas": 2, "poolMax": 12, "maxSurge": "25%", "terminatingReplicas": 2},
+    {"name": "runtime", "maxReplicas": 2, "poolMax": 12, "maxSurge": "25%", "terminatingReplicas": 2},
+    {"name": "worker", "maxReplicas": 2, "poolMax": 12, "maxSurge": "25%", "terminatingReplicas": 2}
+  ]
+}

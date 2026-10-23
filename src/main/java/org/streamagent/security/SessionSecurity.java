@@ -15,7 +15,10 @@ import java.util.*;
 /** Session credentials are delegated capabilities bound to a verified, expiring identity. */
 @Component
 public class SessionSecurity {
-    public record Identity(String tenant,String user,Set<String> permissions,Map<String,String> profile,long expiresAt){}
+    public record Identity(String tenant,String user,Set<String> permissions,Map<String,String> profile,long expiresAt,String loginSession){
+        public Identity(String tenant,String user,Set<String> permissions,Map<String,String> profile,long expiresAt){this(tenant,user,permissions,profile,expiresAt,null);}
+        public Identity withPermissions(Set<String> value){return new Identity(tenant,user,Set.copyOf(value),profile,expiresAt,loginSession);}
+    }
     private record StoredIdentity(Identity identity,String agent){}
     private record RunPermissions(String session,Set<String> permissions){}
     private static final ThreadLocal<RunPermissions> CURRENT_RUN=new ThreadLocal<>();
@@ -26,16 +29,27 @@ public class SessionSecurity {
     // Resolve lazily: the policy service also uses DurableStore to fence revoked work.
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private org.springframework.beans.factory.ObjectProvider<UserAccessPolicy> userPolicies;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.springframework.beans.factory.ObjectProvider<OrganizationAccess> organizations;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.springframework.beans.factory.ObjectProvider<UserLogins> logins;
     public SessionSecurity(JdbcTemplate db,ObjectMapper json,boolean enabled,String secret,String issuer,String audience) {
         this(db,json,enabled,secret,issuer,audience,"","tenant_id","scope");
     }
     private final String tenantClaim,scopeClaim;
-    @org.springframework.beans.factory.annotation.Autowired
     public SessionSecurity(JdbcTemplate db,ObjectMapper json,@Value("${agent.auth.enabled:false}")boolean enabled,
         @Value("${agent.auth.jwt-secret:}")String secret,@Value("${agent.auth.issuer:}")String issuer,@Value("${agent.auth.audience:}")String audience,@Value("${agent.auth.jwk-set-uri:}")String jwks,
         @Value("${agent.auth.tenant-claim:tenant_id}")String tenantClaim,@Value("${agent.auth.scope-claim:scope}")String scopeClaim) {
+        this(db,json,enabled,secret,issuer,audience,jwks,tenantClaim,scopeClaim,false);
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public SessionSecurity(JdbcTemplate db,ObjectMapper json,@Value("${agent.auth.enabled:false}")boolean enabled,
+        @Value("${agent.auth.jwt-secret:}")String secret,@Value("${agent.auth.issuer:}")String issuer,@Value("${agent.auth.audience:}")String audience,
+        @Value("${agent.auth.jwk-set-uri:}")String jwks,@Value("${agent.auth.tenant-claim:tenant_id}")String tenantClaim,@Value("${agent.auth.scope-claim:scope}")String scopeClaim,
+        @Value("${agent.login.enabled:false}")boolean loginEnabled) {
         this.db=db;this.json=json;this.enabled=enabled;this.tenantClaim=tenantClaim;this.scopeClaim=scopeClaim;
         if(!enabled){decoder=null;return;}
+        if(loginEnabled && secret.isBlank() && issuer.isBlank() && audience.isBlank() && jwks.isBlank()){decoder=null;return;}
         if(issuer.isBlank() || audience.isBlank() || tenantClaim.isBlank() || scopeClaim.isBlank())throw new IllegalArgumentException("identity issuer, audience and claim names required");
         if(!jwks.isBlank()) {
             var uri=java.net.URI.create(jwks);String host=uri.getHost();
@@ -50,7 +64,13 @@ public class SessionSecurity {
         }
         decoder.setJwtValidator(new org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator<>(JwtValidators.createDefaultWithIssuer(issuer),jwt->jwt.getAudience().contains(audience)?org.springframework.security.oauth2.core.OAuth2TokenValidatorResult.success():org.springframework.security.oauth2.core.OAuth2TokenValidatorResult.failure(new org.springframework.security.oauth2.core.OAuth2Error("invalid_token"))));
     }
+    @org.springframework.beans.factory.annotation.Autowired private org.springframework.beans.factory.ObjectProvider<SharedKnowledge> sharedKnowledge;
+    private void requireKnowledgeDependencies(String session,Identity identity,String agent) {
+        var knowledge=sharedKnowledge==null?null:sharedKnowledge.getIfAvailable();
+        if(knowledge!=null)knowledge.requireDependencies(session,identity,agent);
+    }
     public boolean enabled(){return enabled;}
+    public boolean externalEnabled(){return enabled && decoder!=null;}
     /** Current-login proof is independent of the delegated resume capability and stored JWT. */
     public Identity currentCaller(String session,String bearer,String permission,boolean allowExpiredStored) {
         var caller=verify(bearer);requireCaller(session,caller,permission,allowExpiredStored);return caller;
@@ -62,14 +82,20 @@ public class SessionSecurity {
         if(rows.isEmpty())throw denied();var owner=rows.getFirst();long expiry=((Number)owner.get("identity_expires_at")).longValue();
         if(!caller.tenant().equals(owner.get("tenant_id")) || !caller.user().equals(owner.get("user_id")) || expiry<0 || !allowExpiredStored && expiry<=System.currentTimeMillis())throw denied();
         checkBlocked(caller);
-        var policies=userPolicies==null?null:userPolicies.getIfAvailable();
-        var effective=policies==null?caller:policies.effective(caller,(String)owner.get("agent_id"));
+        var effective=effective(caller,(String)owner.get("agent_id"));
+        requireKnowledgeDependencies(session,effective,(String)owner.get("agent_id"));
         if(permission!=null && !effective.permissions().contains(permission))throw denied();
         return effective;
     }
     public Identity currentIdentity(String bearer) {
         var identity=verify(bearer);if(!enabled)return identity;checkBlocked(identity);
-        var policies=userPolicies==null?null:userPolicies.getIfAvailable();return policies==null?identity:policies.effective(identity);
+        return effective(identity,null);
+    }
+    private Identity effective(Identity identity,String agent) {
+        var org=organizations==null?null:organizations.getIfAvailable();
+        var effective=org==null?identity:org.effective(identity,agent);
+        var policies=userPolicies==null?null:userPolicies.getIfAvailable();
+        return policies==null?effective:agent==null?policies.effective(effective):policies.effective(effective,agent);
     }
     public static String accountKey(Identity identity) {
         try{return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest((identity.tenant()+"\0"+identity.user()).getBytes(StandardCharsets.UTF_8)));}
@@ -100,9 +126,13 @@ public class SessionSecurity {
         if(!enabled)return new Identity("","",Set.of(),Map.of(),0);
         try {
             if(bearer==null || !bearer.startsWith("Bearer ") || bearer.length()>16384)throw denied();
+            var local=logins==null?null:logins.getIfAvailable();
+            if(bearer.startsWith("Bearer sa_")){if(local==null || !local.enabled())throw denied();return local.identity(bearer.substring(7));}
+            if(decoder==null)throw denied();
             var jwt=decoder.decode(bearer.substring(7));
             String tenant=jwt.getClaimAsString(tenantClaim),user=jwt.getSubject();
             if(!validId(tenant) || !validId(user) || jwt.getExpiresAt()==null || !jwt.getExpiresAt().isAfter(Instant.now()))throw denied();
+            if(local!=null && local.isApplicationSubject(tenant,user))throw denied();
             var permissions=new HashSet<String>();Object scopes=jwt.getClaims().get(scopeClaim);
             if(scopes!=null){
                 List<?> values=scopes instanceof String value?Arrays.asList(value.split(" +")):scopes instanceof List<?> list?list:null;
@@ -114,12 +144,16 @@ public class SessionSecurity {
                 Object value=jwt.getClaims().get(key);if(value!=null){if(!(value instanceof String text) || text.length()>128 || text.chars().anyMatch(Character::isISOControl))throw denied();profile.put(key,text);}
             }
             return new Identity(tenant,user,Set.copyOf(permissions),Map.copyOf(profile),jwt.getExpiresAt().toEpochMilli());
-        }catch(Exception ex){throw denied();}
+        }catch(org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException ex){throw ex;}
+        catch(Exception ex){throw denied();}
     }
     private static boolean validId(String value){return value!=null && value.matches("[A-Za-z0-9_.:@-]{1,128}");}
     public static DurableStore.ProtocolException denied(){return new DurableStore.ProtocolException("unauthorized",0);}
     public void checkBlocked(Identity identity) {
         if(!enabled)return;
+        var local=logins==null?null:logins.getIfAvailable();
+        if(identity.loginSession()!=null){if(local==null || !local.enabled())throw denied();try{local.requireLive(identity);}catch(UserLogins.Rejected ex){throw denied();}}
+        else if(local!=null && local.isApplicationSubject(identity.tenant(),identity.user()))throw denied();
         Long count=db.queryForObject("SELECT COUNT(*) FROM agent_identity_block WHERE tenant_id=? AND (user_id=? OR user_id='')",Long.class,identity.tenant(),identity.user());
         if(count!=null && count>0)throw denied();
     }
@@ -128,32 +162,31 @@ public class SessionSecurity {
         if(identity==null || !validId(identity.tenant()) || !validId(identity.user()) || identity.expiresAt()<=System.currentTimeMillis())throw denied();
         checkBlocked(identity);
         requireAgent(identity,db.queryForObject("SELECT agent_id FROM agent_session WHERE session_id=?",String.class,session));
-        try {db.update("UPDATE agent_session SET tenant_id=?,user_id=?,identity_json=?,identity_expires_at=? WHERE session_id=?",identity.tenant(),identity.user(),json.writeValueAsString(identity),identity.expiresAt(),session);}
+        try {db.update("UPDATE agent_session SET tenant_id=?,user_id=?,identity_json=?,identity_expires_at=?,login_session_id=? WHERE session_id=?",identity.tenant(),identity.user(),json.writeValueAsString(identity),identity.expiresAt(),identity.loginSession(),session);}
         catch(java.io.IOException ex){throw new IllegalStateException("identity serialization failed",ex);}
     }
     public Identity identity(String session) {
         if(!enabled)return new Identity("","",Set.of(),Map.of(),0);
-        var rows=db.query("SELECT tenant_id,user_id,identity_json,identity_expires_at,agent_id FROM agent_session WHERE session_id=?",(r,i)-> {
-            try {var identity=json.readValue(r.getString(3),Identity.class);if(!identity.tenant().equals(r.getString(1)) || !identity.user().equals(r.getString(2)) || identity.expiresAt()!=r.getLong(4))throw denied();return new StoredIdentity(identity,r.getString(5));}
+        var rows=db.query("SELECT tenant_id,user_id,identity_json,identity_expires_at,agent_id,login_session_id FROM agent_session WHERE session_id=?",(r,i)-> {
+            try {var identity=json.readValue(r.getString(3),Identity.class);if(!identity.tenant().equals(r.getString(1)) || !identity.user().equals(r.getString(2)) || identity.expiresAt()!=r.getLong(4) || !Objects.equals(identity.loginSession(),r.getString(6)))throw denied();return new StoredIdentity(identity,r.getString(5));}
             catch(Exception ex){throw denied();}
         },session);
         if(rows.isEmpty() || rows.getFirst().identity().expiresAt()<=System.currentTimeMillis())throw denied();
         var identity=rows.getFirst().identity();
-        Long revoked=db.queryForObject("SELECT COUNT(*) FROM agent_identity_block WHERE tenant_id=? AND (user_id=? OR user_id='')",Long.class,identity.tenant(),identity.user());
-        if(revoked!=null && revoked>0)throw denied();
-        var policies=userPolicies==null?null:userPolicies.getIfAvailable();
-        var effective=policies==null?identity:policies.effective(identity,rows.getFirst().agent());
+        checkBlocked(identity);
+        var effective=effective(identity,rows.getFirst().agent());
         var run=CURRENT_RUN.get();
         if(run!=null && run.session().equals(session)) {
             var capped=new HashSet<>(effective.permissions());capped.retainAll(run.permissions());
-            return new Identity(effective.tenant(),effective.user(),Set.copyOf(capped),effective.profile(),effective.expiresAt());
+            effective=effective.withPermissions(capped);
         }
+        requireKnowledgeDependencies(session,effective,rows.getFirst().agent());
         return effective;
     }
     public boolean allowsAgent(Identity identity,String agent) {
         if(!enabled)return true;
         if(identity==null || !validId(identity.tenant()) || !validId(identity.user()) || identity.expiresAt()<=System.currentTimeMillis() || agent==null || !agent.matches("[A-Za-z0-9_-]{1,64}"))return false;
-        try{checkBlocked(identity);var policies=userPolicies==null?null:userPolicies.getIfAvailable();return policies==null || policies.allowsAgent(identity,agent);}
+        try{checkBlocked(identity);var org=organizations==null?null:organizations.getIfAvailable();if(org!=null && !org.allowsAgent(identity,agent))return false;var policies=userPolicies==null?null:userPolicies.getIfAvailable();return policies==null || policies.allowsAgent(identity,agent);}
         catch(DurableStore.ProtocolException ex){return false;}
     }
     public void requireAgent(Identity identity,String agent){if(!allowsAgent(identity,agent))throw denied();}

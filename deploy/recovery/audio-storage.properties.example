@@ -1,0 +1,11 @@
+# Copy outside the repository, chmod 600, and use the target deployment's namespace.
+# No access keys here. Use the AWS default credential chain / a workload role.
+bucket=your-private-audio-bucket
+region=us-east-1
+prefix=production/stream-agent/audio/
+endpoint=
+pathStyle=false
+maxBlobBytes=4194304
+callTimeoutMs=5000
+attemptTimeoutMs=2000
+connectTimeoutMs=1000

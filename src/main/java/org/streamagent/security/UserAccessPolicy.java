@@ -6,7 +6,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.streamagent.admin.AdminAudit;
 import org.streamagent.durable.DurableStore;
-import org.streamagent.proto.ServerEvent;
 
 import java.util.*;
 
@@ -56,7 +55,7 @@ public class UserAccessPolicy {
     }
     private SessionSecurity.Identity effective(SessionSecurity.Identity identity,Policy policy) {
         if(policy.permissions()==null)return identity;
-        return new SessionSecurity.Identity(identity.tenant(),identity.user(),intersect(identity.permissions(),policy.permissions()),identity.profile(),identity.expiresAt());
+        return identity.withPermissions(intersect(identity.permissions(),policy.permissions()));
     }
     public boolean allowsAgent(SessionSecurity.Identity identity,String agent){return allowsAgent(get(identity.tenant(),identity.user()),agent);}
     private static boolean allowsAgent(Policy policy,String agent){return validAgent(agent) && (policy.allowedAgents()==null || policy.allowedAgents().contains(agent));}
@@ -106,16 +105,7 @@ public class UserAccessPolicy {
     }
 
     private void cancelActive(String session) {
-        long at=store.now();
-        var runs=db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING') ORDER BY run_id",String.class,session);
-        for(String run:runs) {
-            db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='permissions_changed',finished_at=? WHERE run_id=? AND status='STARTED'",at,run);
-            db.update("UPDATE agent_step SET status='CANCELLED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",at,at,run);
-            db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND status IN ('CREATED','RUNNING')",at,at,run);
-            store.append(session,ServerEvent.newBuilder().setType("generation.cancelled").setGenerationId(run).setText("permissions_changed"));
-        }
-        // Fence connected writers, while keeping the resume capability and original JWT intact.
-        db.update("UPDATE agent_session SET connection_epoch=connection_epoch+1 WHERE session_id=?",session);
+        AuthorizationFencing.session(db,store,session,"permissions_changed");
     }
 
     private static Set<String> intersect(Set<String> jwt,Set<String> cap) {

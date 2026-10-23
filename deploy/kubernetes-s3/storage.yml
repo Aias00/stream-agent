@@ -1,0 +1,68 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-config
+  namespace: stream-agent
+data:
+  AGENT_AUDIO_STORAGE_BACKEND: "s3"
+  AGENT_AUDIO_STORAGE_BUCKET: "replace-with-private-audio-bucket"
+  AGENT_AUDIO_STORAGE_REGION: "us-east-1"
+  AGENT_AUDIO_STORAGE_PREFIX: "production/stream-agent/audio/"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: agent-audio
+  namespace: stream-agent
+$patch: delete
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-gateway
+  namespace: stream-agent
+spec:
+  template:
+    spec:
+      containers:
+        - name: agent
+          volumeMounts:
+            - name: audio
+              $patch: delete
+      volumes:
+        - name: audio
+          $patch: delete
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-runtime
+  namespace: stream-agent
+spec:
+  template:
+    spec:
+      containers:
+        - name: agent
+          volumeMounts:
+            - name: audio
+              $patch: delete
+      volumes:
+        - name: audio
+          $patch: delete
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-worker
+  namespace: stream-agent
+spec:
+  template:
+    spec:
+      containers:
+        - name: agent
+          volumeMounts:
+            - name: audio
+              $patch: delete
+      volumes:
+        - name: audio
+          $patch: delete

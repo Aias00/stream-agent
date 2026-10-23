@@ -36,6 +36,7 @@ export class ChatController {
       onConfig:config => { this._config = Object.freeze({...config});this._publish(); },
       authenticate:signal => this._authenticate(signal),
       onAccount:(account,options) => this._setAccount(account,options),
+      onLogout:info => this._beginServerLogout(info),
       onState:state => { if(this._stopped)return;this._state = this._publicState(state);this._publish(); },
       onConversations:conversations => { this._conversations = conversations || [];this._publish(); },
       onAgents:() => this._publish(),
@@ -105,6 +106,7 @@ export class ChatController {
       if(recording)this._releaseRecording(recording).catch(()=>{});
     }
     this._account=verified;
+    if(verified && this._config.user_login?.enabled)try{sessionStorage.setItem('stream-agent-login-expected',verified.accountKey);}catch{}
     if(loggedOut){this._accountLoggedOut=true;this._status='账户已退出';this.stop();}
     this._publish();
   }
@@ -129,6 +131,8 @@ export class ChatController {
       accountLocked,
       accountEpoch:this._accountEpoch,
       accountLoggedOut:this._accountLoggedOut,
+      logoutError:this._logoutError || null,
+      logoutPending:Boolean(this._logoutPending),
       conversations,
       switching,
       status:this._status,
@@ -248,8 +252,29 @@ export class ChatController {
     if(!this._client.authRequired)return Promise.resolve();
     const release=this._client.logoutAccount?.({broadcast});
     if(!this._accountLoggedOut)this._setAccount(null,{loggedOut:true});
-    return this._logoutPromise=Promise.resolve(release).finally(()=>this._publish());
+    return this._logoutPromise=Promise.all([release,this._serverLogoutPromise]).finally(()=>this._publish());
   }
+  _beginServerLogout({token,expired}={}) {
+    if(!this._config.user_login?.enabled || expired)return;
+    try{sessionStorage.setItem('stream-agent-login-manual','1');sessionStorage.removeItem('stream-agent-login-expected');}catch{}
+    if(!token?.startsWith('sa_') || !this._loginCsrf || this._serverLogoutRequest)return;
+    const csrf=this._loginCsrf;this._loginCsrf=null;
+    this._serverLogoutRequest=async()=>{
+      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
+      try{const response=await fetch('/api/login/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'X-CSRF-Token':csrf},body:'{}',signal:controller.signal});if(!response.ok && response.status!==401)throw new Error('logout_failed');}
+      finally{clearTimeout(timer);}
+    };
+    this._serverLogoutPromise=this._finishServerLogout();
+    // Remote logout is initiated by the durable client; its owner observes the result on the next render.
+    this._serverLogoutPromise.catch(()=>{});
+  }
+  async _finishServerLogout() {
+    this._logoutPending=true;this._logoutError=null;this._publish();
+    try{await this._serverLogoutRequest?.();this._serverLogoutRequest=null;}
+    catch{this._logoutError='页面已退出，但服务器尚未确认退出。请重试，避免浏览器登录会话继续有效。';throw new Error(this._logoutError);}
+    finally{this._logoutPending=false;this._publish();}
+  }
+  retryLogout(){this._serverLogoutPromise=this._finishServerLogout();return Promise.all([this._serverLogoutPromise,this._client.closed]);}
 
   _authenticate(signal) {
     this._authentication?.finish('');
@@ -269,14 +294,24 @@ export class ChatController {
     });
   }
 
-  login(token) {
+  login(token,csrf) {
     return this._operation(() => {
       if (!this._authentication) throw new Error('当前没有待完成的登录请求');
       if (typeof token !== 'string' || !token.trim()) throw new Error('请输入登录凭证');
       const value=token.trim();
+      if(value.startsWith('sa_') && (typeof csrf!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(csrf)))throw new Error('请使用账号密码登录入口');
+      this._loginCsrf=value.startsWith('sa_')?csrf:null;
       this._identitySecrets.add(value);
       this._identitySecrets.add(value.replace(/^Bearer\s+/i,''));
       this._authentication.finish(value);
+    },{duringTransition:true});
+  }
+  renewLogin(token,csrf,signal) {
+    return this._operation(async()=>{
+      if(!this._account || !this._client.identityToken?.startsWith('sa_'))return;
+      if(typeof token!=='string' || !token.startsWith('sa_') || !/^[A-Za-z0-9_-]{43}$/.test(csrf || ''))throw new Error('登录续期失败');
+      await this._client.verifyAccount(token,signal,{sameOwner:true});
+      this._loginCsrf=csrf;this._identitySecrets.add(token);await this._client.connect({renewIdentity:true});
     },{duringTransition:true});
   }
 
@@ -350,6 +385,21 @@ export class ChatController {
   resolveRejected(text) { return this._operation(() => this._client.resolveRejected(text)); }
   enqueue(type, fields = {}) { return this._operation(() => this._client.enqueue(type,fields)); }
   retryRun(runId) { return this.enqueue('run.retry',{run_id:runId}); }
+
+  /** Tenant administration never uses Session capabilities or administration cookies. */
+  async tenantAdminRequest(path, options = {}) {
+    const epoch=this._accountEpoch,owner=this._account?.accountKey;
+    const check=()=>{if(this._stopped || this._accountLoggedOut || !owner || epoch!==this._accountEpoch || owner!==this._account?.accountKey)throw conversationAbort();};
+    check();
+    const url=new URL('/api/tenant-admin'+path,location.origin),method=options.method || 'GET';
+    if(typeof path!=='string' || !path.startsWith('/') || path.startsWith('//') || url.origin!==location.origin || !url.pathname.startsWith('/api/tenant-admin/') || url.hash || !['GET','PUT','POST','DELETE'].includes(method))throw new Error('租户管理请求无效');
+    const token=this._client.identityToken;
+    if(!token || this._account.expiresAt<=Date.now())throw new Error('登录已过期，请重新验证身份');
+    const response=await fetch(url,{method,body:options.body,signal:options.signal,credentials:'omit',redirect:'error',cache:'no-store',headers:{Accept:'application/json','Content-Type':'application/json',Authorization:'Bearer '+token.replace(/^Bearer\s+/i,'')}});
+    check();
+    if(!response.ok){const error=new Error('租户管理请求失败');error.status=response.status;throw error;}
+    const value=await response.json();check();return value;
+  }
 
   /** Independent read-only sections never alter the durable command queue. */
   async getRunDetails(runId, {signal:callerSignal} = {}) {

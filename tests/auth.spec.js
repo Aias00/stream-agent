@@ -19,7 +19,7 @@ test.beforeAll(async()=>{
   const directory=mkdtempSync(join(tmpdir(),'stream-agent-auth-browser-'));
   const socket=net.createServer();await new Promise(resolve=>socket.listen(0,'127.0.0.1',resolve));const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));origin=`http://127.0.0.1:${port}`;
   const fd=openSync(join(directory,'server.log'),'a');
-  server=spawn(java,['-jar','target/stream-agent-0.1.0-SNAPSHOT.jar',`--server.port=${port}`,'--agent.grpc.port=0','--agent.auth.enabled=true',`--agent.auth.jwt-secret=${secret}`,'--agent.auth.issuer=browser-test','--agent.auth.audience=stream-agent',`--spring.datasource.url=jdbc:h2:file:${join(directory,'database')};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`],{stdio:['ignore',fd,fd]});closeSync(fd);
+  server=spawn(java,['-jar',(process.env.AGENT_TEST_JAR || 'target/stream-agent-0.1.0-SNAPSHOT.jar'),`--server.port=${port}`,'--agent.grpc.port=0','--agent.auth.enabled=true',`--agent.auth.jwt-secret=${secret}`,'--agent.auth.issuer=browser-test','--agent.auth.audience=stream-agent',`--spring.datasource.url=jdbc:h2:file:${join(directory,'database')};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`],{stdio:['ignore',fd,fd]});closeSync(fd);
   await expect.poll(async()=>{try{return (await fetch(origin+'/api/config')).status;}catch{return 0;}},{timeout:25000}).toBe(200);
 });
 test.beforeEach(async({page})=>{await page.addInitScript(name=>window.__accountTestDB=name,'stream-agent-account-'+createHash('sha256').update('tenant-browser\0alice').digest('hex'));});
@@ -74,6 +74,17 @@ test('temporary identity-check network failure retries without another login',as
   });
   await page.reload();await expect(page.locator('#identity-login')).toBeVisible();await page.locator('#identity-token').fill(token());await page.locator('#identity-login button[type=submit]').click();await expect(page.locator('#status')).toContainText('已连接',{timeout:15000});expect(failures).toBe(2);await expect(page.locator('#identity-login')).toBeHidden();
   await page.locator('#text').fill('recovered authenticated connection');await page.locator('#chat button').click();await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');
+});
+
+test('identity close renews the current proof across a 503 without losing the pending command',async({page})=>{
+  let hold=true,currentSocket,renewals=0,creates=0;
+  page.on('request',request=>{if(request.method()==='POST' && request.url()===origin+'/api/sessions')creates++;});
+  await page.routeWebSocket('**/ws',route=>{currentSocket=route;const server=route.connectToServer();route.onMessage(message=>{if(typeof message==='string' && hold && JSON.parse(message).type==='text.submit')return;server.send(message);});});
+  await page.goto(origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button[type="submit"]').click();await expect(page.locator('#status')).toContainText('已连接');
+  await page.locator('#text').fill('pending during identity close');await page.locator('#chat button').click();await expect(page.locator('#pending')).toContainText('本地未确认命令 1');
+  await page.route('**/api/sessions/*/identity',async route=>{renewals++;if(renewals===1)return route.fulfill({status:503,contentType:'application/json',body:'{}'});hold=false;await route.continue();});
+  await currentSocket.close({code:4401,reason:'fixture current proof needs verification'});
+  await expect.poll(()=>renewals,{timeout:15000}).toBeGreaterThanOrEqual(2);await expect(page.locator('#identity-login')).toBeHidden();await expect(page.locator('#status')).toContainText('已连接');await expect(page.locator('#pending')).toContainText('本地未确认命令 0');await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');expect(await page.locator('[data-run-id]').count()).toBe(1);expect(creates).toBe(1);
 });
 
 async function clientState(page){

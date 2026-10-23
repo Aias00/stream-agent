@@ -26,9 +26,33 @@ class DurableStoreTest {
                 int slash=backend.lastIndexOf('/');source.setUrl(backend.substring(0,slash+1)+mysqlName);source.setUsername("root");source.setPassword("test-password");
             }
             Flyway.configure().dataSource(source).load().migrate();db=new JdbcTemplate(source);
-            store=new DurableStore(db,new TransactionTemplate(new DataSourceTransactionManager(source)),new ObjectMapper());
+            store=new FixtureStore(db,new TransactionTemplate(new DataSourceTransactionManager(source)),new ObjectMapper());
         }
+        void legacyOutput(boolean legacy){((FixtureStore)store).legacy=legacy;}
         public void close(){if(mysqlName!=null)db.execute("DROP DATABASE "+mysqlName);else db.execute("DROP ALL OBJECTS");}
+    }
+    /** Only migration fixtures emulate the pre-V23 writer; production always uses transactional hints. */
+    static final class FixtureStore extends DurableStore {
+        final JdbcTemplate legacyDb;boolean legacy;
+        FixtureStore(JdbcTemplate db,TransactionTemplate tx,ObjectMapper json){super(db,tx,json);this.legacyDb=db;}
+        @Override
+        public org.streamagent.proto.ServerEvent append(String session, org.streamagent.proto.ServerEvent.Builder event) {
+            if(!legacy)return super.append(session,event);
+            // Caller holds session row lock and transaction; sequence rolls back with the event.
+            long seq = legacyDb.queryForObject("SELECT server_seq FROM agent_session WHERE session_id=?",Long.class,session) + 1;
+            String id = UUID.randomUUID().toString();
+            if (!Set.of("text.delta","audio.chunk").contains(event.getType())) {
+                long business=legacyDb.queryForObject("SELECT business_seq FROM agent_session WHERE session_id=?",Long.class,session)+1;
+                legacyDb.update("UPDATE agent_session SET business_seq=? WHERE session_id=?",business,session);event.setBusinessSeq(business);
+            }
+            org.streamagent.proto.ServerEvent built = event.setSessionId(session).setServerSeq(seq).setEventId(id).build();
+            legacyDb.update("UPDATE agent_session SET server_seq=? WHERE session_id=?",seq,session);
+            long emittedAt=now();
+            legacyDb.update("INSERT INTO agent_event(event_id,session_id,server_seq,event_payload,created_at,run_id,output_seq) VALUES(?,?,?,?,?,?,?)",id,session,seq,built.toByteArray(),emittedAt,built.getGenerationId(),built.getOutputSeq());
+            if (!Set.of("text.delta","audio.chunk").contains(built.getType()))
+                legacyDb.update("INSERT INTO agent_outbox(event_id,session_id,server_seq) VALUES(?,?,?)",id,session,seq);
+            return built;
+        }
     }
     static DurableStore.Command command(long seq,String text){return new DurableStore.Command(UUID.randomUUID().toString(),seq,"text.submit",text,"",null);}
     static DurableStore.Binding bind(DurableStore store){var c=store.create(UUID.randomUUID().toString());return store.attach(c.session_id(),c.resume_token(),c.client_stream_id(),0);}

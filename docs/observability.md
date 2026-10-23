@@ -1,5 +1,45 @@
 # 执行链路可观测性与任务指标
 
+## SCIM 与身份续验告警
+
+`AgentScimServiceFailures` 对每个 job / instance 检查两个来源：HTTP busy / unavailable 响应，或共享变更准入 unavailable。任一来源的五分钟失败速率大于零并持续满足两分钟即告警；同一实例同时出现两种信号只形成一条告警。准入计数也能覆盖尚未形成 HTTP 响应的预算故障。成功、正常 429 限流、身份拒绝、非法请求、资源冲突和不存在不触发该规则。for 约束的是滚动速率条件，不意味着每个请求连续失败两分钟，单次故障也可能在窗口内保持条件。
+
+结合 `agent_scim_http_active` / limit、共享准入 accepted / limited / unavailable、Hikari 等待和数据库可用性定位原因。限额耗尽与数据库故障含义不同；正常 limited 不应通过这条故障告警推导为服务不可用。指标和共享额度边界见[账号同步](scim-provisioning.md)。
+
+`AgentIdentityVerificationFallback` 按 job / instance 检测 `runtime.identity_check / deferred` 的五分钟平均速率超过每秒 1 次，并持续五分钟。它表示失效连接的身份分类名额持续不足，正在采用普通关闭和 HTTP 复核；不表示授权绕过或确认用户登录无效。测试中的单次大批回退、低速回退和其他 Runtime 操作不告警。结合 identity check active、maintenance concurrency、数据库池等待和集中撤权记录排查；不能据此清空会话或停用 fencing。阈值需要结合目标部署的实际撤权负载调整。
+
+两条规则均保留实例维度，健康副本不会掩盖异常副本；不引入租户、账号、subject 或凭据标签。没有相应计数的空闲 / 关闭功能不会触发这些规则，指标采集失联仍由 scrape 告警处理。规则已用 promtool 验证，真实 Alertmanager 接收方与通知投递尚未验收。
+
+## OIDC 后台退出
+
+`agent_operations_total{operation="agent.oidc.backchannel.logout"}` 区分 accepted / duplicate / invalid / disabled / busy / unavailable；含义与接口边界见[后台退出指标](oidc-backchannel-logout.md#处理结果指标)。AgentOidcBackchannelLogoutFailures 只对 busy / unavailable 按实例检测，不把正常重复或无效 Token 触发的 400 当作内部故障。审计 / 数据库异常与验证拒绝分开计数，协议响应仍保持固定状态且无内部错误正文。告警需结合数据库、JWKS 和容量定位；已有规则回归不代表真实通知已送达。
+
+## 工具并发名额释放
+
+`agent_operations_total{operation="agent.tool.release"}` 的固定 outcome 为 released / absent / error，含义见[共享工具并发](tools-mcp-sandbox.md#跨-worker-并发准入)。AgentToolPermitReleaseFailures 按 Worker 实例检测持续释放错误；absent 是旧 token 或已过期许可的正常结果，不告警。发生错误时结合数据库可用性、容量锁和 agent_tools_permits 排查，避免通过删除在途许可强行释放仍可能运行的远端调用。当前仅验证规则触发和恢复，实际 Alertmanager 通知接收方尚需接入。
+
+## 密码哈希容量
+
+每个应用进程公开 `agent_login_hash_active`（正在占用哈希名额的操作数）与 `agent_login_hash_capacity`（配置上限），不可把多副本的比值直接相加。`agent_login_hash_rejections_total{operation="encode|verify"}` 记录并发名额不足产生的 login_busy / HTTP 503；不包含数据库故障、共享登录限流或密码错误。`agent_login_hash_duration_seconds` 记录获准操作的次数、总耗时及最大耗时，包括哈希异常；耗时不等于完整 HTTP 登录延迟。未知账号的 dummy 校验计入 verify，启动时预热不计入请求指标；默认未开启分位数或直方图桶，不据此推导 P95。
+
+标签只有固定 encode / verify，不含租户、账号、密码、IP 或哈希。AgentLoginHashCapacityRejected 按 job / instance 汇总五分钟拒绝速率，连续两分钟大于零告警；不会因别的健康实例仍有名额而掩盖当前实例。先检查实例负载、异常登录流量和 hash concurrency，再结合数据库响应指标诊断；不应通过降低密码哈希强度恢复容量。实际通知接收方仍需配置。
+
+## 登录状态清理
+
+Worker 每分钟分批清理登录凭据、登录会话、限流桶和 OIDC 流程，每类 SQL 最多删除 1000 条。按表顺序执行，某表 SQL 失败后仍继续其他表；失败日志只含固定类别及异常类型。数据库时钟查询失败时，四类失败各记录一次，成功时间保持原值。
+
+| 指标 | 语义 |
+|---|---|
+| `agent_login_cleanup_enabled` | 此 Worker 是否启用内置登录清理；禁用为 0 |
+| `agent_login_cleanup_deleted_total{table}` | 本 Worker 实际删除记录累计数 |
+| `agent_login_cleanup_failures_total{table}` | 本 Worker 清理失败累计数，含时钟不可用而跳过该类清理 |
+| `agent_login_cleanup_batch_full{table}` | 最近一次成功清理是否删除满 1000 条；失败不改写 |
+| `agent_login_cleanup_last_success{table}` | 最近一次成功清理的数据库时间，UNIX 秒；从未成功为 0 |
+
+table 仅为 tokens、sessions、throttle、oidc_flows，不含账号、租户、会话、异常正文或凭据。指标为逐进程观测；满批说明预算可能不足，不是数据库精确积压计数。多个 Worker 的删除计数可按实际工作量求和，成功时间与满批状态保留实例维度。Grafana 增加删除率、失败率、满批及成功时间间隔四个面板。
+
+AgentLoginCleanupFailures 按 job / instance / table 的五分钟失败速率大于零、持续两分钟告警。AgentLoginCleanupStale 在清理启用且最近成功时间超过 180 秒、持续两分钟时告警；从未成功的启用 Worker 同样能被检测，禁用 Worker 被排除。登录清理规则及其他运维规则由 promtool 时间序列回归验证；尚未配置实际 Alertmanager 通知接收方。看板仅验证 JSON / PromQL，未在真实 Grafana 展示验收。
+
 ## 追踪链路
 
 当前链路为 `agent.gateway.command → agent.runtime.command → agent.run → agent.stage.asr / llm / tts`。命令在 Gateway 创建 span，W3C traceparent 通过 protobuf ClientEvent 传递，Runtime 的接受命令 span context 与 Run 同事务保存。Worker 即使晚于连接关闭才领取任务，也从持久 context 创建子 span；异步线程、任务排队和输出重放不会丢掉关联关系。
@@ -37,11 +77,11 @@ Worker 执行失败时额外记录异常类型、根因类型、SQLState / 数�
 
 `GET /api/admin/tasks/summary?since=<epoch_ms>&until=<epoch_ms>` 需要 `X-Admin-Key`。只有配置 AGENT_ADMIN_KEY 才启用；未配置返回 404，错误密钥返回 401。时间范围按 Run.created_at 过滤，since 包含、until 不包含，状态为查询时当前状态。接口不返回 prompt、音频或凭证。
 
-Actuator 仅暴露 health 与 prometheus。`/actuator/health/liveness` 检查存活；`/actuator/health/readiness` 检查应用就绪与数据库。Redis 是可丢失的缓存，故障回源，因此不作为 readiness 失败条件。health 不暴露详细连接信息。
+Actuator 仅暴露 health 与 prometheus。`/actuator/health/liveness` 检查存活；`/actuator/health/readiness` 检查应用就绪、数据库与 gRPC。Gateway 检查到 Runtime 的通道状态，Runtime 检查本地 gRPC 服务，Worker 无通道时该项正常；readiness 不替代内部 RPC 鉴权或业务调用验收。Redis 是可丢失的缓存，故障回源，因此不作为 readiness 失败条件。health 不暴露详细连接信息。数据库检查失败时 readiness 返回 503，liveness 独立保持进程存活，避免数据库故障引发全体应用重启；数据库恢复后健康检查可再次通过。`ReadinessFailureTest` 通过可控 DataSource 连接失败验证这一转换，未模拟连接池耗尽、慢查询或网络黑洞；探针周期、超时及 JDBC 等待上限仍须按目标环境联合验收。
 
 默认 HTTP 仍只监听 loopback，管理端点与应用共用端口。部署时设置独立 MANAGEMENT_SERVER_PORT / MANAGEMENT_SERVER_ADDRESS，管理端口仅允许内部采集网络访问；不要把 Prometheus 与健康之外的 Actuator 管理 API 放到公网。全局汇总密钥通过环境 / Secret 注入，不写入镜像和仓库。
 
-所有 HTTP JDBC 请求通过有界（64 个并发）虚拟线程任务执行；客户端断开不会中断在途数据库 I/O。任务会继续到成功或 JDBC 超时，避免取消关闭 H2 的共享 FileChannel。超过准入上限返回 503。
+通过 DatabaseTasks 的 HTTP JDBC 工作使用有界虚拟线程任务执行（默认 64 个并发，可用 AGENT_DB_HTTP_CONCURRENCY 配置）；客户端断开不会中断在途数据库 I/O。任务会继续到成功或 JDBC 超时，避免取消关闭 H2 的共享 FileChannel。超过准入上限返回 503。
 
 ## 运行观测栈
 
@@ -68,10 +108,77 @@ ObservabilityIntegrationTest 使用真实 WS / gRPC、数据库及 SDK SpanProce
 
 ## 工具阶段扩展
 
-工具、MCP、Sandbox 已接入相同 trace 体系，持久汇总包含 tool_groups 和 agent_tools_persisted 状态快照；台账包含去重请求，不等于实际外部副作用次数。详细语义及安全边界见 [工具执行](tools-mcp-sandbox.md)。
+工具、MCP、Sandbox 已接入相同 trace 体系，持久汇总包含 tool_groups 和 agent_tools_persisted 状态快照；台账包含去重请求，不等于实际外部副作用次数。`agent_tools_permits` 为数据库中未过期工具许可数，共享数据库的副本取 max；`agent_operations_total` 中 operation=`agent.tool.admission` 按 accepted / global_limited / tenant_limited / tool_limited / duplicate_limited 记录逐实例准入结果，其速率可跨副本相加。许可包含可能仍未返回的取消调用，不等同于远端确认的执行数。详细语义及安全边界见 [工具执行](tools-mcp-sandbox.md)。
 
 多副本必须逐实例抓取运行指标，不能只抓一个负载均衡 Service。提供 [K8s Pod 发现](../deploy/observability/prometheus-kubernetes.example.yml) 与 [只读 RBAC](../deploy/kubernetes/monitoring-rbac.example.yml)，CI 使用 Docker DNS SD 验证 6 个应用副本均可采集。共享数据库状态指标仍按副本取 max，不能与本实例计数器混用。
 
 实际 Collector → Tempo、Prometheus 6 副本采集和 Grafana 仪表盘已在 CI 验证通过，具体版本与结果见 [验收记录](validation.md)。
 
 召回质量评测、只读工具重试及持久 token 预算的参数和边界见 [执行控制说明](execution-controls.md)。
+
+## 输出缓存与回源压力
+
+`agent_output_cache_open` 为每进程熔断 / 探测状态，`agent_output_cache_inflight` 为在途输出缓存命令；进程状态不能按共享数据库指标取 max 后当作整个集群状态。`agent_output_cache_requests_total{outcome}` 分别记录 attempted / success / error / busy / bypassed，attempted 包含尚未结束命令，不应把各 outcome 求和当作命令总量。
+
+`agent_output_fallback_requests_total{outcome="admitted"|"deferred"}` 描述进程输出读取准入；`agent_output_fallback_inflight` 是实际占用额度的读取数。延后不推进交付游标、不代表永久失败，也不等于所有数据库访问都已受限。完整缓存命中与已追平连接不计为回源读取；三参数一次准入仍可能执行两条 SQL。副本速率可以相加，但额度本身随副本数相加，需结合池等待、交付积压和元数据检查负载预算。
+
+Grafana 增加逐实例缓存熔断状态、集群输出准入 / 延后速率面板。当前仅完成面板 JSON 与指标名称核对，没有在本机启动 Grafana；目标环境告警阈值、接收方及故障演练仍需配置。详细配置与边界见[输出回源保护](output-replay.md#9-redis-故障与输出回源准入)。
+
+缓存重建新增 `agent_output_projection_budget_total{outcome="attempted"|"limited"}`：attempted 为消耗额度的写入尝试，包含失败与幂等空写；limited 为整批没有取得额度的调度次数，两个单位不同，不能相加作为事件吞吐。写入额度是每 Worker 预算，需要合计所有副本；详见[缓存投影限速](output-replay.md#10-缓存投影与重建限速)。
+
+## 数据库连接不可用与连接池耗尽
+
+JDBC 连接获取失败（`CannotGetJdbcConnectionException`）或事务连接创建失败（`CannotCreateTransactionException`）由 `DatabaseUnavailableHandler` 返回 HTTP 503、`Retry-After: 1` 和固定 `database_unavailable` 错误，响应禁止缓存且不包含驱动 / 连接详情。处理器位于 WebExceptionHandler 链，覆盖控制器和认证过滤器向外传播的这两类异常；已提交响应交由原错误链处理，其他 SQL 异常不转换。
+
+Hikari 默认连接等待为 3000ms，可通过 `AGENT_DB_CONNECTION_TIMEOUT_MS` 配置；所有副本连接池仍需计入总连接预算。`Retry-After` 是建议重试间隔，不保证下一次可用，也不替代命令幂等与写操作结果查询。
+
+`ReadinessFailureTest` 将池上限设为 2、等待设为 300ms，实际借走全部连接，验证 readiness 503、业务创建 503、liveness 200，并在释放连接后验证原应用重新就绪和创建成功。测试要求两次故障请求合计小于 4 秒，属于本地回归容差，不作为生产延迟承诺。该用例使用 H2 上的真实 Hikari 池，尚未覆盖 MySQL 网络黑洞或生产代理摘流。
+
+数据库不可用响应计数为 `agent_database_unavailable_responses_total`，没有用户、租户、Session、URL 或异常标签，仅统计处理器准备返回的 503，不代表网络交付成功。健康探针自身的 DOWN 不计入它。`AgentDatabaseUnavailableResponses` 在全实例五分钟失败响应速率大于零并持续满足两分钟时告警；一次故障也可能在滚动窗口中保持条件，因此不应解读为连续两分钟每个请求都失败。告警需结合 Hikari 等待 / 超时与数据库状态定位原因。本机已使用与部署一致的 promtool 3.2.1 完成规则语法及十四组时间序列评估；真实 Alertmanager 通知投递仍未验收。
+
+### 告警规则回归
+
+使用与 `prom/prometheus:v3.2.1` 一致的 promtool：
+
+```sh
+promtool check rules deploy/observability/alerts.yml
+promtool test rules deploy/observability/alerts.test.yml
+```
+
+当前 14 条规则、23 组时间序列回归包括数据库、登录清理、连接 / 工具归还、OIDC、SCIM 和身份分类回退。新增 SCIM 用例覆盖实例隔离、双信号去重、无 HTTP 响应的准入故障、正常结果不告警、计数器重置和恢复；身份分类用例覆盖 for 延迟、恢复、单次突发和低速不告警。四组数据库用例继续覆盖滚动窗口、零流量与重置。CI 已配置同版镜像运行同一规则文件；本机通过不代表远端 CI 或真实通知已执行。
+
+Kubernetes Pod 发现示例已配置 `rule_files: [/etc/prometheus/alerts.yml]`；使用该示例时，需将仓库 `alerts.yml` 通过 ConfigMap 或其他只读卷挂载到此路径，并配置 Prometheus 使用对应 ServiceAccount。示例不是完整 Prometheus 部署清单，缺失规则文件会导致配置检查失败。告警接收方仍需另行配置 Alertmanager。
+
+### 多副本告警的统计边界
+
+`AgentScrapeUnavailable` 同时匹配 Compose 的 `stream-agent` 与 Kubernetes 的 `stream-agent-pods` 抓取任务，并保留实例 / Pod 标签；其他任务名需要显式修改规则。目标从服务发现消失后没有 `up=0` 序列，此规则不能替代副本数量、Deployment 可用性或 Prometheus 自身监控。
+
+`AgentAggregateStale` 按每个实例的 `agent_tasks_aggregate_timestamp` 判断本地汇总刷新是否超过 30 秒，并保持两分钟 for。一个正常实例不能掩盖另一个实例的过期快照。指标本身缺失时仍需配合抓取和部署监控判断。`agent_tasks_persisted` 与 `agent_delivery_unreceived` 的业务数量继续按共享数据库取 max，避免把每个副本暴露的同一事实重复累加。
+
+规则回归另有四组多副本用例：两种任务名的抓取失败均触发且无关服务不触发；健康副本不掩盖陈旧副本；两个副本各报告 6000 条共享积压不误触发 10000 阈值；10001 条积压在五分钟 for 后触发。
+
+## HTTP 数据库工作准入
+
+`AGENT_DB_HTTP_CONCURRENCY` 为每进程 `DatabaseTasks` 在途工作上限，默认 64，范围 1–1024，非法值拒绝启动。裸 Java、两套 Compose 和 Kubernetes ConfigMap 均可配置。该额度包含已经准入但仍在等待 JDBC 连接的工作，不等于连接池大小；Runtime 连接维护、Worker 执行与健康检查不都经过这个入口，因此它不限制全进程 SQL 或全租户流量。
+
+失效连接关闭时的额外身份分类复核使用独立无队列名额，上限等于 Runtime maintenance concurrency，默认 4。`agent_runtime_identity_check_active` 表示当前占用；`agent_operations_total{operation="runtime.identity_check",outcome="deferred"}` 统计名额满而直接采用普通关闭 / HTTP 恢复路径的次数。deferred 不表示授权放行，数据库 fencing 仍有效；它也不表示稳定连接开始执行逐连接权限查询。详细语义见[连接治理](connection-governance.md)。
+
+额度耗尽立即返回 503、固定 JSON `{"error":"database_busy"}`、`Retry-After: 1` 和 `Cache-Control: no-store`，不在应用中另建等待队列；执行器关闭后的请求同样返回该错误。它与连接池获取失败的 `database_unavailable` 区分，不撤销已有登录。重试提示不保证下一次可用，也不授权自动重放有副作用的请求。HTTP 订阅取消不会中断在途 JDBC，也不会提前归还额度；工作结束才释放，并在通知成功或失败订阅者之前归还额度，使完成回调能够立即提交下一次操作。工作异常与执行器关闭时的拒绝均释放已获取的许可。`agent_database_http_active` / `agent_database_http_limit` 为本实例活动数 / 上限，`agent_database_http_rejected_total` 统计准入满额或执行器关闭的拒绝，均无用户或租户标签。连接池获取失败的 `agent_database_unavailable_responses_total` 是另一个阶段的指标，不能把二者相加解释为 SQL 失败次数。所有副本额度相加，需结合 JDBC 池和数据库预算配置；该准入目前没有租户公平排队。
+
+### 连接归还到期兜底与积压告警
+
+`AgentConnectionReleaseFallback` 按 job / instance 汇总 `runtime.connection_release` 的 error / deferred 五分钟速率，条件持续两分钟后告警。成功归还和其他 operation 不计入。这里 for 约束的是滚动速率条件，不表示每次请求都连续失败；单次失败也可能在窗口内保持条件。
+
+`AgentConnectionReleaseBacklog` 对每个实例的 `agent_runtime_release_pending>0` 持续两分钟告警，清空即解除，短时关闭突发不触发。它表示队列持续非空，不保证同一个 Binding 等待了两分钟。正常副本不能掩盖另一实例的积压。指标缺失、目标从服务发现消失以及 Alertmanager 通知仍需要独立监控。
+
+排查时结合池等待 / 获取耗时、Runtime 维护并发和归还 active / pending 判断数据库压力；error 或 deferred 可能使租户连接额度延后到租约过期才释放。不要因本告警直接取消任务或盲目扩大连接池。
+
+## S3 音频存储
+
+可选 S3 后端提供 `agent.audio.storage.active`、`agent.audio.storage.requests` 与 `agent.audio.storage.duration`。计数和耗时仅包含固定 put / get 操作及 success / failure / rejected 结果，不使用对象名或用户标签。put 包含写入与读回完整校验，满额立即拒绝；副本数会扩大集群总并发。当前未增加该后端专用告警或看板，目标服务的失败、拒绝、请求耗时和存储增长应纳入部署验收，配置及边界见[音频存储](audio-storage.md)。
+
+### 数据库连接池持续等待
+
+`AgentDatabasePoolWaiting` 在单实例、单 Hikari 池的 `hikaricp_connections_pending > 0` 持续五分钟时告警。保留 job / instance / pool 标签，健康副本或另一个空闲池不会掩盖持续排队；短暂等待或中途清空会重置等待时间。它不要求已经出现连接超时，因此能补充 `AgentDatabaseUnavailableResponses` 的失败响应信号。
+
+告警表示每次观测都有请求等待连接，不表示同一个请求等了五分钟，也不等同于 SQL 错误或租户额度耗尽。结合 active / max、获取耗时、慢 SQL、锁等待、数据库 CPU / IO 和发布副本数检查原因，再核对连接预算；直接扩大池可能加重数据库压力。指标缺失不由本规则判断，抓取失败另由 AgentScrapeUnavailable 覆盖。默认五分钟只作为初始运行阈值，目标环境需结合请求期限与负载调整；时间序列回归不证明真实通知已投递。

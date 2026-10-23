@@ -113,16 +113,17 @@ export class DurableClient {
   installAccountBroadcast() {
     if(typeof BroadcastChannel==='function'){
       this.accountChannel=new BroadcastChannel('stream-agent-account-events');
-      this.accountChannel.onmessage=event=>{if(event.data?.type==='logout' && event.data.accountKey===this.account?.accountKey)this.logoutAccount({broadcast:false,remote:true});};
+      this.accountChannel.onmessage=event=>{if(event.data?.type==='logout' && event.data.accountKey===this.account?.accountKey)this.logoutAccount({broadcast:false,remote:true,expired:Boolean(event.data.expired)});};
     }
-    this.accountStorageListener=event=>{if(event.key==='stream-agent-account-logout' && event.newValue)try{const value=JSON.parse(event.newValue);if(value.accountKey===this.account?.accountKey)this.logoutAccount({broadcast:false,remote:true});}catch{}};
+    this.accountStorageListener=event=>{if(event.key==='stream-agent-account-logout' && event.newValue)try{const value=JSON.parse(event.newValue);if(value.accountKey===this.account?.accountKey)this.logoutAccount({broadcast:false,remote:true,expired:Boolean(value.expired)});}catch{}};
     window.addEventListener('storage',this.accountStorageListener);
   }
   logoutAccount({broadcast=true,remote=false,expired=false}={}) {
     if(this.accountLogout)return this.accountLogout;
     this.accountLogout=this.closed || Promise.resolve();
     const accountKey=this.account?.accountKey;
-    if(broadcast && accountKey){const message={type:'logout',accountKey,nonce:uuid()};this.accountChannel?.postMessage(message);try{localStorage.setItem('stream-agent-account-logout',JSON.stringify(message));localStorage.removeItem('stream-agent-account-logout');}catch{}}
+    this.onLogout?.({token:this.identityToken,accountKey,expired,remote});
+    if(broadcast && accountKey){const message={type:'logout',accountKey,expired,nonce:uuid()};this.accountChannel?.postMessage(message);try{localStorage.setItem('stream-agent-account-logout',JSON.stringify(message));localStorage.removeItem('stream-agent-account-logout');}catch{}}
     this.loggedOut=true;this.stop();this.onAccount?.(null,{loggedOut:true,remote,expired});
     return this.accountLogout;
   }
@@ -311,11 +312,11 @@ export class DurableClient {
   clearTimers() {
     clearInterval(this.heartbeat);clearTimeout(this.connectTimer);clearTimeout(this.stableTimer);clearTimeout(this.retryTimer);clearTimeout(this.ackTimer);
   }
-  reconnect(ws) {
+  reconnect(ws,{renewIdentity=false}={}) {
     if (ws !== this.ws || !this.ownsWriter()) return;
     this.ws = null;this.ready = false;this.clearTimers();ws.close();
-    this.onDisconnect();this.onStatus('连接中断，任务继续执行；正在恢复');
-    this.retryTimer = setTimeout(() => this.connect(),reconnectDelay(this.retryAttempt++));
+    this.onDisconnect();this.onStatus(renewIdentity?'连接身份需要重新验证；未确认消息已保留':'连接中断，任务继续执行；正在恢复');
+    this.retryTimer = setTimeout(() => this.connect({renewIdentity}),reconnectDelay(this.retryAttempt++));
   }
   send(ws,data) {
     if(!this.ownsWriter())throw this.writer?.error || new WriterOwnershipError();
@@ -360,7 +361,7 @@ export class DurableClient {
     this.clearTimers();const ws=this.ws;this.ws=null;this.ready=false;ws?.close();this.onDisconnect?.();this.resolveStopped?.();
     this.writer?.release().catch(error=>this.onError?.(error));
   }
-  async connect({refreshIdentity=false}={}) {
+  async connect({refreshIdentity=false,renewIdentity=false}={}) {
     if(this.transitioning || !this.ownsWriter())return;
     this.connectController?.abort();const attempt=this.connectController=new AbortController();
     const sessionEpoch=this.sessionEpoch;
@@ -374,7 +375,8 @@ export class DurableClient {
         const c=this.state.credentials;
         const {response}=await this.request(`/api/sessions/${c.session_id}`,{headers:{Authorization:'Bearer '+c.resume_token,'X-Client-Stream':c.client_stream_id}},false,attempt.signal);
         if(!current())return;
-        if(response.status===401 || refreshIdentity){
+        if(response.status>=500)throw new Error('暂时无法验证会话，正在重试；消息已保留');
+        if(response.status===401 || refreshIdentity || renewIdentity){
           const refresh=token=>this.request(`/api/sessions/${c.session_id}/identity`,{method:'POST',headers:{Authorization:'Bearer '+token,'X-Session-Token':c.resume_token,'X-Client-Stream':c.client_stream_id}},false,attempt.signal);
           let refreshed;
           // The account JWT was already verified before opening this store.
@@ -406,7 +408,7 @@ export class DurableClient {
         this.onError(error);this.onState(this.state);
         if(!this.connectionBlocked){
           this.onStatus('连接中断，正在重试身份验证；消息已保留');
-          this.retryTimer=setTimeout(()=>{if(current())this.connect();},reconnectDelay(this.retryAttempt++));
+          this.retryTimer=setTimeout(()=>{if(current())this.connect({renewIdentity:renewIdentity || refreshIdentity});},reconnectDelay(this.retryAttempt++));
         }
         return;
       }finally{if(this.connectController===attempt)this.identityCheck=false;}
@@ -518,7 +520,7 @@ export class DurableClient {
       }).catch(error => { if(ws===this.ws && !this.stopped){this.onError(error);this.reconnect(ws);} }).finally(() => { queuedEvents--;queuedBytes -= bytes;this.eventChains.delete(queued); });
       this.eventChains.add(queued);
     };
-    ws.onclose = () => this.reconnect(ws);
+    ws.onclose = event => this.reconnect(ws,{renewIdentity:event.code===4401});
     ws.onerror = () => {if(ws===this.ws)this.onStatus('连接错误，等待重连');};
   }
   control(body) {

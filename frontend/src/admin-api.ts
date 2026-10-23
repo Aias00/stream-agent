@@ -25,6 +25,9 @@ export interface AgentConfiguration {
 
 export interface Overview {
   authenticationEnabled: boolean;
+  userLoginEnabled?: boolean;
+  oidcConfigured?: boolean;
+  organizationRequired?: boolean;
   provider: {
     mode: string;
     chatModel: string;
@@ -51,6 +54,57 @@ export interface Quota {
   maxActiveRuns: number;
   dailyTokens: number;
   monthlyTokens: number;
+}
+
+export interface TenantResources {
+  maxConnections: number;
+  maxRunningRuns: number;
+}
+
+export interface Organization {
+  tenantId: string;
+  revision: number;
+  name: string;
+  managed: boolean;
+  enabled: boolean;
+  updatedAt: number;
+}
+export interface OrganizationRole {
+  id: string;
+  revision: number;
+  name: string;
+  enabled: boolean;
+  permissions: string[];
+  allowedAgents: string[] | null;
+  updatedAt: number;
+}
+export interface OrganizationMember {
+  userId: string;
+  revision: number;
+  displayName: string;
+  enabled: boolean;
+  roleIds: string[];
+  updatedAt: number;
+}
+export interface MemberPage {
+  items: OrganizationMember[];
+  hasMore: boolean;
+  nextCursor: string;
+}
+export interface UserAccount {
+  userId: string;
+  loginName: string;
+  displayName: string;
+  enabled: boolean;
+  hasPassword: boolean;
+  passwordChangeRequired: boolean;
+  revision: number;
+  updatedAt: number;
+}
+export interface AccountPage {
+  items: UserAccount[];
+  hasMore: boolean;
+  nextCursor: string;
 }
 
 export interface Tenant extends Quota {
@@ -89,6 +143,7 @@ export interface AuditEntry {
 }
 
 export interface Page<T> {
+  nextCursor?: string;
   items: T[];
   limit: number;
   offset: number;
@@ -117,6 +172,8 @@ export function adminError(error: unknown): string {
     if (error.status === 403) return "当前操作未获授权，请重新登录后再试。";
     if (error.code === "user_authentication_disabled")
       return "请先在部署配置中启用用户身份认证。";
+    if (error.code === "invitation_unavailable") return "当前账号状态不允许生成邀请，请重新加载并核对成员、密码或企业身份绑定。";
+    if (error.code === "invitation_limit") return "该租户未到期邀请已达上限，请先撤销不需要的邀请。";
     if (error.status === 409)
       return "配置已被其他管理员修改。你的修改仍保留，请重新加载后核对再保存。";
     if (error.status === 429) return "操作过于频繁，请稍后重试。";

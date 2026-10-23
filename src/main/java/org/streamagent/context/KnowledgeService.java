@@ -14,6 +14,7 @@ public class KnowledgeService implements Retriever {
     private final JdbcTemplate db;
     private final DurableStore store;
     private final ObjectMapper json;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.SharedKnowledge sharedKnowledge;
     public KnowledgeService(JdbcTemplate db,DurableStore store,ObjectMapper json){this.db=db;this.store=store;this.json=json;}
     public Map<String,Object> ingest(String session,String title,String source,String content) {
         if(title==null || title.isBlank() || title.length()>256 || source==null || source.length()>512 || content==null || content.isBlank() || TextTerms.characters(content)>MAX_DOCUMENT_CHARACTERS)throw new IllegalArgumentException("invalid document");
@@ -33,7 +34,7 @@ public class KnowledgeService implements Retriever {
             return Map.of("document_id",document,"title",title,"source",source,"created_at",at);
         });
     }
-    static List<String> split(String text,int size,int overlap) {
+    public static List<String> split(String text,int size,int overlap) {
         var chunks=new ArrayList<String>();int[] points=text.codePoints().toArray();
         for(int start=0;start<points.length;start+=size-overlap){chunks.add(new String(points,start,Math.min(size,points.length-start)));if(start+size>=points.length)break;}
         return chunks;
@@ -62,9 +63,15 @@ public class KnowledgeService implements Retriever {
     @Override public List<Hit> retrieve(String session,String query,int topK,int characterBudget) {
         if(query==null || query.isBlank() || TextTerms.characters(query)>4000 || topK<1 || topK>10 || characterBudget<1 || characterBudget>8000)throw new IllegalArgumentException("invalid retrieval request");
         var terms=TextTerms.frequencies(query).keySet();if(terms.isEmpty())return List.of();
+        if(sharedKnowledge!=null)return sharedKnowledge.retrieve(session,shared->rank(session,terms,topK,characterBudget,shared));
+        return rank(session,terms,topK,characterBudget,List.of());
+    }
+    private List<Hit> rank(String session,Set<String> terms,int topK,int characterBudget,List<org.streamagent.security.SharedKnowledge.Chunk> shared) {
         var candidates=db.query("SELECT c.chunk_id,c.document_id,d.title,d.source,c.body,c.term_frequencies,c.token_count FROM agent_chunk c JOIN agent_document d ON c.document_id=d.document_id AND c.session_id=d.session_id WHERE c.session_id=? ORDER BY c.chunk_id LIMIT ?",(r,i)-> {
             try{return new Candidate(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),json.readValue(r.getString(6),new TypeReference<Map<String,Integer>>(){}),r.getInt(7));}catch(Exception ex){throw new IllegalStateException("invalid retrieval index",ex);}
         },session,MAX_CHUNKS);
+        candidates=new ArrayList<>(candidates);
+        for(var chunk:shared)candidates.add(new Candidate(chunk.id(),chunk.document(),chunk.title(),chunk.source(),chunk.body(),chunk.terms(),chunk.count()));
         if(candidates.isEmpty())return List.of();
         double average=Math.max(1,candidates.stream().mapToInt(Candidate::count).average().orElse(1));
         var df=new HashMap<String,Integer>();for(var candidate:candidates)for(String term:terms)if(candidate.terms().containsKey(term))df.merge(term,1,Integer::sum);
