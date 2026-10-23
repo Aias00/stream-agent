@@ -31,6 +31,7 @@ class WorkerResilienceTest {
             for(var run:runs){when(store.claim(run.id(),"worker",10000)).thenReturn(run);when(store.active(run)).thenReturn(true);}
             when(budget.open(any())).thenAnswer(call->{entered.countDown();release.await(10,TimeUnit.SECONDS);throw new CancellationException();});
             worker=new RunWorker(store,mock(Models.class),mock(AudioStorage.class),10000,telemetry,"worker",drainMs,3,mock(ContextService.class),mock(AgentTools.class),budget);
+            ReflectionTestUtils.setField(worker,"renewMs",9000L);
             worker.start();worker.poll();assertTrue(entered.await(5,TimeUnit.SECONDS));
         }
         public void close(){release.countDown();worker.close();}
@@ -40,8 +41,8 @@ class WorkerResilienceTest {
             var calls=new AtomicInteger();
             when(f.store.renew(any(),eq(10000L))).thenAnswer(call->{if(calls.getAndIncrement()==0)throw new IllegalStateException("database unavailable");return true;});
             assertDoesNotThrow(f.worker::renew);
-            for(var run:f.runs)verify(f.store).renew(run,10000);
-            verify(f.telemetry).event("worker.renew","error");
+            for(var run:f.runs)verify(f.store,timeout(2000)).renew(run,10000);
+            verify(f.telemetry,timeout(2000)).event("worker.renew","error");
         }
     }
     @Test void shutdownAlwaysClosesAdmissionAndExecutorWhenRenewalsFail()throws Exception {
@@ -51,6 +52,18 @@ class WorkerResilienceTest {
             assertFalse(f.worker.isRunning());
             assertTrue(((ExecutorService)ReflectionTestUtils.getField(f.worker,"threads")).isShutdown());
             clearInvocations(f.store);f.worker.poll();verify(f.store,never()).candidates();
+        }
+    }
+    @Test void blockedRenewalDoesNotDelayOtherRunsAndDoesNotOverlapItself()throws Exception {
+        try(var f=new Running(0)) {
+            var entered=new CountDownLatch(1);var release=new CountDownLatch(1);
+            when(f.store.renew(any(),anyLong())).thenReturn(true);
+            when(f.store.renew(f.runs.getFirst(),10000)).thenAnswer(call->{entered.countDown();release.await(5,TimeUnit.SECONDS);return true;});
+            try {
+                f.worker.renew();assertTrue(entered.await(2,TimeUnit.SECONDS));
+                for(var run:f.runs.subList(1,3))verify(f.store,timeout(1000)).renew(run,10000);
+                f.worker.renew();verify(f.store,times(1)).renew(f.runs.getFirst(),10000);
+            }finally{release.countDown();}
         }
     }
     @Test void failurePersistenceUnavailableStillReleasesLocalExecutionSlot() {

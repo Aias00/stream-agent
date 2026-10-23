@@ -35,6 +35,10 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
     private final org.streamagent.infrastructure.observability.ExecutionTelemetry telemetry;
     private final String owner;
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
+    private final ScheduledExecutorService renewalTimer=Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("worker-renew-timer-",0).factory());
+    private volatile ThreadPoolExecutor renewalThreads;
+    @Value("${agent.worker.renew-concurrency:4}") private int renewConcurrency=4;
+    @Value("${agent.worker.renew-ms:2000}") private long renewMs=2000;
     private final Map<String, Work> running = new ConcurrentHashMap<>();
     private volatile boolean closed,draining,started;
     private final long drainMs;
@@ -42,6 +46,8 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
     private static final class Work {
         final DurableStore.Run run;
         final long dispatchedAt=System.nanoTime();
+        final java.util.concurrent.atomic.AtomicBoolean renewing=new java.util.concurrent.atomic.AtomicBoolean();
+        volatile long lastRenewed=dispatchedAt;
         final Map<String,org.streamagent.infrastructure.observability.ExecutionTelemetry.Scope> spans=new HashMap<>();
         String traceParent;
         final Queue<String[]> steps=new ConcurrentLinkedQueue<>();
@@ -92,13 +98,20 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             running.put(id,work); threads.execute(work.task);
         }
     }
-    @Scheduled(fixedDelayString="${agent.worker.renew-ms:2000}")
-    public void renew() { renewUntil(Long.MAX_VALUE); }
-    private void renewUntil(long deadline) {
-        for(var work:running.values()) {
-            if(closed || System.nanoTime()>=deadline)return;
-            try{if(!store.renew(work.run,lease))cancel(work);}
-            catch(RuntimeException failure){report("worker.renew",work.run,failure);}
+    public void renew() {
+        var executor=renewalThreads;if(closed || executor==null)return;
+        var ordered=new ArrayList<>(running.values());
+        ordered.sort(Comparator.comparingLong(work->work.lastRenewed));
+        for(var work:ordered) {
+            if(closed)return;
+            if(!work.renewing.compareAndSet(false,true))continue;
+            try{executor.execute(()->{
+                try {
+                    if(closed || running.get(work.run.id())!=work)return;
+                    if(!store.renew(work.run,lease))cancel(work);else work.lastRenewed=System.nanoTime();
+                }catch(RuntimeException failure){report("worker.renew",work.run,failure);}
+                finally{work.renewing.set(false);}
+            });}catch(RejectedExecutionException full){work.renewing.set(false);}
         }
     }
     @Scheduled(fixedDelayString="${agent.worker.recovery-ms:1000}")
@@ -208,7 +221,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                 more=conversation.continueWith(turnText.toString(),calls.get()==null?List.of():calls.get());
             }while(more);
             if(answer.isEmpty())throw new IllegalStateException("empty answer");
-            budget.flush();
+            budget.finish();
             measure(observations,COMPLETE,()->{store.complete(run,answer.toString());return null;});
         }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new CancellationException("worker interrupted");}
     }
@@ -223,7 +236,14 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             store.step(work.run,key,step[1]);
         }
     }
-    @Override public void start(){started=true;}
+    @Override public synchronized void start(){
+        if(started || closed)return;
+        if(renewConcurrency<1 || renewConcurrency>32 || renewMs<10 || renewMs>=lease)throw new IllegalArgumentException("invalid worker renewal limits");
+        renewalThreads=new ThreadPoolExecutor(renewConcurrency,renewConcurrency,0,TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(maxActive),Thread.ofVirtual().name("worker-renew-",0).factory(),new ThreadPoolExecutor.AbortPolicy());
+        started=true;
+        renewalTimer.scheduleWithFixedDelay(()->{try{renew();}catch(RuntimeException failure){LOG.warn("Worker renewal dispatch failed error_detail={}",org.streamagent.infrastructure.observability.FailureDiagnostics.describe(failure));}},renewMs,renewMs,TimeUnit.MILLISECONDS);
+    }
     @Override public boolean isRunning(){return started && !closed;}
     @Override public int getPhase(){return Integer.MAX_VALUE;}
     @Override public void stop(){close();}
@@ -234,11 +254,13 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
         long end=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(drainMs),renewAt=0;
         try {
             while(!running.isEmpty() && System.nanoTime()<end) {
-                if(System.nanoTime()>=renewAt){renewUntil(end);renewAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(Math.max(100,lease/3));}
+                if(System.nanoTime()>=renewAt){renew();renewAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(Math.max(100,lease/3));}
                 try{Thread.sleep(100);}catch(InterruptedException ex){Thread.currentThread().interrupt();break;}
             }
         }finally {
             closed=true;
+            renewalTimer.shutdown();
+            var renewals=renewalThreads;if(renewals!=null){renewals.getQueue().clear();renewals.shutdown();}
             try{running.values().forEach(this::cancel);}finally{threads.shutdown();}
             try{threads.awaitTermination(2,TimeUnit.SECONDS);}catch(InterruptedException ex){Thread.currentThread().interrupt();}
         }

@@ -11,8 +11,12 @@ import java.util.*;
 public class TaskMetrics {
     public static final Set<String> STATUSES=Set.of("CREATED","RUNNING","COMPLETED","FAILED","CANCELLED","RECOVERY_REQUIRED");
     private final JdbcTemplate db;
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
     public record Snapshot(Map<String,Long> counts,Map<String,Long> toolCounts,long pendingOutbox,long unreceived,long toolPermits,long collectedAt) {
-        public Snapshot {counts=Map.copyOf(counts);toolCounts=Map.copyOf(toolCounts);}
+        public Snapshot {
+            if(counts==null || toolCounts==null || collectedAt<0 || pendingOutbox<0 || unreceived<0 || toolPermits<0)throw new IllegalArgumentException("invalid metric snapshot fields");
+            counts=Map.copyOf(counts);toolCounts=Map.copyOf(toolCounts);
+        }
     }
     private volatile Snapshot snapshot=new Snapshot(Map.of(),Map.of(),0,0,0,0);
     private final JdbcTemplate aggregates;
@@ -97,8 +101,14 @@ public class TaskMetrics {
             (row,index)->row.getLong("collected_at")==0?null:row.getString("snapshot_json"));
         if(rows.isEmpty())throw new IllegalStateException("missing metric snapshot coordination row");
         String encoded=rows.getFirst();if(encoded==null)return;
-        try{snapshot=json.readValue(encoded,Snapshot.class);}
-        catch(java.io.IOException failure){throw new IllegalStateException("invalid metric snapshot",failure);}
+        try{
+            var loaded=json.readValue(encoded,Snapshot.class);
+            if(loaded==null || loaded.collectedAt()<=0)throw new IllegalArgumentException("missing metric snapshot");
+            snapshot=loaded;
+        }
+        catch(java.io.IOException|IllegalArgumentException failure){
+            org.slf4j.LoggerFactory.getLogger(TaskMetrics.class).warn("Metric snapshot rejected error_detail={}",FailureDiagnostics.describe(failure));
+        }
     }
     private String claim() {
         return transactions.execute(status->{

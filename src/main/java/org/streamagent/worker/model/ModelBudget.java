@@ -31,26 +31,32 @@ public class ModelBudget {
     public static Ticket reserve(int input,int output,String kind) {
         var scope=CURRENT.get();return scope==null?new Ticket(null):scope.reserve(input,output,kind);
     }
+    public record Usage(long input,long output){}
     public static final class Ticket {
         final String id;
-        volatile Long input,output;
+        private volatile Usage reported;
+        private Usage persisted;
+        private boolean sealed;
         Ticket(String id){this.id=id;}
-        public void usage(JsonNode usage) {
+        public synchronized void usage(JsonNode usage) {
+            if(sealed)return;
             if(usage.path("prompt_tokens").isIntegralNumber() && usage.path("completion_tokens").isIntegralNumber() && usage.path("prompt_tokens").canConvertToLong() && usage.path("completion_tokens").canConvertToLong()) {
                 long in=usage.path("prompt_tokens").asLong(),out=usage.path("completion_tokens").asLong();
-                if(in>=0 && out>=0){input=in;output=out;}
+                if(in>=0 && out>=0)reported=new Usage(in,out);
             }
         }
+        private synchronized void seal(){sealed=true;}
     }
     public final class Scope implements AutoCloseable {
         final DurableStore.Run run;
         final org.streamagent.domain.admin.AgentConfiguration.Scope policy;
         final org.streamagent.domain.security.SessionSecurity.PermissionScope permissions;
         final int maxRunTokens;
-        boolean closed;
+        boolean closed,finished;
         final List<Ticket> tickets=new ArrayList<>();
         Scope(DurableStore.Run run,org.streamagent.domain.admin.AgentConfiguration.Scope policy,org.streamagent.domain.security.SessionSecurity.PermissionScope permissions){this.run=run;this.policy=policy;this.permissions=permissions;var current=org.streamagent.domain.admin.AgentConfiguration.current();maxRunTokens=current==null?settings.getMaxRunTokens():current.maxRunTokens();}
         Ticket reserve(int input,int output,String kind) {
+            if(closed || finished)throw new IllegalStateException("model budget already finalized");
             var ticket=new Ticket(UUID.randomUUID().toString());
             java.util.function.Supplier<Boolean> reservation=()->store.fenced(run,()-> {
                 Long used=db.queryForObject("SELECT COALESCE(SUM(reserved_tokens),0) FROM agent_model_usage WHERE run_id=?",Long.class,run.id());
@@ -63,14 +69,27 @@ public class ModelBudget {
             if(meters!=null)meters.counter("agent.model.tokens","type","reserved","kind",kind).increment(input+output);
             tickets.add(ticket);return ticket;
         }
+        public void finish() {finished=true;for(var ticket:tickets)ticket.seal();flush();}
         public void flush() {
-            for(var ticket:tickets)if(ticket.input!=null)db.update("UPDATE agent_model_usage SET actual_input_tokens=?,actual_output_tokens=? WHERE call_id=? AND run_id=?",ticket.input,ticket.output,ticket.id,run.id());
+            if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("usage flush requires committed standalone writes");
+            for(var ticket:tickets) {
+                var usage=ticket.reported;
+                if(usage!=null && !usage.equals(ticket.persisted)) {
+                    db.update("UPDATE agent_model_usage SET actual_input_tokens=?,actual_output_tokens=? WHERE call_id=? AND run_id=?",usage.input(),usage.output(),ticket.id,run.id());
+                    ticket.persisted=usage;
+                }
+            }
         }
         @Override public void close() {
-            if(closed)return;closed=true;CURRENT.remove();if(policy!=null)policy.close();if(permissions!=null)permissions.close();flush();
+            if(closed)return;closed=true;
+            for(var ticket:tickets)ticket.seal();
+            CURRENT.remove();
+            try{if(policy!=null)policy.close();}finally{if(permissions!=null)permissions.close();}
+            flush();
             if(meters!=null)for(var ticket:tickets) {
-                if(ticket.input==null)meters.counter("agent.model.usage.missing").increment();
-                else {meters.counter("agent.model.tokens","type","actual_input","kind","all").increment(ticket.input);meters.counter("agent.model.tokens","type","actual_output","kind","all").increment(ticket.output);}
+                var usage=ticket.reported;
+                if(usage==null)meters.counter("agent.model.usage.missing").increment();
+                else {meters.counter("agent.model.tokens","type","actual_input","kind","all").increment(usage.input());meters.counter("agent.model.tokens","type","actual_output","kind","all").increment(usage.output());}
             }
         }
     }

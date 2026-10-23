@@ -47,6 +47,45 @@ class BackgroundMaintenanceTest {
             assertEquals(1,f.store.recoverExpired(32,5000));
         }
     }
+    @ParameterizedTest @MethodSource("databases") void lockedFirstPageCannotStarveLaterExpiredRuns(String backend)throws Exception {
+        try(var f=new DurableStoreTest.Fixture(backend);var threads=Executors.newVirtualThreadPerTaskExecutor()) {
+            String locked=expired(f,"locked-first"),other=expired(f,"later");
+            f.db.update("UPDATE agent_run SET lease_until=1 WHERE run_id=?",other);
+            var entered=new CountDownLatch(1);var release=new CountDownLatch(1);
+            Future<?> holder=threads.submit(()->f.store.sessionTransaction(f.store.run(locked).sessionId(),()->{
+                entered.countDown();try{if(!release.await(10,TimeUnit.SECONDS))throw new IllegalStateException("fixture deadline");}
+                catch(InterruptedException ex){Thread.currentThread().interrupt();throw new IllegalStateException(ex);}return null;
+            }));
+            try {
+                assertTrue(entered.await(5,TimeUnit.SECONDS));
+                assertEquals(0,f.store.recoverExpired(1,5000));
+                assertEquals(1,f.store.recoverExpired(1,5000));
+                assertEquals("RECOVERY_REQUIRED",f.store.run(other).status());
+            }finally{release.countDown();holder.get(5,TimeUnit.SECONDS);}
+            assertEquals(1,f.store.recoverExpired(1,5000));
+        }
+    }
+    @ParameterizedTest @MethodSource("databases") void workerRepairsMalformedAndNullSnapshotsWithoutGatewayPublishing(String backend)throws Exception {
+        var workerMeters=new SimpleMeterRegistry();var gatewayMeters=new SimpleMeterRegistry();
+        try(var f=new DurableStoreTest.Fixture(backend)) {
+            var worker=metrics(f,workerMeters,"worker");var gateway=metrics(f,gatewayMeters,"gateway");
+            worker.collect();gateway.collect();
+            for(String invalid:java.util.List.of("{broken","null","{}")) {
+                f.db.update("UPDATE agent_task_metrics_snapshot SET snapshot_json=?,next_at=0",invalid);
+                assertDoesNotThrow(gateway::collect);
+                assertEquals(invalid,f.db.queryForObject("SELECT snapshot_json FROM agent_task_metrics_snapshot",String.class));
+                assertDoesNotThrow(worker::collect);
+                assertNotEquals(invalid,f.db.queryForObject("SELECT snapshot_json FROM agent_task_metrics_snapshot",String.class));
+            }
+            String encoded=f.db.queryForObject("SELECT snapshot_json FROM agent_task_metrics_snapshot",String.class);
+            var future=(com.fasterxml.jackson.databind.node.ObjectNode)new com.fasterxml.jackson.databind.ObjectMapper().readTree(encoded);
+            ((com.fasterxml.jackson.databind.node.ObjectNode)future.path("counts")).put("COMPLETED",7);
+            future.put("futureField",true);
+            f.db.update("UPDATE agent_task_metrics_snapshot SET snapshot_json=?",future.toString());
+            assertDoesNotThrow(gateway::collect);
+            assertEquals(7,gatewayMeters.get("agent.tasks.persisted").tag("status","COMPLETED").gauge().value());
+        }finally{workerMeters.close();gatewayMeters.close();}
+    }
     @ParameterizedTest @MethodSource("databases") void replicasShareOneSnapshotAndOnlyWorkerRefreshesAfterTheInterval(String backend) {
         var firstMeters=new SimpleMeterRegistry();var secondMeters=new SimpleMeterRegistry();var gatewayMeters=new SimpleMeterRegistry();
         try(var f=new DurableStoreTest.Fixture(backend)) {

@@ -444,29 +444,40 @@ public class DurableStore {
         });
     }
     public void recoverExpired() { recoverExpired(32,250); }
+    private record RecoveryCursor(long leaseUntil,String runId){}
+    private static final RecoveryCursor RECOVERY_START=new RecoveryCursor(Long.MIN_VALUE,"");
+    private RecoveryCursor recoveryCursor=RECOVERY_START;
     /** Bounded admission budget; a JDBC operation already in flight follows its own timeout. */
-    public int recoverExpired(int batch,long workBudgetMs) {
+    public synchronized int recoverExpired(int batch,long workBudgetMs) {
         if(batch<1 || batch>256 || workBudgetMs<1 || workBudgetMs>5000)throw new IllegalArgumentException("invalid recovery limits");
         long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(workBudgetMs);
-        var expired=db.queryForList("SELECT run_id,session_id FROM agent_run WHERE status='RUNNING' AND lease_until<=? ORDER BY lease_until,run_id LIMIT ?",now(),batch);
+        long at=now();
+        var expired=expiredPage(recoveryCursor,at,batch);
+        if(expired.isEmpty() && !recoveryCursor.equals(RECOVERY_START)) {
+            recoveryCursor=RECOVERY_START;expired=expiredPage(recoveryCursor,at,batch);
+        }
         int recovered=0;
         for(var row:expired) {
             if(System.nanoTime()>=deadline)break;
+            recoveryCursor=new RecoveryCursor(((Number)row.get("lease_until")).longValue(),(String)row.get("run_id"));
             recovered+=transaction(()-> {
                 String session=(String)row.get("session_id"),id=(String)row.get("run_id");
                 // Keep session -> run lock order. Another worker's recovery must not wait on this session.
                 if(db.queryForList("SELECT session_id FROM agent_session WHERE session_id=? FOR UPDATE SKIP LOCKED",String.class,session).isEmpty())return 0;
-                long at=now();
-                int n=db.update("UPDATE agent_run SET status='RECOVERY_REQUIRED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING' AND lease_until<=?",at,at,id,at);
+                long checkedAt=now();
+                int n=db.update("UPDATE agent_run SET status='RECOVERY_REQUIRED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING' AND lease_until<=?",checkedAt,checkedAt,id,checkedAt);
                 if(n>0) {
-                    db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='execution_lost',finished_at=? WHERE run_id=? AND status='STARTED'",at,id);
-                    db.update("UPDATE agent_step SET status='RECOVERY_REQUIRED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",at,at,id);
+                    db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='execution_lost',finished_at=? WHERE run_id=? AND status='STARTED'",checkedAt,id);
+                    db.update("UPDATE agent_step SET status='RECOVERY_REQUIRED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",checkedAt,checkedAt,id);
                     append(session,ServerEvent.newBuilder().setType("run.recovery_required").setGenerationId(id).setText("Execution lease expired; retry explicitly with a new generation."));
                 }
                 return n;
             });
         }
         return recovered;
+    }
+    private List<Map<String,Object>> expiredPage(RecoveryCursor cursor,long at,int batch) {
+        return db.queryForList("SELECT run_id,session_id,lease_until FROM agent_run WHERE status='RUNNING' AND lease_until<=? AND (lease_until>? OR (lease_until=? AND run_id>?)) ORDER BY lease_until,run_id LIMIT ?",at,cursor.leaseUntil(),cursor.leaseUntil(),cursor.runId(),batch);
     }
     public List<Models.Message> history(String session) {
         return history(session,null);
