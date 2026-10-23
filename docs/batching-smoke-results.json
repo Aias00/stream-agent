@@ -1,0 +1,32 @@
+{
+  "connections": 100,
+  "completed": 64,
+  "reconnected": 10,
+  "unexpectedClose": 0,
+  "protocolErrors": 0,
+  "counts": {
+    "durable.sequence_reuse/hit": 1672.0,
+    "runtime.ack/persisted": 1258.0,
+    "runtime.ack/received": 1672.0,
+    "worker.text_fragment/input": 1600.0,
+    "worker.text_fragment/persisted": 1416.0
+  },
+  "fixture": {
+    "model": "fake",
+    "database": "isolated in-memory H2",
+    "redis": false,
+    "deployment": "one all-role JVM; loopback; separate Node client on same host",
+    "connections": 100,
+    "activeRuns": 64,
+    "parallel": 16,
+    "reconnect": 10,
+    "dateLocal": "2026-10-22",
+    "jarSha256": "a45eeda27b29c785f6f746b1aeafbfabece9051966ff48d2c1fa3dfa62925bc8",
+    "workingTreeModified": true
+  },
+  "ratios": {
+    "sequenceReuse": 1.0,
+    "textFragmentReduction": 0.11499999999999999,
+    "ackTransactionReduction": 0.2476076555023924
+  }
+}

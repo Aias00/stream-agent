@@ -56,7 +56,7 @@ public class OutputLog {
     public void requireDelivery(){if(notifications!=null)notifications.requireAvailable();}
     public boolean notificationsActive(){return notifications!=null && notifications.notificationsActive();}
     public AutoCloseable subscribe(java.util.function.BiConsumer<String,Long> listener){return notifications==null?()->{}:notifications.subscribe(listener);}
-    private void cacheFailure(RuntimeException failure){if(notifications!=null && notifications.required()){
+    private void cacheFailure(RuntimeException failure){LOG.debug("Output cache read failed",failure);if(notifications!=null && notifications.required()){
         if(failure instanceof CacheAccess.Unavailable)throw reads.deferred();
         notifications.unavailable();throw new RedisOutputNotifications.Unavailable();
     }}

@@ -66,7 +66,7 @@ class FailureDiagnosticsTest {
         when(tracer.withSpan(span)).thenReturn(()->{});when(span.context()).thenReturn(context);
         when(context.traceId()).thenReturn("1".repeat(32));when(context.spanId()).thenReturn("2".repeat(16));when(context.sampled()).thenReturn(true);
         var logger=(Logger)LoggerFactory.getLogger(ExecutionTelemetry.class);var appender=new ListAppender<ILoggingEvent>();appender.start();logger.addAppender(appender);
-        var meters=new SimpleMeterRegistry();
+        var meters=new SimpleMeterRegistry();var previousLevel=logger.getLevel();logger.setLevel(ch.qos.logback.classic.Level.WARN);
         try {
             var telemetry=new ExecutionTelemetry(tracer,meters);var cause=new MessageForbiddenSql("40001",1213);
             cause.setStackTrace(new StackTraceElement[]{source("accept",SECRET+".java")});
@@ -76,10 +76,10 @@ class FailureDiagnosticsTest {
             verify(span,never()).error(any(Throwable.class));verify(span).end();
             var tags=org.mockito.ArgumentCaptor.forClass(String.class);verify(span,atLeastOnce()).tag(anyString(),tags.capture());
             assertTrue(tags.getAllValues().stream().noneMatch(value->value.contains(SECRET)));
-            assertEquals(1,appender.list.size());var event=appender.list.getFirst();
+            assertEquals(1,appender.list.size());var event=appender.list.getFirst();assertEquals(ch.qos.logback.classic.Level.WARN,event.getLevel());
             assertNull(event.getThrowableProxy());assertFalse(event.getFormattedMessage().contains(SECRET));
             assertTrue(event.getFormattedMessage().contains("error.sql_state=40001"));
             assertTrue(event.getFormattedMessage().contains("error.sql_vendor_code=1213"));
-        }finally{logger.detachAppender(appender);appender.stop();meters.close();}
+        }finally{logger.setLevel(previousLevel);logger.detachAppender(appender);appender.stop();meters.close();}
     }
 }

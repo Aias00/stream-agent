@@ -56,8 +56,12 @@ public class OrganizationAccess {
     public Member member(String tenant,String user) {
         TenantGovernance.validateId(tenant);TenantGovernance.validateId(user);
         var rows=db.query("SELECT revision,display_name,enabled,updated_at FROM agent_org_member WHERE tenant_id=? AND user_id=?",(r,i)->
-            new Member(user,r.getLong(1),r.getString(2),r.getInt(3)!=0,new HashSet<>(db.queryForList("SELECT role_id FROM agent_org_member_role WHERE tenant_id=? AND user_id=? ORDER BY role_id",String.class,tenant,user)),r.getLong(4)),tenant,user);
-        return rows.isEmpty()?new Member(user,0,user,false,Set.of(),0):rows.getFirst();
+            new Member(user,r.getLong(1),r.getString(2),r.getInt(3)!=0,Set.of(),r.getLong(4)),tenant,user);
+        if(rows.isEmpty())return new Member(user,0,user,false,Set.of(),0);
+        // Finish the outer query before borrowing for roles: non-transactional reads need only one connection.
+        var member=rows.getFirst();
+        var roleIds=new HashSet<>(db.queryForList("SELECT role_id FROM agent_org_member_role WHERE tenant_id=? AND user_id=? ORDER BY role_id",String.class,tenant,user));
+        return new Member(user,member.revision(),member.displayName(),member.enabled(),roleIds,member.updatedAt());
     }
     public Map<String,Object> members(String tenant,String after,int limit) {
         TenantGovernance.validateId(tenant);if(after==null || after.length()>128 || !after.isEmpty() && !after.matches("[A-Za-z0-9_.:@-]+") || limit<1 || limit>100)throw new IllegalArgumentException("invalid member page");

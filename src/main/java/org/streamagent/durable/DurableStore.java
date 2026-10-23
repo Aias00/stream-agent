@@ -30,6 +30,19 @@ public class DurableStore {
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.SessionSecurity security;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.TenantGovernance governance;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.admin.AgentConfiguration agents;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.observability.ExecutionTelemetry telemetry;
+    private final class TransactionSequences implements org.springframework.transaction.support.TransactionSynchronization {
+        final Map<String,long[]> sessions=new HashMap<>();
+        DurableStore owner(){return DurableStore.this;}
+    }
+    private TransactionSequences sequences() {
+        if(!org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive())return null;
+        for(var sync:org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations())
+            if(sync instanceof DurableStore.TransactionSequences values && values.owner()==this)return values;
+        var values=new TransactionSequences();
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(values);
+        return values;
+    }
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final ObjectMapper json;
@@ -72,7 +85,10 @@ public class DurableStore {
     private Map<String,Object> lock(String session) {
         var rows = db.queryForList("SELECT * FROM agent_session WHERE session_id=? FOR UPDATE", session);
         if (rows.isEmpty()) throw new ProtocolException("session_not_found", 0);
-        return rows.getFirst();
+        var row=rows.getFirst();
+        var values=sequences();
+        if(values!=null)values.sessions.put(session,new long[]{number(row,"server_seq"),number(row,"business_seq")});
+        return row;
     }
     private long number(Map<String,Object> row, String key) { return ((Number) row.get(key)).longValue(); }
     private void requireBinding(Map<String,Object> row,Binding binding,long expected) {
@@ -126,7 +142,9 @@ public class DurableStore {
         return db.queryForObject("SELECT connection_epoch FROM agent_session WHERE session_id=?", Long.class, binding.sessionId()) == binding.epoch();
     }
     public long connectionRenewMs(){return governance==null || !governance.enabled()?Long.MAX_VALUE:governance.connectionLeaseMs()/3;}
-    public record ConnectionCheckpoint(long highWater,long validUntil){}
+    public record ConnectionCheckpoint(long highWater,long validUntil,long readStartedAtNanos){
+        public ConnectionCheckpoint(long highWater,long validUntil){this(highWater,validUntil,0);}
+    }
     /** Timed replay only: admission already verified the identity; every authorization revocation fences its epoch.
      * Command transactions still perform full identity and policy checks. Never renew an expired or replaced lease. */
     public Map<Binding,ConnectionCheckpoint> connectionCheckpoints(Collection<Binding> bindings,Collection<Binding> renew) {
@@ -144,6 +162,8 @@ public class DurableStore {
                 if(authenticated)args.add(at);
                 db.update("UPDATE agent_session SET connection_lease_until=? WHERE connection_lease_until>? AND session_id IN ("+String.join(",",Collections.nCopies(renewing.size(),"?"))+") AND connection_epoch=CASE session_id "+"WHEN ? THEN ? ".repeat(renewing.size())+"ELSE -1 END"+(authenticated?" AND identity_expires_at>?":""),args.toArray());
             }
+            // Renewal/quota lock waits precede the authoritative snapshot and do not age it.
+            long readStartedAtNanos=System.nanoTime();
             var rows=db.queryForList("SELECT session_id,connection_epoch,connection_lease_until,server_seq,identity_expires_at FROM agent_session WHERE session_id IN ("+String.join(",",Collections.nCopies(ids.size(),"?"))+")",ids.toArray());
             long checkedAt=now();
             var indexed=new HashMap<String,Map<String,Object>>();for(var row:rows)indexed.put((String)row.get("session_id"),row);
@@ -153,7 +173,7 @@ public class DurableStore {
                 long until=leased?number(row,"connection_lease_until"):Long.MAX_VALUE;
                 if(authenticated)until=Math.min(until,number(row,"identity_expires_at"));
                 if(until<=checkedAt)continue;
-                result.put(binding,new ConnectionCheckpoint(number(row,"server_seq"),until));
+                result.put(binding,new ConnectionCheckpoint(number(row,"server_seq"),until,readStartedAtNanos));
             }
             return Map.copyOf(result);
         };
@@ -235,14 +255,19 @@ public class DurableStore {
     public ServerEvent append(String session, ServerEvent.Builder event) {
         if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("output append requires a transaction");
         // Caller holds session row lock and transaction; sequence rolls back with the event.
-        long seq = db.queryForObject("SELECT server_seq FROM agent_session WHERE session_id=?",Long.class,session) + 1;
+        var values=sequences();
+        long[] counters=values==null?null:values.sessions.get(session);
+        if(telemetry!=null)telemetry.event("durable.sequence_reuse",counters==null?"miss":"hit");
+        long seq = (counters==null?db.queryForObject("SELECT server_seq FROM agent_session WHERE session_id=?",Long.class,session):counters[0]) + 1;
         String id = UUID.randomUUID().toString();
         if (!Set.of("text.delta","audio.chunk").contains(event.getType())) {
-            long business=db.queryForObject("SELECT business_seq FROM agent_session WHERE session_id=?",Long.class,session)+1;
+            long business=(counters==null?db.queryForObject("SELECT business_seq FROM agent_session WHERE session_id=?",Long.class,session):counters[1])+1;
             db.update("UPDATE agent_session SET business_seq=? WHERE session_id=?",business,session);event.setBusinessSeq(business);
+            if(counters!=null)counters[1]=business;
         }
         ServerEvent built = event.setSessionId(session).setServerSeq(seq).setEventId(id).build();
         db.update("UPDATE agent_session SET server_seq=? WHERE session_id=?",seq,session);
+        if(counters!=null)counters[0]=seq;
         long emittedAt=now();
         db.update("INSERT INTO agent_event(event_id,session_id,server_seq,event_payload,created_at,run_id,output_seq) VALUES(?,?,?,?,?,?,?)",id,session,seq,built.toByteArray(),emittedAt,built.getGenerationId(),built.getOutputSeq());
         // INSERT ... SELECT uses the current registry view in MySQL's locking write statement.
@@ -354,7 +379,8 @@ public class DurableStore {
             lock(initial.sessionId()); Run current = run(id);
             if (!current.status().equals("CREATED")) return null;
             long at=now();if(governance!=null && !governance.canExecute(current.sessionId(),at))return null;
-            db.update("UPDATE agent_run SET status='RUNNING',owner_id=?,execution_epoch=execution_epoch+1,lease_until=?,started_at=?,updated_at=? WHERE run_id=?",owner,now()+lease,now(),now(),id);
+            at=now(); // Sample the execution lease after potentially slow quota checks.
+            db.update("UPDATE agent_run SET status='RUNNING',owner_id=?,execution_epoch=execution_epoch+1,lease_until=?,started_at=?,updated_at=? WHERE run_id=?",owner,at+lease,at,at,id);
             if(governance!=null)governance.dispatched(current.sessionId(),at);
             append(current.sessionId(),ServerEvent.newBuilder().setType("generation.started").setGenerationId(id).setRequestId(current.commandId()));
             return run(id);

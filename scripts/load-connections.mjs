@@ -70,7 +70,7 @@ class Peer {
   async disconnect(){this.intentional=true;this.ping=null;const socket=this.socket;if(!socket||socket.readyState===WebSocket.CLOSED)return;await new Promise(resolve=>{const timer=setTimeout(resolve,3000);socket.addEventListener('close',()=>{clearTimeout(timer);resolve();},{once:true});socket.close();});}
 }
 function summary(values){if(!values.length)return{samples:0};const sorted=[...values].sort((a,b)=>a-b),p=n=>Math.round(sorted[Math.min(sorted.length-1,Math.ceil(sorted.length*n)-1)]*100)/100;return{samples:values.length,p50:p(.5),p95:p(.95),p99:p(.99),max:Math.round(sorted.at(-1)*100)/100};}
-async function metrics(){return Promise.all(metricUrls.map(async(url,instance)=>{const r=await fetch(url,{signal:AbortSignal.timeout(5000)});if(!r.ok)throw new Error(`Metrics HTTP ${r.status}`);const text=await r.text();return{instance,lines:text.split('\n').filter(line=>/^(agent_runtime_(connections|connection_slots_inuse|maintenance_active|release_(active|pending))|agent_output_(cache_(open|inflight|requests_total|transport_activations_total)|fallback_(inflight|requests_total)|projection_budget_total)|process_cpu_usage|process_resident_memory_bytes|jvm_memory_used_bytes|jvm_threads_live_threads|hikaricp_|agent_database_(http_|unavailable_responses_total)|agent_operations_total\{.*operation="runtime.connection_(checkpoint|release)")/.test(line))};}));}
+async function metrics(){return Promise.all(metricUrls.map(async(url,instance)=>{const r=await fetch(url,{signal:AbortSignal.timeout(5000)});if(!r.ok)throw new Error(`Metrics HTTP ${r.status}`);const text=await r.text();return{instance,lines:text.split('\n').filter(line=>/^(agent_runtime_(connections|connection_slots_inuse|maintenance_active|heartbeat_maintenance_active|release_(active|pending))|agent_output_(cache_(open|inflight|requests_total|transport_activations_total)|fallback_(inflight|requests_total)|projection_budget_total)|process_cpu_usage|process_resident_memory_bytes|jvm_memory_used_bytes|jvm_threads_live_threads|hikaricp_|agent_database_(http_|unavailable_responses_total)|agent_operations_total\{.*operation="(runtime.connection_(checkpoint|release)|runtime.ack|runtime.heartbeat|durable.sequence_reuse|worker.text_fragment)")/.test(line))};}));}
 async function phaseBarrier(name,index){
   if(!controlDir)return null;
   const value={run:prefix,phase:name,index};await writeFile(`${controlDir}/ready-${index}.json`,JSON.stringify(value),{mode:0o600,flag:'wx'});console.log(JSON.stringify({stage:'barrier',...value}));
@@ -97,8 +97,9 @@ try {
   if(activityDistribution==='hot-cold')await request(`/api/admin/console/tenants/${names[0]}/resources`,{maxConnections:256,maxRunningRuns:2},adminHeaders,'PUT');
   stage('connect');heartbeatTimer=setInterval(()=>{const at=performance.now();for(const peer of opened)peer.heartbeat(at);},250);
   const rampAt=performance.now();await concurrent(Array.from({length:count},(_,i)=>i),async i=>{
+    if(unexpectedClose||protocolErrors)throw new Error('Connections failed during ramp');
     const base=origins[(i%tenants+Math.floor(i/tenants))%origins.length],identity=jwt(names[i%tenants]),credentials=await request('/api/sessions',{client_stream_id:randomUUID()},{Authorization:'Bearer '+identity},'POST',base);
-    const peer=new Peer(credentials,identity,i,base);opened.push(peer);await peer.connect();if(++progress%1000===0)console.log(JSON.stringify({stage:'ramp',ready:progress}));
+    const peer=new Peer(credentials,identity,i,base);opened.push(peer);await peer.connect();if(unexpectedClose||protocolErrors)throw new Error('Connections failed during ramp');if(++progress%1000===0)console.log(JSON.stringify({stage:'ramp',ready:progress}));
   });const rampMs=Math.round(performance.now()-rampAt);
   if(unexpectedClose||protocolErrors)throw new Error('Connections failed during ramp');
   stage('idle');const before=await metrics(),idleAt=performance.now();

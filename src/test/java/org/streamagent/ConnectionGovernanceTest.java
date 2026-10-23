@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ConnectionGovernanceTest {
     @TestConfiguration static class FastText {
         @Bean @Primary Models fastText(){return new Models(){
-            public Flux<String> chat(List<Message> messages){return Flux.range(0,80).map(i->"文字");}
+            public Flux<String> chat(List<Message> messages){return Flux.range(0,800).map(i->"文字");}
             public Mono<String> transcribe(byte[] pcm){return Mono.just("text");}
             public Flux<byte[]> synthesize(String text){return Flux.empty();}
             public String mode(){return "test";}
@@ -68,7 +68,7 @@ class ConnectionGovernanceTest {
             try(var resumed=new WirePeer("http://127.0.0.1:"+port,peer.credentials,0)) {
                 if(resumed.durable.stream().noneMatch(e->e.path("type").asText().equals("generation.completed")))resumed.await("generation.completed");
                 long seq=1;for(var event:resumed.durable)assertEquals(seq++,event.path("server_seq").asLong());
-                assertEquals(80,resumed.durable.stream().filter(e->e.path("type").asText().equals("text.delta")).count());
+                assertEquals("文字".repeat(800),resumed.durable.stream().filter(e->e.path("type").asText().equals("text.delta")).map(e->e.path("text").asText()).reduce("",String::concat));
             }
         }
     }

@@ -1,0 +1,852 @@
+{
+  "status": "passed",
+  "loadStartedLocal": "2026-10-23T07:30:59.636000-07:00",
+  "loadFinishedLocal": "2026-10-23T07:44:08.166000-07:00",
+  "evidenceDirectory": "/var/folders/sv/cn8h71pj0vd8750qqdkn2kmm0000gn/T/stream-agent-local-50k-fixed-docker-ykigfpp2",
+  "summary": {
+    "status": "passed",
+    "connections": 50000,
+    "completed": 64,
+    "reconnected": 100,
+    "unexpectedClose": 0,
+    "protocolErrors": 0,
+    "phases": [
+      {
+        "connections": 10000,
+        "reachedAt": 1792765931.8493388,
+        "heldSeconds": 30
+      },
+      {
+        "connections": 30000,
+        "reachedAt": 1792766135.7401128,
+        "heldSeconds": 30
+      },
+      {
+        "connections": 50000,
+        "reachedAt": 1792766453.357985,
+        "heldSeconds": 180
+      }
+    ],
+    "latencyByClient": [
+      {
+        "connect": {
+          "samples": 12500,
+          "p50": 226.66,
+          "p95": 522.1,
+          "p99": 710.95,
+          "max": 1260.05
+        },
+        "heartbeat": {
+          "samples": 100000,
+          "p50": 29.31,
+          "p95": 115.63,
+          "p99": 208.27,
+          "max": 1017.8,
+          "observations": 666627
+        },
+        "run": {
+          "samples": 16,
+          "p50": 5443.74,
+          "p95": 5826.66,
+          "p99": 5826.66,
+          "max": 5826.66
+        },
+        "reconnect": {
+          "samples": 25,
+          "p50": 142.7,
+          "p95": 180.53,
+          "p99": 192.88,
+          "max": 192.88
+        }
+      },
+      {
+        "connect": {
+          "samples": 12500,
+          "p50": 226.47,
+          "p95": 512.31,
+          "p99": 736.84,
+          "max": 1203.91
+        },
+        "heartbeat": {
+          "samples": 100000,
+          "p50": 28.14,
+          "p95": 115.24,
+          "p99": 206.52,
+          "max": 958.91,
+          "observations": 669075
+        },
+        "run": {
+          "samples": 16,
+          "p50": 5258.42,
+          "p95": 7113.36,
+          "p99": 7113.36,
+          "max": 7113.36
+        },
+        "reconnect": {
+          "samples": 25,
+          "p50": 556.71,
+          "p95": 618.53,
+          "p99": 634.01,
+          "max": 634.01
+        }
+      },
+      {
+        "connect": {
+          "samples": 12500,
+          "p50": 226.16,
+          "p95": 517.03,
+          "p99": 675.93,
+          "max": 1266.06
+        },
+        "heartbeat": {
+          "samples": 100000,
+          "p50": 29.1,
+          "p95": 119.29,
+          "p99": 220.58,
+          "max": 963.41,
+          "observations": 668284
+        },
+        "run": {
+          "samples": 16,
+          "p50": 5347.59,
+          "p95": 6238.32,
+          "p99": 6238.32,
+          "max": 6238.32
+        },
+        "reconnect": {
+          "samples": 25,
+          "p50": 472.97,
+          "p95": 528.8,
+          "p99": 532.05,
+          "max": 532.05
+        }
+      },
+      {
+        "connect": {
+          "samples": 12500,
+          "p50": 225.5,
+          "p95": 511.86,
+          "p99": 670.53,
+          "max": 1294.01
+        },
+        "heartbeat": {
+          "samples": 100000,
+          "p50": 25.27,
+          "p95": 110.91,
+          "p99": 213.28,
+          "max": 940.14,
+          "observations": 667643
+        },
+        "run": {
+          "samples": 16,
+          "p50": 5524.68,
+          "p95": 7003.97,
+          "p99": 7003.97,
+          "max": 7003.97
+        },
+        "reconnect": {
+          "samples": 25,
+          "p50": 256.04,
+          "p95": 313.26,
+          "p99": 422.41,
+          "max": 422.41
+        }
+      }
+    ],
+    "elapsedSeconds": 923.1,
+    "runtimeSlotsAtEnd": 0.0,
+    "activeLeasesAtEnd": 0,
+    "expiredNonzeroLeaseRowsAtEnd": 32298,
+    "boundary": "same physical host; Linux client containers to native Mac roles over private VM bridge; fake; no real model capacity claim"
+  },
+  "configuration": {
+    "hardware": {
+      "cpu": "M4 Pro 14 cores",
+      "memoryGiB": 48
+    },
+    "roles": [
+      {
+        "role": "runtime",
+        "index": 0,
+        "pid": 99243,
+        "origin": "http://127.0.0.1:53691",
+        "management": 53692,
+        "grpc": 53693,
+        "heap": "3g",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "runtime",
+        "index": 1,
+        "pid": 99331,
+        "origin": "http://127.0.0.1:53748",
+        "management": 53749,
+        "grpc": 53750,
+        "heap": "3g",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "gateway",
+        "index": 0,
+        "pid": 99847,
+        "origin": "http://192.168.139.3:53809",
+        "management": 53810,
+        "grpc": 0,
+        "heap": "1g",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "gateway",
+        "index": 1,
+        "pid": 99894,
+        "origin": "http://192.168.139.3:53855",
+        "management": 53856,
+        "grpc": 0,
+        "heap": "1g",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "gateway",
+        "index": 2,
+        "pid": 168,
+        "origin": "http://192.168.139.3:53980",
+        "management": 53981,
+        "grpc": 0,
+        "heap": "1g",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "gateway",
+        "index": 3,
+        "pid": 224,
+        "origin": "http://192.168.139.3:54002",
+        "management": 54003,
+        "grpc": 0,
+        "heap": "1g",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "worker",
+        "index": 0,
+        "pid": 296,
+        "origin": "http://127.0.0.1:54098",
+        "management": 54099,
+        "grpc": 0,
+        "heap": "512m",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "worker",
+        "index": 1,
+        "pid": 484,
+        "origin": "http://127.0.0.1:54127",
+        "management": 54128,
+        "grpc": 0,
+        "heap": "512m",
+        "effectiveNofile": 65535
+      }
+    ],
+    "nofile": 65535,
+    "perClientConnections": 12500,
+    "clients": 4,
+    "loadClientEnvironment": "4 Node 22 Linux containers; private VM bridge; Mac services",
+    "steps": [
+      10000,
+      30000,
+      50000
+    ],
+    "holdsSeconds": [
+      30,
+      30,
+      180
+    ],
+    "redisRequired": true,
+    "database": "isolated MySQL 8.0 Docker; 6 CPU / 4GiB / 2GiB buffer pool",
+    "redis": "isolated Redis 7.4 Docker; AOF disabled",
+    "artifactSha256": "ecf1bdeb9dcbf7ef7f7c2976fda7b43846a7429487f7e5e760c7a9123774bce9",
+    "sourceHarnessSha256": "fd96fd3259bc2ecf87d8247d22fda688e1801bddebc930bda273d7ace85de256",
+    "rampHarnessSha256": "cf23add85c62f7e0f1dcc32ae381b1a84d408939cbeaf75b0cc476e1b4706a85",
+    "runtimePoolMax": 32,
+    "maintenanceBatchSize": 256,
+    "maintenanceConcurrency": 2,
+    "heartbeatReadConcurrency": 1,
+    "maximumCheckpointBatches": 3,
+    "connectionLeaseMs": 90000,
+    "heartbeatMs": 10000,
+    "redisTimeoutMs": 1000,
+    "clientParallelismEach": 8,
+    "jvmTimezone": "UTC",
+    "boundary": "same physical host; Linux client containers over private VM bridge to native Mac services; fake; healthy Redis only; no external LB/TLS"
+  },
+  "cleanup": {
+    "applicationProcessesExited": true,
+    "clientsExited": true,
+    "containers": {
+      "stream-agent-50k-client-352f64b0-3": "removed",
+      "stream-agent-50k-client-352f64b0-2": "removed",
+      "stream-agent-50k-client-352f64b0-1": "removed",
+      "stream-agent-50k-client-352f64b0-0": "removed",
+      "stream-agent-50k-redis-352f64b0": "removed",
+      "stream-agent-50k-mysql-352f64b0": "removed"
+    },
+    "privateCredentialFilesRemoved": true
+  },
+  "clientReports": [
+    {
+      "startedAt": "2026-10-23T14:30:59.636Z",
+      "finishedAt": "2026-10-23T14:44:06.221Z",
+      "origin": "http://192.168.139.3:53809",
+      "origins": [
+        "http://192.168.139.3:53809"
+      ],
+      "initialConnectionsByOrigin": [
+        12500
+      ],
+      "tenantsSpanningOrigins": 0,
+      "fixture": true,
+      "connections": 12500,
+      "tenants": 250,
+      "parallel": 8,
+      "activityDistribution": "uniform",
+      "activityClientConcurrency": 8,
+      "idleMs": 180000,
+      "activeRuns": 16,
+      "activityRounds": 1,
+      "totalRuns": 16,
+      "activityPhases": [
+        {
+          "name": "activity",
+          "index": 0,
+          "control": {
+            "released": true
+          },
+          "cohorts": null,
+          "activityBatches": [
+            {
+              "round": 1,
+              "cohorts": null
+            }
+          ],
+          "startedAt": "2026-10-23T14:43:54.353Z",
+          "commandsFinishedAt": "2026-10-23T14:44:05.700Z",
+          "finishedAt": "2026-10-23T14:44:05.700Z",
+          "completed": 16,
+          "activeDurationMs": 11347,
+          "durationMs": 11347,
+          "latencyMs": {
+            "samples": 16,
+            "p50": 5443.74,
+            "p95": 5826.66,
+            "p99": 5826.66,
+            "max": 5826.66
+          },
+          "heartbeatLatencyMs": {
+            "samples": 10000,
+            "p50": 33.91,
+            "p95": 69.48,
+            "p99": 150.57,
+            "max": 323.56,
+            "observations": 14026
+          },
+          "metricsBefore": [],
+          "metricsAfter": []
+        }
+      ],
+      "reconnected": 25,
+      "rampMs": 588256,
+      "unexpectedClose": 0,
+      "protocolErrors": 0,
+      "completed": 16,
+      "latencyMs": {
+        "connect": {
+          "samples": 12500,
+          "p50": 226.66,
+          "p95": 522.1,
+          "p99": 710.95,
+          "max": 1260.05
+        },
+        "heartbeat": {
+          "samples": 100000,
+          "p50": 29.31,
+          "p95": 115.63,
+          "p99": 208.27,
+          "max": 1017.8,
+          "observations": 666627
+        },
+        "run": {
+          "samples": 16,
+          "p50": 5443.74,
+          "p95": 5826.66,
+          "p99": 5826.66,
+          "max": 5826.66
+        },
+        "reconnect": {
+          "samples": 25,
+          "p50": 142.7,
+          "p95": 180.53,
+          "p99": 192.88,
+          "max": 192.88
+        }
+      },
+      "metricsBeforeIdle": null,
+      "metricsAfterIdle": null,
+      "metricsByInstanceBeforeIdle": [],
+      "metricsByInstanceAfterIdle": []
+    },
+    {
+      "startedAt": "2026-10-23T14:31:00.263Z",
+      "finishedAt": "2026-10-23T14:44:08.166Z",
+      "origin": "http://192.168.139.3:53855",
+      "origins": [
+        "http://192.168.139.3:53855"
+      ],
+      "initialConnectionsByOrigin": [
+        12500
+      ],
+      "tenantsSpanningOrigins": 0,
+      "fixture": true,
+      "connections": 12500,
+      "tenants": 250,
+      "parallel": 8,
+      "activityDistribution": "uniform",
+      "activityClientConcurrency": 8,
+      "idleMs": 180000,
+      "activeRuns": 16,
+      "activityRounds": 1,
+      "totalRuns": 16,
+      "activityPhases": [
+        {
+          "name": "activity",
+          "index": 0,
+          "control": {
+            "released": true
+          },
+          "cohorts": null,
+          "activityBatches": [
+            {
+              "round": 1,
+              "cohorts": null
+            }
+          ],
+          "startedAt": "2026-10-23T14:43:54.365Z",
+          "commandsFinishedAt": "2026-10-23T14:44:06.512Z",
+          "finishedAt": "2026-10-23T14:44:06.512Z",
+          "completed": 16,
+          "activeDurationMs": 12147,
+          "durationMs": 12147,
+          "latencyMs": {
+            "samples": 16,
+            "p50": 5258.42,
+            "p95": 7113.36,
+            "p99": 7113.36,
+            "max": 7113.36
+          },
+          "heartbeatLatencyMs": {
+            "samples": 10000,
+            "p50": 39.75,
+            "p95": 89.82,
+            "p99": 162.37,
+            "max": 256.41,
+            "observations": 15008
+          },
+          "metricsBefore": [],
+          "metricsAfter": []
+        }
+      ],
+      "reconnected": 25,
+      "rampMs": 586826,
+      "unexpectedClose": 0,
+      "protocolErrors": 0,
+      "completed": 16,
+      "latencyMs": {
+        "connect": {
+          "samples": 12500,
+          "p50": 226.47,
+          "p95": 512.31,
+          "p99": 736.84,
+          "max": 1203.91
+        },
+        "heartbeat": {
+          "samples": 100000,
+          "p50": 28.14,
+          "p95": 115.24,
+          "p99": 206.52,
+          "max": 958.91,
+          "observations": 669075
+        },
+        "run": {
+          "samples": 16,
+          "p50": 5258.42,
+          "p95": 7113.36,
+          "p99": 7113.36,
+          "max": 7113.36
+        },
+        "reconnect": {
+          "samples": 25,
+          "p50": 556.71,
+          "p95": 618.53,
+          "p99": 634.01,
+          "max": 634.01
+        }
+      },
+      "metricsBeforeIdle": null,
+      "metricsAfterIdle": null,
+      "metricsByInstanceBeforeIdle": [],
+      "metricsByInstanceAfterIdle": []
+    },
+    {
+      "startedAt": "2026-10-23T14:31:00.957Z",
+      "finishedAt": "2026-10-23T14:44:08.166Z",
+      "origin": "http://192.168.139.3:53980",
+      "origins": [
+        "http://192.168.139.3:53980"
+      ],
+      "initialConnectionsByOrigin": [
+        12500
+      ],
+      "tenantsSpanningOrigins": 0,
+      "fixture": true,
+      "connections": 12500,
+      "tenants": 250,
+      "parallel": 8,
+      "activityDistribution": "uniform",
+      "activityClientConcurrency": 8,
+      "idleMs": 180000,
+      "activeRuns": 16,
+      "activityRounds": 1,
+      "totalRuns": 16,
+      "activityPhases": [
+        {
+          "name": "activity",
+          "index": 0,
+          "control": {
+            "released": true
+          },
+          "cohorts": null,
+          "activityBatches": [
+            {
+              "round": 1,
+              "cohorts": null
+            }
+          ],
+          "startedAt": "2026-10-23T14:43:54.383Z",
+          "commandsFinishedAt": "2026-10-23T14:44:06.411Z",
+          "finishedAt": "2026-10-23T14:44:06.411Z",
+          "completed": 16,
+          "activeDurationMs": 12028,
+          "durationMs": 12028,
+          "latencyMs": {
+            "samples": 16,
+            "p50": 5347.59,
+            "p95": 6238.32,
+            "p99": 6238.32,
+            "max": 6238.32
+          },
+          "heartbeatLatencyMs": {
+            "samples": 10000,
+            "p50": 38.89,
+            "p95": 73.37,
+            "p99": 148.85,
+            "max": 401.12,
+            "observations": 14921
+          },
+          "metricsBefore": [],
+          "metricsAfter": []
+        }
+      ],
+      "reconnected": 25,
+      "rampMs": 584252,
+      "unexpectedClose": 0,
+      "protocolErrors": 0,
+      "completed": 16,
+      "latencyMs": {
+        "connect": {
+          "samples": 12500,
+          "p50": 226.16,
+          "p95": 517.03,
+          "p99": 675.93,
+          "max": 1266.06
+        },
+        "heartbeat": {
+          "samples": 100000,
+          "p50": 29.1,
+          "p95": 119.29,
+          "p99": 220.58,
+          "max": 963.41,
+          "observations": 668284
+        },
+        "run": {
+          "samples": 16,
+          "p50": 5347.59,
+          "p95": 6238.32,
+          "p99": 6238.32,
+          "max": 6238.32
+        },
+        "reconnect": {
+          "samples": 25,
+          "p50": 472.97,
+          "p95": 528.8,
+          "p99": 532.05,
+          "max": 532.05
+        }
+      },
+      "metricsBeforeIdle": null,
+      "metricsAfterIdle": null,
+      "metricsByInstanceBeforeIdle": [],
+      "metricsByInstanceAfterIdle": []
+    },
+    {
+      "startedAt": "2026-10-23T14:31:01.564Z",
+      "finishedAt": "2026-10-23T14:44:07.127Z",
+      "origin": "http://192.168.139.3:54002",
+      "origins": [
+        "http://192.168.139.3:54002"
+      ],
+      "initialConnectionsByOrigin": [
+        12500
+      ],
+      "tenantsSpanningOrigins": 0,
+      "fixture": true,
+      "connections": 12500,
+      "tenants": 250,
+      "parallel": 8,
+      "activityDistribution": "uniform",
+      "activityClientConcurrency": 8,
+      "idleMs": 180000,
+      "activeRuns": 16,
+      "activityRounds": 1,
+      "totalRuns": 16,
+      "activityPhases": [
+        {
+          "name": "activity",
+          "index": 0,
+          "control": {
+            "released": true
+          },
+          "cohorts": null,
+          "activityBatches": [
+            {
+              "round": 1,
+              "cohorts": null
+            }
+          ],
+          "startedAt": "2026-10-23T14:43:54.361Z",
+          "commandsFinishedAt": "2026-10-23T14:44:06.179Z",
+          "finishedAt": "2026-10-23T14:44:06.179Z",
+          "completed": 16,
+          "activeDurationMs": 11818,
+          "durationMs": 11818,
+          "latencyMs": {
+            "samples": 16,
+            "p50": 5524.68,
+            "p95": 7003.97,
+            "p99": 7003.97,
+            "max": 7003.97
+          },
+          "heartbeatLatencyMs": {
+            "samples": 10000,
+            "p50": 38.83,
+            "p95": 82.06,
+            "p99": 176.92,
+            "max": 258.93,
+            "observations": 14676
+          },
+          "metricsBefore": [],
+          "metricsAfter": []
+        }
+      ],
+      "reconnected": 25,
+      "rampMs": 579764,
+      "unexpectedClose": 0,
+      "protocolErrors": 0,
+      "completed": 16,
+      "latencyMs": {
+        "connect": {
+          "samples": 12500,
+          "p50": 225.5,
+          "p95": 511.86,
+          "p99": 670.53,
+          "max": 1294.01
+        },
+        "heartbeat": {
+          "samples": 100000,
+          "p50": 25.27,
+          "p95": 110.91,
+          "p99": 213.28,
+          "max": 940.14,
+          "observations": 667643
+        },
+        "run": {
+          "samples": 16,
+          "p50": 5524.68,
+          "p95": 7003.97,
+          "p99": 7003.97,
+          "max": 7003.97
+        },
+        "reconnect": {
+          "samples": 25,
+          "p50": 256.04,
+          "p95": 313.26,
+          "p99": 422.41,
+          "max": 422.41
+        }
+      },
+      "metricsBeforeIdle": null,
+      "metricsAfterIdle": null,
+      "metricsByInstanceBeforeIdle": [],
+      "metricsByInstanceAfterIdle": []
+    }
+  ],
+  "metrics": {
+    "highestSampledRuntimeConnections": 50000.0,
+    "samples": 367,
+    "sampleErrors": 0,
+    "rssSampleErrors": 194,
+    "perInstance": {
+      "runtime-0": {
+        "peakHeapMiB": 1375.4533920288086,
+        "peakOpenFiles": 121.0,
+        "minMaxFiles": 65535.0,
+        "maxPending": 0,
+        "timeouts": 0,
+        "heartbeatLanePeak": 1.0,
+        "counters": {
+          "runtime.heartbeat/batched_reply": 372606.0,
+          "runtime.heartbeat/checkpoint_hit": 962350.0,
+          "runtime.heartbeat/checkpoint_miss": 372606.0,
+          "runtime.connection_checkpoint/success": 59775.0
+        }
+      },
+      "runtime-1": {
+        "peakHeapMiB": 1391.8208084106445,
+        "peakOpenFiles": 119.0,
+        "minMaxFiles": 65535.0,
+        "maxPending": 1.0,
+        "timeouts": 0,
+        "heartbeatLanePeak": 1.0,
+        "counters": {
+          "runtime.heartbeat/batched_reply": 357991.0,
+          "runtime.heartbeat/checkpoint_hit": 978941.0,
+          "runtime.heartbeat/checkpoint_miss": 357991.0,
+          "runtime.connection_checkpoint/success": 61306.0
+        }
+      },
+      "gateway-0": {
+        "peakHeapMiB": 524.0564422607422,
+        "peakOpenFiles": 12570.0,
+        "minMaxFiles": 65535.0,
+        "maxPending": 0,
+        "timeouts": 0,
+        "heartbeatLanePeak": 0,
+        "counters": {}
+      },
+      "gateway-1": {
+        "peakHeapMiB": 529.6007308959961,
+        "peakOpenFiles": 12570.0,
+        "minMaxFiles": 65535.0,
+        "maxPending": 0,
+        "timeouts": 0,
+        "heartbeatLanePeak": 0,
+        "counters": {}
+      },
+      "gateway-2": {
+        "peakHeapMiB": 526.4989471435547,
+        "peakOpenFiles": 12569.0,
+        "minMaxFiles": 65535.0,
+        "maxPending": 0,
+        "timeouts": 0,
+        "heartbeatLanePeak": 0,
+        "counters": {}
+      },
+      "gateway-3": {
+        "peakHeapMiB": 530.2475814819336,
+        "peakOpenFiles": 12569.0,
+        "minMaxFiles": 65535.0,
+        "maxPending": 0,
+        "timeouts": 0,
+        "heartbeatLanePeak": 0,
+        "counters": {}
+      },
+      "worker-0": {
+        "peakHeapMiB": 180.17047119140625,
+        "peakOpenFiles": 45.0,
+        "minMaxFiles": 65535.0,
+        "maxPending": 9.0,
+        "timeouts": 0,
+        "heartbeatLanePeak": 0,
+        "counters": {}
+      },
+      "worker-1": {
+        "peakHeapMiB": 180.23495483398438,
+        "peakOpenFiles": 45.0,
+        "minMaxFiles": 65535.0,
+        "maxPending": 11.0,
+        "timeouts": 0,
+        "heartbeatLanePeak": 0,
+        "counters": {}
+      }
+    },
+    "heartbeat": {
+      "checkpoint_hit": 1941291.0,
+      "checkpoint_miss": 730597.0,
+      "batched_reply": 730597.0,
+      "checkpointHitRatio": 0.7265615175486397
+    },
+    "macJavaRssSamplePeakGiB": 7.4362030029296875,
+    "macJavaAndDockerCliRssSamplePeakGiB": 7.520263671875,
+    "dockerMemorySamplePeakMiB": {
+      "stream-agent-50k-mysql-352f64b0": 794.4,
+      "stream-agent-50k-redis-352f64b0": 5.809,
+      "stream-agent-50k-client-352f64b0-0": 486.9,
+      "stream-agent-50k-client-352f64b0-1": 480.5,
+      "stream-agent-50k-client-352f64b0-2": 478.8,
+      "stream-agent-50k-client-352f64b0-3": 479.7
+    },
+    "dockerCpuSamplePeakPercent": {
+      "stream-agent-50k-mysql-352f64b0": 168.32,
+      "stream-agent-50k-redis-352f64b0": 1.14,
+      "stream-agent-50k-client-352f64b0-0": 26.73,
+      "stream-agent-50k-client-352f64b0-1": 16.22,
+      "stream-agent-50k-client-352f64b0-2": 41.79,
+      "stream-agent-50k-client-352f64b0-3": 44.5
+    }
+  },
+  "regression": {
+    "tests": 535,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 35,
+    "initialFullSuiteFailures": 2,
+    "initialFailureTests": "RestartRecoveryTest child startup exceeded 25 seconds during concurrent load",
+    "retryScope": "RestartRecoveryTest, after load cleanup",
+    "initialEvidence": "/var/folders/sv/cn8h71pj0vd8750qqdkn2kmm0000gn/T/stream-agent-local-50k-fixed-docker-ykigfpp2/regression-first-attempt"
+  },
+  "localService": {
+    "health": "UP",
+    "processFilesMaxFiles": 65535.0,
+    "internalGrpcPort": 19090
+  },
+  "testedJarSha256": "ecf1bdeb9dcbf7ef7f7c2976fda7b43846a7429487f7e5e760c7a9123774bce9",
+  "priorWorkerFailureUnresolved": true,
+  "jarContentComparison": {
+    "contentEqual": true,
+    "changedEntries": [],
+    "testedJarSha256": "ecf1bdeb9dcbf7ef7f7c2976fda7b43846a7429487f7e5e760c7a9123774bce9",
+    "serviceJarSha256": "81cbf7e35ae0e59624ed01bed2c8e4edc7119e0b030196ffcac815345bbfaca2"
+  },
+  "sourceSha256": {
+    "src/main/java/org/streamagent/SessionRuntime.java": "58a652b2158ee0a3aed548f7ad0a895883300c21f84e19982b1d61b56c15f630",
+    "src/main/java/org/streamagent/durable/DurableStore.java": "bced4ad6de59ab8e655e0bfc3b22026396b5ba212e6d6853b1d78e7b77efda7b",
+    "scripts/dev.sh": "1981b1ca854586a58c13d1c1728f95c9d3cc1e61510407f3451213c692ec3ff0",
+    "scripts/load-native-distributed.py": "f050204a6192beafba11f4f82f53c5f3411b313e7e7a3d428ba0f6624ae62f0a"
+  },
+  "limitations": [
+    "fake model and synthetic JWT, not real model/IdP capacity",
+    "4 Linux load clients inside same-host Docker VM, native Mac Java servers; private VM bridge; no TLS/external load balancer",
+    "reconnects use original gateway; no cross-gateway reconnect or Redis outage phase",
+    "Redis required mode with 1s timeout in this fixture; production default not changed",
+    "short 180-second hold at 50000 is a validated lower bound, not absolute peak or long-term SLA",
+    "client P95 values are per-client bounded-sample estimates, not a combined percentile",
+    "expired nonzero lease rows after close are permitted expiry fallback; active leases must reach zero"
+  ]
+}

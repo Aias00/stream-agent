@@ -115,7 +115,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                 });
                 store.step(run,"LLM","RUNNING");
                 work.steps.add(new String[]{"LLM","RUNNING",String.valueOf(System.currentTimeMillis())});
-                var output=work.cancellation.guard(pipeline.output(turnOutput,(step,state)->work.steps.add(new String[]{step,state,String.valueOf(System.currentTimeMillis())})))
+                var output=work.cancellation.guard(OutputBatching.apply(pipeline.output(turnOutput,(step,state)->work.steps.add(new String[]{step,state,String.valueOf(System.currentTimeMillis())})),outcome->telemetry.event("worker.text_fragment",outcome)))
                     .timeout(Duration.ofSeconds(60))
                     .takeUntilOther(reactor.core.publisher.Mono.delay(Duration.ofNanos(Math.max(1,TimeUnit.SECONDS.toNanos(90)-(System.nanoTime()-generationStarted))))
                         .flatMap(t->reactor.core.publisher.Mono.error(new IllegalStateException("generation deadline"))));
@@ -132,6 +132,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                         if(!event.getAudio().isEmpty())Thread.sleep(Math.max(1,event.getAudio().size()*1000L/48000));
                         if(work.cancelled || closed || !store.active(run))return;
                         if(!store.output(run,blobs.externalize(event)))return;
+                        if(event.getType().equals("text.delta"))telemetry.event("worker.text_fragment","persisted");
                     }
                 }
                 flushSteps(work);

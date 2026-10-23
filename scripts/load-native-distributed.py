@@ -18,6 +18,11 @@ if not 1<=args.connections<=20000 or not 1000<=args.idle_ms<=3600000 or not 0<=a
 if not 60<=args.timeout_seconds<=7200 or args.idle_ms+3*args.phase_hold_ms>=args.timeout_seconds*1000-10000:parser.error('fixture timeout must cover idle and three phase holds, with a ten-second margin')
 if not 1<=args.activity_rounds<=100:parser.error('activity-rounds must be between 1 and 100')
 if args.activity_distribution=='hot-cold' and (args.active_runs<=16 or (args.connections+49)//50<args.active_runs-16+1):parser.error('hot-cold needs 16 hot sessions and distinct quiet tenants; increase connections or reduce active-runs')
+nofile_hard=resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+try:nofile_target=int(os.environ.get('AGENT_NOFILE_LIMIT','65535'))
+except ValueError:parser.error('AGENT_NOFILE_LIMIT must be a positive integer')
+if nofile_target<1 or (nofile_hard!=resource.RLIM_INFINITY and nofile_target>nofile_hard):parser.error('requested AGENT_NOFILE_LIMIT exceeds the shell hard limit or is not positive')
+resource.setrlimit(resource.RLIMIT_NOFILE,(nofile_target,nofile_hard))
 configuration=Path(args.config);info=configuration.lstat()
 if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077 or info.st_size>65536:parser.error('configuration must be a private regular file owned by this user')
 config=json.loads(configuration.read_text());database=config['mysql']
@@ -37,7 +42,7 @@ client=[str(mysql),'--defaults-file='+str(client_file),'--batch','--raw','--skip
 count=args.connections;idle=args.idle_ms;active=args.active_runs;tenants=max(1,(count+49)//50);hold=args.phase_hold_ms
 source='agent_test_capacity_'+uuid.uuid4().hex;prefix='capacity-'+uuid.uuid4().hex
 children=[];ports=set();logs=[];redis=None;load=None;stop_sampling=threading.Event();sampler=None;database_created=False
-resource.setrlimit(resource.RLIMIT_NOFILE,(min(32768,resource.getrlimit(resource.RLIMIT_NOFILE)[1]),resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+
 def interrupted(signum,frame):
  signal.signal(signal.SIGTERM,signal.SIG_IGN);signal.signal(signal.SIGINT,signal.SIG_IGN);raise SystemExit(128+signum)
 signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGINT,interrupted)
@@ -78,12 +83,13 @@ def redis_ping():
 def tcp_open(p):
  with socket.socket() as s:s.settimeout(.3);return s.connect_ex(('127.0.0.1',p))==0
 native_env={k:v for k,v in os.environ.items() if not k.startswith(('AGENT_','SPRING_','SERVER_','MANAGEMENT_'))}
+native_env['TZ']='UTC'
 secret=uuid.uuid4().hex+uuid.uuid4().hex;admin=uuid.uuid4().hex+uuid.uuid4().hex;service=uuid.uuid4().hex+uuid.uuid4().hex
 redisport=port();origins=[];metrics=[];roles=[];fault_evidence=[]
 def launch(role,index,target=None):
- http,manage=port(),port();env=native_env.copy();env.update({'JAVA_HOME':str(java.parent.parent),'SERVER_PORT':str(http),'SERVER_ADDRESS':'127.0.0.1','MANAGEMENT_SERVER_PORT':str(manage),'MANAGEMENT_SERVER_ADDRESS':'127.0.0.1','SPRING_DATASOURCE_URL':'jdbc:mysql://'+('['+database['host']+']' if ':' in database['host'] else database['host'])+':'+str(database['port'])+'/'+source,'SPRING_DATASOURCE_USERNAME':database['user'],'SPRING_DATASOURCE_PASSWORD':database['password'],'AGENT_DEPLOYMENT_ROLE':role,'AGENT_MODELS_MODE':'fake','AGENT_MODELS_TTS_ENABLED':'false','AGENT_KAFKA_ENABLED':'false','AGENT_AUTH_ENABLED':'true','AGENT_ORGANIZATION_REQUIRE_MANAGED':'true','AGENT_AUTH_ISSUER':'current-capacity-fixture','AGENT_AUTH_AUDIENCE':'current-capacity-test','AGENT_AUTH_JWT_SECRET':secret,'AGENT_ADMIN_KEY':admin,'AGENT_GRPC_SERVICE_KEY':service,'AGENT_GRPC_TLS_ENABLED':'false','AGENT_REDIS_ENABLED':'true','AGENT_REDIS_PORT':str(redisport),'AGENT_REDIS_PREFIX':prefix,'AGENT_TRANSPORT_MAX_CONNECTIONS':'11000','AGENT_DB_POOL_MAX_SIZE':'14' if role=='runtime' else '8','AGENT_DB_POOL_MIN_IDLE':'2','AGENT_RUNTIME_MAINTENANCE_CONCURRENCY':'2','AGENT_TRACING_EXPORT_ENABLED':'false','AGENT_ADMIN_COOKIE_SECURE':'false','AGENT_ADMIN_CONSOLE_ENABLED':'true' if role=='gateway' and index==0 else 'false','AGENT_ADMIN_PUBLIC_ORIGIN':'http://127.0.0.1:'+str(http),'AGENT_WORKER_ID':role+'-'+str(index)})
+ http,manage=port(),port();env=native_env.copy();env.update({'JAVA_HOME':str(java.parent.parent),'SERVER_PORT':str(http),'SERVER_ADDRESS':'127.0.0.1','MANAGEMENT_SERVER_PORT':str(manage),'MANAGEMENT_SERVER_ADDRESS':'127.0.0.1','SPRING_DATASOURCE_URL':'jdbc:mysql://'+('['+database['host']+']' if ':' in database['host'] else database['host'])+':'+str(database['port'])+'/'+source+'?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true','SPRING_DATASOURCE_USERNAME':database['user'],'SPRING_DATASOURCE_PASSWORD':database['password'],'AGENT_DEPLOYMENT_ROLE':role,'AGENT_MODELS_MODE':'fake','AGENT_MODELS_TTS_ENABLED':'false','AGENT_KAFKA_ENABLED':'false','AGENT_AUTH_ENABLED':'true','AGENT_ORGANIZATION_REQUIRE_MANAGED':'true','AGENT_AUTH_ISSUER':'current-capacity-fixture','AGENT_AUTH_AUDIENCE':'current-capacity-test','AGENT_AUTH_JWT_SECRET':secret,'AGENT_ADMIN_KEY':admin,'AGENT_GRPC_SERVICE_KEY':service,'AGENT_GRPC_TLS_ENABLED':'false','AGENT_REDIS_ENABLED':'true','AGENT_REDIS_PORT':str(redisport),'AGENT_REDIS_PREFIX':prefix,'AGENT_TRANSPORT_MAX_CONNECTIONS':'11000','AGENT_DB_POOL_MAX_SIZE':'14' if role=='runtime' else '8','AGENT_DB_POOL_MIN_IDLE':'2','AGENT_RUNTIME_MAINTENANCE_CONCURRENCY':'2','AGENT_TRACING_EXPORT_ENABLED':'false','AGENT_ADMIN_COOKIE_SECURE':'false','AGENT_ADMIN_CONSOLE_ENABLED':'true' if role=='gateway' and index==0 else 'false','AGENT_ADMIN_PUBLIC_ORIGIN':'http://127.0.0.1:'+str(http),'AGENT_WORKER_ID':role+'-'+str(index)})
  if target:env['AGENT_GRPC_TARGET']='127.0.0.1:'+str(target)
- grpc=port() if role=='runtime' else 0;args=[str(java),'-Xms256m','-Xmx1536m' if role=='runtime' else '-Xmx512m','-jar',str(jar),'--agent.grpc.port='+str(grpc),'--agent.output.blob-dir='+str(root/'audio')]
+ grpc=port() if role=='runtime' else 0;args=[str(java)]+(['-XX:-MaxFDLimit'] if sys.platform=='darwin' else [])+['-Xms256m','-Xmx1536m' if role=='runtime' else '-Xmx512m','-jar',str(jar),'--agent.grpc.port='+str(grpc),'--agent.output.blob-dir='+str(root/'audio')]
  p=subprocess.Popen(args,env=env,stdout=log(role+'-'+str(index)),stderr=subprocess.STDOUT);children.append(p);metrics.append('http://127.0.0.1:'+str(manage)+'/actuator/prometheus');roles.append({'role':role,'index':index,'pid':p.pid,'origin':'http://127.0.0.1:'+str(http),'management':manage});manifest()
  if role=='gateway':origins.append('http://127.0.0.1:'+str(http))
  return grpc,manage
@@ -98,7 +104,7 @@ def sample():
    try:
     row['mysql']={k:int(v) for k,v in (line.split('\t') for line in sql("SHOW GLOBAL STATUS WHERE Variable_name IN ('Com_select','Com_insert','Com_update','Com_delete','Threads_connected')").splitlines())}
     for url in metrics:
-     lines=get(url).splitlines();row['metrics'].append([s for s in lines if s.startswith(('agent_runtime_connections ','agent_runtime_connection_slots_inuse ','agent_runtime_maintenance_active ','agent_runtime_release_','agent_database_http_','agent_database_unavailable_responses_total','hikaricp_','agent_output_cache_open','agent_output_fallback_inflight ','agent_output_fallback_requests_total','agent_output_projection_budget_total','jvm_memory_used_bytes{','jvm_threads_live_threads ','process_cpu_usage '))])
+     lines=get(url).splitlines();row['metrics'].append([s for s in lines if s.startswith(('agent_runtime_connections ','agent_runtime_connection_slots_inuse ','agent_runtime_maintenance_active ','agent_runtime_heartbeat_maintenance_active ','agent_runtime_release_','agent_database_http_','agent_database_unavailable_responses_total','hikaricp_','agent_output_cache_open','agent_output_fallback_inflight ','agent_output_fallback_requests_total','agent_output_projection_budget_total','jvm_memory_used_bytes{','jvm_threads_live_threads ','process_cpu_usage '))])
    except Exception as ex:row['sampleError']=type(ex).__name__
    f.write(json.dumps(row)+'\n');f.flush();stop_sampling.wait(2)
 try:

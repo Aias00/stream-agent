@@ -62,7 +62,8 @@ public class ExecutionTelemetry {
                 span.tag("outcome",outcome);
                 Timer.builder("agent.operation.duration").tags("operation",operation,"outcome",outcome).publishPercentileHistogram().register(meters).record(System.nanoTime()-started,TimeUnit.NANOSECONDS);
                 event(operation,outcome);
-                LOG.info("operation={} outcome={} trace_id={} span_id={} duration_ms={} run_id={} session_id={} error_detail={}",operation,outcome,span.context().traceId(),span.context().spanId(),TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started),attributes.getOrDefault("run.id",""),attributes.getOrDefault("session.id",""),errorDetails);
+                var entry=outcome.equals("error")?LOG.atWarn():LOG.atInfo();
+                entry.log("operation={} outcome={} trace_id={} span_id={} duration_ms={} run_id={} session_id={} error_detail={}",operation,outcome,span.context().traceId(),span.context().spanId(),TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started),attributes.getOrDefault("run.id",""),attributes.getOrDefault("session.id",""),errorDetails);
             }finally{scope.close();span.end();}
         }
     }

@@ -1,0 +1,785 @@
+{
+  "status": "failed_to_reach_target",
+  "localDate": "2026-10-22",
+  "targetConnections": 50000,
+  "highestSampledActualConnections": 10351,
+  "completed10000ConnectionHoldsSeconds": [
+    30,
+    30
+  ],
+  "hardware": {
+    "cpu": "Apple M4 Pro",
+    "cores": 14,
+    "performanceCores": 10,
+    "efficiencyCores": 4,
+    "memoryGiB": 48
+  },
+  "historicalReportsWereOnDifferentHost": true,
+  "topology": {
+    "gateway": 4,
+    "runtime": 2,
+    "worker": 2,
+    "loadClients": 4,
+    "model": "fake",
+    "mysql": "dedicated Docker MySQL 8.0",
+    "redis": "dedicated Docker Redis 7.4; required=true; no outage injection",
+    "clientHeartbeatMs": 10000,
+    "requestedNofilePerProcess": 65536,
+    "effectiveJvmNofileWasNotVerified": true
+  },
+  "directFailure": {
+    "exception": "CannotGetJdbcConnectionException caused by SQLTransientConnectionException",
+    "poolTotal": 32,
+    "poolActive": 32,
+    "poolIdle": 0,
+    "poolWaitingObserved": 700,
+    "connectionAcquireTimeoutObservedMs": 3059,
+    "paths": [
+      "SessionRuntime.Connection.handle -> DurableStore.owns -> SessionSecurity.identity",
+      "SessionRuntime.Connection.handle -> DurableStore.owns -> SessionSecurity.identity -> UserAccessPolicy.effective"
+    ]
+  },
+  "clockProbe": {
+    "decodedMinusServerEpochMs": {
+      "America/Los_Angeles": 25200000,
+      "UTC": 0
+    },
+    "correction": "JVM TZ=UTC and connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true"
+  },
+  "limitations": [
+    "highest sampled value is not exact peak or sustainable capacity",
+    "only short 10000/30s holds; no 50000 hold or task/reconnect phase completed",
+    "same-host client competition; Docker database RTT; existing background workloads",
+    "metrics samples timed out around failure; cannot establish peak CPU, GC or lock cause from them",
+    "tuned rerun failed earlier; no deterministic hard connection ceiling established",
+    "historical Mac mini M4 results are not evidence of current M4 Pro capacity"
+  ],
+  "attempts": [
+    {
+      "evidenceDirectory": "/var/folders/sv/cn8h71pj0vd8750qqdkn2kmm0000gn/T/stream-agent-local-50k-3peco77w",
+      "failure": {
+        "type": "RuntimeError",
+        "message": "load client 1 failed; inspect client log",
+        "readyByClient": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "elapsedSeconds": 38.9
+      },
+      "configuration": {
+        "hardware": {
+          "cpu": "M4 Pro 14 cores",
+          "memoryGiB": 48
+        },
+        "roles": [
+          {
+            "role": "runtime",
+            "index": 0,
+            "pid": 66239,
+            "origin": "http://127.0.0.1:55100",
+            "management": 55101,
+            "grpc": 55102,
+            "heap": "3g"
+          },
+          {
+            "role": "runtime",
+            "index": 1,
+            "pid": 66461,
+            "origin": "http://127.0.0.1:55144",
+            "management": 55145,
+            "grpc": 55146,
+            "heap": "3g"
+          },
+          {
+            "role": "gateway",
+            "index": 0,
+            "pid": 66503,
+            "origin": "http://127.0.0.1:55162",
+            "management": 55163,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 1,
+            "pid": 66571,
+            "origin": "http://127.0.0.1:55200",
+            "management": 55201,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 2,
+            "pid": 66722,
+            "origin": "http://127.0.0.1:55226",
+            "management": 55227,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 3,
+            "pid": 66775,
+            "origin": "http://127.0.0.1:55254",
+            "management": 55255,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "worker",
+            "index": 0,
+            "pid": 66856,
+            "origin": "http://127.0.0.1:55293",
+            "management": 55294,
+            "grpc": 0,
+            "heap": "512m"
+          },
+          {
+            "role": "worker",
+            "index": 1,
+            "pid": 67001,
+            "origin": "http://127.0.0.1:55319",
+            "management": 55320,
+            "grpc": 0,
+            "heap": "512m"
+          }
+        ],
+        "nofile": 65536,
+        "perClientConnections": 12500,
+        "clients": 4,
+        "steps": [
+          10000,
+          30000,
+          50000
+        ],
+        "holdsSeconds": [
+          30,
+          30,
+          180
+        ],
+        "redisRequired": true,
+        "database": "isolated MySQL 8.0 Docker; 4 CPU / 3GiB / 1GiB buffer pool",
+        "redis": "isolated Redis 7.4 Docker; AOF disabled",
+        "artifactSha256": "a45eeda27b29c785f6f746b1aeafbfabece9051966ff48d2c1fa3dfa62925bc8",
+        "sourceHarnessSha256": "3277468fce5358c61d82ce35f4bc8ffe7a81f43df9f30041f7067560c41091f4",
+        "rampHarnessSha256": "3292790a3e1cc268240ed22000a2ead4c4bfd379dada4786eb69e7103dcb38ea",
+        "boundary": "same-host loopback; fake models; healthy Redis only; four direct gateways; no external LB/TLS"
+      },
+      "cleanup": {
+        "applicationProcessesExited": true,
+        "clientsExited": true,
+        "containers": {
+          "stream-agent-50k-redis-cad83816": "removed",
+          "stream-agent-50k-mysql-cad83816": "removed"
+        },
+        "privateCredentialFilesRemoved": true
+      },
+      "samples": {
+        "count": 1,
+        "sampleErrors": 0,
+        "peakActualRuntimeConnections": 0,
+        "peakApplicationAndClientRssGiB": 3.07,
+        "peakRuntimePoolPending": [
+          0,
+          0
+        ],
+        "runtimePoolTimeoutCountersAtLastObserved": [
+          0,
+          0
+        ]
+      },
+      "interpretation": "fixture admin-login deadlock"
+    },
+    {
+      "evidenceDirectory": "/var/folders/sv/cn8h71pj0vd8750qqdkn2kmm0000gn/T/stream-agent-local-50k-x5_j8oru",
+      "failure": {
+        "type": "RuntimeError",
+        "message": "load client 0 failed; inspect client log",
+        "readyByClient": [
+          2500,
+          2000,
+          2000,
+          2000
+        ],
+        "elapsedSeconds": 115.5
+      },
+      "configuration": {
+        "hardware": {
+          "cpu": "M4 Pro 14 cores",
+          "memoryGiB": 48
+        },
+        "roles": [
+          {
+            "role": "runtime",
+            "index": 0,
+            "pid": 69147,
+            "origin": "http://127.0.0.1:55822",
+            "management": 55824,
+            "grpc": 55825,
+            "heap": "3g"
+          },
+          {
+            "role": "runtime",
+            "index": 1,
+            "pid": 69237,
+            "origin": "http://127.0.0.1:55937",
+            "management": 55938,
+            "grpc": 55939,
+            "heap": "3g"
+          },
+          {
+            "role": "gateway",
+            "index": 0,
+            "pid": 69403,
+            "origin": "http://127.0.0.1:56121",
+            "management": 56122,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 1,
+            "pid": 69461,
+            "origin": "http://127.0.0.1:56143",
+            "management": 56144,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 2,
+            "pid": 69509,
+            "origin": "http://127.0.0.1:56172",
+            "management": 56173,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 3,
+            "pid": 69689,
+            "origin": "http://127.0.0.1:56213",
+            "management": 56214,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "worker",
+            "index": 0,
+            "pid": 69733,
+            "origin": "http://127.0.0.1:56309",
+            "management": 56310,
+            "grpc": 0,
+            "heap": "512m"
+          },
+          {
+            "role": "worker",
+            "index": 1,
+            "pid": 69774,
+            "origin": "http://127.0.0.1:56397",
+            "management": 56398,
+            "grpc": 0,
+            "heap": "512m"
+          }
+        ],
+        "nofile": 65536,
+        "perClientConnections": 12500,
+        "clients": 4,
+        "steps": [
+          10000,
+          30000,
+          50000
+        ],
+        "holdsSeconds": [
+          30,
+          30,
+          180
+        ],
+        "redisRequired": true,
+        "database": "isolated MySQL 8.0 Docker; 4 CPU / 3GiB / 1GiB buffer pool",
+        "redis": "isolated Redis 7.4 Docker; AOF disabled",
+        "artifactSha256": "a45eeda27b29c785f6f746b1aeafbfabece9051966ff48d2c1fa3dfa62925bc8",
+        "sourceHarnessSha256": "3277468fce5358c61d82ce35f4bc8ffe7a81f43df9f30041f7067560c41091f4",
+        "rampHarnessSha256": "3292790a3e1cc268240ed22000a2ead4c4bfd379dada4786eb69e7103dcb38ea",
+        "boundary": "same-host loopback; fake models; healthy Redis only; four direct gateways; no external LB/TLS"
+      },
+      "cleanup": {
+        "applicationProcessesExited": true,
+        "clientsExited": true,
+        "containers": {
+          "stream-agent-50k-redis-df5795e3": "removed",
+          "stream-agent-50k-mysql-df5795e3": "removed"
+        },
+        "privateCredentialFilesRemoved": true
+      },
+      "samples": {
+        "count": 12,
+        "sampleErrors": 2,
+        "peakActualRuntimeConnections": 87,
+        "peakApplicationAndClientRssGiB": 4.262,
+        "peakRuntimePoolPending": [
+          22.0,
+          13.0
+        ],
+        "runtimePoolTimeoutCountersAtLastObserved": [
+          0,
+          0
+        ]
+      },
+      "interpretation": "invalid clock configuration; excluded from capacity conclusions"
+    },
+    {
+      "evidenceDirectory": "/var/folders/sv/cn8h71pj0vd8750qqdkn2kmm0000gn/T/stream-agent-local-50k-terzojbg",
+      "failure": {
+        "type": "RuntimeError",
+        "message": "load client 0 failed; inspect client log",
+        "readyByClient": [
+          2584,
+          2609,
+          2568,
+          2613
+        ],
+        "elapsedSeconds": 186.0
+      },
+      "configuration": {
+        "hardware": {
+          "cpu": "M4 Pro 14 cores",
+          "memoryGiB": 48
+        },
+        "roles": [
+          {
+            "role": "runtime",
+            "index": 0,
+            "pid": 74982,
+            "origin": "http://127.0.0.1:51004",
+            "management": 51005,
+            "grpc": 51006,
+            "heap": "3g"
+          },
+          {
+            "role": "runtime",
+            "index": 1,
+            "pid": 75222,
+            "origin": "http://127.0.0.1:51090",
+            "management": 51091,
+            "grpc": 51092,
+            "heap": "3g"
+          },
+          {
+            "role": "gateway",
+            "index": 0,
+            "pid": 75269,
+            "origin": "http://127.0.0.1:51193",
+            "management": 51194,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 1,
+            "pid": 75348,
+            "origin": "http://127.0.0.1:51379",
+            "management": 51380,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 2,
+            "pid": 75417,
+            "origin": "http://127.0.0.1:51414",
+            "management": 51415,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 3,
+            "pid": 75598,
+            "origin": "http://127.0.0.1:51442",
+            "management": 51443,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "worker",
+            "index": 0,
+            "pid": 75653,
+            "origin": "http://127.0.0.1:51470",
+            "management": 51471,
+            "grpc": 0,
+            "heap": "512m"
+          },
+          {
+            "role": "worker",
+            "index": 1,
+            "pid": 75824,
+            "origin": "http://127.0.0.1:51504",
+            "management": 51505,
+            "grpc": 0,
+            "heap": "512m"
+          }
+        ],
+        "nofile": 65536,
+        "perClientConnections": 12500,
+        "clients": 4,
+        "steps": [
+          10000,
+          30000,
+          50000
+        ],
+        "holdsSeconds": [
+          30,
+          30,
+          180
+        ],
+        "redisRequired": true,
+        "database": "isolated MySQL 8.0 Docker; 4 CPU / 3GiB / 1GiB buffer pool",
+        "redis": "isolated Redis 7.4 Docker; AOF disabled",
+        "artifactSha256": "a45eeda27b29c785f6f746b1aeafbfabece9051966ff48d2c1fa3dfa62925bc8",
+        "sourceHarnessSha256": "3277468fce5358c61d82ce35f4bc8ffe7a81f43df9f30041f7067560c41091f4",
+        "rampHarnessSha256": "3292790a3e1cc268240ed22000a2ead4c4bfd379dada4786eb69e7103dcb38ea",
+        "boundary": "same-host loopback; fake models; healthy Redis only; four direct gateways; no external LB/TLS"
+      },
+      "completedHolds": [
+        {
+          "connections": 10000,
+          "reachedAt": 1792734062.402081,
+          "heldSeconds": 30
+        }
+      ],
+      "cleanup": {
+        "applicationProcessesExited": true,
+        "clientsExited": true,
+        "containers": {
+          "stream-agent-50k-redis-c861be4e": "removed",
+          "stream-agent-50k-mysql-c861be4e": "removed"
+        },
+        "privateCredentialFilesRemoved": true
+      },
+      "samples": {
+        "count": 29,
+        "sampleErrors": 1,
+        "peakActualRuntimeConnections": 10351,
+        "peakApplicationAndClientRssGiB": 5.306,
+        "peakRuntimePoolPending": [
+          525.0,
+          405.0
+        ],
+        "runtimePoolTimeoutCountersAtLastObserved": [
+          2130.0,
+          1565.0
+        ]
+      },
+      "interpretation": "UTC baseline: failed during ramp after 10000/30s hold"
+    },
+    {
+      "evidenceDirectory": "/var/folders/sv/cn8h71pj0vd8750qqdkn2kmm0000gn/T/stream-agent-local-50k-bsq39krm",
+      "failure": {
+        "type": "RuntimeError",
+        "message": "load client 0 failed; inspect client log",
+        "readyByClient": [
+          2516,
+          2525,
+          2516,
+          2521
+        ],
+        "elapsedSeconds": 187.3
+      },
+      "configuration": {
+        "hardware": {
+          "cpu": "M4 Pro 14 cores",
+          "memoryGiB": 48
+        },
+        "roles": [
+          {
+            "role": "runtime",
+            "index": 0,
+            "pid": 88980,
+            "origin": "http://127.0.0.1:65410",
+            "management": 65411,
+            "grpc": 65412,
+            "heap": "3g"
+          },
+          {
+            "role": "runtime",
+            "index": 1,
+            "pid": 89244,
+            "origin": "http://127.0.0.1:65521",
+            "management": 65522,
+            "grpc": 65523,
+            "heap": "3g"
+          },
+          {
+            "role": "gateway",
+            "index": 0,
+            "pid": 89302,
+            "origin": "http://127.0.0.1:49162",
+            "management": 49163,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 1,
+            "pid": 89495,
+            "origin": "http://127.0.0.1:49198",
+            "management": 49199,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 2,
+            "pid": 90259,
+            "origin": "http://127.0.0.1:49281",
+            "management": 49282,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 3,
+            "pid": 90361,
+            "origin": "http://127.0.0.1:49570",
+            "management": 49571,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "worker",
+            "index": 0,
+            "pid": 90532,
+            "origin": "http://127.0.0.1:49607",
+            "management": 49608,
+            "grpc": 0,
+            "heap": "512m"
+          },
+          {
+            "role": "worker",
+            "index": 1,
+            "pid": 90576,
+            "origin": "http://127.0.0.1:49629",
+            "management": 49630,
+            "grpc": 0,
+            "heap": "512m"
+          }
+        ],
+        "nofile": 65536,
+        "perClientConnections": 12500,
+        "clients": 4,
+        "steps": [
+          10000,
+          30000,
+          50000
+        ],
+        "holdsSeconds": [
+          30,
+          30,
+          180
+        ],
+        "redisRequired": true,
+        "database": "isolated MySQL 8.0 Docker; 6 CPU / 4GiB / 2GiB buffer pool",
+        "redis": "isolated Redis 7.4 Docker; AOF disabled",
+        "artifactSha256": "a45eeda27b29c785f6f746b1aeafbfabece9051966ff48d2c1fa3dfa62925bc8",
+        "sourceHarnessSha256": "3277468fce5358c61d82ce35f4bc8ffe7a81f43df9f30041f7067560c41091f4",
+        "rampHarnessSha256": "3292790a3e1cc268240ed22000a2ead4c4bfd379dada4786eb69e7103dcb38ea",
+        "runtimePoolMax": 32,
+        "maintenanceBatchSize": 256,
+        "maintenanceConcurrency": 2,
+        "connectionLeaseMs": 90000,
+        "heartbeatMs": 10000,
+        "clientParallelismEach": 8,
+        "jvmTimezone": "UTC",
+        "boundary": "same-host loopback; fake models; healthy Redis only; four direct gateways; no external LB/TLS"
+      },
+      "completedHolds": [
+        {
+          "connections": 10000,
+          "reachedAt": 1792734417.4666948,
+          "heldSeconds": 30
+        }
+      ],
+      "cleanup": {
+        "applicationProcessesExited": true,
+        "clientsExited": true,
+        "containers": {
+          "stream-agent-50k-redis-c3f8cdfe": "removed",
+          "stream-agent-50k-mysql-c3f8cdfe": "removed"
+        },
+        "privateCredentialFilesRemoved": true
+      },
+      "samples": {
+        "count": 22,
+        "sampleErrors": 6,
+        "peakActualRuntimeConnections": 10000,
+        "peakApplicationAndClientRssGiB": 5.021,
+        "peakRuntimePoolPending": [
+          84.0,
+          0
+        ],
+        "runtimePoolTimeoutCountersAtLastObserved": [
+          0,
+          0
+        ]
+      },
+      "interpretation": "tuned profile: failed after 10000/30s hold"
+    },
+    {
+      "evidenceDirectory": "/var/folders/sv/cn8h71pj0vd8750qqdkn2kmm0000gn/T/stream-agent-local-50k-j7ii4qwl",
+      "failure": {
+        "type": "RuntimeError",
+        "message": "load client 3 failed; inspect client log",
+        "readyByClient": [
+          2370,
+          2197,
+          2000,
+          2144
+        ],
+        "elapsedSeconds": 149.2
+      },
+      "configuration": {
+        "hardware": {
+          "cpu": "M4 Pro 14 cores",
+          "memoryGiB": 48
+        },
+        "roles": [
+          {
+            "role": "runtime",
+            "index": 0,
+            "pid": 8236,
+            "origin": "http://127.0.0.1:63227",
+            "management": 63228,
+            "grpc": 63229,
+            "heap": "3g"
+          },
+          {
+            "role": "runtime",
+            "index": 1,
+            "pid": 8523,
+            "origin": "http://127.0.0.1:63392",
+            "management": 63393,
+            "grpc": 63394,
+            "heap": "3g"
+          },
+          {
+            "role": "gateway",
+            "index": 0,
+            "pid": 8597,
+            "origin": "http://127.0.0.1:63519",
+            "management": 63520,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 1,
+            "pid": 9127,
+            "origin": "http://127.0.0.1:64000",
+            "management": 64001,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 2,
+            "pid": 9228,
+            "origin": "http://127.0.0.1:64324",
+            "management": 64325,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "gateway",
+            "index": 3,
+            "pid": 9281,
+            "origin": "http://127.0.0.1:64395",
+            "management": 64396,
+            "grpc": 0,
+            "heap": "1g"
+          },
+          {
+            "role": "worker",
+            "index": 0,
+            "pid": 9453,
+            "origin": "http://127.0.0.1:64456",
+            "management": 64457,
+            "grpc": 0,
+            "heap": "512m"
+          },
+          {
+            "role": "worker",
+            "index": 1,
+            "pid": 9529,
+            "origin": "http://127.0.0.1:64491",
+            "management": 64492,
+            "grpc": 0,
+            "heap": "512m"
+          }
+        ],
+        "nofile": 65536,
+        "perClientConnections": 12500,
+        "clients": 4,
+        "steps": [
+          10000,
+          30000,
+          50000
+        ],
+        "holdsSeconds": [
+          30,
+          30,
+          180
+        ],
+        "redisRequired": true,
+        "database": "isolated MySQL 8.0 Docker; 6 CPU / 4GiB / 2GiB buffer pool",
+        "redis": "isolated Redis 7.4 Docker; AOF disabled",
+        "artifactSha256": "6b972967ddeabbf6cd8cc806c447daf9f68ff0d0515ad37fd4a85f019712c7f2",
+        "sourceHarnessSha256": "3277468fce5358c61d82ce35f4bc8ffe7a81f43df9f30041f7067560c41091f4",
+        "rampHarnessSha256": "3292790a3e1cc268240ed22000a2ead4c4bfd379dada4786eb69e7103dcb38ea",
+        "runtimePoolMax": 32,
+        "maintenanceBatchSize": 256,
+        "maintenanceConcurrency": 2,
+        "connectionLeaseMs": 90000,
+        "heartbeatMs": 10000,
+        "clientParallelismEach": 8,
+        "jvmTimezone": "UTC",
+        "boundary": "same-host loopback; fake models; healthy Redis only; four direct gateways; no external LB/TLS"
+      },
+      "cleanup": {
+        "applicationProcessesExited": true,
+        "clientsExited": true,
+        "containers": {
+          "stream-agent-50k-redis-3d9759ea": "removed",
+          "stream-agent-50k-mysql-3d9759ea": "removed"
+        },
+        "privateCredentialFilesRemoved": true
+      },
+      "samples": {
+        "count": 16,
+        "sampleErrors": 4,
+        "peakActualRuntimeConnections": 7729,
+        "peakApplicationAndClientRssGiB": 4.949,
+        "peakRuntimePoolPending": [
+          0,
+          5.0
+        ],
+        "runtimePoolTimeoutCountersAtLastObserved": [
+          0,
+          0
+        ]
+      },
+      "interpretation": "same tuned profile plus DEBUG diagnostics: failed earlier during ramp"
+    }
+  ],
+  "descriptorFollowup": {
+    "jdk": "OpenJDK 21.0.2 macOS",
+    "inheritedSoftLimitRequested": 65535,
+    "actualWithoutFlag": 10240,
+    "actualWithDisableMaxFDLimitFlag": 65535,
+    "flag": "-XX:-MaxFDLimit",
+    "note": "Original trial controller requests were not effective-JVM measurements."
+  }
+}

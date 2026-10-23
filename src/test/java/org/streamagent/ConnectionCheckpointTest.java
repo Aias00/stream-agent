@@ -20,7 +20,7 @@ class ConnectionCheckpointTest {
             var bindings=new ArrayList<DurableStore.Binding>();for(int i=0;i<200;i++)bindings.add(DurableStoreTest.bind(f.store));
             var first=bindings.getFirst();f.store.accept(first,DurableStoreTest.command(1,"checkpoint high water"));
             var counted=spy(f.db);ReflectionTestUtils.setField(f.store,"db",counted);
-            var checkpoints=f.store.connectionCheckpoints(bindings,List.of());assertEquals(200,checkpoints.size());assertEquals(1,checkpoints.get(first).highWater());
+            long beforeRead=System.nanoTime();var checkpoints=f.store.connectionCheckpoints(bindings,List.of());long afterRead=System.nanoTime();assertTrue(checkpoints.get(first).readStartedAtNanos()>=beforeRead && checkpoints.get(first).readStartedAtNanos()<=afterRead);assertEquals(200,checkpoints.size());assertEquals(1,checkpoints.get(first).highWater());
             verify(counted,times(1)).queryForList(anyString(),any(Object[].class));
             verify(counted,times(1)).queryForObject("SELECT CURRENT_TIMESTAMP(3)",java.sql.Timestamp.class);
             assertEquals(Long.MAX_VALUE,checkpoints.get(first).validUntil());
@@ -69,6 +69,22 @@ class ConnectionCheckpointTest {
             assertEquals(1,f.db.queryForObject("SELECT connection_lease_until FROM agent_session WHERE session_id=?",Long.class,bindings.get(1).sessionId()));
             assertEquals(at+1000,f.db.queryForObject("SELECT connection_lease_until FROM agent_session WHERE session_id=?",Long.class,bindings.get(2).sessionId()));
             assertEquals(at+1000,f.db.queryForObject("SELECT connection_lease_until FROM agent_session WHERE session_id=?",Long.class,bindings.get(3).sessionId()));
+        }
+    }
+    @SuppressWarnings("unchecked")
+    @ParameterizedTest @MethodSource("databases")
+    void metadataReadTimestampExcludesTimeSpentWaitingInRenewal(String backend) throws Exception {
+        try(var f=new DurableStoreTest.Fixture(backend)) {
+            var s=new UserLoginsTest.Setup(f);s.create("alice",false);var identity=s.identity(s.login("alice"));
+            var credentials=f.store.create("delayed_renewal",identity);var binding=f.store.attach(credentials.session_id(),credentials.resume_token(),credentials.client_stream_id(),0);
+            var original=s.organization.base.governance;var governance=spy(original);var afterWait=new java.util.concurrent.atomic.AtomicLong();
+            doAnswer(call->{Collection<String> tenants=call.getArgument(0);Supplier<Object> action=call.getArgument(1);return original.connectionRenewals(tenants,()->{
+                try{Thread.sleep(1100);}catch(InterruptedException ex){Thread.currentThread().interrupt();throw new IllegalStateException(ex);}
+                afterWait.set(System.nanoTime());return action.get();
+            });}).when(governance).connectionRenewals(anyCollection(),any());
+            ReflectionTestUtils.setField(f.store,"governance",governance);
+            var checkpoint=f.store.connectionCheckpoints(List.of(binding),List.of(binding)).get(binding);
+            assertNotNull(checkpoint);assertTrue(checkpoint.readStartedAtNanos()>=afterWait.get());assertTrue(checkpoint.readStartedAtNanos()<=System.nanoTime());
         }
     }
     @SuppressWarnings("unchecked")
