@@ -47,6 +47,8 @@ jobs:
         run: |
           node --test scripts/check-database-budget.test.mjs
           node scripts/check-database-budget.mjs --plan deploy/database/budget.example.json
+      - name: Validate Worker diagnostics summaries
+        run: python3 scripts/worker-diagnostics.test.py
       - name: Validate observability configuration
         run: |
           GRAFANA_ADMIN_PASSWORD=ci-config-validation docker compose -f deploy/observability/compose.yml config --quiet

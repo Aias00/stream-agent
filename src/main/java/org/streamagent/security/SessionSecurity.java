@@ -165,7 +165,11 @@ public class SessionSecurity {
         try {db.update("UPDATE agent_session SET tenant_id=?,user_id=?,identity_json=?,identity_expires_at=?,login_session_id=? WHERE session_id=?",identity.tenant(),identity.user(),json.writeValueAsString(identity),identity.expiresAt(),identity.loginSession(),session);}
         catch(java.io.IOException ex){throw new IllegalStateException("identity serialization failed",ex);}
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.observability.WorkerObservations observations;
     public Identity identity(String session) {
+        return org.streamagent.observability.WorkerObservations.measure(observations,org.streamagent.observability.WorkerObservations.Stage.AUTHORIZATION,()->readIdentity(session));
+    }
+    private Identity readIdentity(String session) {
         if(!enabled)return new Identity("","",Set.of(),Map.of(),0);
         var rows=db.query("SELECT tenant_id,user_id,identity_json,identity_expires_at,agent_id,login_session_id FROM agent_session WHERE session_id=?",(r,i)-> {
             try {var identity=json.readValue(r.getString(3),Identity.class);if(!identity.tenant().equals(r.getString(1)) || !identity.user().equals(r.getString(2)) || identity.expiresAt()!=r.getLong(4) || !Objects.equals(identity.loginSession(),r.getString(6)))throw denied();return new StoredIdentity(identity,r.getString(5));}

@@ -10,11 +10,15 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Stream;
+import static org.streamagent.observability.WorkerObservations.measure;
+import static org.streamagent.observability.WorkerObservations.Stage.*;
 
 @Component
 @org.streamagent.deployment.EnabledRole("worker")
 public class RunWorker implements org.springframework.context.SmartLifecycle {
+    private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RunWorker.class);
     private final ModelBudget modelBudget;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.observability.WorkerObservations observations;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private org.streamagent.output.RedisOutputNotifications notifications;
     private final DurableStore store;
@@ -32,6 +36,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
     private final int maxActive;
     private static final class Work {
         final DurableStore.Run run;
+        final long dispatchedAt=System.nanoTime();
         final Map<String,org.streamagent.observability.ExecutionTelemetry.Scope> spans=new HashMap<>();
         String traceParent;
         final Queue<String[]> steps=new ConcurrentLinkedQueue<>();
@@ -66,10 +71,19 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
         for(String id:store.candidates()) {
             if(notifications!=null && !notifications.available())break;
             if(running.size()>=maxActive)break;
-            var run=store.claim(id,owner,lease);if(run==null)continue;
+            var run=measure(observations,CLAIM,()->store.claim(id,owner,lease));if(run==null)continue;
             var work=new Work(run);
             work.task=new FutureTask<>(()-> { execute(work); return null; }) {
-                @Override protected void done() { running.remove(run.id(),work); }
+                @Override protected void done() {
+                    running.remove(run.id(),work);
+                    try{get();}
+                    catch(ExecutionException failure){
+                        telemetry.event("worker.dispatch","error");
+                        LOG.warn("Worker task escaped execution boundary run_id={} error_detail={}",run.id(),org.streamagent.observability.FailureDiagnostics.describe(failure.getCause()));
+                    }
+                    catch(CancellationException ignored){}
+                    catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+                }
             };
             running.put(id,work); threads.execute(work.task);
         }
@@ -81,9 +95,10 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
     public void reconcile() { for(var work:running.values())if(!store.active(work.run))work.cancel(); }
     private void execute(Work work) {
         var run=work.run;
-        var execution=telemetry.open("agent.run",store.traceParent(run.id()),Map.of("run.id",run.id(),"session.id",run.sessionId(),"execution.epoch",String.valueOf(run.epoch())));
+        if(observations!=null)observations.record(DISPATCH,System.nanoTime()-work.dispatchedAt);
+        var execution=telemetry.open("agent.run",measure(observations,TRACE_CONTEXT,()->store.traceParent(run.id())),Map.of("run.id",run.id(),"session.id",run.sessionId(),"execution.epoch",String.valueOf(run.epoch())));
         work.traceParent=execution.parent();
-        try(var budget=modelBudget.open(run)) {
+        try(var budget=measure(observations,POLICY,()->modelBudget.open(run))) {
             if(work.cancelled || closed)return;
             String text=run.text();
             if(text.isEmpty()) {
@@ -97,7 +112,8 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             }
             if(work.cancelled || closed || !store.active(run))return;
             long generationStarted=System.nanoTime();
-            var messages=context.prepare(run,text,execution.parent());
+            String preparedText=text;
+            var messages=measure(observations,CONTEXT,()->context.prepare(run,preparedText,execution.parent()));
             var conversation=agentTools.open(run,messages,execution.parent(),work.cancellation);
             var pipeline=new ModelPipeline(models);
             StringBuilder answer=new StringBuilder();
@@ -131,7 +147,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                         if(event.getType().equals("text.delta")){answer.append(event.getText());turnText.append(event.getText());}
                         if(!event.getAudio().isEmpty())Thread.sleep(Math.max(1,event.getAudio().size()*1000L/48000));
                         if(work.cancelled || closed || !store.active(run))return;
-                        if(!store.output(run,blobs.externalize(event)))return;
+                        if(!measure(observations,OUTPUT,()->store.output(run,blobs.externalize(event))))return;
                         if(event.getType().equals("text.delta"))telemetry.event("worker.text_fragment","persisted");
                     }
                 }
@@ -140,7 +156,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             }while(more);
             if(answer.isEmpty())throw new IllegalStateException("empty answer");
             budget.flush();
-            store.complete(run,answer.toString());
+            measure(observations,COMPLETE,()->{store.complete(run,answer.toString());return null;});
         }catch(Exception ex) {
             if(closed || work.cancelled || ex instanceof CancellationException)execution.cancelled();else execution.error("execution_failed",ex);
             if(!closed && !work.cancelled && !Thread.currentThread().isInterrupted())store.fail(run,ex instanceof org.streamagent.security.TenantGovernance.Limited?"Tenant token quota exceeded; inspect tenant usage and limits.":ex instanceof ModelBudget.Exceeded?"Token budget exceeded; reduce context or adjust model token limits.":ex instanceof org.streamagent.context.ContextBudget.Exceeded?"Context budget exceeded; shorten the input or increase the configured context limit.":ex instanceof org.streamagent.tools.ToolEngine.UncertainOutcome?"A tool outcome is uncertain. Check tool history before retrying to avoid duplicate external effects.":"Model or tool execution failed or timed out; inspect task history and configuration.");

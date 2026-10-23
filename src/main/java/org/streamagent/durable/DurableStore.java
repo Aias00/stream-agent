@@ -22,7 +22,9 @@ public class DurableStore {
     }
     public record Accepted(String runId, long expected, boolean duplicate) { }
     public record Run(String id, String sessionId, String commandId, String status, String text, byte[] audio, String output,
-                      long epoch, String owner, long lease) { }
+                      long epoch, String owner, long lease,long createdAt,long startedAt) {
+        public Run(String id,String sessionId,String commandId,String status,String text,byte[] audio,String output,long epoch,String owner,long lease){this(id,sessionId,commandId,status,text,audio,output,epoch,owner,lease,0,0);}
+    }
     public static class ProtocolException extends RuntimeException {
         public final String code; public final long expected;
         public ProtocolException(String code, long expected) { super(code); this.code = code; this.expected = expected; }
@@ -31,6 +33,7 @@ public class DurableStore {
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.security.TenantGovernance governance;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.admin.AgentConfiguration agents;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.observability.ExecutionTelemetry telemetry;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.observability.WorkerObservations observations;
     private final class TransactionSequences implements org.springframework.transaction.support.TransactionSynchronization {
         final Map<String,long[]> sessions=new HashMap<>();
         DurableStore owner(){return DurableStore.this;}
@@ -47,7 +50,17 @@ public class DurableStore {
     private final TransactionTemplate tx;
     private final ObjectMapper json;
     public DurableStore(JdbcTemplate db, TransactionTemplate tx, ObjectMapper json) { this.db = db; this.tx = tx; this.json = json; }
-    public <T> T transaction(Supplier<T> work) { return tx.execute(status -> work.get()); }
+    public <T> T transaction(Supplier<T> work) {
+        boolean outer=!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive();
+        return org.streamagent.observability.WorkerObservations.measure(observations,org.streamagent.observability.WorkerObservations.Stage.TRANSACTION,()->tx.execute(status -> {
+            if(outer && observations!=null)org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){
+                long commitStart;
+                @Override public void beforeCommit(boolean readOnly){commitStart=System.nanoTime();}
+                @Override public void afterCompletion(int completion){if(commitStart!=0)observations.record(org.streamagent.observability.WorkerObservations.Stage.COMMIT,System.nanoTime()-commitStart,completion!=STATUS_COMMITTED);}
+            });
+            return org.streamagent.observability.WorkerObservations.measure(observations,org.streamagent.observability.WorkerObservations.Stage.TRANSACTION_BODY,work);
+        }));
+    }
     public <T> T sessionTransaction(String session,Supplier<T> work){return transaction(()->{lock(session);return work.get();});}
     public long now() { return db.queryForObject("SELECT CURRENT_TIMESTAMP(3)", java.sql.Timestamp.class).getTime(); }
     public Credentials create(String stream,org.streamagent.security.SessionSecurity.Identity identity) {
@@ -365,7 +378,7 @@ public class DurableStore {
         });
     }
     public Run run(String id) {
-        var result = db.query("SELECT * FROM agent_run WHERE run_id=?",(r,i)->new Run(r.getString("run_id"),r.getString("session_id"),r.getString("command_id"),r.getString("status"),r.getString("input_text"),r.getBytes("input_audio"),r.getString("output_text"),r.getLong("execution_epoch"),r.getString("owner_id"),r.getLong("lease_until")),id);
+        var result = db.query("SELECT * FROM agent_run WHERE run_id=?",(r,i)->new Run(r.getString("run_id"),r.getString("session_id"),r.getString("command_id"),r.getString("status"),r.getString("input_text"),r.getBytes("input_audio"),r.getString("output_text"),r.getLong("execution_epoch"),r.getString("owner_id"),r.getLong("lease_until"),r.getLong("created_at"),r.getLong("started_at")),id);
         return result.isEmpty()?null:result.getFirst();
     }
     public String traceParent(String id){return db.queryForObject("SELECT trace_parent FROM agent_run WHERE run_id=?",String.class,id);}
@@ -385,7 +398,9 @@ public class DurableStore {
             append(current.sessionId(),ServerEvent.newBuilder().setType("generation.started").setGenerationId(id).setRequestId(current.commandId()));
             return run(id);
         });
-        return governance==null?claim.get():governance.session(initial.sessionId(),claim);
+        var claimed=governance==null?claim.get():governance.session(initial.sessionId(),claim);
+        if(claimed!=null && observations!=null)observations.record(org.streamagent.observability.WorkerObservations.Stage.QUEUE,java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(Math.max(0,claimed.startedAt()-claimed.createdAt())));
+        return claimed;
     }
     public boolean active(Run run) {
         if(security!=null && security.enabled()){try{security.identity(run.sessionId());}catch(ProtocolException ex){return false;}}

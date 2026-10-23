@@ -18,7 +18,7 @@ if(env.AGENT_LOAD_METRICS_URL&&env.AGENT_LOAD_METRICS_URLS)throw new Error('Set 
 const metricUrls=env.AGENT_LOAD_METRICS_URLS?JSON.parse(env.AGENT_LOAD_METRICS_URLS):env.AGENT_LOAD_METRICS_URL?[env.AGENT_LOAD_METRICS_URL]:[];
 if(!Array.isArray(metricUrls)||metricUrls.length>16||metricUrls.some(value=>typeof value!=='string'))throw new Error('Use at most 16 metric URLs');
 for(const value of metricUrls){const parsed=new URL(value);if(parsed.username||parsed.password||!['http:','https:'].includes(parsed.protocol))throw new Error('Metric URLs must use HTTP(S) without credentials');if(!['localhost','127.0.0.1','[::1]'].includes(parsed.hostname)&&env.AGENT_LOAD_ALLOW_REMOTE!=='true')throw new Error('Remote metrics require AGENT_LOAD_ALLOW_REMOTE=true');}
-const count=number('AGENT_LOAD_CONNECTIONS',1000,1,100000),tenants=number('AGENT_LOAD_TENANTS',Math.ceil(count/50),1,2000),parallel=number('AGENT_LOAD_PARALLEL',16,1,48);
+const count=number('AGENT_LOAD_CONNECTIONS',1000,1,100000),tenants=number('AGENT_LOAD_TENANTS',Math.ceil(count/50),1,2000),parallel=number('AGENT_LOAD_PARALLEL',16,1,256);
 const idleMs=number('AGENT_LOAD_IDLE_MS',60000,1000,3600000),active=number('AGENT_LOAD_ACTIVE_RUNS',Math.min(64,count),0,count),reconnect=number('AGENT_LOAD_RECONNECT',Math.min(100,count),0,count);
 const activityDistribution=env.AGENT_LOAD_ACTIVITY_DISTRIBUTION||'uniform';
 if(!['uniform','hot-cold'].includes(activityDistribution))throw new Error('Invalid activity distribution');
@@ -26,13 +26,22 @@ const hotRuns=16;
 if(activityDistribution==='hot-cold'&&(active<=hotRuns||tenants<active-hotRuns+1||Math.ceil(count/tenants)<hotRuns))throw new Error('Hot-cold needs 16 hot sessions and distinct quiet tenants');
 const phaseHoldMs=number('AGENT_LOAD_ACTIVITY_HOLD_MS',0,0,300000);
 const activityRounds=number('AGENT_LOAD_ACTIVITY_ROUNDS',1,1,100);
+const activityDurationMs=number('AGENT_LOAD_ACTIVITY_DURATION_MS',0,0,7200000);
+function phaseNumbers(name,fallback,min,max){const values=env[name]?JSON.parse(env[name]):phases.map(()=>fallback);if(!Array.isArray(values)||values.length!==phases.length||values.some(v=>!Number.isSafeInteger(v)||v<min||v>max))throw new Error(`Invalid ${name}`);return values;}
+const phaseDurations=phaseNumbers('AGENT_LOAD_PHASE_DURATIONS_MS',activityDurationMs,0,7200000);
+const phaseConcurrency=phaseNumbers('AGENT_LOAD_CONCURRENCY_STEPS',parallel,1,256);
+if(phaseDurations.some(v=>v>0)&&(active===0||idleMs+phaseDurations.reduce((a,b)=>a+b,0)>6600000))throw new Error('Timed activity needs tasks and must leave ten minutes within fixture identity lifetime');
+if(activityDistribution==='hot-cold'&&env.AGENT_LOAD_CONCURRENCY_STEPS)throw new Error('Concurrency stairs require uniform activity');
+const tenantDailyTokens=number('AGENT_LOAD_TENANT_DAILY_TOKENS',0,0,1000000000000);
+
 const heartbeatMs=number('AGENT_LOAD_HEARTBEAT_MS',10000,1000,30000),deadlineMs=number('AGENT_LOAD_DEADLINE_MS',30000,3000,120000);
 const prefix=env.AGENT_LOAD_PREFIX||`load-${Date.now().toString(36)}`;
 if(!/^load-[a-zA-Z0-9_-]{1,48}$/.test(prefix))throw new Error('AGENT_LOAD_PREFIX must begin load- and fit 53 characters');
 if(!env.AGENT_LOAD_ADMIN_KEY||!env.AGENT_LOAD_JWT_SECRET||Buffer.byteLength(env.AGENT_LOAD_JWT_SECRET)<32||!env.AGENT_LOAD_ISSUER||!env.AGENT_LOAD_AUDIENCE)throw new Error('Set isolated fixture admin and JWT configuration');
 const startedAt=new Date().toISOString(),opened=[],activityPhases=[],latency={connect:[],heartbeat:[],run:[],reconnect:[]},faults=[];
-let finishing=false,heartbeatTimer,unexpectedClose=0,protocolErrors=0,completed=0,progress=0,phaseHeartbeat=null;
+let finishing=false,heartbeatTimer,unexpectedClose=0,protocolErrors=0,completed=0,submitted=0,clientTaskErrors=0,expectedRuns=0,progress=0,phaseHeartbeat=null,phaseRunSample=null,phaseProgress=null;
 const heartbeatSample={values:latency.heartbeat,observations:0,limit:100000};
+const runSample={values:latency.run,observations:0,limit:100000};
 function offer(sample,value){sample.observations++;if(sample.values.length<sample.limit)sample.values.push(value);else{const index=Math.floor(Math.random()*sample.observations);if(index<sample.limit)sample.values[index]=value;}}
 const stage=name=>console.log(JSON.stringify({stage:name,at:new Date().toISOString(),connections:opened.length}));
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -57,7 +66,7 @@ class Peer {
         if(event.type==='session.ready'){this.nextSequence=event.expected_client_seq;this.nextHeartbeat=performance.now()+((this.index*137)%heartbeatMs);latency[isReconnect?'reconnect':'connect'].push(performance.now()-start);ready.resolve();}
         if(event.type==='heartbeat.pong'&&this.ping?.id===event.request_id){const value=performance.now()-this.ping.at;offer(heartbeatSample,value);if(phaseHeartbeat)offer(phaseHeartbeat,value);this.ping=null;}
         if(event.type==='text.final'&&this.task)this.task.final=event.text;
-        if(event.type==='generation.completed'&&this.task){if(!this.task.final?.trim())throw new Error('Completed task has no final output');const duration=performance.now()-this.task.at;latency.run.push(duration);completed++;this.task.done.resolve(duration);this.task=null;}
+        if(event.type==='generation.completed'&&this.task){if(!this.task.final?.trim())throw new Error('Completed task has no final output');const duration=performance.now()-this.task.at;offer(runSample,duration);if(phaseRunSample)offer(phaseRunSample,duration);completed++;this.task.done.resolve(duration);this.task=null;}
         if(['command.nack','generation.failed','recovery.error','recovery.gap'].includes(event.type))throw new Error(`Protocol ${event.type}`);
       }catch(error){fault(error.message);ready.reject(error);this.task?.done.reject(error);}
     };
@@ -66,7 +75,7 @@ class Peer {
     await ready.promise;
   }
   heartbeat(at){if(this.socket?.readyState!==WebSocket.OPEN||at<this.nextHeartbeat)return;if(this.ping){if(at-this.ping.at>deadlineMs){fault('Heartbeat deadline');this.ping=null;}else return;}const id=randomUUID();this.ping={id,at};this.socket.send(JSON.stringify({type:'heartbeat',request_id:id}));this.nextHeartbeat=at+heartbeatMs;}
-  async submit(){const done=deferred(deadlineMs,'Task completion deadline');this.task={done,at:performance.now(),final:''};this.socket.send(JSON.stringify({type:'text.submit',text:'Capacity fixture: respond briefly.',command_id:randomUUID(),client_seq:this.nextSequence++}));return await done.promise;}
+  async submit(){submitted++;const done=deferred(deadlineMs,'Task completion deadline');this.task={done,at:performance.now(),final:''};try{this.socket.send(JSON.stringify({type:'text.submit',text:'Capacity fixture: respond briefly.',command_id:randomUUID(),client_seq:this.nextSequence++}));return await done.promise;}catch(error){clientTaskErrors++;done.reject(error);try{await done.promise;}catch{}throw error;}}
   async disconnect(){this.intentional=true;this.ping=null;const socket=this.socket;if(!socket||socket.readyState===WebSocket.CLOSED)return;await new Promise(resolve=>{const timer=setTimeout(resolve,3000);socket.addEventListener('close',()=>{clearTimeout(timer);resolve();},{once:true});socket.close();});}
 }
 function summary(values){if(!values.length)return{samples:0};const sorted=[...values].sort((a,b)=>a-b),p=n=>Math.round(sorted[Math.min(sorted.length-1,Math.ceil(sorted.length*n)-1)]*100)/100;return{samples:values.length,p50:p(.5),p95:p(.95),p99:p(.99),max:Math.round(sorted.at(-1)*100)/100};}
@@ -93,6 +102,7 @@ try {
     await request(root+'/organization',{tenantId:tenant,revision:0,name:tenant,managed:true,enabled:true,updatedAt:0},adminHeaders,'PUT');
     await request(root+'/roles/load',{id:'load',revision:0,name:'Capacity',enabled:true,permissions:['runs:read','runs:execute','runs:cancel'],allowedAgents:['default'],updatedAt:0},adminHeaders,'PUT');
     await request(root+'/members/capacity-user',{userId:'capacity-user',revision:0,displayName:'Capacity fixture',enabled:true,roleIds:['load'],updatedAt:0},adminHeaders,'PUT');
+    if(tenantDailyTokens)await request(root+'/quota',{maxActiveRuns:16,dailyTokens:tenantDailyTokens,monthlyTokens:tenantDailyTokens},adminHeaders,'PUT');
   });
   if(activityDistribution==='hot-cold')await request(`/api/admin/console/tenants/${names[0]}/resources`,{maxConnections:256,maxRunningRuns:2},adminHeaders,'PUT');
   stage('connect');heartbeatTimer=setInterval(()=>{const at=performance.now();for(const peer of opened)peer.heartbeat(at);},250);
@@ -106,9 +116,12 @@ try {
   while(performance.now()-idleAt<idleMs){await sleep(500);if(unexpectedClose||protocolErrors)throw new Error('Connection failure during idle');}
   const after=await metrics();
   for(const [index,name] of phases.entries()){
-    const control=await phaseBarrier(name,index);stage('activity:'+name);const before=await metrics(),start=performance.now(),startedAt=new Date().toISOString(),first=latency.run.length,prior=completed;phaseHeartbeat={values:[],observations:0,limit:10000};
-    let cohorts=null;const activityBatches=[];
-    for(let round=1;round<=activityRounds;round++){
+    const control=await phaseBarrier(name,index);stage('activity:'+name);const before=await metrics(),start=performance.now(),startedAt=new Date().toISOString(),prior=completed;phaseHeartbeat={values:[],observations:0,limit:10000};
+    let cohorts=null;const activityBatches=[];phaseRunSample={values:[],observations:0,limit:100000};
+    phaseProgress={name,index,startedAt,requestedDurationMs:phaseDurations[index],clientConcurrency:phaseConcurrency[index],completedBefore:prior,submittedBefore:submitted};
+    for(let round=1;round<=activityRounds || performance.now()-start<phaseDurations[index];round++){
+    if(round>10000)throw new Error('Activity batch report budget exceeded');
+    expectedRuns+=active;
     if(activityDistribution==='hot-cold'){
       const ordered=[...opened].sort((a,b)=>a.index-b.index),hot=ordered.filter(peer=>peer.index%tenants===0).slice(0,hotRuns),quiet=ordered.filter(peer=>peer.index>0&&peer.index<tenants).slice(0,active-hotRuns);
       if(hot.length!==hotRuns||quiet.length!==active-hotRuns)throw new Error('Missing activity cohort');
@@ -117,19 +130,22 @@ try {
       await Promise.all([concurrent(hot,async peer=>{hotLatency.push(await peer.submit());hotCompleted++;},16),concurrent(quiet,async peer=>{quietLatency.push(await peer.submit());if(hotCompleted<hot.length)quietCompletedBeforeHotDrain++;},16)]);
       cohorts={hot:{tenants:1,runs:hot.length,runningLimit:2,latencyMs:summary(hotLatency)},quiet:{tenants:quiet.length,runs:quiet.length,latencyMs:summary(quietLatency)},clientConcurrencyPerCohort:16,quietCompletedBeforeHotDrain};
       if(!quietCompletedBeforeHotDrain)throw new Error('Quiet tenants made no progress before hot cohort drained');
-    }else await concurrent(opened.slice(0,active),peer=>peer.submit());
-    activityBatches.push({round,cohorts});
+    }else await concurrent(opened.slice(0,active),peer=>peer.submit(),phaseConcurrency[index]);
+    const onlineConnections=opened.reduce((n,peer)=>n+(peer.socket?.readyState===WebSocket.OPEN?1:0),0);
+    if(onlineConnections!==count||unexpectedClose||protocolErrors)throw new Error('Connection or protocol failure during sustained activity');
+    activityBatches.push({round,cohorts,completed:completed-prior,onlineConnections});
+    console.log(JSON.stringify({stage:'activity-batch',phase:name,round,completed,onlineConnections}));
     }
-    if(activityRounds>1)cohorts=null;
+    if(activityBatches.length>1)cohorts=null;
     const activeDurationMs=Math.round(performance.now()-start),commandsFinishedAt=new Date().toISOString();
     while(performance.now()-start<phaseHoldMs){if(unexpectedClose||protocolErrors)throw new Error('Connection failure during activity hold');await sleep(250);}
-    const heartbeat=phaseHeartbeat;phaseHeartbeat=null;activityPhases.push({name,index,control,cohorts,activityBatches,startedAt,commandsFinishedAt,finishedAt:new Date().toISOString(),completed:completed-prior,activeDurationMs,durationMs:Math.round(performance.now()-start),latencyMs:summary(latency.run.slice(first)),heartbeatLatencyMs:{...summary(heartbeat.values),observations:heartbeat.observations},metricsBefore:before,metricsAfter:await metrics()});
+    const heartbeat=phaseHeartbeat;phaseHeartbeat=null;activityPhases.push({name,index,control,cohorts,activityBatches,requestedDurationMs:phaseDurations[index],clientConcurrency:phaseConcurrency[index],startedAt,commandsFinishedAt,finishedAt:new Date().toISOString(),completed:completed-prior,activeDurationMs,durationMs:Math.round(performance.now()-start),throughputPerSecond:(completed-prior)/Math.max(.001,activeDurationMs/1000),latencyMs:{...summary(phaseRunSample.values),observations:phaseRunSample.observations},runLatencySampleMs:phaseRunSample.values,heartbeatLatencyMs:{...summary(heartbeat.values),observations:heartbeat.observations},metricsBefore:before,metricsAfter:await metrics()});phaseProgress=null;phaseRunSample=null;
   }
   stage('reconnect');await concurrent(opened.slice(0,reconnect),async peer=>{await peer.disconnect();if(origins.length>1)peer.origin=origins[(origins.indexOf(peer.origin)+1)%origins.length];await peer.connect(true);});
-  if(unexpectedClose||protocolErrors||completed!==active*activityRounds*phases.length)throw new Error('Load invariants failed');
+  if(unexpectedClose||protocolErrors||completed!==expectedRuns||submitted!==expectedRuns)throw new Error('Load invariants failed');
   const tenantOrigins=Array.from({length:tenants},()=>new Set());for(const peer of opened)tenantOrigins[peer.index%tenants].add(peer.initialOrigin);
-  result={startedAt,finishedAt:new Date().toISOString(),origin,origins,initialConnectionsByOrigin:origins.map(base=>opened.filter(peer=>peer.initialOrigin===base).length),tenantsSpanningOrigins:tenantOrigins.filter(set=>set.size>1).length,fixture:true,connections:count,tenants,parallel,activityDistribution,activityClientConcurrency:activityDistribution==='hot-cold'?32:parallel,idleMs,activeRuns:active,activityRounds,totalRuns:active*activityRounds*phases.length,activityPhases,reconnected:reconnect,rampMs,unexpectedClose,protocolErrors,completed,latencyMs:Object.fromEntries(Object.entries(latency).map(([name,values])=>[name,name==='heartbeat'?{...summary(values),observations:heartbeatSample.observations}:summary(values)])),metricsBeforeIdle:before[0]?.lines??null,metricsAfterIdle:after[0]?.lines??null,metricsByInstanceBeforeIdle:before,metricsByInstanceAfterIdle:after};
-}catch(error){failure=error;result={startedAt,finishedAt:new Date().toISOString(),fixture:true,requestedConnections:count,ready:progress,origins,activityPhases,unexpectedClose,protocolErrors,completed,faults,error:error.message};}
+  result={status:'passed',startedAt,finishedAt:new Date().toISOString(),origin,origins,initialConnectionsByOrigin:origins.map(base=>opened.filter(peer=>peer.initialOrigin===base).length),tenantsSpanningOrigins:tenantOrigins.filter(set=>set.size>1).length,fixture:true,connections:count,tenants,parallel,activityDistribution,activityClientConcurrency:activityDistribution==='hot-cold'?32:parallel,idleMs,activeRuns:active,activityRounds,phaseDurations,phaseConcurrency,tenantDailyTokens,totalRuns:expectedRuns,submitted,clientTaskErrors,activityPhases,reconnected:reconnect,rampMs,unexpectedClose,protocolErrors,completed,latencyMs:Object.fromEntries(Object.entries(latency).map(([name,values])=>[name,name==='heartbeat'?{...summary(values),observations:heartbeatSample.observations}:name==='run'?{...summary(values),observations:runSample.observations}:summary(values)])),metricsBeforeIdle:before[0]?.lines??null,metricsAfterIdle:after[0]?.lines??null,metricsByInstanceBeforeIdle:before,metricsByInstanceAfterIdle:after};
+}catch(error){failure=error;result={status:'failed',startedAt,finishedAt:new Date().toISOString(),fixture:true,requestedConnections:count,ready:progress,origins,activityPhases,unexpectedClose,protocolErrors,completed,submitted,clientTaskErrors,expectedRuns,incompletePhase:phaseProgress?{...phaseProgress,completed:completed-phaseProgress.completedBefore,submitted:submitted-phaseProgress.submittedBefore,latencyMs:summary(phaseRunSample?.values??[])}:null,faults,error:error.message};}
 finally{finishing=true;clearInterval(heartbeatTimer);stage('close');await concurrent(opened,peer=>peer.disconnect(),48);}
 if(env.AGENT_LOAD_REPORT)await writeFile(env.AGENT_LOAD_REPORT,JSON.stringify(result,null,2)+'\n',{mode:0o600});
 // All protocol checks, bounded disconnects and report writes have finished. A WebSocket

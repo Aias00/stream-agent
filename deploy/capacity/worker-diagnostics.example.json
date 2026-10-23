@@ -1,0 +1,12 @@
+{
+  "probeOrigin": "http://127.0.0.1:18090",
+  "database": "agent_test_capacity_replace_with_actual_fixture_database",
+  "mysqlBinary": "/path/to/mysql",
+  "mysqlDefaultsFile": "/private/worker-load/mysql-client.cnf",
+  "nodes": [
+    {"role": "worker", "pid": 10001, "javaHome": "/path/to/jdk21", "metricsUrl": "http://127.0.0.1:18101/actuator/prometheus"},
+    {"role": "worker", "pid": 10002, "javaHome": "/path/to/jdk21", "metricsUrl": "http://127.0.0.1:18102/actuator/prometheus"},
+    {"role": "runtime", "pid": 10003, "metricsUrl": "http://127.0.0.1:18103/actuator/prometheus"},
+    {"role": "runtime", "pid": 10004, "metricsUrl": "http://127.0.0.1:18104/actuator/prometheus"}
+  ]
+}
