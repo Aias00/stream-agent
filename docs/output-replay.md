@@ -4,7 +4,7 @@
 
 在客户端断线、切换网关或应用重启后，已可靠记录的文字增量和音频片段仍可恢复。允许重复传输，客户端按稳定 ID 幂等保存和应用。供应商已经生成、但尚未提交到可靠日志的输出，不在交付保证内；中断的模型请求仍遵循显式重试策略。
 
-所有输出均先入可靠日志，再交付客户端，不能只在发现离线时缓存。数据库是恢复依据，Redis Streams 是可重建的近期重放缓存及跨节点共享读取层。Redis 宕机、清空或过期时回退数据库，不以 Redis 单副本 / AOF everysec 作为唯一持久保证。
+所有输出均先入可靠日志，再交付客户端，不能只在发现离线时缓存。数据库是恢复依据，Redis Streams 是可重建的近期重放缓存及跨节点共享读取层。默认可选模式在 Redis 宕机、清空或过期时回退数据库；必需模式在 Redis 故障时暂停实时准入，缓存缺项但 Redis 可用时仍可有界回源，不以 Redis 单副本 / AOF everysec 作为唯一持久保证。
 
 ## 2. 数据路径
 
@@ -35,7 +35,7 @@ Worker 持有有效 owner / execution_epoch，事务内锁 Session，递增 outp
 
 每个 Session 使用独立 Stream，ID 为 `<server_seq>-0`。投影器按数据库序号写入，重复写入幂等；Stream 正文为事件元数据，音频正文仍由 Blob 引用读取。 Lua 按十进制序号长度及字典序比较 ID，不转为浮点数，避免超过 2^53 后相邻序号被误判为重复。真实 Redis 回归覆盖十进制进位、2^53 边界和 Long.MAX_VALUE 附近的连续写入，以及旧序号 / 重复序号不覆盖已存正文。
 
-Gateway 读取时验证从客户端游标之后开始连续。缺项、缓存失效、Redis 故障或解码失败则回源数据库。历史与实时使用同一读取路径，不再依赖进程内 Pub/Sub。因此 Worker 与 Gateway 分属不同进程时也能读取相同输出日志。
+Gateway 读取时验证从客户端游标之后开始连续。默认可选模式在缺项、缓存失效、Redis 故障或解码失败时有界回源数据库。必需模式不在 Redis 异常时回源，避免故障流量冲击数据库；Redis 可达但缺项 / 校验失败仍可恢复 SQL 中的已提交输出。历史与实时使用同一读取路径，不再依赖进程内 Pub/Sub。因此 Worker 与 Gateway 分属不同进程时也能读取相同输出日志。
 
 Redis 可配置 TTL / MAXLEN，因为它只缓存副本；这些配置不允许裁剪可靠数据库中的未确认消息。投影失败不阻塞 Worker，恢复后继续投影。
 
@@ -181,3 +181,25 @@ V23 新增 `agent_output_projection_scope`、注册互斥行与 `agent_output_ac
 ConnectionActivatedEvent 只表示可以重新尝试。订阅收到事件后推进缓存访问代次、隔离旧 socket 的迟到结果，并在熔断状态允许新代次单次探测；不直接关闭熔断，也不把 TCP / 协议激活当作业务命令成功。只有实际命令成功才关闭熔断。旧代次命令可能仍在途，整体并发上限继续生效；关闭应用时取消事件订阅。Redis 缓存关闭时不订阅。
 
 `agent_output_cache_transport_activations_total` 单独记录传输激活事件，不与命令计数混用。`RedisTransportRecoveryTest` 覆盖订阅生命周期与延迟界限；缓存状态专项验证激活只放行探测、旧在途失败不能覆盖恢复；真实 Redis 测试在十秒冷却下验证激活事件能提前恢复。实际重建时间还取决于活跃提示、退避、写入预算及历史修复，不是单纯的 PING 时间。
+
+
+## Redis 输出通知与必需模式
+
+设置 `AGENT_REDIS_ENABLED=true` 后，Stream 投影通过同一个 Lua 脚本执行 XADD、更新 TTL 和 PUBLISH。只有新插入事件才通知，消息仅包含 Session ID 和最大 server_seq；通知通道包含当前恢复命名空间及 Redis 端点 / 数据库摘要，隔离不同缓存目标。通知不含正文，也不授权输出。
+
+每个 Runtime 复用一个 Pub/Sub 订阅，通过本地 Session 索引定位连接。突发通知合并到一个共享的 5ms 唤醒任务，连接仍走原有串行队列、ACK 窗口、批量数据库授权检查及连续 seq 校验。订阅回调只标记待检查状态，不直接读取数据库或发送正文。通知到达时已有检查在途的情况会再检查一次，不因旧批次覆盖而丢掉唤醒。
+
+Pub/Sub 通知允许丢失，不承担消息持久化。订阅正常时，活动连接不再每 100ms 空查，改为至多约 1s 的定期对账（不超过授权检查最大年龄）；丢通知、订阅重连、断线恢复仍按已确认 seq 补读。权限 / 租约维护仍然存在，本阶段没有把 SQL 权限事实迁入 Redis，也没有改变逐片 SQL 可靠日志。
+
+新增 `AGENT_REDIS_REQUIRED`，默认 false，保持可选缓存模式兼容。启用时必须同时启用 Redis，并在 Gateway、Runtime、Worker 一致设置：
+
+```properties
+AGENT_REDIS_ENABLED=true
+AGENT_REDIS_REQUIRED=true
+```
+
+必需模式按进程本地健康状态准入：Redis 故障时，新 Session 返回 503、新 WebSocket 返回 1013、Runtime 拒绝新 RPC / 新任务命令，Worker 暂停领取新任务；`redisDelivery` 就绪检查为 DOWN。Runtime 额外要求本机 Pub/Sub 订阅健康；独立 Gateway / Worker 不自动汇总远端 Runtime 的订阅状态，已接受任务仍可独立于连接执行。既有已提交任务与输出仍保存在 SQL，Redis 恢复后继续领取和补发。取消、管理、撤权及读取持久快照仍可使用数据库。健康探测每秒一次，缓存状态有效期 2s，故障准入检测有调度与探测延迟，不是瞬时屏障。Redis 读取额度耗尽只延后输出，不回源、不把短时拥塞当成连接故障。
+
+指标包括 `agent.output.notifications{outcome=received|subscribed|subscription_error|listener_error|dropped}` 与 `agent.output.notifications.available`。回调执行器仅两个处理线程、最多 1024 个排队回调，过载时丢弃通知并依靠周期对账恢复，不能改成无限排队。
+
+验证覆盖原子写入后可读、重复写入不重复通知、监听注销、Redis 异常不回源、缺项受限恢复、通知合并与丢失补读、真实 Redis 停机后的准入 / Worker 暂停及恢复重放。新增真实 Redis 通知测试使用 `REDIS_TEST_PORT`；独立停机测试使用 `REDIS_TEST_BIN` 启动并关闭专属 Redis，不操作共享服务。SQL 写放大、连接租约迁入 Redis 和 Redis 作为唯一输出持久层不属于本阶段。

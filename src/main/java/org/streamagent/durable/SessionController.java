@@ -12,10 +12,12 @@ import java.util.Map;
 public class SessionController {
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.security.SessionSecurity security;
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.admin.AgentConfiguration agents;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.output.RedisOutputNotifications notifications;
     private final DurableStore store;
     private final DatabaseTasks tasks;
     public SessionController(DurableStore store,DatabaseTasks tasks){this.store=store;this.tasks=tasks;}
     @PostMapping public Mono<DurableStore.Credentials> create(@RequestBody Map<String,String> body,@RequestHeader(value="Authorization",required=false)String authorization) {
+        if(notifications!=null && !notifications.available())return Mono.error(new org.streamagent.output.RedisOutputNotifications.Unavailable());
         return tasks.call(()->{try{return store.create(body.get("client_stream_id"),security.verify(authorization),body.get("agent_id"));}
             catch(org.streamagent.admin.AgentConfiguration.Missing ex){throw new ResponseStatusException(HttpStatus.NOT_FOUND);}
             catch(IllegalArgumentException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST);}

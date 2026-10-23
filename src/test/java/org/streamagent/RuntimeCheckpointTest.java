@@ -116,7 +116,8 @@ class RuntimeCheckpointTest {
             }
             assertTrue(ready.await(5,TimeUnit.SECONDS));clearInvocations(s.store,s.output,s.security);measured.set(true);
             assertTrue(checked.await(3,TimeUnit.SECONDS));assertTrue(maximum.get()<=1);
-            verify(s.store,never()).owns(any());verify(s.store,never()).highWater(anyString());verify(s.security,never()).requireCaller(anyString(),any(),anyString(),anyBoolean());verifyNoInteractions(s.output);
+            verify(s.store,never()).owns(any());verify(s.store,never()).highWater(anyString());verify(s.security,never()).requireCaller(anyString(),any(),anyString(),anyBoolean());
+            verify(s.output,never()).read(anyString(),anyLong(),anyInt());verify(s.output,never()).read(anyString(),anyLong(),anyInt(),anyLong());
         }
     }
     @SuppressWarnings("unchecked")

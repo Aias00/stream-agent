@@ -15,6 +15,8 @@ import java.util.stream.Stream;
 @org.streamagent.deployment.EnabledRole("worker")
 public class RunWorker implements org.springframework.context.SmartLifecycle {
     private final ModelBudget modelBudget;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.streamagent.output.RedisOutputNotifications notifications;
     private final DurableStore store;
     private final Models models;
     private final org.streamagent.output.AudioStorage blobs;
@@ -58,9 +60,11 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
     @Scheduled(fixedDelayString="${agent.worker.poll-ms:100}")
     public synchronized void poll() {
         if(closed || draining || !started)return;
+        if(notifications!=null && !notifications.available())return;
         store.recoverExpired();
         reconcile();
         for(String id:store.candidates()) {
+            if(notifications!=null && !notifications.available())break;
             if(running.size()>=maxActive)break;
             var run=store.claim(id,owner,lease);if(run==null)continue;
             var work=new Work(run);

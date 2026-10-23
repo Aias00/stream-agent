@@ -143,6 +143,7 @@ services:
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
       AGENT_AUDIO_BLOB_DIR: /app/data/audio
       AGENT_REDIS_ENABLED: "true"
+      AGENT_REDIS_REQUIRED: ${AGENT_REDIS_REQUIRED:-false}
       AGENT_REDIS_HOST: redis
       AGENT_REDIS_PORT: "6379"
       AGENT_REDIS_PASSWORD: ${AGENT_REDIS_PASSWORD:-stream-agent-local-redis}

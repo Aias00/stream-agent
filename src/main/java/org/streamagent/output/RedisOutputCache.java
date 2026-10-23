@@ -25,6 +25,7 @@ public class RedisOutputCache {
         end
         redis.call('XADD',KEYS[1],'MAXLEN','~',ARGV[3],ARGV[1]..'-0','payload',ARGV[2],'sha256',ARGV[5])
         redis.call('EXPIRE',KEYS[1],ARGV[4])
+        redis.call('PUBLISH',ARGV[6],ARGV[7])
         return 1
         """,Long.class);
     private CacheAccess access=new CacheAccess(new OutputResilienceSettings());
@@ -57,7 +58,13 @@ public class RedisOutputCache {
     public boolean projectionPaused(){return access.projectionPaused();}
     public boolean enabled(){return enabled;}
     public String key(String session){return prefix+":session:"+session;}
-    public void put(ServerEvent event){access.call(()->redis.execute(PUT,List.of(key(event.getSessionId())),Long.toString(event.getServerSeq()),Base64.getEncoder().encodeToString(event.toByteArray()),Long.toString(entries),Long.toString(ttl),hash(event.toByteArray())));}
+    public String notificationChannel(){return prefix+":output-ready:"+hash(endpoint.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+    public void checkAvailable(){
+        // One bounded health probe per process, independent of a saturated data-read bulkhead.
+        String pong=redis.execute((org.springframework.data.redis.core.RedisCallback<String>)connection->connection.ping());
+        if(!"PONG".equals(pong))throw new IllegalStateException("output Redis unavailable");
+    }
+    public void put(ServerEvent event){access.call(()->redis.execute(PUT,List.of(key(event.getSessionId())),Long.toString(event.getServerSeq()),Base64.getEncoder().encodeToString(event.toByteArray()),Long.toString(entries),Long.toString(ttl),hash(event.toByteArray()),notificationChannel(),event.getSessionId()+":"+event.getServerSeq()));}
     public long last(String session){var result=access.call(()->redis.opsForStream().reverseRange(key(session),Range.unbounded(),Limit.limit().count(1)));return result==null||result.isEmpty()?0:Long.parseLong(result.getFirst().getId().getValue().split("-")[0]);}
     public List<ServerEvent> read(String session,long after,int count){
         var records=access.call(()->redis.opsForStream().read(StreamReadOptions.empty().count(count),StreamOffset.create(key(session),ReadOffset.from(after+"-0"))));

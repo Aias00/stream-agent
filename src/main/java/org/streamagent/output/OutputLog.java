@@ -20,6 +20,8 @@ public class OutputLog {
     private final OutputReadAdmission reads;
     private final ProjectionRate rate;
     private final ActiveProjection active;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private RedisOutputNotifications notifications;
     private static final String CLEANUP_SCOPE="0".repeat(64);
     @org.springframework.beans.factory.annotation.Autowired
     public OutputLog(DurableStore store,RedisOutputCache cache,@Value("${agent.output.retention-ms:0}")long retention,org.streamagent.deployment.DeploymentSettings deployment,
@@ -34,8 +36,9 @@ public class OutputLog {
         this.store=store;this.cache=cache;this.retention=retention;this.sessionBatch=sessionBatch;this.eventBatch=eventBatch;this.maintenance=java.util.Objects.requireNonNull(maintenance);this.reads=java.util.Objects.requireNonNull(reads);this.rate=java.util.Objects.requireNonNull(rate);this.active=java.util.Objects.requireNonNull(active);
     }
     public List<ServerEvent> read(String session,long after,int count){
+        requireDelivery();
         List<ServerEvent> cached=null;
-        if(cache.enabled())try{cached=cache.read(session,after,count);if(count>0 && cached.size()==count)return cached;}catch(RuntimeException ignored){}
+        if(cache.enabled())try{cached=cache.read(session,after,count);if(count>0 && cached.size()==count)return cached;}catch(RuntimeException failure){cacheFailure(failure);}
         final var result=cached;
         return reads.read(()->{
             if(result!=null){long target=Math.min(count,Math.max(0,store.highWater(session)-after));if(result.size()==target)return result;}
@@ -44,11 +47,19 @@ public class OutputLog {
     }
     /** A fresh database checkpoint already supplied the high-water mark; do not look it up per connection. */
     public List<ServerEvent> read(String session,long after,int count,long highWater) {
+        requireDelivery();
         int wanted=(int)Math.min(Math.max(0,count),Math.max(0,highWater-after));
         if(wanted==0)return List.of();
-        if(cache.enabled())try{var result=cache.read(session,after,wanted);if(result.size()==wanted)return result;}catch(RuntimeException ignored){}
+        if(cache.enabled())try{var result=cache.read(session,after,wanted);if(result.size()==wanted)return result;}catch(RuntimeException failure){cacheFailure(failure);}
         return reads.read(()->store.events(session,after,wanted));
     }
+    public void requireDelivery(){if(notifications!=null)notifications.requireAvailable();}
+    public boolean notificationsActive(){return notifications!=null && notifications.notificationsActive();}
+    public AutoCloseable subscribe(java.util.function.BiConsumer<String,Long> listener){return notifications==null?()->{}:notifications.subscribe(listener);}
+    private void cacheFailure(RuntimeException failure){if(notifications!=null && notifications.required()){
+        if(failure instanceof CacheAccess.Unavailable)throw reads.deferred();
+        notifications.unavailable();throw new RedisOutputNotifications.Unavailable();
+    }}
     @Scheduled(fixedDelayString="${agent.output.projection-delay-ms:100}") public void project(){
         synchronized(projectionLock){projectBatch();}
     }

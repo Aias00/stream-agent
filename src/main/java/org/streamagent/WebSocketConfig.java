@@ -17,6 +17,8 @@ import java.util.concurrent.ArrayBlockingQueue;
 @Configuration
 @org.streamagent.deployment.EnabledRole("gateway")
 public class WebSocketConfig {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.streamagent.output.RedisOutputNotifications notifications;
     private final Set<String> allowedOrigins;
     public WebSocketConfig(@org.springframework.beans.factory.annotation.Value("${agent.gateway.allowed-origins:}")String origins) {
         allowedOrigins=Arrays.stream(origins.split(",")).map(String::trim).filter(s->!s.isEmpty()).collect(java.util.stream.Collectors.toUnmodifiableSet());
@@ -25,6 +27,7 @@ public class WebSocketConfig {
     @Bean HandlerMapping wsMapping(GrpcTransport transport, ObjectMapper mapper, TransportSettings settings) {
         var connections=new java.util.concurrent.Semaphore(settings.maxConnections());
         WebSocketHandler handler = session -> Mono.defer(() -> {
+            if(notifications!=null && !notifications.available())return session.close(new CloseStatus(1013,"realtime delivery unavailable"));
             if(!connections.tryAcquire())return session.close(new CloseStatus(1013,"connection limit"));
             return handle(session,transport,mapper,settings).doFinally(signal -> connections.release());
         });
