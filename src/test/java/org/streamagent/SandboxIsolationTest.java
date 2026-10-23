@@ -1,10 +1,14 @@
 package org.streamagent;
 
+import org.streamagent.worker.tools.DockerSandbox;
+import org.streamagent.worker.tools.SandboxSettings;
+import org.streamagent.worker.tools.ToolFailure;
+import org.streamagent.worker.tools.ToolRegistry;
+
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
-import org.streamagent.tools.*;
-import org.streamagent.durable.DurableStore;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;

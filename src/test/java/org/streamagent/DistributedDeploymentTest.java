@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Timeout;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.*;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.streamagent.durable.DurableStore;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import org.streamagent.proto.*;
 import io.grpc.*;
 import io.grpc.netty.shaded.io.grpc.netty.*;

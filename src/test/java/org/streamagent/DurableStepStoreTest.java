@@ -3,7 +3,7 @@ package org.streamagent;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.streamagent.durable.DurableStore;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Stream;

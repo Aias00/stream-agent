@@ -1,8 +1,15 @@
 package org.streamagent;
 
+import org.streamagent.worker.tools.ArgumentsValidator;
+import org.streamagent.worker.tools.Calculator;
+import org.streamagent.worker.tools.DockerSandbox;
+import org.streamagent.worker.tools.SandboxSettings;
+import org.streamagent.worker.tools.ToolFailure;
+import org.streamagent.worker.tools.ToolRegistry;
+import org.streamagent.domain.tools.ToolSettings;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
-import org.streamagent.tools.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ToolValidationTest {

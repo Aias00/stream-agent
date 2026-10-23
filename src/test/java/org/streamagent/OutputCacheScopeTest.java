@@ -3,7 +3,7 @@ package org.streamagent;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.data.redis.RedisProperties;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.streamagent.output.RedisOutputCache;
+import org.streamagent.infrastructure.output.RedisOutputCache;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 

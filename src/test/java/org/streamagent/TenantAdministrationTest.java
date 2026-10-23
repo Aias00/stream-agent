@@ -1,13 +1,22 @@
 package org.streamagent;
 
+import org.streamagent.domain.admin.AdminDirectory;
+import org.streamagent.domain.admin.AgentConfiguration;
+import org.streamagent.domain.security.CredentialHasher;
+import org.streamagent.domain.security.OrganizationAccess;
+import org.streamagent.domain.security.SharedKnowledge;
+import org.streamagent.domain.security.TenantAdminAccountSettings;
+import org.streamagent.domain.security.TenantAdministration;
+import org.streamagent.domain.security.UserLoginSettings;
+import org.streamagent.domain.security.UserLogins;
+import org.streamagent.infrastructure.persistence.ToolLedger;
+import org.streamagent.domain.tools.ToolSettings;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.streamagent.admin.*;
-import org.streamagent.model.ModelSettings;
-import org.streamagent.security.*;
-import org.streamagent.tools.*;
+import org.streamagent.domain.model.ModelSettings;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Stream;
@@ -118,11 +127,11 @@ class TenantAdministrationTest {
             var s=new Setup(f,true);String jwt=s.jwt();s.update(false,TenantAdministration.CAPABILITIES);
             assertThrows(TenantAdministration.Denied.class,()->s.service.members(jwt,"",50));s.update(true,TenantAdministration.CAPABILITIES);
             s.org.updateMember("a",member("admin",1,false,"administrator"),"platform");
-            assertThrows(org.streamagent.durable.DurableStore.ProtocolException.class,()->s.service.overview(jwt));
+            assertThrows(org.streamagent.infrastructure.persistence.DurableStore.ProtocolException.class,()->s.service.overview(jwt));
             s.org.updateMember("a",member("admin",2,true,"administrator"),"platform");s.s.governance.block("a","admin",true);
-            assertThrows(org.streamagent.durable.DurableStore.ProtocolException.class,()->s.service.overview(jwt));
+            assertThrows(org.streamagent.infrastructure.persistence.DurableStore.ProtocolException.class,()->s.service.overview(jwt));
             s.s.governance.block("a","admin",false);s.s.governance.block("a","",true);
-            assertThrows(org.streamagent.durable.DurableStore.ProtocolException.class,()->s.service.overview(jwt));
+            assertThrows(org.streamagent.infrastructure.persistence.DurableStore.ProtocolException.class,()->s.service.overview(jwt));
         }
     }
 

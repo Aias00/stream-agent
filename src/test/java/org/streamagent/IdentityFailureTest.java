@@ -1,5 +1,7 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.rpc.IdentityFailure;
+
 import io.grpc.*;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;

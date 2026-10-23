@@ -1,5 +1,7 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.persistence.DurableStore;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -7,7 +9,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.*;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.streamagent.durable.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Stream;

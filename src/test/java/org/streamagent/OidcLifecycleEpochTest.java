@@ -1,8 +1,11 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.OrganizationAccess;
+import org.streamagent.domain.security.UserLogins;
+import org.streamagent.domain.security.OidcLogin;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.streamagent.security.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Stream;
@@ -48,7 +51,7 @@ class OidcLifecycleEpochTest {
         try(var f=new DurableStoreTest.Fixture(backend);var p=new OidcLoginTest.Provider();var s=new OidcLoginTest.Setup(f,p);var threads=Executors.newVirtualThreadPerTaskExecutor()){
             var account=s.bind("alice","subject-alice");var before=f.db.queryForMap("SELECT auth_epoch,enabled FROM agent_user_account WHERE user_id=?",account.userId());
             var attempt=p.begin(s.first,"team",null);p.exchangeEntered=new CountDownLatch(1);p.exchangeRelease=new CountDownLatch(1);var pending=threads.submit(()->s.finish(attempt));
-            var original=(org.streamagent.admin.AdminAudit)org.springframework.test.util.ReflectionTestUtils.getField(s.logins,"audit");var audit=org.mockito.Mockito.spy(original);
+            var original=(org.streamagent.domain.admin.AdminAudit)org.springframework.test.util.ReflectionTestUtils.getField(s.logins,"audit");var audit=org.mockito.Mockito.spy(original);
             org.mockito.Mockito.doThrow(new IllegalStateException("fixture audit failure")).when(audit).record(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.eq("account_updated"),org.mockito.ArgumentMatchers.anyMap());org.springframework.test.util.ReflectionTestUtils.setField(s.logins,"audit",audit);
             try{assertTrue(p.exchangeEntered.await(5,TimeUnit.SECONDS));assertThrows(IllegalStateException.class,()->s.logins.update("team",account.userId(),account.revision(),account.displayName(),false,"admin"));assertEquals(before,f.db.queryForMap("SELECT auth_epoch,enabled FROM agent_user_account WHERE user_id=?",account.userId()));}finally{p.exchangeRelease.countDown();}
             assertNotNull(s.identity(s.token(pending.get(5,TimeUnit.SECONDS))));

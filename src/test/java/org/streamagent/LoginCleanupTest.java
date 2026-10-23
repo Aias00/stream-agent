@@ -1,10 +1,11 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.observability.LoginCleanupMetrics;
+
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.streamagent.security.*;
 import java.util.*;
 import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
@@ -62,8 +63,8 @@ class LoginCleanupTest {
         try(var f=new DurableStoreTest.Fixture(backend);var meters=new Meters()) {
             var s=new UserLoginsTest.Setup(f);ReflectionTestUtils.setField(s.logins,"cleanupMetrics",new LoginCleanupMetrics(meters,s.settings));
             f.db.update("INSERT INTO agent_login_throttle(bucket_hash,window_start,attempts) VALUES('expired',1,1)");
-            ReflectionTestUtils.setField(s.logins,"deployment",new org.streamagent.deployment.DeploymentSettings("gateway"));s.logins.cleanup();assertEquals(1,f.db.queryForObject("SELECT COUNT(*) FROM agent_login_throttle",Integer.class));
-            ReflectionTestUtils.setField(s.logins,"deployment",new org.streamagent.deployment.DeploymentSettings("worker"));
+            ReflectionTestUtils.setField(s.logins,"deployment",new org.streamagent.bootstrap.deployment.DeploymentSettings("gateway"));s.logins.cleanup();assertEquals(1,f.db.queryForObject("SELECT COUNT(*) FROM agent_login_throttle",Integer.class));
+            ReflectionTestUtils.setField(s.logins,"deployment",new org.streamagent.bootstrap.deployment.DeploymentSettings("worker"));
             f.db.execute("ALTER TABLE agent_login_token RENAME TO saved_login_token");s.logins.cleanup();
             assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM agent_login_throttle",Integer.class));assertEquals(1,meters.get("agent.login.cleanup.failures").tag("table","tokens").counter().count());
             f.db.execute("ALTER TABLE saved_login_token RENAME TO agent_login_token");

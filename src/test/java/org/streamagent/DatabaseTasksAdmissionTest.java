@@ -2,7 +2,7 @@ package org.streamagent;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
-import org.streamagent.durable.DatabaseTasks;
+import org.streamagent.gateway.http.DatabaseTasks;
 import org.springframework.web.server.ResponseStatusException;
 import java.time.Duration;
 import java.util.concurrent.*;

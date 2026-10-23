@@ -2,8 +2,8 @@ package org.streamagent;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.streamagent.recovery.RecoveryState;
-import org.streamagent.output.RedisOutputCache;
+import org.streamagent.infrastructure.recovery.RecoveryState;
+import org.streamagent.infrastructure.output.RedisOutputCache;
 import java.util.UUID;
 import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
@@ -34,7 +34,7 @@ class RecoveryGateTest {
             f.db.update("UPDATE agent_recovery_state SET quarantined=1,backup_id=?,recovery_id=?,restored_at=1",UUID.randomUUID().toString(),UUID.randomUUID().toString());
             String version=org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).load().info().current().getVersion().getVersion();
             var flyway=org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).javaMigrations(new V999__must_not_run()).load();
-            assertThrows(IllegalStateException.class,()->new Application().recoveryMigrationStrategy().migrate(flyway));
+            assertThrows(IllegalStateException.class,()->org.springframework.test.util.ReflectionTestUtils.<org.springframework.boot.autoconfigure.flyway.FlywayMigrationStrategy>invokeMethod(new org.streamagent.bootstrap.ApplicationConfiguration(),"recoveryMigrationStrategy").migrate(flyway));
             assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE LOWER(table_name)='forbidden_restore_migration'",Integer.class));
             assertEquals(version,flyway.info().current().getVersion().getVersion());
         }

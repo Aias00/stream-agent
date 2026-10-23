@@ -1,12 +1,17 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.output.AudioStorage;
+import org.streamagent.infrastructure.output.OutputLog;
+import org.streamagent.infrastructure.rpc.IdentityFailure;
+import org.streamagent.infrastructure.transport.TransportSettings;
+import org.streamagent.runtime.SessionRuntime;
+
 import io.grpc.stub.ServerCallStreamObserver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.observability.ExecutionTelemetry;
-import org.streamagent.output.*;
+import org.streamagent.infrastructure.persistence.DurableStore;
+import org.streamagent.infrastructure.observability.ExecutionTelemetry;
 import org.streamagent.proto.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -17,10 +22,10 @@ import static org.mockito.Mockito.*;
 class RuntimeSchedulingTest {
     @SuppressWarnings("unchecked")
     @Test void simultaneousStaleClosuresBoundIdentityQueriesAndReleaseSlotsOnFailure()throws Exception{
-        var store=mock(DurableStore.class);var security=mock(org.streamagent.security.SessionSecurity.class);when(security.enabled()).thenReturn(true);
-        var caller=new org.streamagent.security.SessionSecurity.Identity("tenant","user",java.util.Set.of("runs:read"),java.util.Map.of(),Long.MAX_VALUE);
+        var store=mock(DurableStore.class);var security=mock(org.streamagent.domain.security.SessionSecurity.class);when(security.enabled()).thenReturn(true);
+        var caller=new org.streamagent.domain.security.SessionSecurity.Identity("tenant","user",java.util.Set.of("runs:read"),java.util.Map.of(),Long.MAX_VALUE);
         var entered=new CountDownLatch(4);var release=new CountDownLatch(1);
-        doAnswer(call->{entered.countDown();assertTrue(release.await(5,TimeUnit.SECONDS));throw org.streamagent.security.SessionSecurity.denied();}).when(security).requireCaller(anyString(),same(caller),eq("runs:read"),eq(false));
+        doAnswer(call->{entered.countDown();assertTrue(release.await(5,TimeUnit.SECONDS));throw org.streamagent.domain.security.SessionSecurity.denied();}).when(security).requireCaller(anyString(),same(caller),eq("runs:read"),eq(false));
         try(var runtime=new SessionRuntime(store,mock(OutputLog.class),mock(AudioStorage.class),new TransportSettings(32,128,4194304,32768,20,40,15000,45000,10000,30000,2000,30000,10000),mock(ExecutionTelemetry.class),security);var threads=Executors.newVirtualThreadPerTaskExecutor()){
             ((ScheduledThreadPoolExecutor)org.springframework.test.util.ReflectionTestUtils.getField(runtime,"timer")).shutdownNow();
             var connections=(java.util.Set<Object>)org.springframework.test.util.ReflectionTestUtils.getField(runtime,"attached");var checks=(Semaphore)org.springframework.test.util.ReflectionTestUtils.getField(runtime,"identityChecks");

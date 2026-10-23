@@ -1,5 +1,13 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.OrganizationAccess;
+import org.streamagent.domain.security.ScimMutationLimits;
+import org.streamagent.domain.security.ScimProtocol;
+import org.streamagent.domain.security.ScimRequests;
+import org.streamagent.domain.security.ScimUsers;
+import org.streamagent.domain.security.UserLogins;
+import org.streamagent.domain.security.OidcLogin;
+
 import com.fasterxml.jackson.databind.*;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -8,7 +16,6 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.*;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.streamagent.security.*;
 import java.net.*;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
@@ -32,7 +39,7 @@ class ScimHttpTest {
     }
     @AfterAll static void close(){PROVIDER.close();}
     @LocalServerPort int port;@Autowired OrganizationAccess organizations;@Autowired JdbcTemplate db;@Autowired OidcLogin oidc;@Autowired UserLogins logins;
-    @Autowired org.streamagent.durable.DatabaseTasks tasks;@Autowired ScimRequests requests;@Autowired io.micrometer.core.instrument.MeterRegistry meters;
+    @Autowired org.streamagent.gateway.http.DatabaseTasks tasks;@Autowired ScimRequests requests;@Autowired io.micrometer.core.instrument.MeterRegistry meters;
     @Autowired ScimUsers users;
     @Autowired ScimMutationLimits mutations;
     String url(String path){return "http://127.0.0.1:"+port+path;}
@@ -107,7 +114,7 @@ class ScimHttpTest {
         assertTrue(meters.get("agent.scim.mutation.admission").tag("outcome","limited").counter().count()>=1);for(var meter:meters.find("agent.scim.mutation.admission").meters())assertTrue(meter.getId().getTags().stream().allMatch(tag->tag.getKey().equals("outcome")));
     }
     @Test void auditRollbackCannotRefundACommittedHttpWriteAttempt()throws Exception{
-        String tenant="write-audit";provision(tenant);var original=(org.streamagent.admin.AdminAudit)org.springframework.test.util.ReflectionTestUtils.getField(users,"audit");var failing=org.mockito.Mockito.spy(original);
+        String tenant="write-audit";provision(tenant);var original=(org.streamagent.domain.admin.AdminAudit)org.springframework.test.util.ReflectionTestUtils.getField(users,"audit");var failing=org.mockito.Mockito.spy(original);
         org.mockito.Mockito.doThrow(new IllegalStateException("fixture audit failure")).when(failing).record(org.mockito.ArgumentMatchers.eq("scim"),org.mockito.ArgumentMatchers.eq(tenant),org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.eq("scim_user_created"),org.mockito.ArgumentMatchers.anyMap());
         org.springframework.test.util.ReflectionTestUtils.setField(users,"audit",failing);
         try{var response=scim(tenant,"POST","/Users",user("alice",null),null);assertEquals(500,response.statusCode(),response.body());assertFalse(response.body().contains("fixture audit failure"));assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_user_account WHERE tenant_id=?",Integer.class,tenant));assertEquals(1,db.queryForObject("SELECT scim_mutation_attempts FROM agent_tenant_policy WHERE tenant_id=?",Integer.class,tenant));}finally{org.springframework.test.util.ReflectionTestUtils.setField(users,"audit",original);}

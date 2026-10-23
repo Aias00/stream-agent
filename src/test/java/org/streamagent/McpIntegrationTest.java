@@ -1,5 +1,9 @@
 package org.streamagent;
 
+import org.streamagent.worker.tools.McpClient;
+import org.streamagent.infrastructure.persistence.ToolLedger;
+import org.streamagent.worker.tools.ToolRegistry;
+
 import com.fasterxml.jackson.databind.*;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.*;
@@ -9,9 +13,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.context.annotation.*;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.streamagent.model.Models;
-import org.streamagent.tools.*;
-import org.streamagent.durable.DurableStore;
+import org.streamagent.domain.model.Models;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import reactor.core.publisher.*;
 import java.net.*;
 import java.nio.file.*;
@@ -79,8 +82,8 @@ class McpIntegrationTest {
     }
     @LocalServerPort int port;
     @Autowired ToolLedger ledger;
-    @Autowired org.streamagent.context.KnowledgeService knowledge;
-    @Autowired org.streamagent.context.MemoryService memory;
+    @Autowired org.streamagent.domain.context.KnowledgeService knowledge;
+    @Autowired org.streamagent.domain.context.MemoryService memory;
     static ToolRegistry.Invocation invocation(long milliseconds){return new ToolRegistry.Invocation(new DurableStore.Run(UUID.randomUUID().toString(),"session-fixture","command","RUNNING","text",null,"",1,"worker",Long.MAX_VALUE),UUID.randomUUID().toString(),System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(milliseconds),"");}
     @Test void modelInvokesConfiguredMcpWithImmutableScopeMetadata()throws Exception {
         try(var peer=new WirePeer(port)) {

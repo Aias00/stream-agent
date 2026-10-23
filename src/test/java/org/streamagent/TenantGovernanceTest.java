@@ -1,9 +1,12 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.SessionSecurity;
+import org.streamagent.domain.security.TenantGovernance;
+import org.streamagent.worker.model.ModelBudget;
+import org.streamagent.domain.model.ModelSettings;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.streamagent.security.*;
-import org.streamagent.model.*;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -69,7 +72,7 @@ class TenantGovernanceTest {
             }
             assertEquals(1,f.db.queryForObject("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?",Integer.class,run.id()));
             assertEquals(800,f.db.queryForObject("SELECT SUM(reserved_tokens) FROM agent_tenant_usage",Integer.class));
-            var ledger=new org.streamagent.tools.ToolLedger(f.db,f.store);ledger.start(run,1,"write_pending","memory_put","{}","schema",true);
+            var ledger=new org.streamagent.infrastructure.persistence.ToolLedger(f.db,f.store);ledger.start(run,1,"write_pending","memory_put","{}","schema",true);
             f.store.refreshIdentity(c.session_id(),c.resume_token(),c.client_stream_id(),new SessionSecurity.Identity(identity.tenant(),identity.user(),Set.of("runs:read"),Map.of(),identity.expiresAt()));
             assertEquals("CANCELLED",f.store.run(run.id()).status());assertFalse(f.store.active(run));
             assertEquals("UNKNOWN",ledger.calls(c.session_id(),run.id()).getFirst().get("status"));
@@ -90,8 +93,8 @@ class TenantGovernanceTest {
             assertNotNull(f.store.accept(bc,DurableStoreTest.command(1,"other tenant")));
             f.store.revoke(a.session_id());assertNotNull(f.store.accept(bb,DurableStoreTest.command(1,"released slot")));
             gov.block("tenant-a","alice",true);assertFalse(f.store.owns(bb));assertEquals("CANCELLED",f.store.run(first.runId()).status());
-            assertThrows(org.streamagent.durable.DurableStore.ProtocolException.class,()->f.store.create("blocked_user",alice));
-            gov.block("tenant-a","alice",false);assertThrows(org.streamagent.durable.DurableStore.ProtocolException.class,()->security.identity(b.session_id()));assertNotNull(f.store.create("new_login",alice));
+            assertThrows(org.streamagent.infrastructure.persistence.DurableStore.ProtocolException.class,()->f.store.create("blocked_user",alice));
+            gov.block("tenant-a","alice",false);assertThrows(org.streamagent.infrastructure.persistence.DurableStore.ProtocolException.class,()->security.identity(b.session_id()));assertNotNull(f.store.create("new_login",alice));
             assertEquals(2,f.db.queryForObject("SELECT COUNT(*) FROM agent_admin_audit WHERE action_name LIKE 'identity_%'",Integer.class));
         }
     }

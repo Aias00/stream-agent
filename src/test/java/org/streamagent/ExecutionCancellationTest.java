@@ -1,7 +1,7 @@
 package org.streamagent;
 
 import org.junit.jupiter.api.Test;
-import org.streamagent.durable.ExecutionCancellation;
+import org.streamagent.domain.execution.ExecutionCancellation;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import java.time.Duration;

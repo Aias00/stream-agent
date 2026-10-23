@@ -1,10 +1,11 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.ScimProtocol;
+
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import org.streamagent.security.*;
 import java.net.*;
 import java.net.http.*;
 import java.nio.file.*;

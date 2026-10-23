@@ -1,12 +1,14 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.persistence.ToolLedger;
+import org.streamagent.worker.tools.ToolRegistry;
+
 import org.junit.jupiter.api.*;
 import org.springframework.boot.test.context.*;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.*;
-import org.streamagent.model.Models;
-import org.streamagent.tools.*;
+import org.streamagent.domain.model.Models;
 import reactor.core.publisher.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;

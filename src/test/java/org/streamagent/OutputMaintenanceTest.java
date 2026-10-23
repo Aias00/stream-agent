@@ -1,10 +1,20 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.output.ActiveProjection;
+import org.streamagent.infrastructure.output.ActiveProjectionSettings;
+import org.streamagent.infrastructure.output.OutputLog;
+import org.streamagent.infrastructure.output.OutputMaintenance;
+import org.streamagent.infrastructure.output.OutputMaintenanceSettings;
+import org.streamagent.infrastructure.output.OutputReadAdmission;
+import org.streamagent.infrastructure.output.OutputResilienceSettings;
+import org.streamagent.infrastructure.output.ProjectionRate;
+import org.streamagent.infrastructure.output.ProjectionRateSettings;
+import org.streamagent.infrastructure.output.RedisOutputCache;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.output.*;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import org.streamagent.proto.ServerEvent;
 import java.util.*;
 import java.util.stream.Stream;
@@ -118,7 +128,7 @@ class OutputMaintenanceTest {
         verify(store).trim("c",1000);verify(maintenance).finish(lease,"c",true,false);
         clearInvocations(store,maintenance);
         new OutputLog(store,cache,0,2,1,maintenance,legacyActive()).cleanup();verifyNoInteractions(store,maintenance);
-        var deployment=mock(org.streamagent.deployment.DeploymentSettings.class);
+        var deployment=mock(org.streamagent.bootstrap.deployment.DeploymentSettings.class);
         var gatewayLog=new OutputLog(store,cache,1000,deployment,2,1,maintenance,new OutputReadAdmission(new OutputResilienceSettings()),new ProjectionRate(new ProjectionRateSettings()),legacyActive());
         gatewayLog.cleanup();gatewayLog.project();verifyNoInteractions(store,maintenance);
         assertThrows(IllegalArgumentException.class,()->new OutputLog(store,cache,0,0,1,maintenance,legacyActive()));

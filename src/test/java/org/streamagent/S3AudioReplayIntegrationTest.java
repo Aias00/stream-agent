@@ -1,11 +1,15 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.output.S3WireServer;
+
+import org.streamagent.infrastructure.output.AudioStorage;
+import org.streamagent.infrastructure.output.S3AudioStorage;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.reactive.context.ReactiveWebServerApplicationContext;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.output.*;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;

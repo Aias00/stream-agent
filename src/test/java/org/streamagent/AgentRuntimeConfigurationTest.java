@@ -1,5 +1,23 @@
 package org.streamagent;
 
+import org.streamagent.domain.context.ContextBudget;
+import org.streamagent.domain.context.ContextService;
+import org.streamagent.domain.context.KnowledgeService;
+import org.streamagent.domain.context.MemoryService;
+import org.streamagent.domain.context.Retriever;
+import org.streamagent.domain.context.TextTerms;
+import org.streamagent.worker.model.CompatibleModels;
+import org.streamagent.worker.model.ModelBudget;
+import org.streamagent.domain.model.ModelSettings;
+import org.streamagent.domain.model.Models;
+import org.streamagent.worker.tools.AgentTools;
+import org.streamagent.worker.tools.ToolConcurrency;
+import org.streamagent.worker.tools.ToolConcurrencySettings;
+import org.streamagent.worker.tools.ToolEngine;
+import org.streamagent.infrastructure.persistence.ToolLedger;
+import org.streamagent.worker.tools.ToolRegistry;
+import org.streamagent.domain.tools.ToolSettings;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.tracing.Tracer;
@@ -9,14 +27,11 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.streamagent.admin.AgentConfiguration;
-import org.streamagent.admin.AgentConfiguration.Configuration;
-import org.streamagent.context.*;
-import org.streamagent.deployment.DeploymentSettings;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.model.*;
-import org.streamagent.observability.ExecutionTelemetry;
-import org.streamagent.tools.*;
+import org.streamagent.domain.admin.AgentConfiguration;
+import org.streamagent.domain.admin.AgentConfiguration.Configuration;
+import org.streamagent.bootstrap.deployment.DeploymentSettings;
+import org.streamagent.infrastructure.persistence.DurableStore;
+import org.streamagent.infrastructure.observability.ExecutionTelemetry;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -159,13 +174,13 @@ class AgentRuntimeConfigurationTest {
             var context=new ContextService(knowledge,memory,f.store,f.db,telemetry,false,false,16000,JSON);var binding=DurableStoreTest.bind(f.store);
             var baseline=run(f,binding,1,"x");
             try(var ignored=budget.open(baseline)) {
-                consume(tools.open(baseline,context.prepare(baseline,"x",""),"",new org.streamagent.durable.ExecutionCancellation()));
+                consume(tools.open(baseline,context.prepare(baseline,"x",""),"",new org.streamagent.domain.execution.ExecutionCancellation()));
             }
             assertEquals(2,upstream.requests.size());
             int overhead=0;for(var request:upstream.requests)overhead=Math.max(overhead,TextTerms.characters(JSON.writeValueAsString(request.path("messages")))-TextTerms.characters(prompt)-1);
             String exact="x".repeat(4000-overhead-TextTerms.characters(prompt));var current=run(f,binding,2,exact);
             try(var ignored=budget.open(current)) {
-                consume(tools.open(current,context.prepare(current,exact,""),"",new org.streamagent.durable.ExecutionCancellation()));
+                consume(tools.open(current,context.prepare(current,exact,""),"",new org.streamagent.domain.execution.ExecutionCancellation()));
             }
             assertEquals(4,upstream.requests.size());int largest=0;
             for(var request:upstream.requests.subList(2,4)) {
@@ -177,7 +192,7 @@ class AgentRuntimeConfigurationTest {
             var oversized=run(f,binding,3,exact+"x");
             try(var ignored=budget.open(oversized)) {
                 var messages=context.prepare(oversized,oversized.text(),"");
-                assertThrows(ContextBudget.Exceeded.class,()->consume(tools.open(oversized,messages,"",new org.streamagent.durable.ExecutionCancellation())));
+                assertThrows(ContextBudget.Exceeded.class,()->consume(tools.open(oversized,messages,"",new org.streamagent.domain.execution.ExecutionCancellation())));
             }
             assertTrue(upstream.requests.size()<=5);
             for(var request:upstream.requests)assertTrue(TextTerms.characters(JSON.writeValueAsString(request.path("messages")))<=4000,"an oversized serialized conversation must not reach the provider");

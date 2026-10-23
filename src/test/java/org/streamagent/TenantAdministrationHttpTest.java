@@ -1,5 +1,11 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.OrganizationAccess;
+import org.streamagent.domain.security.SharedKnowledge;
+import org.streamagent.domain.security.TenantAdminAccountSettings;
+import org.streamagent.domain.security.TenantAdministration;
+import org.streamagent.domain.security.UserLogins;
+
 import com.fasterxml.jackson.databind.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -7,7 +13,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
-import org.streamagent.security.*;
 import java.net.URI;
 import java.net.http.*;
 import java.util.*;

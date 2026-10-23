@@ -1,13 +1,14 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.output.AudioBlobs;
+import org.streamagent.infrastructure.persistence.DurableStore;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.*;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.*;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.streamagent.durable.*;
-import org.streamagent.model.Models;
-import org.streamagent.output.*;
+import org.streamagent.domain.model.Models;
 import reactor.core.publisher.*;
 import java.time.Duration;
 import java.util.*;

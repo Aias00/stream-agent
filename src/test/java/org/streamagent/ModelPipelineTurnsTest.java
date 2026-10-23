@@ -1,7 +1,9 @@
 package org.streamagent;
 
+import org.streamagent.worker.model.ModelPipeline;
+import org.streamagent.domain.model.Models;
+
 import org.junit.jupiter.api.Test;
-import org.streamagent.model.*;
 import reactor.core.publisher.*;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;

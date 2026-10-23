@@ -6,7 +6,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.*;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.streamagent.tools.ToolLedger;
+import org.streamagent.infrastructure.persistence.ToolLedger;
 import reactor.core.publisher.*;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.server.HttpServer;

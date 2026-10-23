@@ -1,8 +1,10 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.output.OutputMaintenance;
+import org.streamagent.infrastructure.output.OutputMaintenanceSettings;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.streamagent.output.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Stream;

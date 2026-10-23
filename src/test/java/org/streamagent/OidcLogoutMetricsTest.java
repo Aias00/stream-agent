@@ -1,5 +1,9 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.UserLogins;
+import org.streamagent.domain.security.OidcLogin;
+import org.streamagent.gateway.security.UserLoginController;
+
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.tracing.Tracer;
 import org.junit.jupiter.api.Test;
@@ -7,9 +11,8 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.streamagent.durable.DatabaseTasks;
-import org.streamagent.observability.ExecutionTelemetry;
-import org.streamagent.security.*;
+import org.streamagent.gateway.http.DatabaseTasks;
+import org.streamagent.infrastructure.observability.ExecutionTelemetry;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;

@@ -1,13 +1,15 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.SessionSecurity;
+import org.streamagent.domain.security.TenantGovernance;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.security.*;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Stream;

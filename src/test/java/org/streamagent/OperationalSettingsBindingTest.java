@@ -1,38 +1,40 @@
 package org.streamagent;
 
+import org.streamagent.runtime.RuntimeMaintenanceSettings;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
-import org.streamagent.security.TenantAdminAccountSettings;
-import org.streamagent.tools.ToolConcurrencySettings;
+import org.streamagent.domain.security.TenantAdminAccountSettings;
+import org.streamagent.worker.tools.ToolConcurrencySettings;
 import static org.junit.jupiter.api.Assertions.*;
 
 class OperationalSettingsBindingTest {
     @Configuration(proxyBeanMethods=false)
-    @EnableConfigurationProperties({RuntimeMaintenanceSettings.class,ToolConcurrencySettings.class,TenantAdminAccountSettings.class,org.streamagent.output.OutputMaintenanceSettings.class,org.streamagent.output.OutputResilienceSettings.class,org.streamagent.output.ProjectionRateSettings.class,org.streamagent.output.ActiveProjectionSettings.class,org.streamagent.output.RedisRecoverySettings.class})
+    @EnableConfigurationProperties({RuntimeMaintenanceSettings.class,ToolConcurrencySettings.class,TenantAdminAccountSettings.class,org.streamagent.infrastructure.output.OutputMaintenanceSettings.class,org.streamagent.infrastructure.output.OutputResilienceSettings.class,org.streamagent.infrastructure.output.ProjectionRateSettings.class,org.streamagent.infrastructure.output.ActiveProjectionSettings.class,org.streamagent.infrastructure.output.RedisRecoverySettings.class})
     static class Settings {}
     final ApplicationContextRunner runner=new ApplicationContextRunner().withUserConfiguration(Settings.class);
     @Test void outputLeasePartialOverridesPreserveOtherDefaults() {
         runner.withPropertyValues("agent.output.maintenance.lease-ms=6000","agent.output.maintenance.work-budget-ms=1000").run(context->{
-            assertNull(context.getStartupFailure());assertEquals(new org.streamagent.output.OutputMaintenanceSettings(6000,1000,1000,1000,30000),context.getBean(org.streamagent.output.OutputMaintenanceSettings.class));
+            assertNull(context.getStartupFailure());assertEquals(new org.streamagent.infrastructure.output.OutputMaintenanceSettings(6000,1000,1000,1000,30000),context.getBean(org.streamagent.infrastructure.output.OutputMaintenanceSettings.class));
         });
     }
     @Test void outputResilienceOverridesBindWithDefaults() {
         runner.withPropertyValues("agent.output.resilience.cache-failure-threshold=2","agent.output.resilience.fallback-reads-per-second=123").run(context->{
-            assertNull(context.getStartupFailure());assertEquals(new org.streamagent.output.OutputResilienceSettings(2,16,1000,30000,8,123,64,100),context.getBean(org.streamagent.output.OutputResilienceSettings.class));
+            assertNull(context.getStartupFailure());assertEquals(new org.streamagent.infrastructure.output.OutputResilienceSettings(2,16,1000,30000,8,123,64,100),context.getBean(org.streamagent.infrastructure.output.OutputResilienceSettings.class));
         });
     }
     @Test void projectionRateOverridesBindWithDefaults() {
-        runner.withPropertyValues("agent.output.projection-rate.events-per-second=17").run(context->{assertNull(context.getStartupFailure());assertEquals(new org.streamagent.output.ProjectionRateSettings(17,256),context.getBean(org.streamagent.output.ProjectionRateSettings.class));});
+        runner.withPropertyValues("agent.output.projection-rate.events-per-second=17").run(context->{assertNull(context.getStartupFailure());assertEquals(new org.streamagent.infrastructure.output.ProjectionRateSettings(17,256),context.getBean(org.streamagent.infrastructure.output.ProjectionRateSettings.class));});
     }
     @Test void activeRepairCadenceIsBound() {
-        runner.withPropertyValues("agent.output.active.repair-every=3").run(context->{assertNull(context.getStartupFailure());assertEquals(new org.streamagent.output.ActiveProjectionSettings(3),context.getBean(org.streamagent.output.ActiveProjectionSettings.class));});
+        runner.withPropertyValues("agent.output.active.repair-every=3").run(context->{assertNull(context.getStartupFailure());assertEquals(new org.streamagent.infrastructure.output.ActiveProjectionSettings(3),context.getBean(org.streamagent.infrastructure.output.ActiveProjectionSettings.class));});
     }
     @Test void redisRecoveryBoundsAreBound() {
-        runner.withPropertyValues("agent.redis.recovery.reconnect-max-ms=750").run(context->{assertNull(context.getStartupFailure());assertEquals(new org.streamagent.output.RedisRecoverySettings(100,750),context.getBean(org.streamagent.output.RedisRecoverySettings.class));});
+        runner.withPropertyValues("agent.redis.recovery.reconnect-max-ms=750").run(context->{assertNull(context.getStartupFailure());assertEquals(new org.streamagent.infrastructure.output.RedisRecoverySettings(100,750),context.getBean(org.streamagent.infrastructure.output.RedisRecoverySettings.class));});
     }
     @Test void defaultsStillApplyWhenNoOverrideIsProvided() {
         runner.run(context->{assertNull(context.getStartupFailure());assertEquals(new RuntimeMaintenanceSettings(),context.getBean(RuntimeMaintenanceSettings.class));assertEquals(new ToolConcurrencySettings(),context.getBean(ToolConcurrencySettings.class));assertEquals(new TenantAdminAccountSettings(),context.getBean(TenantAdminAccountSettings.class));});

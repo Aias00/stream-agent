@@ -1,15 +1,17 @@
 package org.streamagent;
 
+import org.streamagent.worker.tools.ToolEngine;
+import org.streamagent.worker.tools.ToolRegistry;
+
 import com.fasterxml.jackson.databind.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.*;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.*;
-import org.streamagent.model.Models;
-import org.streamagent.tools.*;
-import org.streamagent.security.SessionSecurity;
-import org.streamagent.durable.DurableStore;
+import org.streamagent.domain.model.Models;
+import org.streamagent.domain.security.SessionSecurity;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import reactor.core.publisher.*;
 import java.net.*;
 import java.net.http.*;

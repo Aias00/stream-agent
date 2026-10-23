@@ -7,8 +7,8 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.tracing.*;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
-import org.streamagent.observability.ExecutionTelemetry;
-import org.streamagent.observability.FailureDiagnostics;
+import org.streamagent.infrastructure.observability.ExecutionTelemetry;
+import org.streamagent.infrastructure.observability.FailureDiagnostics;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Map;
@@ -24,7 +24,7 @@ class FailureDiagnosticsTest {
         @Override public String toString(){throw new AssertionError("diagnostics must not render Throwable");}
     }
     private static StackTraceElement source(String method,String file) {
-        return new StackTraceElement("org.streamagent.durable.DurableStore",method,file,123);
+        return new StackTraceElement("org.streamagent.infrastructure.persistence.DurableStore",method,file,123);
     }
     @Test void extractsSqlNextExceptionAndTrustedSourceWithoutMessagesOrFilenames() {
         var wrapper=new IllegalStateException(SECRET);
@@ -37,7 +37,7 @@ class FailureDiagnosticsTest {
         assertEquals(IllegalStateException.class.getName(),data.get("error.exception_class"));
         assertEquals(MessageForbiddenSql.class.getName(),data.get("error.root_class"));
         assertEquals("40001",data.get("error.sql_state"));assertEquals("1213",data.get("error.sql_vendor_code"));
-        assertEquals("org.streamagent.durable.DurableStore#lock:123",data.get("error.source"));
+        assertEquals("org.streamagent.infrastructure.persistence.DurableStore#lock:123",data.get("error.source"));
         assertFalse(data.toString().contains(SECRET));
         assertThrows(UnsupportedOperationException.class,()->data.put("unsafe",SECRET));
     }
@@ -72,7 +72,7 @@ class FailureDiagnosticsTest {
             cause.setStackTrace(new StackTraceElement[]{source("accept",SECRET+".java")});
             try(var scope=telemetry.open("agent.run","",Map.of("run.id","safe-run"))) {scope.error("execution_failed",new IllegalStateException(SECRET,cause));}
             verify(span).tag("error.type","execution_failed");verify(span).tag("error.sql_state","40001");verify(span).tag("error.sql_vendor_code","1213");
-            verify(span).tag("error.source","org.streamagent.durable.DurableStore#accept:123");
+            verify(span).tag("error.source","org.streamagent.infrastructure.persistence.DurableStore#accept:123");
             verify(span,never()).error(any(Throwable.class));verify(span).end();
             var tags=org.mockito.ArgumentCaptor.forClass(String.class);verify(span,atLeastOnce()).tag(anyString(),tags.capture());
             assertTrue(tags.getAllValues().stream().noneMatch(value->value.contains(SECRET)));

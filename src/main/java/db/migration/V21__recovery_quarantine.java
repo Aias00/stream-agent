@@ -2,7 +2,7 @@ package db.migration;
 
 import org.flywaydb.core.api.migration.BaseJavaMigration;
 import org.flywaydb.core.api.migration.Context;
-import org.streamagent.recovery.RecoveryState;
+import org.streamagent.infrastructure.recovery.RecoveryState;
 
 public class V21__recovery_quarantine extends BaseJavaMigration {
     @Override public void migrate(Context context)throws Exception {

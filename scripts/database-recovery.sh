@@ -26,4 +26,4 @@ recovery_jar="${AGENT_RECOVERY_JAR:-$recovery_root/target/stream-agent-0.1.0-SNA
 recovery_java=java
 if [[ -n ${JAVA_HOME:-} ]]; then recovery_java="$JAVA_HOME/bin/java"; fi
 if [[ ! -f "$recovery_jar" ]]; then printf '%s\n' 'Build the application JAR or set AGENT_RECOVERY_JAR.' >&2; exit 2; fi
-exec "$recovery_java" -Xmx512m -Dloader.main=org.streamagent.recovery.DatabaseRecovery -cp "$recovery_jar" org.springframework.boot.loader.launch.PropertiesLauncher "$@"
+exec "$recovery_java" -Xmx512m -Dloader.main=org.streamagent.infrastructure.recovery.DatabaseRecovery -cp "$recovery_jar" org.springframework.boot.loader.launch.PropertiesLauncher "$@"

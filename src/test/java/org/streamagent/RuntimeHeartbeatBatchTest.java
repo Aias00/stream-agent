@@ -1,10 +1,15 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.output.AudioStorage;
+import org.streamagent.infrastructure.output.OutputLog;
+import org.streamagent.infrastructure.transport.TransportSettings;
+import org.streamagent.runtime.RuntimeMaintenanceSettings;
+import org.streamagent.runtime.SessionRuntime;
+
 import io.grpc.stub.ServerCallStreamObserver;
 import org.junit.jupiter.api.Test;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.observability.ExecutionTelemetry;
-import org.streamagent.output.*;
+import org.streamagent.infrastructure.persistence.DurableStore;
+import org.streamagent.infrastructure.observability.ExecutionTelemetry;
 import org.streamagent.proto.*;
 import java.util.*;
 import java.util.concurrent.*;

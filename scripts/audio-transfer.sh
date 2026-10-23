@@ -24,4 +24,4 @@ transfer_jar="${AGENT_AUDIO_TRANSFER_JAR:-$transfer_root/target/stream-agent-0.1
 transfer_java=java
 if [[ -n ${JAVA_HOME:-} ]]; then transfer_java="$JAVA_HOME/bin/java"; fi
 if [[ ! -f "$transfer_jar" ]]; then printf '%s\n' 'Build the application JAR or set AGENT_AUDIO_TRANSFER_JAR.' >&2; exit 2; fi
-exec "$transfer_java" -Xmx512m -Dloader.main=org.streamagent.recovery.AudioTransfer -cp "$transfer_jar" org.springframework.boot.loader.launch.PropertiesLauncher "$@"
+exec "$transfer_java" -Xmx512m -Dloader.main=org.streamagent.infrastructure.recovery.AudioTransfer -cp "$transfer_jar" org.springframework.boot.loader.launch.PropertiesLauncher "$@"

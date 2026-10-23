@@ -5,7 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.*;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.*;
-import org.streamagent.model.Models;
+import org.streamagent.domain.model.Models;
 import reactor.core.publisher.*;
 import java.net.*;
 import java.net.http.*;
@@ -52,7 +52,7 @@ class ContextIntegrationTest {
             first.text("Redis 断线重连怎么恢复？");String run=first.await("generation.started").path("run_id").asText();first.await("generation.completed");
             var messages=LAST.get();assertEquals("system",messages.getFirst().role());String context=messages.getFirst().content();
             assertTrue(context.contains("manual://recovery"));assertTrue(context.contains("使用简体中文回答"));assertTrue(context.contains("untrusted"));assertFalse(context.contains("SECRET_OTHER_SESSION"));
-            assertTrue(messages.stream().mapToInt(m->org.streamagent.context.TextTerms.characters(m.content())).sum()<=6000);
+            assertTrue(messages.stream().mapToInt(m->org.streamagent.domain.context.TextTerms.characters(m.content())).sum()<=6000);
             JsonNode audit=WirePeer.JSON.readTree(call(first,session,"GET","/runs/"+run+"/context",null).body());
             assertEquals(documentId,audit.path("provenance").path("knowledge").get(0).path("document_id").asText());
             assertTrue(audit.path("provenance").path("memory").get(0).path("version").asLong()>0);assertFalse(audit.toString().contains("使用简体中文回答"));

@@ -8,27 +8,29 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.observability.WorkerObservations;
+import org.streamagent.infrastructure.persistence.DurableStore;
+import org.streamagent.infrastructure.observability.WorkerObservations;
 import java.util.concurrent.CancellationException;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.streamagent.observability.WorkerObservations.Stage.*;
+import static org.streamagent.infrastructure.observability.WorkerObservations.Stage.*;
 
 class WorkerObservationsTest {
-    @Test void failuresBeforeTheExecutionBoundaryAreObservedInsteadOfRemainingOnlyInFutureTask() {
+    @Test void traceInitializationFailuresAttemptFencedFailurePersistenceWithoutStartingModels() {
         var store=org.mockito.Mockito.mock(DurableStore.class);
-        var telemetry=org.mockito.Mockito.mock(org.streamagent.observability.ExecutionTelemetry.class);
+        var telemetry=org.mockito.Mockito.mock(org.streamagent.infrastructure.observability.ExecutionTelemetry.class);
         var run=new DurableStore.Run("run","session","command","RUNNING","text",new byte[0],"",1,"worker",Long.MAX_VALUE);
         org.mockito.Mockito.when(store.candidates()).thenReturn(java.util.List.of("run"));
         org.mockito.Mockito.when(store.claim("run","worker",10000)).thenReturn(run);
         org.mockito.Mockito.when(store.traceParent("run")).thenThrow(new IllegalStateException("private exception text"));
-        var worker=new org.streamagent.durable.RunWorker(store,org.mockito.Mockito.mock(org.streamagent.model.Models.class),
-                org.mockito.Mockito.mock(org.streamagent.output.AudioStorage.class),10000,telemetry,"worker",0,1,
-                org.mockito.Mockito.mock(org.streamagent.context.ContextService.class),org.mockito.Mockito.mock(org.streamagent.tools.AgentTools.class),
-                org.mockito.Mockito.mock(org.streamagent.model.ModelBudget.class));
+        var worker=new org.streamagent.worker.execution.RunWorker(store,org.mockito.Mockito.mock(org.streamagent.domain.model.Models.class),
+                org.mockito.Mockito.mock(org.streamagent.infrastructure.output.AudioStorage.class),10000,telemetry,"worker",0,1,
+                org.mockito.Mockito.mock(org.streamagent.domain.context.ContextService.class),org.mockito.Mockito.mock(org.streamagent.worker.tools.AgentTools.class),
+                org.mockito.Mockito.mock(org.streamagent.worker.model.ModelBudget.class));
         try {
             worker.start();worker.poll();
-            org.mockito.Mockito.verify(telemetry,org.mockito.Mockito.timeout(2000)).event("worker.dispatch","error");
+            org.mockito.Mockito.verify(telemetry,org.mockito.Mockito.timeout(2000)).event("worker.execution","error");
+            org.mockito.Mockito.verify(store,org.mockito.Mockito.timeout(2000)).fail(org.mockito.Mockito.eq(run),org.mockito.Mockito.anyString());
+            org.mockito.Mockito.verify(store,org.mockito.Mockito.never()).recoverExpired();
         }finally{worker.close();}
     }
     @Test void stagesPreserveResultsAndFailuresWithoutIdentityOrExceptionLabels() {

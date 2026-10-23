@@ -1,9 +1,15 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.output.ActiveProjection;
+import org.streamagent.infrastructure.output.ActiveProjectionSettings;
+import org.streamagent.infrastructure.output.OutputLog;
+import org.streamagent.infrastructure.output.OutputMaintenance;
+import org.streamagent.infrastructure.output.OutputMaintenanceSettings;
+import org.streamagent.infrastructure.output.RedisOutputCache;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.output.*;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import org.streamagent.proto.ServerEvent;
 import java.util.*;
 import java.util.concurrent.*;

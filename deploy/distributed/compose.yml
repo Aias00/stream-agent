@@ -114,7 +114,6 @@ x-agent: &agent
     AGENT_MODELS_MAX_RUN_TOKENS: ${AGENT_MODELS_MAX_RUN_TOKENS:-64000}
     AGENT_MODELS_MODE: ${AGENT_MODELS_MODE:-fake}
     AGENT_MODELS_BASE_URL: ${AGENT_MODELS_BASE_URL:-https://api.openai.com/v1}
-    AGENT_MODELS_API_KEY: ${AGENT_MODELS_API_KEY:-}
     AGENT_MODELS_CHAT_MODEL: ${AGENT_MODELS_CHAT_MODEL:-}
     AGENT_MODELS_TTS_ENABLED: "false"
     AGENT_AUDIO_STORAGE_BACKEND: ${AGENT_AUDIO_STORAGE_BACKEND:-local}
@@ -194,6 +193,7 @@ services:
     environment:
       <<: *environment
       AGENT_ROLE: worker
+      AGENT_MODELS_API_KEY: ${AGENT_MODELS_API_KEY:-}
   ingress:
     image: nginx:1.28-alpine
     restart: unless-stopped

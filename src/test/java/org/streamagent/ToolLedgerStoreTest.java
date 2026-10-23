@@ -1,8 +1,10 @@
 package org.streamagent;
 
+import org.streamagent.worker.tools.ToolEngine;
+import org.streamagent.infrastructure.persistence.ToolLedger;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.streamagent.tools.*;
 import java.util.concurrent.CancellationException;
 import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
@@ -25,7 +27,7 @@ class ToolLedgerStoreTest {
             var first=ledger.start(run,1,"call_a","write_fixture","{\"a\":1,\"b\":2}","schema",true);ledger.finish(run,first.id(),"COMPLETED","{\"id\":42}","");
             var duplicate=ledger.start(run,2,"call_b","write_fixture","{\"b\":2.0,\"a\":1.0}","schema",true);assertTrue(duplicate.cached());assertEquals("{\"id\":42}",duplicate.result());assertEquals("deduplicated_write",ledger.calls(binding.sessionId(),run.id()).get(1).get("error_code"));
             var uncertain=ledger.start(run,3,"call_c","write_fixture","{\"a\":3}","schema",true);ledger.finish(run,uncertain.id(),"UNKNOWN","{}","timeout");
-            assertThrows(ToolEngine.UncertainOutcome.class,()->ledger.start(run,4,"call_d","write_fixture","{\"a\":3}","schema",true));
+            assertThrows(ToolLedger.UncertainOutcome.class,()->ledger.start(run,4,"call_d","write_fixture","{\"a\":3}","schema",true));
         }
     }
 

@@ -1,12 +1,14 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.OrganizationAccess;
+import org.streamagent.domain.security.TenantGovernance;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.streamagent.admin.AdminAudit;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.security.*;
+import org.streamagent.domain.admin.AdminAudit;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;

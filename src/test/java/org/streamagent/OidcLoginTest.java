@@ -1,5 +1,13 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.CredentialHasher;
+import org.streamagent.domain.security.OidcSettings;
+import org.streamagent.domain.security.OrganizationAccess;
+import org.streamagent.domain.security.SessionSecurity;
+import org.streamagent.domain.security.UserLoginSettings;
+import org.streamagent.domain.security.UserLogins;
+import org.streamagent.domain.security.OidcLogin;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nimbusds.jose.*;
 import com.nimbusds.jose.crypto.RSASSASigner;
@@ -12,7 +20,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.streamagent.security.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -67,7 +74,7 @@ class OidcLoginTest {
             var account=s.bind("alice","subject-alice");var cookie=s.finish(provider.begin(s.first,"team",null));var token=s.token(cookie);var orgs=s.base.organization.org;
             if(wholeOrganization){var org=orgs.organization("team");var disabled=orgs.update(new OrganizationAccess.Organization("team",org.revision(),org.name(),true,false,0),"admin");orgs.update(new OrganizationAccess.Organization("team",disabled.revision(),org.name(),true,true,0),"admin");}
             else {var member=orgs.member("team",account.userId());var disabled=orgs.updateMember("team",new OrganizationAccess.Member(member.userId(),member.revision(),member.displayName(),false,member.roleIds(),0),"admin");orgs.updateMember("team",new OrganizationAccess.Member(member.userId(),disabled.revision(),member.displayName(),true,member.roleIds(),0),"admin");}
-            assertThrows(org.streamagent.durable.DurableStore.ProtocolException.class,()->s.identity(token));assertEquals(401,assertThrows(UserLogins.Rejected.class,()->s.token(cookie)).status);
+            assertThrows(org.streamagent.infrastructure.persistence.DurableStore.ProtocolException.class,()->s.identity(token));assertEquals(401,assertThrows(UserLogins.Rejected.class,()->s.token(cookie)).status);
             assertNotNull(s.identity(s.token(s.finish(provider.begin(s.first,"team",null)))));
         }
     }
@@ -227,7 +234,7 @@ class OidcLoginTest {
                 var failure=assertThrows(ExecutionException.class,()->pending.get(10,TimeUnit.SECONDS));
                 assertInstanceOf(UserLogins.Rejected.class,failure.getCause());
                 assertEquals(sessions,f.db.queryForObject("SELECT COUNT(*) FROM agent_login_session",Long.class));
-                assertThrows(org.streamagent.durable.DurableStore.ProtocolException.class,()->s.identity(existing));
+                assertThrows(org.streamagent.infrastructure.persistence.DurableStore.ProtocolException.class,()->s.identity(existing));
                 assertThrows(UserLogins.Rejected.class,()->s.finish(attempt));
                 assertEquals(2,provider.exchanges.get(),"the consumed flow must not exchange another code on retry");
             }

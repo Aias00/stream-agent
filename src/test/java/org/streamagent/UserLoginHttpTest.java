@@ -99,7 +99,7 @@ class UserLoginHttpTest {
     }
     Map<String,String> proofs(Login l){return Map.of("Origin",base(),"Cookie",l.cookie(),"X-CSRF-Token",l.csrf());}
 
-    @Autowired org.streamagent.durable.DatabaseTasks databaseTasks;
+    @Autowired org.streamagent.gateway.http.DatabaseTasks databaseTasks;
     @Test void admissionExhaustionReturnsRetryableJsonWithoutInvalidatingLogin()throws Exception {
         var a=admin();String tenant="login-admission-busy";provision(a,tenant,"Alice",false);var login=login(tenant,"Alice");
         var entered=new java.util.concurrent.CountDownLatch(2);var release=new java.util.concurrent.CountDownLatch(1);

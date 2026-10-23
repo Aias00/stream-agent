@@ -1,12 +1,15 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.OrganizationAccess;
+import org.streamagent.domain.security.SessionSecurity;
+import org.streamagent.domain.security.SharedKnowledge;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.streamagent.context.KnowledgeService;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.security.*;
+import org.streamagent.domain.context.KnowledgeService;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Stream;
@@ -134,7 +137,7 @@ class SharedKnowledgeTest {
         try(var f=new DurableStoreTest.Fixture(backend);var pool=Executors.newVirtualThreadPerTaskExecutor()) {
             var x=new Setup(f);x.library("a","team",Set.of("alice"),Set.of());x.ingest("a","team","orchid shared");var c=x.session("a","alice");var b=x.s.attach(c);
             var entered=new CountDownLatch(1);var release=new CountDownLatch(1);var writing=new CountDownLatch(1);
-            var read=pool.submit(()->x.shared.retrieve(c.session_id(),chunks->{entered.countDown();try{assertTrue(release.await(10,TimeUnit.SECONDS));}catch(InterruptedException ex){throw new RuntimeException(ex);}var chunk=chunks.getFirst();return List.of(new org.streamagent.context.Retriever.Hit(chunk.id(),chunk.document(),chunk.title(),chunk.source(),1,chunk.body()));}));
+            var read=pool.submit(()->x.shared.retrieve(c.session_id(),chunks->{entered.countDown();try{assertTrue(release.await(10,TimeUnit.SECONDS));}catch(InterruptedException ex){throw new RuntimeException(ex);}var chunk=chunks.getFirst();return List.of(new org.streamagent.domain.context.Retriever.Hit(chunk.id(),chunk.document(),chunk.title(),chunk.source(),1,chunk.body()));}));
             assertTrue(entered.await(10,TimeUnit.SECONDS));
             var write=pool.submit(()->{writing.countDown();return x.replace("a","team",false,Set.of("alice"),Set.of(),Set.of("default"));});assertTrue(writing.await(10,TimeUnit.SECONDS));
             assertThrows(TimeoutException.class,()->write.get(150,TimeUnit.MILLISECONDS));release.countDown();assertEquals(1,read.get(10,TimeUnit.SECONDS).size());assertFalse(write.get(10,TimeUnit.SECONDS).enabled());
@@ -161,20 +164,20 @@ class SharedKnowledgeTest {
             var c=x.session("a","alice");var binding=x.s.attach(c);
             var narrow=new SessionSecurity.Identity("a","alice",Set.of("runs:read","runs:execute"),Map.of(),System.currentTimeMillis()+120000);
             var run=f.store.claim(f.store.accept(binding,DurableStoreTest.command(1,"orchid"),narrow).runId(),"context-worker",10000);
-            var telemetry=new org.streamagent.observability.ExecutionTelemetry(io.micrometer.tracing.Tracer.NOOP,meters);
-            var memory=new org.streamagent.context.MemoryService(f.db,f.store,new org.streamagent.deployment.DeploymentSettings("all"));
-            var context=new org.streamagent.context.ContextService(x.knowledge,memory,f.store,f.db,telemetry,true,false,16000,x.s.json);ReflectionTestUtils.setField(context,"security",x.s.security);
+            var telemetry=new org.streamagent.infrastructure.observability.ExecutionTelemetry(io.micrometer.tracing.Tracer.NOOP,meters);
+            var memory=new org.streamagent.domain.context.MemoryService(f.db,f.store,new org.streamagent.bootstrap.deployment.DeploymentSettings("all"));
+            var context=new org.streamagent.domain.context.ContextService(x.knowledge,memory,f.store,f.db,telemetry,true,false,16000,x.s.json);ReflectionTestUtils.setField(context,"security",x.s.security);
             try(var ignored=x.s.security.openRunPermissions(run)) {
                 assertFalse(f.store.json(context.prepare(run,"orchid","")).contains("SHARED_REFERENCE"));
                 assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM agent_session_knowledge WHERE session_id=?",Integer.class,c.session_id()));
             }
             var wider=f.store.claim(f.store.accept(binding,DurableStoreTest.command(2,"orchid")).runId(),"context-worker",10000);
             assertTrue(f.store.json(context.prepare(wider,"orchid","")).contains("SHARED_REFERENCE"));
-            var settings=new org.streamagent.tools.ToolSettings(true,false,List.of("knowledge_search"),8,3,20000,8000,24000,"");
-            var registry=new org.streamagent.tools.ToolRegistry(settings,f.store,x.knowledge,memory,x.s.json);ReflectionTestUtils.setField(registry,"security",x.s.security);
+            var settings=new org.streamagent.domain.tools.ToolSettings(true,false,List.of("knowledge_search"),8,3,20000,8000,24000,"");
+            var registry=new org.streamagent.worker.tools.ToolRegistry(settings,f.store,x.knowledge,memory,x.s.json);ReflectionTestUtils.setField(registry,"security",x.s.security);
             assertTrue(registry.snapshot(c.session_id()).containsKey("knowledge_search"));
             var tool=registry.snapshot(c.session_id()).get("knowledge_search");
-            assertTrue(f.store.json(tool.invoker().invoke(new org.streamagent.tools.ToolRegistry.Invocation(wider,"shared-call",System.nanoTime()+TimeUnit.SECONDS.toNanos(10),""),x.s.json.readTree("{\"query\":\"orchid\"}"))).contains("SHARED_REFERENCE"));
+            assertTrue(f.store.json(tool.invoker().invoke(new org.streamagent.worker.tools.ToolRegistry.Invocation(wider,"shared-call",System.nanoTime()+TimeUnit.SECONDS.toNanos(10),""),x.s.json.readTree("{\"query\":\"orchid\"}"))).contains("SHARED_REFERENCE"));
             x.replace("a","team",false,Set.of("alice"),Set.of(),Set.of("default"));
             assertFalse(f.store.fenced(wider,()->fail("stale shared context must not be committed")));
             assertThrows(DurableStore.ProtocolException.class,()->registry.snapshot(c.session_id()));

@@ -22,7 +22,7 @@
 
 这些时间可重叠，不能相加当作端到端耗时；事务总时间包含获取连接、begin、回调及完成，commit 包含 Spring 完成回调，不是纯服务端 COMMIT 时间。没有覆盖所有独立 TransactionTemplate。JDBC 获取和占用继续使用已有 `hikaricp_connections_acquire_seconds` / `hikaricp_connections_usage_seconds`、pending、timeout，避免更换 DataSource 身份破坏事务连接复用。角色实例须从部署采集标签区分。
 
-另外修复了一个错误可见性缺口：Worker 主执行 try 之前的 trace 查询或初始化异常，会留在 FutureTask；原 done 回调只移除运行记录，不读取异常。现在记录固定 `worker.dispatch/error` 和脱敏 FailureDiagnostics，保留 Run ID 便于关联。它不自动重做任务、不改变状态或延长执行租约，也不能证明历史 JDBC 超时都来自此处。
+Worker 的 trace 查询、追踪初始化与模型执行现在共用异常边界。初始化失败会记录固定 `worker.execution/error` 和脱敏 FailureDiagnostics，并尝试通过原有 fencing 校验写入失败状态；若数据库仍不可用，则记录 `worker.failure_persistence/error`，交由原有租约过期恢复流程处理。FutureTask 的 done 回调继续捕获逃逸异常。该处理不自动重做任务、不延长执行租约，也不能证明历史 JDBC 超时都来自此处。
 
 ## 等待或超时时保留现场
 

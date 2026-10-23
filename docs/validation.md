@@ -1427,3 +1427,19 @@ HTTP 用例使用非 localhost 的测试域名映射到 loopback，明确验证 
 按用户要求，本机未启动服务、未运行测试或压测。Java 21 执行 `mvn -B -Dfrontend.skip=true -Dgrpc.codegen.version=1.78.0 -DskipTests test-compile` 编译通过；Node 语法检查、三个 Python 文件的 AST 解析、配置 JSON 解析和 `git diff --check` 通过。新增 Java / Python 回归用例尚未执行；以上结果仅证明编译与语法检查通过。
 
 历史 JDBC 偶发超时的根因仍未确定；五万连接持续一小时、并发阶梯吞吐、P95 / P99、真实执行并发和故障时诊断证据均待验收环境运行，Issue 不据此判为解决。
+
+
+## 后端包层级重构（运行验收待执行）
+
+2026-10-23 在已推送的 `aacdaf4` 上整理 Gateway / Runtime / Worker、共享业务和基础设施包，配置装配集中到 bootstrap，保留根 Application 和单 JAR 部署方式。模型接口、共享配置、HTTP 客户端和工具账本移到共享边界；恢复脚本和测试源码引用同步更新。业务指标 HTTP 接口及 HTTP 数据库辅助组件限定为 Gateway，Actuator 角色策略不变。结构及约束见[后端目录与角色边界](backend-packages.md)。
+
+本机只进行静态与编译检查，不运行测试、服务或压测。源码边界检查和 Java 21 `mvn -B -Dfrontend.skip=true -Dgrpc.codegen.version=1.78.0 -DskipTests clean test-compile` 已通过，编译前清理旧产物，同时覆盖生产及测试源码。恢复脚本的 Bash 语法检查和 `git diff --check` 也已通过；运行时角色装配、安全与协议回归仍由后续 CI / 验收环境确认，不能以编译结果替代。
+
+
+## 后端六项稳定性问题修复（测试待执行）
+
+2026-10-23 在包层级重构上继续修改：Worker 续租与停机清理、执行初始化异常的 fenced 失败持久化、gRPC 启动失败资源回收、带租约和共享快照的指标采集、分批且跳过锁的独立过期任务恢复、模型客户端的 Worker 角色隔离。新增 V32 共享指标快照迁移；部署行为和配置边界见[后端目录说明](backend-packages.md#稳定性与后台任务修复)。
+
+新增或更新回归用例覆盖单任务续租异常、停机资源释放、失败状态持久化不可用、本地槽释放、初始化失败、gRPC 端口占用与无效 TLS / 绑定、模型角色隔离、恢复批次与锁跳过、共享快照复用、租约接管与旧持有者发布拒绝、聚合失败保留旧快照。H2 / MySQL 用例按现有 CI 环境选择后端，当前机器未执行这些测试或启动任何服务。
+
+静态包边界检查及 Java 21 `mvn -B -Dfrontend.skip=true -Dgrpc.codegen.version=1.78.0 -DskipTests clean test-compile` 通过，仅证明生产及测试源码编译通过。V32 的数据库兼容性、角色装配、并发和协议回归仍待 CI / 验收环境运行。历史 JDBC 超时根因与五万连接一小时容量验收仍不判为解决。

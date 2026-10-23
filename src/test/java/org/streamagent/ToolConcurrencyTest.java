@@ -1,5 +1,14 @@
 package org.streamagent;
 
+import org.streamagent.worker.tools.ArgumentsValidator;
+import org.streamagent.worker.tools.ToolConcurrency;
+import org.streamagent.worker.tools.ToolConcurrencySettings;
+import org.streamagent.worker.tools.ToolEngine;
+import org.streamagent.worker.tools.ToolFailure;
+import org.streamagent.infrastructure.persistence.ToolLedger;
+import org.streamagent.worker.tools.ToolRegistry;
+import org.streamagent.domain.tools.ToolSettings;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.tracing.Tracer;
@@ -8,11 +17,10 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.model.Models;
-import org.streamagent.observability.ExecutionTelemetry;
-import org.streamagent.security.SessionSecurity;
-import org.streamagent.tools.*;
+import org.streamagent.infrastructure.persistence.DurableStore;
+import org.streamagent.domain.model.Models;
+import org.streamagent.infrastructure.observability.ExecutionTelemetry;
+import org.streamagent.domain.security.SessionSecurity;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -135,7 +143,7 @@ class ToolConcurrencyTest {
     void expiryRecoversCrashedSlotsAndStaleReleaseCannotDeleteReplacement(String backend) {
         try(var n=new Nodes(backend,1,1,1)) {
             var call=n.call("a","read_fixture");var old=n.first.acquire(call.run(),call.id(),"read_fixture",deadline());
-            var metrics=new org.streamagent.observability.TaskMetrics(n.f.db,n.meters);metrics.collect();assertEquals(1,n.meters.get("agent.tools.permits").gauge().value());
+            var metrics=new org.streamagent.infrastructure.observability.TaskMetrics(n.f.db,n.meters);metrics.collect();assertEquals(1,n.meters.get("agent.tools.permits").gauge().value());
             n.busy(n.other,call,"read_fixture");
             n.f.db.update("UPDATE agent_tool_permit SET lease_until=1 WHERE call_id=?",call.id());
             metrics.collect();assertEquals(0,n.meters.get("agent.tools.permits").gauge().value());
@@ -290,7 +298,7 @@ class ToolConcurrencyTest {
             var newRun=n.run("b");assertTrue(engine.execute(newRun,different,1,Map.of("write_fixture",definition),deadline(),"").contains("\"ok\":true"));
             assertEquals(1,invoked.get());assertEquals(0,n.size());
             var uncertain=new ToolRegistry.Definition("write_fixture","Fixture",schema,true,(ctx,args)->{invoked.incrementAndGet();throw new java.io.IOException("unconfirmed fixture write");},new ArgumentsValidator(schema),null);
-            var writing=n.run("b");assertThrows(ToolEngine.UncertainOutcome.class,()->engine.execute(writing,different,1,Map.of("write_fixture",uncertain),deadline(),""));
+            var writing=n.run("b");assertThrows(ToolLedger.UncertainOutcome.class,()->engine.execute(writing,different,1,Map.of("write_fixture",uncertain),deadline(),""));
             assertEquals("UNKNOWN",n.ledger.calls(writing.sessionId(),writing.id()).getFirst().get("status"));assertEquals(2,invoked.get());assertEquals(0,n.size());
         }
     }

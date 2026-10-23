@@ -1,18 +1,30 @@
 package org.streamagent;
 
+import org.streamagent.domain.context.ContextService;
+import org.streamagent.domain.context.KnowledgeService;
+import org.streamagent.domain.context.MemoryService;
+import org.streamagent.infrastructure.persistence.DurableStore;
+import org.streamagent.worker.execution.RunWorker;
+import org.streamagent.worker.model.CompatibleModels;
+import org.streamagent.worker.model.ModelBudget;
+import org.streamagent.domain.model.ModelSettings;
+import org.streamagent.worker.tools.AgentTools;
+import org.streamagent.worker.tools.ToolConcurrency;
+import org.streamagent.worker.tools.ToolConcurrencySettings;
+import org.streamagent.worker.tools.ToolEngine;
+import org.streamagent.infrastructure.persistence.ToolLedger;
+import org.streamagent.worker.tools.ToolRegistry;
+import org.streamagent.domain.tools.ToolSettings;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.tracing.Tracer;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.streamagent.context.*;
-import org.streamagent.deployment.DeploymentSettings;
-import org.streamagent.durable.*;
-import org.streamagent.model.*;
-import org.streamagent.observability.ExecutionTelemetry;
-import org.streamagent.output.AudioStorage;
+import org.streamagent.bootstrap.deployment.DeploymentSettings;
+import org.streamagent.infrastructure.observability.ExecutionTelemetry;
+import org.streamagent.infrastructure.output.AudioStorage;
 import org.streamagent.proto.ServerEvent;
-import org.streamagent.tools.*;
 import reactor.core.publisher.Mono;
 import reactor.netty.http.server.HttpServer;
 import java.time.Duration;

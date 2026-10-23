@@ -1,13 +1,16 @@
 package org.streamagent;
 
+import org.streamagent.gateway.http.DatabaseTasks;
+import org.streamagent.gateway.http.SessionController;
+import org.streamagent.infrastructure.persistence.DurableStore;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.streamagent.admin.AgentConfiguration;
-import org.streamagent.admin.AgentConfiguration.Configuration;
-import org.streamagent.durable.*;
-import org.streamagent.model.ModelSettings;
+import org.streamagent.domain.admin.AgentConfiguration;
+import org.streamagent.domain.admin.AgentConfiguration.Configuration;
+import org.streamagent.domain.model.ModelSettings;
 import java.util.*;
 import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;

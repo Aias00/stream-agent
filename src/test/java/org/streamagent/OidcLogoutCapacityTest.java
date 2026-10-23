@@ -1,9 +1,11 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.UserLogins;
+import org.streamagent.domain.security.OidcLogin;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.streamagent.security.*;
 import java.util.*;
 import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
@@ -49,7 +51,7 @@ class OidcLogoutCapacityTest {
             OidcBackchannelTest.enable(s);s.bind("alice","subject-alice");var active=OidcBackchannelTest.login(s,p,"a");var identity=s.identity(active);cloneSessions(f,identity.loginSession(),300);
             var credentials=f.store.create("bulk-rollback",identity);var binding=f.store.attach(credentials.session_id(),credentials.resume_token(),credentials.client_stream_id(),0);
             var run=f.store.claim(f.store.accept(binding,DurableStoreTest.command(1,"active during bulk logout"),identity).runId(),"worker",300000);
-            var original=(org.streamagent.admin.AdminAudit)ReflectionTestUtils.getField(s.logins,"audit");var audit=org.mockito.Mockito.spy(original);var calls=new java.util.concurrent.atomic.AtomicInteger();
+            var original=(org.streamagent.domain.admin.AdminAudit)ReflectionTestUtils.getField(s.logins,"audit");var audit=org.mockito.Mockito.spy(original);var calls=new java.util.concurrent.atomic.AtomicInteger();
             org.mockito.Mockito.doAnswer(call->{if(calls.incrementAndGet()==251)throw new IllegalStateException("fixture late audit failure");return call.callRealMethod();}).when(audit).record(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.eq("oidc_backchannel_logout"),org.mockito.ArgumentMatchers.anyMap());ReflectionTestUtils.setField(s.logins,"audit",audit);String token=token(s,p);
             assertEquals(503,assertThrows(UserLogins.Rejected.class,()->s.first.backchannelLogout(token)).status);assertEquals(0,revoked(f));assertTrue(f.store.owns(binding));assertTrue(f.store.active(run));
             assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM agent_oidc_logout_event",Integer.class));assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM agent_admin_audit WHERE action_name='oidc_backchannel_logout'",Integer.class));

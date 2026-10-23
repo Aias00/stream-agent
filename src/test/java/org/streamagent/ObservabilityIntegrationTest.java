@@ -10,7 +10,7 @@ import org.springframework.boot.test.context.*;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.*;
-import org.streamagent.observability.TaskMetrics;
+import org.streamagent.infrastructure.observability.TaskMetrics;
 import java.net.URI;
 import java.net.http.*;
 import java.time.Duration;
@@ -47,7 +47,7 @@ class ObservabilityIntegrationTest {
             var headers=Map.of("Authorization","Bearer "+peer.credentials.path("resume_token").asText(),"X-Client-Stream",peer.credentials.path("client_stream_id").asText());
             String path="/api/sessions/"+peer.credentials.path("session_id").asText()+"/metrics";
             JsonNode before=WirePeer.JSON.readTree(get(path,headers).body());
-            var run=before.path("runs").get(0);String traceParent=run.path("trace_parent").asText();assertTrue(org.streamagent.observability.ExecutionTelemetry.validParent(traceParent));
+            var run=before.path("runs").get(0);String traceParent=run.path("trace_parent").asText();assertTrue(org.streamagent.infrastructure.observability.ExecutionTelemetry.validParent(traceParent));
             String traceId=traceParent.split("-")[1], parentId=traceParent.split("-")[2];
             assertTrue(run.path("started_at").asLong()>=run.path("created_at").asLong());
             assertTrue(run.path("first_output_at").asLong()>=run.path("started_at").asLong());
@@ -59,7 +59,7 @@ class ObservabilityIntegrationTest {
             assertTrue(spans.spans.stream().anyMatch(s->s.getName().equals("agent.stage.llm")&&s.getTraceId().equals(traceId)));
             peer.acks.clear();peer.raw(command);assertEquals("duplicate",peer.acks.poll(3,TimeUnit.SECONDS).path("text").asText());
             JsonNode after=WirePeer.JSON.readTree(get(path,headers).body());assertEquals(before,after);
-            metrics.collect();assertTrue(meters.find("agent.tasks.persisted").tag("status","COMPLETED").gauge().value()>=1);
+            await().atMost(Duration.ofSeconds(12)).untilAsserted(()->{metrics.collect();assertTrue(meters.find("agent.tasks.persisted").tag("status","COMPLETED").gauge().value()>=1);});
             assertEquals(401,get(path,Map.of("Authorization","Bearer wrong","X-Client-Stream",peer.credentials.path("client_stream_id").asText())).statusCode());
             assertEquals(401,get("/api/admin/tasks/summary",Map.of()).statusCode());
             assertEquals(200,get("/api/admin/tasks/summary",Map.of("X-Admin-Key","integration-admin")).statusCode());

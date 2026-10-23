@@ -1,15 +1,17 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.OrganizationAccess;
+import org.streamagent.domain.security.TenantGovernance;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.streamagent.admin.AdminDirectory;
-import org.streamagent.durable.DurableStore;
+import org.streamagent.domain.admin.AdminDirectory;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import org.streamagent.proto.ServerEvent;
-import org.streamagent.security.*;
-import org.streamagent.tools.ToolLedger;
+import org.streamagent.infrastructure.persistence.ToolLedger;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Stream;
@@ -47,7 +49,7 @@ class OrganizationAccessTest {
     @Test void anonymousDeploymentCannotMutateOrganizationStateThroughTheService() {
         var db=org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate.class);
         var governance=org.mockito.Mockito.mock(TenantGovernance.class);var store=org.mockito.Mockito.mock(DurableStore.class);
-        var audit=org.mockito.Mockito.mock(org.streamagent.admin.AdminAudit.class);
+        var audit=org.mockito.Mockito.mock(org.streamagent.domain.admin.AdminAudit.class);
         var service=new OrganizationAccess(db,new com.fasterxml.jackson.databind.ObjectMapper(),governance,store,audit);
         assertThrows(IllegalStateException.class,()->service.update(new OrganizationAccess.Organization("team",0,"Team",true,true,0),"admin"));
         assertThrows(IllegalStateException.class,()->service.updateRole("team",new OrganizationAccess.Role("reader",0,"Reader",true,Set.of(),Set.of(),0),"admin"));

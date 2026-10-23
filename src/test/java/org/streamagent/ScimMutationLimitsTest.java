@@ -1,8 +1,12 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.ScimAccess;
+import org.streamagent.domain.security.ScimMutationLimits;
+import org.streamagent.domain.security.ScimProtocol;
+import org.streamagent.domain.security.ScimSettings;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.streamagent.security.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Stream;

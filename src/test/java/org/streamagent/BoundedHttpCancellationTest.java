@@ -1,7 +1,7 @@
 package org.streamagent;
 
 import org.junit.jupiter.api.Test;
-import org.streamagent.tools.BoundedHttp;
+import org.streamagent.infrastructure.http.BoundedHttp;
 import java.net.URI;
 import java.net.http.*;
 import java.util.concurrent.*;

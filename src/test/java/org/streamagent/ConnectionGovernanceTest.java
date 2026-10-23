@@ -1,12 +1,14 @@
 package org.streamagent;
 
+import org.streamagent.bootstrap.rpc.GrpcTransport;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.*;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.*;
-import org.streamagent.model.Models;
-import org.streamagent.durable.DurableStore;
+import org.streamagent.domain.model.Models;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import reactor.core.publisher.*;
 import java.net.URI;
 import java.net.http.*;

@@ -5,7 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.streamagent.durable.DurableStore;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import org.streamagent.proto.ServerEvent;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -15,7 +15,7 @@ class DurableSequenceReuseTest {
         try(var fixture=new DurableStoreTest.Fixture("h2")) {
             var db=spy(fixture.db);
             var store=new DurableStore(db,new TransactionTemplate(new DataSourceTransactionManager(db.getDataSource())),new ObjectMapper());
-            var telemetry=mock(org.streamagent.observability.ExecutionTelemetry.class);
+            var telemetry=mock(org.streamagent.infrastructure.observability.ExecutionTelemetry.class);
             org.springframework.test.util.ReflectionTestUtils.setField(store,"telemetry",telemetry);
             var session=store.create("reuse-test").session_id();clearInvocations(db);
             store.sessionTransaction(session,()->{

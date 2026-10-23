@@ -5,9 +5,9 @@ import com.nimbusds.jose.*;
 import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jwt.*;
 import org.junit.jupiter.api.Test;
-import org.streamagent.security.SessionSecurity;
-import org.streamagent.tools.ResultValidator;
-import org.streamagent.durable.DurableStore;
+import org.streamagent.domain.security.SessionSecurity;
+import org.streamagent.worker.tools.ResultValidator;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -15,15 +15,15 @@ class SessionSecurityTest {
     @Test void databaseFailureDuringLocalIdentityVerificationIsNotAnInvalidCredential() {
         try(var f=new DurableStoreTest.Fixture("h2")) {
             var security=new SessionSecurity(f.db,new ObjectMapper(),true,SECRET,"test-issuer","test-app");
-            var local=org.mockito.Mockito.mock(org.streamagent.security.UserLogins.class);
+            var local=org.mockito.Mockito.mock(org.streamagent.domain.security.UserLogins.class);
             var beans=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
             beans.registerSingleton("local",local);
-            org.springframework.test.util.ReflectionTestUtils.setField(security,"logins",beans.getBeanProvider(org.streamagent.security.UserLogins.class));
+            org.springframework.test.util.ReflectionTestUtils.setField(security,"logins",beans.getBeanProvider(org.streamagent.domain.security.UserLogins.class));
             org.mockito.Mockito.when(local.enabled()).thenReturn(true);
             var outage=new org.springframework.jdbc.CannotGetJdbcConnectionException("fixture unavailable");
             org.mockito.Mockito.when(local.identity("sa_fixture")).thenThrow(outage);
             assertSame(outage,assertThrows(org.springframework.jdbc.CannotGetJdbcConnectionException.class,()->security.verify("Bearer sa_fixture")));
-            org.mockito.Mockito.doThrow(new org.streamagent.security.UserLogins.Rejected(401,"invalid_login")).when(local).identity("sa_fixture");
+            org.mockito.Mockito.doThrow(new org.streamagent.domain.security.UserLogins.Rejected(401,"invalid_login")).when(local).identity("sa_fixture");
             assertThrows(DurableStore.ProtocolException.class,()->security.verify("Bearer sa_fixture"));
         }
     }

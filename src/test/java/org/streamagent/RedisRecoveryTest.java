@@ -1,11 +1,24 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.output.ActiveProjection;
+import org.streamagent.infrastructure.output.ActiveProjectionSettings;
+import org.streamagent.infrastructure.output.CacheAccess;
+import org.streamagent.infrastructure.output.OutputLog;
+import org.streamagent.infrastructure.output.OutputMaintenance;
+import org.streamagent.infrastructure.output.OutputMaintenanceSettings;
+import org.streamagent.infrastructure.output.OutputReadAdmission;
+import org.streamagent.infrastructure.output.OutputResilienceSettings;
+import org.streamagent.infrastructure.output.ProjectionRate;
+import org.streamagent.infrastructure.output.ProjectionRateSettings;
+import org.streamagent.infrastructure.output.RedisOutputCache;
+import org.streamagent.infrastructure.output.RedisRecoveryConfiguration;
+import org.streamagent.infrastructure.output.RedisRecoverySettings;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.data.redis.RedisProperties;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.streamagent.output.*;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.net.ServerSocket;
 import java.nio.file.*;

@@ -1,14 +1,17 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.output.S3WireServer;
+
+import org.streamagent.infrastructure.output.AudioBlobs;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
-import org.streamagent.output.*;
 import org.streamagent.proto.ServerEvent;
-import org.streamagent.recovery.AudioTransfer;
+import org.streamagent.infrastructure.recovery.AudioTransfer;
 import java.net.URI;
 import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermissions;

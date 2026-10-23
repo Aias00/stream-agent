@@ -1,0 +1,247 @@
+package org.streamagent.worker.execution;
+
+import org.streamagent.domain.execution.ExecutionCancellation;
+import org.streamagent.infrastructure.persistence.DurableStore;
+import org.streamagent.worker.model.ModelBudget;
+import org.streamagent.worker.model.ModelPipeline;
+import org.streamagent.domain.model.Models;
+
+import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.*;
+import org.springframework.stereotype.Component;
+import org.streamagent.proto.ServerEvent;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.stream.Stream;
+import static org.streamagent.infrastructure.observability.WorkerObservations.measure;
+import static org.streamagent.infrastructure.observability.WorkerObservations.Stage.*;
+
+@Component
+@org.streamagent.bootstrap.deployment.EnabledRole("worker")
+public class RunWorker implements org.springframework.context.SmartLifecycle {
+    private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RunWorker.class);
+    private final ModelBudget modelBudget;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.infrastructure.observability.WorkerObservations observations;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.streamagent.infrastructure.output.RedisOutputNotifications notifications;
+    private final DurableStore store;
+    private final Models models;
+    private final org.streamagent.infrastructure.output.AudioStorage blobs;
+    private final org.streamagent.domain.context.ContextService context;
+    private final org.streamagent.worker.tools.AgentTools agentTools;
+    private final long lease;
+    private final org.streamagent.infrastructure.observability.ExecutionTelemetry telemetry;
+    private final String owner;
+    private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
+    private final Map<String, Work> running = new ConcurrentHashMap<>();
+    private volatile boolean closed,draining,started;
+    private final long drainMs;
+    private final int maxActive;
+    private static final class Work {
+        final DurableStore.Run run;
+        final long dispatchedAt=System.nanoTime();
+        final Map<String,org.streamagent.infrastructure.observability.ExecutionTelemetry.Scope> spans=new HashMap<>();
+        String traceParent;
+        final Queue<String[]> steps=new ConcurrentLinkedQueue<>();
+        final ExecutionCancellation cancellation=new ExecutionCancellation();
+        volatile boolean cancelled;
+        volatile Stream<ServerEvent> stream;
+        volatile FutureTask<Void> task;
+        Work(DurableStore.Run run) { this.run=run; }
+        void cancel() {
+            // Interrupting a thread inside H2 FileChannel I/O can close the shared database channel.
+            // Fence writes in the store and cancel the upstream stream without interrupting JDBC.
+            cancelled=true;cancellation.cancel();var s=stream;if(s!=null)s.close();
+        }
+    }
+    public RunWorker(DurableStore store, Models models, org.streamagent.infrastructure.output.AudioStorage blobs, @Value("${agent.worker.lease-ms:10000}") long lease, org.streamagent.infrastructure.observability.ExecutionTelemetry telemetry,@Value("${agent.worker.id:}")String workerId,@Value("${agent.worker.drain-ms:10000}")long drainMs,@Value("${agent.worker.max-active:16}")int maxActive,org.streamagent.domain.context.ContextService context,org.streamagent.worker.tools.AgentTools agentTools,ModelBudget modelBudget) {
+        this.modelBudget=modelBudget;
+        this.agentTools=agentTools;
+        this.context=context;
+        if(drainMs<0 || drainMs>90000 || maxActive<1 || maxActive>256)throw new IllegalArgumentException("invalid worker drain or concurrency limits");
+        this.drainMs=drainMs;this.maxActive=maxActive;
+        this.owner=workerId.isBlank()?UUID.randomUUID().toString():workerId;
+        if(!owner.matches("[A-Za-z0-9_-]{1,36}"))throw new IllegalArgumentException("invalid agent.worker.id");
+        this.store=store;this.models=models;this.blobs=blobs;this.lease=lease;this.telemetry=telemetry;
+        telemetry.gauge("agent.worker.active",v->running.size(),this);
+    }
+    @Scheduled(fixedDelayString="${agent.worker.poll-ms:100}")
+    public synchronized void poll() {
+        if(closed || draining || !started)return;
+        if(notifications!=null && !notifications.available())return;
+        reconcile();
+        for(String id:store.candidates()) {
+            if(notifications!=null && !notifications.available())break;
+            if(running.size()>=maxActive)break;
+            var run=measure(observations,CLAIM,()->store.claim(id,owner,lease));if(run==null)continue;
+            var work=new Work(run);
+            work.task=new FutureTask<>(()-> { execute(work); return null; }) {
+                @Override protected void done() {
+                    running.remove(run.id(),work);
+                    try{get();}
+                    catch(ExecutionException failure){
+                        telemetry.event("worker.dispatch","error");
+                        LOG.warn("Worker task escaped execution boundary run_id={} error_detail={}",run.id(),org.streamagent.infrastructure.observability.FailureDiagnostics.describe(failure.getCause()));
+                    }
+                    catch(CancellationException ignored){}
+                    catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+                }
+            };
+            running.put(id,work); threads.execute(work.task);
+        }
+    }
+    @Scheduled(fixedDelayString="${agent.worker.renew-ms:2000}")
+    public void renew() { renewUntil(Long.MAX_VALUE); }
+    private void renewUntil(long deadline) {
+        for(var work:running.values()) {
+            if(closed || System.nanoTime()>=deadline)return;
+            try{if(!store.renew(work.run,lease))cancel(work);}
+            catch(RuntimeException failure){report("worker.renew",work.run,failure);}
+        }
+    }
+    @Scheduled(fixedDelayString="${agent.worker.recovery-ms:1000}")
+    public void recover() {
+        if(!closed && !draining && started)store.recoverExpired(recoveryBatch,recoveryBudgetMs);
+    }
+    @Value("${agent.worker.recovery-batch:32}") private int recoveryBatch=32;
+    @Value("${agent.worker.recovery-budget-ms:250}") private long recoveryBudgetMs=250;
+    @jakarta.annotation.PostConstruct void validateRecovery() {
+        if(recoveryBatch<1 || recoveryBatch>256 || recoveryBudgetMs<1 || recoveryBudgetMs>5000)
+            throw new IllegalArgumentException("invalid worker recovery limits");
+    }
+    public void reconcile() {
+        for(var work:running.values())try{if(!store.active(work.run))cancel(work);}
+        catch(RuntimeException failure){report("worker.reconcile",work.run,failure);}
+    }
+    private void cancel(Work work) {
+        try{work.cancel();}catch(RuntimeException failure){report("worker.cancel",work.run,failure);}
+    }
+    private void report(String operation,DurableStore.Run run,Throwable failure) {
+        LOG.warn("operation={} run_id={} error_detail={}",operation,run.id(),org.streamagent.infrastructure.observability.FailureDiagnostics.describe(failure));
+        try{telemetry.event(operation,"error");}catch(RuntimeException ignored){}
+    }
+    private void execute(Work work) {
+        var run=work.run;
+        org.streamagent.infrastructure.observability.ExecutionTelemetry.Scope execution=null;
+        try {
+            if(observations!=null)observations.record(DISPATCH,System.nanoTime()-work.dispatchedAt);
+            execution=telemetry.open("agent.run",measure(observations,TRACE_CONTEXT,()->store.traceParent(run.id())),Map.of("run.id",run.id(),"session.id",run.sessionId(),"execution.epoch",String.valueOf(run.epoch())));
+            work.traceParent=execution.parent();
+            executeBody(work,execution);
+        }catch(Exception ex) {
+            if(!closed && !work.cancelled && !(ex instanceof CancellationException))report("worker.execution",run,ex);
+            if(execution!=null)try {
+                if(closed || work.cancelled || ex instanceof CancellationException)execution.cancelled();else execution.error("execution_failed",ex);
+            }catch(RuntimeException observationFailure){report("worker.telemetry",run,observationFailure);}
+            if(!closed && !work.cancelled && !Thread.currentThread().isInterrupted())try {
+                store.fail(run,ex instanceof org.streamagent.domain.security.TenantGovernance.Limited?"Tenant token quota exceeded; inspect tenant usage and limits.":ex instanceof ModelBudget.Exceeded?"Token budget exceeded; reduce context or adjust model token limits.":ex instanceof org.streamagent.domain.context.ContextBudget.Exceeded?"Context budget exceeded; shorten the input or increase the configured context limit.":ex instanceof org.streamagent.infrastructure.persistence.ToolLedger.UncertainOutcome?"A tool outcome is uncertain. Check tool history before retrying to avoid duplicate external effects.":"Model or tool execution failed or timed out; inspect task history and configuration.");
+            }catch(RuntimeException persistenceFailure){report("worker.failure_persistence",run,persistenceFailure);}
+        }finally {
+            for(var stage:work.spans.values())closeScope(work,stage,true);
+            work.spans.clear();
+            if(execution!=null)closeScope(work,execution,closed || work.cancelled);
+            running.remove(run.id(),work);
+        }
+    }
+    private void closeScope(Work work,org.streamagent.infrastructure.observability.ExecutionTelemetry.Scope scope,boolean cancelled) {
+        try{if(cancelled)scope.cancelled();}catch(RuntimeException failure){report("worker.telemetry",work.run,failure);}
+        finally{try{scope.close();}catch(RuntimeException failure){report("worker.telemetry",work.run,failure);}}
+    }
+    private void executeBody(Work work,org.streamagent.infrastructure.observability.ExecutionTelemetry.Scope execution) {
+        var run=work.run;
+        try(var budget=measure(observations,POLICY,()->modelBudget.open(run))) {
+            if(work.cancelled || closed)return;
+            String text=run.text();
+            if(text.isEmpty()) {
+                store.step(run,"ASR","RUNNING");
+                try(var asr=telemetry.detached("agent.stage.asr",execution.parent(),Map.of("run.id",run.id(),"session.id",run.sessionId()))) {
+                    try{text=work.cancellation.await(()->models.transcribe(run.audio()),Duration.ofSeconds(25));}
+                    catch(RuntimeException ex){if(work.cancellation.getAsBoolean())asr.cancelled();else asr.error("model_failed");throw ex;}
+                }
+                if(text==null || text.isBlank())throw new IllegalStateException("empty transcription");
+                store.transcript(run,text);store.step(run,"ASR","COMPLETED");
+            }
+            if(work.cancelled || closed || !store.active(run))return;
+            long generationStarted=System.nanoTime();
+            String preparedText=text;
+            var messages=measure(observations,CONTEXT,()->context.prepare(run,preparedText,execution.parent()));
+            var conversation=agentTools.open(run,messages,execution.parent(),work.cancellation);
+            var pipeline=new ModelPipeline(models);
+            StringBuilder answer=new StringBuilder();
+            boolean more;
+            do {
+                if(work.cancelled || closed || !store.active(run))return;
+                long remaining=TimeUnit.SECONDS.toNanos(90)-(System.nanoTime()-generationStarted);
+                if(remaining<=0)throw new IllegalStateException("generation deadline");
+                var calls=new java.util.concurrent.atomic.AtomicReference<List<Models.ToolCall>>();
+                var turnOutput=conversation.next().<String>handle((chunk,sink)->{
+                    if(!chunk.calls().isEmpty()) {
+                        if(!calls.compareAndSet(null,List.copyOf(chunk.calls())))throw new IllegalStateException("duplicate tool-call completion");
+                    }
+                    if(!chunk.content().isEmpty())sink.next(chunk.content());
+                });
+                store.step(run,"LLM","RUNNING");
+                work.steps.add(new String[]{"LLM","RUNNING",String.valueOf(System.currentTimeMillis())});
+                var output=work.cancellation.guard(OutputBatching.apply(pipeline.output(turnOutput,(step,state)->work.steps.add(new String[]{step,state,String.valueOf(System.currentTimeMillis())})),outcome->telemetry.event("worker.text_fragment",outcome)))
+                    .timeout(Duration.ofSeconds(60))
+                    .takeUntilOther(reactor.core.publisher.Mono.delay(Duration.ofNanos(Math.max(1,TimeUnit.SECONDS.toNanos(90)-(System.nanoTime()-generationStarted))))
+                        .flatMap(t->reactor.core.publisher.Mono.error(new IllegalStateException("generation deadline"))));
+                var turnText=new StringBuilder();
+                try(Stream<ServerEvent> stream=output.toStream(1)) {
+                    work.stream=stream;
+                    if(work.cancelled || closed)return;
+                    var iterator=stream.iterator();
+                    while(iterator.hasNext()) {
+                        ServerEvent event=iterator.next();
+                        flushSteps(work);
+                        if(work.cancelled || closed || Thread.currentThread().isInterrupted() || !store.active(run))return;
+                        if(event.getType().equals("text.delta")){answer.append(event.getText());turnText.append(event.getText());}
+                        if(!event.getAudio().isEmpty())Thread.sleep(Math.max(1,event.getAudio().size()*1000L/48000));
+                        if(work.cancelled || closed || !store.active(run))return;
+                        if(!measure(observations,OUTPUT,()->store.output(run,blobs.externalize(event))))return;
+                        if(event.getType().equals("text.delta"))telemetry.event("worker.text_fragment","persisted");
+                    }
+                }
+                flushSteps(work);
+                more=conversation.continueWith(turnText.toString(),calls.get()==null?List.of():calls.get());
+            }while(more);
+            if(answer.isEmpty())throw new IllegalStateException("empty answer");
+            budget.flush();
+            measure(observations,COMPLETE,()->{store.complete(run,answer.toString());return null;});
+        }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new CancellationException("worker interrupted");}
+    }
+    private void flushSteps(Work work) {
+        // Reactor cancellation may interrupt scheduler threads. Keep all JDBC on the cooperative worker.
+        String[] step;while(!closed && !work.cancelled && (step=work.steps.poll())!=null) {
+            String key=step[0];
+            if(step[1].equals("RUNNING")) {
+                var previous=work.spans.remove(key);if(previous!=null){previous.cancelled();previous.close();}
+                work.spans.put(key,telemetry.detachedAt("agent.stage."+key.toLowerCase(Locale.ROOT),work.traceParent,Map.of("run.id",work.run.id(),"session.id",work.run.sessionId()),Long.parseLong(step[2])));
+            }else {var stage=work.spans.remove(key);if(stage!=null)stage.close();}
+            store.step(work.run,key,step[1]);
+        }
+    }
+    @Override public void start(){started=true;}
+    @Override public boolean isRunning(){return started && !closed;}
+    @Override public int getPhase(){return Integer.MAX_VALUE;}
+    @Override public void stop(){close();}
+    @Override public void stop(Runnable callback){try{close();}finally{callback.run();}}
+    @PreDestroy public synchronized void close() {
+        if(closed)return;
+        draining=true;
+        long end=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(drainMs),renewAt=0;
+        try {
+            while(!running.isEmpty() && System.nanoTime()<end) {
+                if(System.nanoTime()>=renewAt){renewUntil(end);renewAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(Math.max(100,lease/3));}
+                try{Thread.sleep(100);}catch(InterruptedException ex){Thread.currentThread().interrupt();break;}
+            }
+        }finally {
+            closed=true;
+            try{running.values().forEach(this::cancel);}finally{threads.shutdown();}
+            try{threads.awaitTermination(2,TimeUnit.SECONDS);}catch(InterruptedException ex){Thread.currentThread().interrupt();}
+        }
+        // Leave RUNNING rows intact. Lease expiry enables recovery after a crash or restart.
+    }
+}

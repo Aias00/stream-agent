@@ -25,7 +25,7 @@ class TenantResourceHttpTest {
     static final ObjectMapper JSON=new ObjectMapper();
     @LocalServerPort int port;
     @Autowired JdbcTemplate db;
-    @Autowired org.streamagent.durable.DurableStore store;
+    @Autowired org.streamagent.infrastructure.persistence.DurableStore store;
     String base(){return "http://127.0.0.1:"+port;}
     HttpResponse<String> admin(String method,String path,Object body,String cookie,String csrf,String origin)throws Exception {
         var request=HttpRequest.newBuilder(URI.create(base()+"/api/admin/console"+path)).header("Content-Type","application/json");

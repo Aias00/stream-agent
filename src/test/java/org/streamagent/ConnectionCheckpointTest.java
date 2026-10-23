@@ -1,10 +1,13 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.OrganizationAccess;
+import org.streamagent.domain.security.TenantGovernance;
+import org.streamagent.domain.security.UserLogins;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.security.*;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Supplier;

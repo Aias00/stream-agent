@@ -1,10 +1,13 @@
 package org.streamagent;
 
+import org.streamagent.domain.context.KnowledgeService;
+import org.streamagent.domain.context.MemoryService;
+import org.streamagent.domain.context.TextTerms;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.streamagent.context.*;
-import org.streamagent.deployment.DeploymentSettings;
+import org.streamagent.bootstrap.deployment.DeploymentSettings;
 import java.util.*;
 import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;

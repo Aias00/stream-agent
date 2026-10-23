@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.kafka.core.*;
 import org.springframework.kafka.test.EmbeddedKafkaKraftBroker;
 import org.springframework.kafka.test.utils.KafkaTestUtils;
-import org.streamagent.durable.OutboxRelay;
+import org.streamagent.worker.execution.OutboxRelay;
 import java.time.Duration;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;

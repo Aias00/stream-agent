@@ -6,7 +6,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
-import org.streamagent.durable.DatabaseUnavailableHandler;
+import org.streamagent.gateway.http.DatabaseUnavailableHandler;
 import java.sql.SQLException;
 import static org.junit.jupiter.api.Assertions.*;
 

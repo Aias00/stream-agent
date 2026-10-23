@@ -16,6 +16,8 @@
 
 本地从零开始的环境隔离、分档压测、验收与清理步骤见[本地压测操作手册](docs/local-load-testing.md)。
 
+后端按 Gateway、Runtime、Worker、共享业务与基础设施分包，入口、依赖约束及代码位置见[后端目录与角色边界](docs/backend-packages.md)。
+
 工具调用受数据库共享的集群、租户及工具名并发许可约束，Worker 扩容不扩大统一配置的额度；默认分别为 32 / 4 / 8。满额时有界失败，只读重试在退避期间释放许可，写调用不自动重试，见[工具并发准入](docs/tools-mcp-sandbox.md#跨-worker-并发准入)。
 
 ![Stream Agent 浏览器工作空间](docs/images/frontend-workspace.png)

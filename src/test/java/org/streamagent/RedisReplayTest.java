@@ -1,10 +1,16 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.output.ActiveProjection;
+import org.streamagent.infrastructure.output.ActiveProjectionSettings;
+import org.streamagent.infrastructure.output.OutputLog;
+import org.streamagent.infrastructure.output.OutputMaintenance;
+import org.streamagent.infrastructure.output.OutputMaintenanceSettings;
+import org.streamagent.infrastructure.output.RedisOutputCache;
+
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.streamagent.output.*;
 import java.net.ServerSocket;
 import java.nio.file.*;
 import java.util.UUID;

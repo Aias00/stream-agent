@@ -8,7 +8,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
-import org.streamagent.durable.DurableStore;
+import org.streamagent.infrastructure.persistence.DurableStore;
 import java.net.URI;
 import java.net.http.*;
 import java.util.*;

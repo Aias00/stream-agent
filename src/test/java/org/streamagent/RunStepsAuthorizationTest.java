@@ -10,11 +10,11 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.reactive.config.EnableWebFlux;
-import org.streamagent.context.ContextController;
-import org.streamagent.durable.DatabaseTasks;
-import org.streamagent.durable.DurableStore;
-import org.streamagent.observability.TaskMetrics;
-import org.streamagent.security.SessionSecurity;
+import org.streamagent.gateway.context.ContextController;
+import org.streamagent.gateway.http.DatabaseTasks;
+import org.streamagent.infrastructure.persistence.DurableStore;
+import org.streamagent.infrastructure.observability.TaskMetrics;
+import org.streamagent.domain.security.SessionSecurity;
 import java.time.Duration;
 import java.util.*;
 import java.util.stream.Stream;
@@ -34,9 +34,9 @@ class RunStepsAuthorizationTest {
             var security=new SessionSecurity(fixture.db,new ObjectMapper(),true,SessionSecurityTest.SECRET,"test-issuer","test-app");
             ReflectionTestUtils.setField(fixture.store,"security",security);
             var transaction=new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(fixture.db.getDataSource()));
-            var governance=new org.streamagent.security.TenantGovernance(fixture.db,transaction,true,100,100000,200000);
+            var governance=new org.streamagent.domain.security.TenantGovernance(fixture.db,transaction,true,100,100000,200000);
             ReflectionTestUtils.setField(fixture.store,"governance",governance);
-            context.registerBean(org.streamagent.security.TenantGovernance.class,()->governance);
+            context.registerBean(org.streamagent.domain.security.TenantGovernance.class,()->governance);
             var controller=new ContextController(fixture.store,tasks,null,null,null,null,new TaskMetrics(fixture.db,meters));
             context.registerBean(SessionSecurity.class,()->security);context.registerBean(ContextController.class,()->controller);
             context.register(WebConfiguration.class);context.refresh();

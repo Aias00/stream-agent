@@ -1,12 +1,14 @@
 package org.streamagent;
 
+import org.streamagent.domain.security.UserLogins;
+import org.streamagent.domain.security.OidcLogin;
+
 import com.nimbusds.jose.*;
 import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jwt.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.streamagent.security.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Stream;
@@ -72,7 +74,7 @@ class OidcBackchannelTest {
             enable(s);s.bind("alice","subject-alice");var active=login(s,p,"a");var identity=s.identity(active);
             var c=f.store.create("rollback",identity);var binding=f.store.attach(c.session_id(),c.resume_token(),c.client_stream_id(),0);var run=f.store.claim(f.store.accept(binding,DurableStoreTest.command(1,"pending"),identity).runId(),"worker",30000);
             s.first.backchannelLogout(sign(p,claims(p,"other-subject","a"),false));assertNotNull(s.identity(active));
-            var original=(org.streamagent.admin.AdminAudit)ReflectionTestUtils.getField(s.logins,"audit");var audit=org.mockito.Mockito.spy(original);var fail=new java.util.concurrent.atomic.AtomicBoolean(true);
+            var original=(org.streamagent.domain.admin.AdminAudit)ReflectionTestUtils.getField(s.logins,"audit");var audit=org.mockito.Mockito.spy(original);var fail=new java.util.concurrent.atomic.AtomicBoolean(true);
             org.mockito.Mockito.doAnswer(call->{if(fail.getAndSet(false))throw new IllegalStateException("fixture audit failure");return call.callRealMethod();}).when(audit).record(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.eq("oidc_backchannel_logout"),org.mockito.ArgumentMatchers.anyMap());
             ReflectionTestUtils.setField(s.logins,"audit",audit);String token=sign(p,claims(p,"subject-alice","a"),false);
             assertEquals(503,assertThrows(UserLogins.Rejected.class,()->s.second.backchannelLogout(token)).status);assertNotNull(s.identity(active));assertTrue(f.store.owns(binding));assertTrue(f.store.active(run));

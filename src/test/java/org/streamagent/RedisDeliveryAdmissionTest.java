@@ -1,16 +1,25 @@
 package org.streamagent;
 
+import org.streamagent.gateway.http.DatabaseTasks;
+import org.streamagent.gateway.http.SessionController;
+import org.streamagent.infrastructure.output.AudioStorage;
+import org.streamagent.infrastructure.output.OutputLog;
+import org.streamagent.infrastructure.output.RedisOutputNotifications;
+import org.streamagent.infrastructure.persistence.DurableStore;
+import org.streamagent.infrastructure.transport.TransportSettings;
+import org.streamagent.runtime.SessionRuntime;
+import org.streamagent.worker.execution.RunWorker;
+import org.streamagent.worker.model.ModelBudget;
+import org.streamagent.domain.model.Models;
+
 import io.grpc.Status;
 import io.grpc.stub.ServerCallStreamObserver;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.streamagent.context.ContextService;
-import org.streamagent.durable.*;
-import org.streamagent.model.*;
-import org.streamagent.observability.ExecutionTelemetry;
-import org.streamagent.output.*;
+import org.streamagent.domain.context.ContextService;
+import org.streamagent.infrastructure.observability.ExecutionTelemetry;
 import org.streamagent.proto.ServerEvent;
-import org.streamagent.tools.AgentTools;
+import org.streamagent.worker.tools.AgentTools;
 import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;

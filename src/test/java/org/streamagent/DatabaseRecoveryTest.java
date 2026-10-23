@@ -1,15 +1,17 @@
 package org.streamagent;
 
+import org.streamagent.infrastructure.recovery.DatabaseRecovery;
+import org.streamagent.infrastructure.recovery.RecoveryState;
+
 import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.streamagent.output.AudioBlobs;
+import org.streamagent.infrastructure.output.AudioBlobs;
 import org.streamagent.proto.ServerEvent;
-import org.streamagent.recovery.*;
-import org.streamagent.tools.ToolLedger;
+import org.streamagent.infrastructure.persistence.ToolLedger;
 import java.io.*;
 import java.net.URI;
 import java.nio.file.*;
@@ -27,12 +29,12 @@ class DatabaseRecoveryTest {
     @Test @org.junit.jupiter.api.parallel.ResourceLock("java.lang.System.properties")
     void referencedS3ExportCanFeedTheExistingEncryptedQuarantinedRecoveryWorkflow()throws Exception {
         String keyBefore=System.getProperty("aws.accessKeyId"),secretBefore=System.getProperty("aws.secretAccessKey");System.setProperty("aws.accessKeyId","export-recovery-test");System.setProperty("aws.secretAccessKey","export-recovery-test-secret");
-        try(var f=new DurableStoreTest.Fixture(backend);var remote=new org.streamagent.output.S3WireServer()) {
+        try(var f=new DurableStoreTest.Fixture(backend);var remote=new org.streamagent.infrastructure.output.S3WireServer()) {
             Path source=directory.resolve("upload-source");var binding=DurableStoreTest.bind(f.store);var run=f.store.claim(f.store.accept(binding,DurableStoreTest.command(1,"S3 backup export")).runId(),"worker",300000);
             var event=new AudioBlobs(source.toString()).externalize(ServerEvent.newBuilder().setType("audio.chunk").setAudio(ByteString.copyFrom(new byte[]{4,3,2,1})).build());f.store.output(run,event);f.store.complete(run,"done");
             Path config=config(f.mysqlName),storage=privateFile("storage.properties","bucket=test-audio\nprefix=recovery/audio/\nendpoint="+remote.endpoint()+"\npathStyle=true\n"),exported=directory.resolve("s3-export");
-            org.streamagent.recovery.AudioTransfer.run("upload","--connection-file",config.toString(),"--storage-file",storage.toString(),"--writers-stopped","true","--audio-dir",source.toString(),"--report",directory.resolve("upload.json").toString());
-            org.streamagent.recovery.AudioTransfer.run("export","--connection-file",config.toString(),"--storage-file",storage.toString(),"--writers-stopped","true","--audio-dir",exported.toString(),"--report",directory.resolve("export.json").toString());
+            org.streamagent.infrastructure.recovery.AudioTransfer.run("upload","--connection-file",config.toString(),"--storage-file",storage.toString(),"--writers-stopped","true","--audio-dir",source.toString(),"--report",directory.resolve("upload.json").toString());
+            org.streamagent.infrastructure.recovery.AudioTransfer.run("export","--connection-file",config.toString(),"--storage-file",storage.toString(),"--writers-stopped","true","--audio-dir",exported.toString(),"--report",directory.resolve("export.json").toString());
             Path key=identity(),archive=directory.resolve("s3-export.age");var saved=backup(config,key,exported,archive);Path targetAudio=directory.resolve("restored-s3-audio");String target=target();var restored=restore(config,key,archive,target,targetAudio,(String)saved.get("sha256"));
             assertEquals("verified_quarantined",restored.get("status"));assertArrayEquals(new byte[]{4,3,2,1},new AudioBlobs(targetAudio.toString()).hydrate(event).getAudio().toByteArray());assertEquals(1,db(target).queryForObject("SELECT quarantined FROM agent_recovery_state WHERE state_id=1",Integer.class));assertEquals(1,remote.objects.size());assertEquals("COMPLETED",f.store.run(run.id()).status());
         }finally{if(keyBefore==null)System.clearProperty("aws.accessKeyId");else System.setProperty("aws.accessKeyId",keyBefore);if(secretBefore==null)System.clearProperty("aws.secretAccessKey");else System.setProperty("aws.secretAccessKey",secretBefore);}
@@ -56,17 +58,17 @@ class DatabaseRecoveryTest {
 
     @Test void encryptedSnapshotRestoresAllRowsAudioAndPoliciesButQuarantinesEveryRuntimeCapability()throws Exception {
         try(var f=new DurableStoreTest.Fixture(backend)) {
-            var projection=new org.streamagent.output.ActiveProjection(f.db,f.store,new org.streamagent.output.OutputMaintenanceSettings(),new org.streamagent.output.ActiveProjectionSettings());projection.register("a".repeat(64));
+            var projection=new org.streamagent.infrastructure.output.ActiveProjection(f.db,f.store,new org.streamagent.infrastructure.output.OutputMaintenanceSettings(),new org.streamagent.infrastructure.output.ActiveProjectionSettings());projection.register("a".repeat(64));
             var s=new UserLoginsTest.Setup(f);var account=s.create("alice",false);var issued=s.login("alice");var identity=s.identity(issued);
-            var invitations=new org.streamagent.security.AccountInvitations(f.db,f.store,s.organization.base.governance,s.organization.org,s.logins,s.organization.base.audit,s.organization.base.json);
-            invitations.create("team",new org.streamagent.security.AccountInvitations.Draft("pending","Pending",Set.of("member")),"test-admin");
+            var invitations=new org.streamagent.domain.security.AccountInvitations(f.db,f.store,s.organization.base.governance,s.organization.org,s.logins,s.organization.base.audit,s.organization.base.json);
+            invitations.create("team",new org.streamagent.domain.security.AccountInvitations.Draft("pending","Pending",Set.of("member")),"test-admin");
             s.organization.organization("Team",true);var c=f.store.create("completed",identity);var b=s.organization.base.attach(c);var done=f.store.claim(f.store.accept(b,DurableStoreTest.command(1,"恢复🙂 ' \\ text")).runId(),"worker",300000);
             Path audio=directory.resolve("source-audio");var blobs=new AudioBlobs(audio.toString());var event=blobs.externalize(ServerEvent.newBuilder().setType("audio.chunk").setGenerationId(done.id()).setAudio(ByteString.copyFrom(new byte[]{0,1,2,-1,42,3})).build());f.store.output(done,event);f.store.complete(done,"completed 汉字🙂");
             var active=f.store.create("active",identity);var activeBinding=s.organization.base.attach(active);var run=f.store.claim(f.store.accept(activeBinding,DurableStoreTest.command(1,"active")).runId(),"worker",300000);f.store.step(run,"LLM","RUNNING");new ToolLedger(f.db,f.store).start(run,1,"external-call","business_write","{}","schema",true);
             var queued=f.store.create("queued",identity);f.store.accept(s.organization.base.attach(queued),DurableStoreTest.command(1,"queued"));
-            var knowledge=new org.streamagent.context.KnowledgeService(f.db,f.store,s.organization.base.json);knowledge.ingest(c.session_id(),"Private","source","private knowledge 汉字");
+            var knowledge=new org.streamagent.domain.context.KnowledgeService(f.db,f.store,s.organization.base.json);knowledge.ingest(c.session_id(),"Private","source","private knowledge 汉字");
             f.db.update("INSERT INTO agent_tool_permit(call_id,permit_token,run_id,execution_epoch,tenant_key,tool_key,lease_until) VALUES(?,?,?,?,?,?,?)",UUID.randomUUID().toString(),UUID.randomUUID().toString(),run.id(),run.epoch(),"t".repeat(64),"k".repeat(64),f.store.now()+300000);
-            var maintenance=new org.streamagent.output.OutputMaintenance(f.db,f.store,new org.streamagent.output.OutputMaintenanceSettings());assertNotNull(maintenance.claim("a".repeat(64),"projection"));
+            var maintenance=new org.streamagent.infrastructure.output.OutputMaintenance(f.db,f.store,new org.streamagent.infrastructure.output.OutputMaintenanceSettings());assertNotNull(maintenance.claim("a".repeat(64),"projection"));
             assertNotNull(projection.claim("a".repeat(64)));
             f.db.update("INSERT INTO agent_oidc_logout_event(provider_key,jti_hash,subject_hash,sid_hash,issued_at,expires_at) VALUES(?,?,?,?,?,?)","a".repeat(64),"b".repeat(64),"c".repeat(64),"d".repeat(64),f.store.now(),f.store.now()+900000);
             Path config=config(f.mysqlName),key=identity(),archive=directory.resolve("snapshot.age");var before=f.db.queryForList("SELECT * FROM agent_session ORDER BY session_id");var result=backup(config,key,audio,archive);
