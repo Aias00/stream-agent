@@ -33,7 +33,9 @@ public class RedisOutputNotifications implements SmartLifecycle,HealthIndicator,
     private final ThreadPoolExecutor dispatch;
     private final AtomicBoolean starting=new AtomicBoolean();
     private volatile boolean running,subscribed,closed;
-    private volatile long healthyUntil;
+    private volatile long healthyUntil,lastProbeStarted,lastProbeSuccess;
+    private volatile boolean probeFailed;
+    private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RedisOutputNotifications.class);
 
     public RedisOutputNotifications(RedisOutputCache cache,StringRedisTemplate redis,DeploymentSettings deployment,
         @Value("${agent.redis.required:false}")boolean required,MeterRegistry meters) {
@@ -46,23 +48,42 @@ public class RedisOutputNotifications implements SmartLifecycle,HealthIndicator,
         container.setErrorHandler(error->{subscribed=false;event("subscription_error");});
         container.addMessageListener(new Listener(),new ChannelTopic(cache.notificationChannel()));
         container.afterPropertiesSet();
-        if(meters!=null)meters.gauge("agent.output.notifications.available",this,value->value.notificationsActive()?1:0);
+        if(meters!=null){
+            meters.gauge("agent.output.notifications.available",this,value->value.notificationsActive()?1:0);
+            meters.gauge("agent.output.notifications.probe.age.seconds",this,value->value.lastProbeSuccess==0?-1:Math.max(0,System.nanoTime()-value.lastProbeSuccess)/1e9);
+        }
     }
     public boolean required(){return required;}
     public boolean available(){return !required || transportAvailable();}
-    private boolean transportAvailable(){return running && !closed && cache.enabled() && healthyUntil!=0 && System.nanoTime()-healthyUntil<0 && (!runtime || subscribed && container.isListening());}
+    private boolean transportAvailable(){return unavailableReason()==null;}
+    private String unavailableReason(){
+        if(!running || closed)return "stopped";
+        if(!cache.enabled())return "disabled";
+        if(healthyUntil==0)return probeFailed?"probe_failed":"not_probed";
+        if(System.nanoTime()-healthyUntil>=0)return "probe_expired";
+        if(runtime && (!subscribed || !container.isListening()))return "subscription_inactive";
+        return null;
+    }
     public boolean notificationsActive(){return runtime && transportAvailable();}
-    public void requireAvailable(){if(!available())throw new Unavailable();}
+    public void requireAvailable(){String reason=unavailableReason();if(required && reason!=null){
+        LOG.debug("Required Redis delivery unavailable reason={} probe_age_ms={}",reason,lastProbeSuccess==0?-1:TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-lastProbeSuccess));
+        throw new Unavailable();
+    }}
     public void unavailable(){healthyUntil=0;}
     public AutoCloseable subscribe(BiConsumer<String,Long> listener){listeners.add(listener);return ()->listeners.remove(listener);}
-    @Override public Health health(){return available()?Health.up().build():Health.down().build();}
+    @Override public Health health(){String reason=unavailableReason();return !required || reason==null?Health.up().build():Health.down().withDetail("reason",reason).build();}
     @Override public synchronized void start(){if(closed)throw new IllegalStateException("output notifications closed");if(running)return;running=true;probe();}
     @Override public boolean isRunning(){return running;}
     @Override public int getPhase(){return 0;}
-    @Scheduled(fixedDelay=1000) public synchronized void probe() {
+    // Probe cadence must not add a full idle second after a slow but successful PING.
+    @Scheduled(fixedRate=1000) public synchronized void probe() {
         if(!running || !cache.enabled())return;
-        try{cache.checkAvailable();healthyUntil=System.nanoTime()+TimeUnit.SECONDS.toNanos(2);}
-        catch(RuntimeException ex){unavailable();}
+        long started=System.nanoTime();
+        if(meters!=null && lastProbeStarted!=0)meters.timer("agent.output.notifications.probe.interval").record(started-lastProbeStarted,TimeUnit.NANOSECONDS);
+        lastProbeStarted=started;boolean success=false;
+        try{cache.checkAvailable();lastProbeSuccess=System.nanoTime();healthyUntil=lastProbeSuccess+TimeUnit.SECONDS.toNanos(2);probeFailed=false;success=true;}
+        catch(RuntimeException ex){probeFailed=true;unavailable();LOG.debug("Redis delivery probe failed type={}",ex.getClass().getSimpleName());}
+        finally{if(meters!=null)meters.timer("agent.output.notifications.probe.duration","outcome",success?"success":"error").record(System.nanoTime()-started,TimeUnit.NANOSECONDS);}
         // An initial subscription failure can leave the container running but not listening.
         if(runtime && healthyUntil!=0 && (!container.isRunning() || !container.isListening() || !subscribed) && starting.compareAndSet(false,true))try{container.stop();subscribed=false;container.start();}
         catch(RuntimeException ex){subscribed=false;event("subscription_error");}

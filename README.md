@@ -18,6 +18,16 @@
 
 后端按 Gateway、Runtime、Worker、共享业务与基础设施分包，入口、依赖约束及代码位置见[后端目录与角色边界](docs/backend-packages.md)。
 
+后续 [10 万连接压测](docs/local-100k-results-20261023.md)未通过。已修复压测器遗漏服务端心跳探针回复的缺陷；按页面协议及默认 15 秒主动心跳重测，完成 6 万 / 120 秒，最高采样 64703 时出现缓存超时与不可用保护。旧实验最高采样 8 万，不能当作稳定容量或峰值；各轮现场及数据库备份均已保留。
+
+[缓存隔离修复后复测](docs/local-100k-cache-isolation-20261024.md)完成 6 万 / 120 秒，最高采样 61993 时因续租 SQL 超时停止，10 万仍未通过；[1 万功能回归](docs/local-10k-cache-isolation-20261024.md)覆盖任务、重连与 Redis 停机恢复。两轮现场与备份均保留。
+
+此前原生服务复测完成 **8 万连接保持 180 秒**，10 万仍未通过；各轮最高采样为 96216。增加至 8 Gateway / 4 Runtime 后仍因心跳链路超时失败，不能把采样峰值当作稳定容量。详见[最新容量结论](docs/capacity.md#最新容量结论2026-10-24-utc)及[扩展拓扑报告](docs/local-100k-expanded-roles-20261024.md)。
+
+进一步[诊断对照](docs/local-tcp-path-diagnosis-20261024.md)已在无业务依赖的纯 TCP 测试中复现容器/VM 到 Mac 的传输退化；具体底层组件尚未确认，现阶段不能据此判定服务或机器的绝对容量上限。
+
+[全 Linux 容器复测](docs/local-linux-capacity-20261024.md)：24GiB VM、4 Gateway / 2 Runtime / 2 Worker已完成 **10万连接保持600秒**；随后活动阶段Worker获取JDBC连接超时，整轮未通过，任务与重连仍待验收。现场、数据库及可取得的转储均保留。
+
 工具调用受数据库共享的集群、租户及工具名并发许可约束，Worker 扩容不扩大统一配置的额度；默认分别为 32 / 4 / 8。满额时有界失败，只读重试在退避期间释放许可，写调用不自动重试，见[工具并发准入](docs/tools-mcp-sandbox.md#跨-worker-并发准入)。
 
 ![Stream Agent 浏览器工作空间](docs/images/frontend-workspace.png)

@@ -1,0 +1,606 @@
+{
+  "conclusion": "TCP transport degradation on the local Linux-container/VM to macOS path reproduced without the application stack",
+  "rootComponentConfirmed": false,
+  "confirmedMechanism": "unacknowledged TCP data, retransmission/timeouts and send-queue accumulation precede liveness failures",
+  "notEstablished": [
+    "specific faulty VM/NIC/bridge/macOS kernel component",
+    "physical machine absolute connection ceiling",
+    "all historical failures have the same cause"
+  ],
+  "applicationTrial": {
+    "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261024T092205Z-19dcd661",
+    "report": "local-100k-observability-20261024.md",
+    "highestSampledConnections": 76058,
+    "completedHold": {
+      "connections": 60000,
+      "seconds": 120
+    },
+    "firstRuntimeIdleUtc": "2026-10-24T09:46:30.762Z",
+    "firstGatewayScrapeTimeoutSampleStartedUtc": "2026-10-24T09:46:22.523Z",
+    "maxCompletedGatewayReadyOrSendBeforeIdleSeconds": 0.158901834
+  },
+  "tcpControl": {
+    "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/tcp-control-20261024T095848Z-e39fa202",
+    "servers": "8 native Mac Node TCP servers; same bridge address",
+    "clients": "4 Linux Docker Node clients; each2CPU/2GiB; 100 native Mac control peers",
+    "javaGrpcRedisMySql": false,
+    "protocol": "synthetic TCP probe/reply; heartbeat15s, pong deadline45s, connect deadline10s",
+    "ramp": "100 new connections per client per second; differs from application trial",
+    "heldConnections": 80000,
+    "configuredHoldSeconds": 120,
+    "conservativeObservedHoldSeconds": 125.016,
+    "failureDuringRampApproxConnections": 88000,
+    "firstFailure": {
+      "at": "2026-10-24T10:06:27.027Z",
+      "reason": "connect deadline",
+      "ready": 21927,
+      "unexpected": 0,
+      "sent": 818292,
+      "received": 1224288
+    },
+    "nativeControlAroundFailure": [
+      {
+        "at": "2026-10-24T10:06:10.859Z",
+        "ready": 100,
+        "unexpected": 0,
+        "oldest": 0,
+        "eventLoopMaxMs": 38.699007,
+        "sent": 5824,
+        "received": 8733
+      },
+      {
+        "at": "2026-10-24T10:06:15.861Z",
+        "ready": 100,
+        "unexpected": 0,
+        "oldest": 0,
+        "eventLoopMaxMs": 36.044799,
+        "sent": 5898,
+        "received": 8847
+      },
+      {
+        "at": "2026-10-24T10:06:20.861Z",
+        "ready": 100,
+        "unexpected": 0,
+        "oldest": 0,
+        "eventLoopMaxMs": 22.773759,
+        "sent": 5970,
+        "received": 8951
+      },
+      {
+        "at": "2026-10-24T10:06:25.861Z",
+        "ready": 100,
+        "unexpected": 0,
+        "oldest": 0,
+        "eventLoopMaxMs": 22.822911,
+        "sent": 6024,
+        "received": 9033
+      },
+      {
+        "at": "2026-10-24T10:06:30.861Z",
+        "ready": 100,
+        "unexpected": 0,
+        "oldest": 0,
+        "eventLoopMaxMs": 22.953983,
+        "sent": 6098,
+        "received": 9147
+      },
+      {
+        "at": "2026-10-24T10:06:35.861Z",
+        "ready": 100,
+        "unexpected": 0,
+        "oldest": 0,
+        "eventLoopMaxMs": 24.494079,
+        "sent": 6170,
+        "received": 9251
+      }
+    ],
+    "tcpQueueWindow": [
+      {
+        "at": "2026-10-24T10:05:56.929704+00:00",
+        "clients": [
+          {
+            "container": "stream-agent-tcp-control-e39fa202-0",
+            "established": 20000,
+            "txQueued": 0,
+            "rxQueued": 58,
+            "txBytes": 0,
+            "rxBytes": 18751,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 1910766,
+              "OutSegs": 1879375,
+              "RetransSegs": 4169,
+              "InErrs": 0,
+              "TCPTimeouts": 48,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 46,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-1",
+            "established": 20000,
+            "txQueued": 55,
+            "rxQueued": 82,
+            "txBytes": 3732,
+            "rxBytes": 26434,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 1910524,
+              "OutSegs": 1878518,
+              "RetransSegs": 4495,
+              "InErrs": 0,
+              "TCPTimeouts": 19,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 19,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-2",
+            "established": 20000,
+            "txQueued": 58,
+            "rxQueued": 0,
+            "txBytes": 3927,
+            "rxBytes": 0,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 1909025,
+              "OutSegs": 1878559,
+              "RetransSegs": 4030,
+              "InErrs": 0,
+              "TCPTimeouts": 2,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 0,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-3",
+            "established": 20000,
+            "txQueued": 1,
+            "rxQueued": 224,
+            "txBytes": 63,
+            "rxBytes": 77336,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 1909385,
+              "OutSegs": 1878629,
+              "RetransSegs": 4526,
+              "InErrs": 0,
+              "TCPTimeouts": 1,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 0,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-10-24T10:06:07.078011+00:00",
+        "clients": [
+          {
+            "container": "stream-agent-tcp-control-e39fa202-0",
+            "established": 20900,
+            "txQueued": 0,
+            "rxQueued": 0,
+            "txBytes": 0,
+            "rxBytes": 0,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 1983994,
+              "OutSegs": 1950672,
+              "RetransSegs": 4820,
+              "InErrs": 17,
+              "TCPTimeouts": 49,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 46,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-1",
+            "established": 20900,
+            "txQueued": 0,
+            "rxQueued": 0,
+            "txBytes": 0,
+            "rxBytes": 0,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 1983984,
+              "OutSegs": 1949745,
+              "RetransSegs": 5668,
+              "InErrs": 0,
+              "TCPTimeouts": 21,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 19,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-2",
+            "established": 20900,
+            "txQueued": 0,
+            "rxQueued": 0,
+            "txBytes": 0,
+            "rxBytes": 0,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 1983130,
+              "OutSegs": 1950617,
+              "RetransSegs": 5200,
+              "InErrs": 0,
+              "TCPTimeouts": 2,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 0,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-3",
+            "established": 20900,
+            "txQueued": 0,
+            "rxQueued": 0,
+            "txBytes": 0,
+            "rxBytes": 0,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 1982988,
+              "OutSegs": 1950406,
+              "RetransSegs": 5179,
+              "InErrs": 0,
+              "TCPTimeouts": 2,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 1,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-10-24T10:06:17.251561+00:00",
+        "clients": [
+          {
+            "container": "stream-agent-tcp-control-e39fa202-0",
+            "established": 21900,
+            "txQueued": 1680,
+            "rxQueued": 0,
+            "txBytes": 116950,
+            "rxBytes": 0,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 2069693,
+              "OutSegs": 2035186,
+              "RetransSegs": 14053,
+              "InErrs": 200,
+              "TCPTimeouts": 3292,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 46,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-1",
+            "established": 21900,
+            "txQueued": 1589,
+            "rxQueued": 4,
+            "txBytes": 109866,
+            "rxBytes": 1480,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 2069911,
+              "OutSegs": 2034736,
+              "RetransSegs": 15553,
+              "InErrs": 0,
+              "TCPTimeouts": 3363,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 19,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-2",
+            "established": 21900,
+            "txQueued": 1767,
+            "rxQueued": 5,
+            "txBytes": 123696,
+            "rxBytes": 1850,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 2068338,
+              "OutSegs": 2035150,
+              "RetransSegs": 15418,
+              "InErrs": 104,
+              "TCPTimeouts": 3908,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 106,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-3",
+            "established": 21900,
+            "txQueued": 1668,
+            "rxQueued": 2,
+            "txBytes": 114989,
+            "rxBytes": 745,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 2068418,
+              "OutSegs": 2034109,
+              "RetransSegs": 14589,
+              "InErrs": 146,
+              "TCPTimeouts": 3351,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 1,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-10-24T10:06:27.321015+00:00",
+        "clients": [
+          {
+            "container": "stream-agent-tcp-control-e39fa202-0",
+            "established": 21900,
+            "txQueued": 2058,
+            "rxQueued": 9,
+            "txBytes": 160506,
+            "rxBytes": 3366,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 2191156,
+              "OutSegs": 2154320,
+              "RetransSegs": 47692,
+              "InErrs": 469,
+              "TCPTimeouts": 23129,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 646,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-1",
+            "established": 21927,
+            "txQueued": 2571,
+            "rxQueued": 6,
+            "txBytes": 190643,
+            "rxBytes": 2235,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 2189083,
+              "OutSegs": 2150841,
+              "RetransSegs": 56678,
+              "InErrs": 98,
+              "TCPTimeouts": 27163,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 484,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-2",
+            "established": 22200,
+            "txQueued": 2568,
+            "rxQueued": 2,
+            "txBytes": 199687,
+            "rxBytes": 745,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 2187884,
+              "OutSegs": 2152272,
+              "RetransSegs": 55533,
+              "InErrs": 369,
+              "TCPTimeouts": 27844,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 825,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-3",
+            "established": 21900,
+            "txQueued": 1798,
+            "rxQueued": 3,
+            "txBytes": 132838,
+            "rxBytes": 1115,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 2191086,
+              "OutSegs": 2154815,
+              "RetransSegs": 46088,
+              "InErrs": 157,
+              "TCPTimeouts": 21957,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 601,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          }
+        ]
+      },
+      {
+        "at": "2026-10-24T10:06:37.369863+00:00",
+        "clients": [
+          {
+            "container": "stream-agent-tcp-control-e39fa202-0",
+            "established": 21900,
+            "txQueued": 2773,
+            "rxQueued": 1,
+            "txBytes": 228345,
+            "rxBytes": 370,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 2304508,
+              "OutSegs": 2267465,
+              "RetransSegs": 75451,
+              "InErrs": 474,
+              "TCPTimeouts": 39361,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 646,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-1",
+            "established": 21927,
+            "txQueued": 2648,
+            "rxQueued": 3,
+            "txBytes": 227254,
+            "rxBytes": 1119,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 2298499,
+              "OutSegs": 2259297,
+              "RetransSegs": 87287,
+              "InErrs": 98,
+              "TCPTimeouts": 44365,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 484,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-2",
+            "established": 22900,
+            "txQueued": 2963,
+            "rxQueued": 2,
+            "txBytes": 252947,
+            "rxBytes": 740,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 2301162,
+              "OutSegs": 2265369,
+              "RetransSegs": 87858,
+              "InErrs": 826,
+              "TCPTimeouts": 46618,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 1525,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          },
+          {
+            "container": "stream-agent-tcp-control-e39fa202-3",
+            "established": 21900,
+            "txQueued": 2550,
+            "rxQueued": 0,
+            "txBytes": 213937,
+            "rxBytes": 0,
+            "tcpCounters": {
+              "EstabResets": 0,
+              "InSegs": 2303462,
+              "OutSegs": 2266964,
+              "RetransSegs": 73666,
+              "InErrs": 157,
+              "TCPTimeouts": 37740,
+              "TCPBacklogDrop": 0,
+              "TCPFromZeroWindowAdv": 0,
+              "TCPToZeroWindowAdv": 0,
+              "TCPWantZeroWindowAdv": 0,
+              "TCPSynRetrans": 601,
+              "TCPZeroWindowDrop": 0,
+              "TCPRcvQDrop": 0
+            }
+          }
+        ]
+      }
+    ],
+    "hashes": {
+      "controller.py": "f2e412599477acf584824c117f82001e007a3d45cd1adc3c1aa2a16c7731abab",
+      "server.mjs": "d32f058d276089ac3890e71386fd36537f5e8e3dd0473193751464b5152e7633",
+      "client.mjs": "f502c4d4765f0a90c8473412133e71fb0dcee101dea9936d1d9cc1ddfb577290",
+      "configuration.json": "7ef24f47988c1f188167bf378cb51d0129cba5c599492d256282ce2a521cf380"
+    },
+    "preservation": {
+      "dataDeleted": false,
+      "containersStoppedRetained": [
+        "stream-agent-tcp-control-e39fa202-0",
+        "stream-agent-tcp-control-e39fa202-1",
+        "stream-agent-tcp-control-e39fa202-2",
+        "stream-agent-tcp-control-e39fa202-3"
+      ],
+      "ownedProcessesExited": true
+    }
+  },
+  "invalidFirstControl": {
+    "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/tcp-control-20261024T095601Z-3778ae96",
+    "reason": "transient control JSON read; excluded from transport conclusions"
+  },
+  "limits": "Native control is only100 connections; this is not a matched100k loopback A/B or a network packet capture. Kernel queue samples cannot distinguish lost data from lost/delayed ACK."
+}

@@ -155,8 +155,9 @@ public class DurableStore {
         return db.queryForObject("SELECT connection_epoch FROM agent_session WHERE session_id=?", Long.class, binding.sessionId()) == binding.epoch();
     }
     public long connectionRenewMs(){return governance==null || !governance.enabled()?Long.MAX_VALUE:governance.connectionLeaseMs()/3;}
-    public record ConnectionCheckpoint(long highWater,long validUntil,long readStartedAtNanos){
-        public ConnectionCheckpoint(long highWater,long validUntil){this(highWater,validUntil,0);}
+    public record ConnectionCheckpoint(long highWater,long validUntil,long readStartedAtNanos,boolean renewed){
+        public ConnectionCheckpoint(long highWater,long validUntil){this(highWater,validUntil,0,false);}
+        public ConnectionCheckpoint(long highWater,long validUntil,long readStartedAtNanos){this(highWater,validUntil,readStartedAtNanos,false);}
     }
     /** Timed replay only: admission already verified the identity; every authorization revocation fences its epoch.
      * Command transactions still perform full identity and policy checks. Never renew an expired or replaced lease. */
@@ -165,15 +166,15 @@ public class DurableStore {
         if(bindings.isEmpty())return Map.of();
         var ids=new TreeSet<String>();for(var binding:bindings)ids.add(binding.sessionId());
         var renewing=new TreeMap<String,Long>();for(var binding:renew)renewing.merge(binding.sessionId(),binding.epoch(),Math::max);
-        java.util.function.Supplier<Map<Binding,ConnectionCheckpoint>> read=()->{
+        java.util.function.Function<Map<String,Long>,Map<Binding,ConnectionCheckpoint>> read=approved->{
             boolean leased=connectionRenewMs()!=Long.MAX_VALUE;boolean authenticated=security!=null && security.enabled();
-            if(leased && !renewing.isEmpty())db.queryForList("SELECT session_id FROM agent_session WHERE session_id IN ("+String.join(",",Collections.nCopies(renewing.size(),"?"))+") ORDER BY session_id FOR UPDATE",String.class,renewing.keySet().toArray());
-            if(leased && !renewing.isEmpty()) {
+            if(leased && !approved.isEmpty())db.queryForList("SELECT session_id FROM agent_session WHERE session_id IN ("+String.join(",",Collections.nCopies(approved.size(),"?"))+") ORDER BY session_id FOR UPDATE",String.class,approved.keySet().toArray());
+            if(leased && !approved.isEmpty()) {
                 long at=now();
                 var args=new ArrayList<Object>();args.add(at+governance.connectionLeaseMs());args.add(at);
-                args.addAll(renewing.keySet());for(var entry:renewing.entrySet()){args.add(entry.getKey());args.add(entry.getValue());}
+                args.addAll(approved.keySet());for(var entry:approved.entrySet()){args.add(entry.getKey());args.add(entry.getValue());}
                 if(authenticated)args.add(at);
-                db.update("UPDATE agent_session SET connection_lease_until=? WHERE connection_lease_until>? AND session_id IN ("+String.join(",",Collections.nCopies(renewing.size(),"?"))+") AND connection_epoch=CASE session_id "+"WHEN ? THEN ? ".repeat(renewing.size())+"ELSE -1 END"+(authenticated?" AND identity_expires_at>?":""),args.toArray());
+                db.update("UPDATE agent_session SET connection_lease_until=? WHERE connection_lease_until>? AND session_id IN ("+String.join(",",Collections.nCopies(approved.size(),"?"))+") AND connection_epoch=CASE session_id "+"WHEN ? THEN ? ".repeat(approved.size())+"ELSE -1 END"+(authenticated?" AND identity_expires_at>?":""),args.toArray());
             }
             // Renewal/quota lock waits precede the authoritative snapshot and do not age it.
             long readStartedAtNanos=System.nanoTime();
@@ -186,13 +187,19 @@ public class DurableStore {
                 long until=leased?number(row,"connection_lease_until"):Long.MAX_VALUE;
                 if(authenticated)until=Math.min(until,number(row,"identity_expires_at"));
                 if(until<=checkedAt)continue;
-                result.put(binding,new ConnectionCheckpoint(number(row,"server_seq"),until,readStartedAtNanos));
+                result.put(binding,new ConnectionCheckpoint(number(row,"server_seq"),until,readStartedAtNanos,leased && approved.containsKey(binding.sessionId())));
             }
             return Map.copyOf(result);
         };
-        if(renewing.isEmpty() || connectionRenewMs()==Long.MAX_VALUE)return read.get();
-        var tenants=db.queryForList("SELECT DISTINCT tenant_id FROM agent_session WHERE session_id IN ("+String.join(",",Collections.nCopies(renewing.size(),"?"))+") ORDER BY tenant_id",String.class,renewing.keySet().toArray());
-        return tenants.isEmpty()?Map.of():governance.connectionRenewals(tenants,read);
+        if(renewing.isEmpty() || connectionRenewMs()==Long.MAX_VALUE)return read.apply(Map.of());
+        var owners=db.queryForList("SELECT session_id,tenant_id FROM agent_session WHERE session_id IN ("+String.join(",",Collections.nCopies(renewing.size(),"?"))+")",renewing.keySet().toArray());
+        var tenants=new TreeSet<String>();var sessionTenants=new HashMap<String,String>();
+        for(var row:owners){String tenant=(String)row.get("tenant_id");tenants.add(tenant);sessionTenants.put((String)row.get("session_id"),tenant);}
+        if(tenants.isEmpty())return Map.of();
+        return governance.withRenewableTenants(tenants,locked->{
+            var approved=new TreeMap<>(renewing);approved.keySet().removeIf(session->{String tenant=sessionTenants.get(session);return tenant==null || !locked.contains(tenant);});
+            return read.apply(approved);
+        });
     }
     public boolean renewConnection(Binding binding) {
         if(governance==null || !governance.enabled())return true;

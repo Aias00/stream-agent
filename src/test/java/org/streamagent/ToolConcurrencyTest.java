@@ -146,6 +146,8 @@ class ToolConcurrencyTest {
             var metrics=new org.streamagent.infrastructure.observability.TaskMetrics(n.f.db,n.meters);metrics.collect();assertEquals(1,n.meters.get("agent.tools.permits").gauge().value());
             n.busy(n.other,call,"read_fixture");
             n.f.db.update("UPDATE agent_tool_permit SET lease_until=1 WHERE call_id=?",call.id());
+            metrics.collect();assertEquals(1,n.meters.get("agent.tools.permits").gauge().value(),"reuse the shared snapshot until its next refresh");
+            n.f.db.update("UPDATE agent_task_metrics_snapshot SET next_at=0 WHERE slot_id=1");
             metrics.collect();assertEquals(0,n.meters.get("agent.tools.permits").gauge().value());
             try(var replacement=n.other.acquire(call.run(),call.id(),"read_fixture",deadline())) {
                 old.close();old.close();assertEquals(1,n.size());

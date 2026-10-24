@@ -1,0 +1,388 @@
+{
+  "status": "failed",
+  "commit": "aacdaf4cebd9986c5ec083d1939f6bed94f03293",
+  "targetConnections": 100000,
+  "highestSampledConnections": 69497.0,
+  "summary": null,
+  "failure": {
+    "type": "RuntimeError",
+    "message": "client 3 reported a failure; original live state capture requested",
+    "readyByClient": [
+      17366,
+      17332,
+      17426,
+      17381
+    ],
+    "elapsedSeconds": 1091.1
+  },
+  "configuration": {
+    "commit": "aacdaf4cebd9986c5ec083d1939f6bed94f03293",
+    "target": 100000,
+    "runtimeCount": 2,
+    "gatewayCount": 2,
+    "deploymentMode": "combined2jvm",
+    "physicalJvms": 2,
+    "sharedCombinedPoolMax": 48,
+    "dataRetention": "keep all data and stopped containers; never automatically remove volumes",
+    "hardware": {
+      "cpu": "M4 Pro 14 cores",
+      "memoryGiB": 48
+    },
+    "roles": [
+      {
+        "role": "all",
+        "index": 0,
+        "pid": 17359,
+        "origin": "http://192.168.139.3:56988",
+        "management": 56989,
+        "grpc": 56990,
+        "heap": "6g",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "all",
+        "index": 1,
+        "pid": 17601,
+        "origin": "http://192.168.139.3:57021",
+        "management": 57022,
+        "grpc": 57023,
+        "heap": "6g",
+        "effectiveNofile": 65535
+      }
+    ],
+    "nofile": 65535,
+    "perClientConnections": 25000,
+    "clients": 4,
+    "loadClientEnvironment": "4 native Mac Node processes; explicit source-port reuse; existing ws library",
+    "nativeClients": true,
+    "steps": [
+      10000,
+      30000,
+      50000,
+      60000,
+      80000,
+      100000
+    ],
+    "holdsSeconds": [
+      30,
+      30,
+      180,
+      120,
+      180,
+      600
+    ],
+    "redisRequired": true,
+    "database": "isolated MySQL 8.0 Docker; 6 CPU / 4GiB / 2GiB buffer pool",
+    "redis": "isolated Redis 7.4 Docker; AOF disabled",
+    "artifactSha256": "ba3da18142aac3e3e74059bb0401b16440d748a3d0710b56cd5b9215f80591ad",
+    "sourceHarnessSha256": "47b4a2fa15a49108ed97a23cc7d7d2224b82082a1eda6929e11749cc2ee0704e",
+    "rampHarnessSha256": "6831f46203ac0b7c172e91f22b219ea3e95d553f59e0b46a513fd49a1750e84a",
+    "mysqlMaxConnections": 256,
+    "runtimePoolMax": 48,
+    "maintenanceBatchSize": 256,
+    "maintenanceConcurrency": 2,
+    "heartbeatReadConcurrency": 1,
+    "maximumCheckpointBatches": 3,
+    "connectionLeaseMs": 90000,
+    "heartbeatMs": 10000,
+    "redisTimeoutMs": 1000,
+    "clientParallelismEach": 8,
+    "jvmTimezone": "UTC",
+    "boundary": "same physical Mac host; native clients using explicit source-port reuse and existing ws library; native Java; isolated Docker MySQL/Redis; fake; no LB/TLS",
+    "reconnectMode": "same-gateway",
+    "workerPoolMax": 48,
+    "gatewayPoolMax": 48,
+    "independentRolePools": false,
+    "workerCount": 2
+  },
+  "preservation": {
+    "applicationProcessesExited": true,
+    "clientsExited": true,
+    "databaseDump": {
+      "ok": true,
+      "bytes": 8139742
+    },
+    "containers": {
+      "stream-agent-100k-redis-67106cd7": "stopped-retained",
+      "stream-agent-100k-mysql-67106cd7": "stopped-retained"
+    },
+    "dataDeleted": false,
+    "privateCredentialFilesPreserved": true,
+    "redisSnapshot": true
+  },
+  "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T190458Z-6fc20772",
+  "samples": 333,
+  "sampleErrors": 0,
+  "rssSampleErrors": 11,
+  "sampledFixtureRssPeakGiB": 7.866363525390625,
+  "instances": {
+    "all-0": {
+      "maxPending": 2.0,
+      "timeouts": 1.0,
+      "peakOpenFiles": 34927.0,
+      "peakHeapMiB": 3053.123435974121,
+      "peakPlatformThreads": 1177.0,
+      "counters": {
+        "runtime.connection_checkpoint/success": 80713.0,
+        "runtime.heartbeat/batched_reply": 1129314.0,
+        "runtime.heartbeat/checkpoint_hit": 1303862.0,
+        "runtime.heartbeat/checkpoint_miss": 1134925.0,
+        "runtime.connection_checkpoint/stale": 6651.0,
+        "runtime.connection_checkpoint/error": 1.0
+      }
+    },
+    "all-1": {
+      "maxPending": 0,
+      "timeouts": 0,
+      "peakOpenFiles": 34839.0,
+      "peakHeapMiB": 2928.562675476074,
+      "peakPlatformThreads": 668.0,
+      "counters": {
+        "runtime.connection_checkpoint/success": 82598.0,
+        "runtime.heartbeat/batched_reply": 1052051.0,
+        "runtime.heartbeat/checkpoint_hit": 1349617.0,
+        "runtime.heartbeat/checkpoint_miss": 1056473.0,
+        "runtime.connection_checkpoint/stale": 6340.0,
+        "runtime.connection_checkpoint/error": 3.0
+      }
+    }
+  },
+  "workerCapacity": null,
+  "completedPhases": [
+    {
+      "connections": 10000,
+      "reachedAt": 1792782363.139918,
+      "heldSeconds": 30
+    },
+    {
+      "connections": 30000,
+      "reachedAt": 1792782494.3403242,
+      "heldSeconds": 30
+    },
+    {
+      "connections": 50000,
+      "reachedAt": 1792782715.274177,
+      "heldSeconds": 180
+    },
+    {
+      "connections": 60000,
+      "reachedAt": 1792783029.171177,
+      "heldSeconds": 120
+    }
+  ],
+  "nativeClientConfiguration": {
+    "sourcePortsPerDestinationGroup": 51074,
+    "perClientAllocation": 25537,
+    "sourceAddress": "127.0.0.1",
+    "backend": "existing Playwright bundled ws",
+    "bundleSha256": "75f1431ea7ee00b2b291a0a72d4fa1c07ae04d999f21a00cd03b8f454a5840fc",
+    "nodeVersion": "v22.23.1",
+    "sourcePortReuseAcrossDestinations": true,
+    "nofileInherited": 65535,
+    "newDependenciesInstalled": false,
+    "dockerNetworkBypassedForWebSockets": true
+  },
+  "leaseValidation": [],
+  "snapshots": [
+    {
+      "path": "diagnostics/snapshot-3/snapshot.json",
+      "reason": "failure-before-stop",
+      "complete": true
+    },
+    {
+      "path": "diagnostics/snapshot-2/snapshot.json",
+      "reason": "connection_timeout",
+      "complete": false
+    },
+    {
+      "path": "diagnostics/snapshot-0/snapshot.json",
+      "reason": "baseline",
+      "complete": true
+    },
+    {
+      "path": "diagnostics/snapshot-1/snapshot.json",
+      "reason": "failure",
+      "complete": false
+    }
+  ],
+  "clientReports": [
+    {
+      "status": "failed",
+      "startedAt": "2026-10-23T19:05:18.832Z",
+      "finishedAt": "2026-10-23T19:22:20.767Z",
+      "fixture": true,
+      "requestedConnections": 25000,
+      "ready": 17358,
+      "origins": [
+        "http://192.168.139.3:56988"
+      ],
+      "activityPhases": [],
+      "unexpectedClose": 127,
+      "protocolErrors": 127,
+      "completed": 0,
+      "submitted": 0,
+      "clientTaskErrors": 0,
+      "expectedRuns": 0,
+      "incompletePhase": null,
+      "faults": [
+        "Protocol recovery.error",
+        {
+          "type": "websocket.close",
+          "code": 1000,
+          "reason": "",
+          "wasClean": true,
+          "index": 8616,
+          "pingAgeMs": 9610
+        },
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        {
+          "type": "websocket.close",
+          "code": 1000,
+          "reason": "",
+          "wasClean": true,
+          "index": 15851,
+          "pingAgeMs": 4144
+        },
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error"
+      ],
+      "error": "Connections failed during ramp"
+    },
+    {
+      "status": "failed",
+      "startedAt": "2026-10-23T19:05:19.254Z",
+      "finishedAt": "2026-10-23T19:22:20.936Z",
+      "fixture": true,
+      "requestedConnections": 25000,
+      "ready": 17324,
+      "origins": [
+        "http://192.168.139.3:57021"
+      ],
+      "activityPhases": [],
+      "unexpectedClose": 259,
+      "protocolErrors": 259,
+      "completed": 0,
+      "submitted": 0,
+      "clientTaskErrors": 0,
+      "expectedRuns": 0,
+      "incompletePhase": null,
+      "faults": [
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error"
+      ],
+      "error": "Connections failed during ramp"
+    },
+    {
+      "status": "failed",
+      "startedAt": "2026-10-23T19:05:19.619Z",
+      "finishedAt": "2026-10-23T19:22:20.821Z",
+      "fixture": true,
+      "requestedConnections": 25000,
+      "ready": 17418,
+      "origins": [
+        "http://192.168.139.3:56988"
+      ],
+      "activityPhases": [],
+      "unexpectedClose": 131,
+      "protocolErrors": 131,
+      "completed": 0,
+      "submitted": 0,
+      "clientTaskErrors": 0,
+      "expectedRuns": 0,
+      "incompletePhase": null,
+      "faults": [
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error"
+      ],
+      "error": "Protocol recovery.error"
+    },
+    {
+      "status": "failed",
+      "startedAt": "2026-10-23T19:05:20.594Z",
+      "finishedAt": "2026-10-23T19:22:03.034Z",
+      "fixture": true,
+      "requestedConnections": 25000,
+      "ready": 17373,
+      "origins": [
+        "http://192.168.139.3:57021"
+      ],
+      "activityPhases": [],
+      "unexpectedClose": 1,
+      "protocolErrors": 0,
+      "completed": 0,
+      "submitted": 0,
+      "clientTaskErrors": 0,
+      "expectedRuns": 0,
+      "incompletePhase": null,
+      "faults": [
+        {
+          "type": "websocket.close",
+          "code": 1002,
+          "reason": "Protocol error",
+          "wasClean": false,
+          "index": 17377,
+          "pingAgeMs": 2263
+        },
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error",
+        "Protocol recovery.error"
+      ],
+      "error": "Connections failed during ramp"
+    }
+  ],
+  "limitations": [
+    "single M4 Pro host, native Java and four native Mac Node clients, explicit source-port reuse, existing ws library, fake model, no production TLS/LB/IdP",
+    "online connection capacity differs from activity and model concurrency",
+    "runtime count and per-role heaps recorded in configuration; not identical resource allocation to prior 50k run",
+    "no cross-gateway reconnect or Redis outage in this run",
+    "sampled peaks and RSS are incomplete observations, not continuous maxima or unique physical RAM",
+    "this run does not prove an absolute capacity peak or resolve earlier intermittent Worker failures"
+  ],
+  "backupVerification": {
+    "mysql-dump.sql.gz": {
+      "gzipValid": true,
+      "uncompressedBytes": 33958563,
+      "sessionSchemaPresent": true,
+      "dumpCompleted": true
+    },
+    "failure-live-mysql.sql.gz": {
+      "gzipValid": true,
+      "uncompressedBytes": 34012191,
+      "sessionSchemaPresent": true,
+      "dumpCompleted": true
+    },
+    "redis-dump.rdb": {
+      "bytes": 89,
+      "headerValid": true
+    }
+  },
+  "checksumManifest": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T190458Z-6fc20772/checksums.json",
+  "loadGeneratorAnswersServerProbes": false,
+  "heartbeatInitiatedIntervalMs": 10000
+}

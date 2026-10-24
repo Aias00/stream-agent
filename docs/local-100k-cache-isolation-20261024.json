@@ -1,0 +1,181 @@
+{
+  "status": "failed",
+  "targetConnections": 100000,
+  "highestSampledConnections": 61993,
+  "peakSampleAt": "2026-10-24T02:38:49.638937+00:00",
+  "completedHolds": [
+    {
+      "connections": 10000,
+      "reachedAt": 1792808619.2478049,
+      "heldSeconds": 30
+    },
+    {
+      "connections": 60000,
+      "reachedAt": 1792809363.178783,
+      "heldSeconds": 120
+    }
+  ],
+  "largeLoadTasksAndReconnectPhaseReached": false,
+  "source": {
+    "baseCommit": "529cb734988a349b09c32bc70625992fb5efa67b",
+    "dirty": true,
+    "artifactSha256": "257557614f8b6ef2b8f57d92b0b44c66a53f71dc7d97480875c16d9aab4050ae",
+    "sourcePatchSha256": "3c257e7b2290babde36d2372f24a3c22781c239aaf415f251f0be0313ab46f70",
+    "changes": [
+      "skip caught-up initial resume XREAD",
+      "defer cache read exceptions without invalidating notification health"
+    ]
+  },
+  "topology": {
+    "nativeGateway": 4,
+    "nativeRuntime": 2,
+    "nativeWorker": 2,
+    "nativeNodeClients": 4,
+    "mysql": "isolated Docker MySQL 8.0, 6 CPU/4GiB, buffer pool 2GiB, max connections 256",
+    "redis": "isolated Docker Redis 7.4, 2 CPU/1GiB, AOF off, required=true",
+    "heartbeatMs": 15000,
+    "heartbeatTimeoutMs": 45000,
+    "readinessTimeoutMs": 2000,
+    "redisCommandTimeoutMs": 1000,
+    "jdbcQueryTimeoutSeconds": 5,
+    "connectionLeaseMs": 90000,
+    "jvmNofile": 65535
+  },
+  "timeline": [
+    {
+      "at": "2026-10-24T02:38:53.751Z",
+      "event": "Runtime-0 MySQL statement timeout in TenantGovernance.connectionRenewals (tenant policy SELECT FOR UPDATE)"
+    },
+    {
+      "at": "2026-10-24T02:38:53.860Z",
+      "event": "Connection checkpoint failed; rollback reports closed connection"
+    },
+    {
+      "at": "2026-10-24T02:38:53.892Z",
+      "event": "Gateway records FAILED_PRECONDITION RPC termination"
+    },
+    {
+      "at": "2026-10-24T02:38:57.605Z",
+      "event": "Client 2 failure report completed"
+    },
+    {
+      "at": "2026-10-24T02:39:12.813715Z",
+      "event": "First sampled pool acquisition timeout, on Worker-1, after initial failure/capture"
+    }
+  ],
+  "evidence": {
+    "runtimeCacheReadFailureLogs": 0,
+    "preFailureRedisXreadCommandStats": null,
+    "preFailureRedisPingServerLatencyUs": "p50=1.003,p99=2.007,p99.9=20.095",
+    "preFailureRedisMemory": "1.33M",
+    "preFailureRedisBlockedClients": "0",
+    "preFailureIndependentRedisPingMaxMs": 762.1347499080002,
+    "preFailureIndependentRedisProbeErrors": 0,
+    "lastPreFailureMysqlSample": {
+      "at": 1792809526.1796029,
+      "status": {
+        "Aborted_clients": "0",
+        "Aborted_connects": "0",
+        "Bytes_received": "1804099049",
+        "Bytes_sent": "3066869899",
+        "Connection_errors_internal": "0",
+        "Connection_errors_max_connections": "0",
+        "Connections": "186",
+        "Innodb_buffer_pool_pages_dirty": "4283",
+        "Innodb_buffer_pool_pages_free": "124122",
+        "Innodb_buffer_pool_wait_free": "0",
+        "Innodb_data_fsyncs": "406173",
+        "Innodb_data_pending_fsyncs": "0",
+        "Innodb_data_pending_reads": "0",
+        "Innodb_data_pending_writes": "0",
+        "Innodb_redo_log_read_only": "OFF",
+        "Innodb_redo_log_uuid": "2381390929",
+        "Innodb_redo_log_checkpoint_lsn": "885030878",
+        "Innodb_redo_log_current_lsn": "911013335",
+        "Innodb_redo_log_flushed_to_disk_lsn": "911013335",
+        "Innodb_redo_log_logical_size": "25982976",
+        "Innodb_redo_log_physical_size": "75366400",
+        "Innodb_redo_log_capacity_resized": "104857600",
+        "Innodb_redo_log_resize_status": "OK",
+        "Innodb_log_waits": "0",
+        "Innodb_os_log_fsyncs": "274949",
+        "Innodb_os_log_written": "1042988544",
+        "Innodb_redo_log_enabled": "ON",
+        "Innodb_row_lock_time": "1262093",
+        "Innodb_row_lock_waits": "25545",
+        "Max_used_connections": "84",
+        "Slow_queries": "0",
+        "Threads_connected": "84",
+        "Threads_running": "6",
+        "Uptime": "1014"
+      },
+      "durationSeconds": 0.16949508304242045
+    },
+    "sampledPoolAcquireTimeoutsByNode": {
+      "0": 0,
+      "1": 0,
+      "2": 0,
+      "3": 0,
+      "4": 0,
+      "5": 0,
+      "6": 0,
+      "7": 1.0
+    },
+    "sampleCount": 291,
+    "scrapeErrors": 0,
+    "rssSampleErrors": 72,
+    "sampledProcessRssPeakGiB": 8.224212646484375
+  },
+  "failure": {
+    "type": "RuntimeError",
+    "message": "client 2 reported a failure; original live state capture requested",
+    "readyByClient": [
+      15506,
+      15492,
+      15504,
+      15512
+    ],
+    "elapsedSeconds": 1079.5
+  },
+  "preservation": {
+    "applicationProcessesExited": true,
+    "clientsExited": true,
+    "databaseDump": {
+      "ok": true,
+      "bytes": 7238930
+    },
+    "containers": {
+      "stream-agent-100k-redis-6ecda26f": "stopped-retained",
+      "stream-agent-100k-mysql-6ecda26f": "stopped-retained"
+    },
+    "dataDeleted": false,
+    "privateCredentialFilesPreserved": true,
+    "redisSnapshot": true
+  },
+  "backupChecks": {
+    "mysql-dump.sql.gz": {
+      "gzipValid": true,
+      "sessionSchemaFound": true,
+      "dumpCompletionFound": true,
+      "bytes": 7238930
+    },
+    "failure-live-mysql.sql.gz": {
+      "gzipValid": true,
+      "sessionSchemaFound": true,
+      "dumpCompletionFound": true,
+      "bytes": 7282332
+    },
+    "redis-dump.rdb": {
+      "headerValid": true
+    }
+  },
+  "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261024T022145Z-eb9a55a3",
+  "limitations": [
+    "Not an absolute connection ceiling or isolated causal comparison against previous builds",
+    "No task/reconnect validation at 80k or 100k",
+    "Lock waiting is observed; exact blocking transaction chain at first timeout is not established",
+    "Independent Redis RTT includes transport and probe process scheduling; server command timings do not identify exact delay origin",
+    "JFR bounded to 128MiB per recording; full runtime thread exports may be partial",
+    "No full backup restore drill"
+  ]
+}

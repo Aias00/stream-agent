@@ -10,7 +10,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.streamagent.infrastructure.persistence.DurableStore;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.function.Supplier;
+import java.util.function.Function;
 import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -62,12 +62,13 @@ class ConnectionCheckpointTest {
         try(var f=new DurableStoreTest.Fixture(backend)) {
             var s=new UserLoginsTest.Setup(f);s.create("alice",false);var identity=s.identity(s.login("alice"));
             var bindings=new ArrayList<DurableStore.Binding>();
-            for(int i=0;i<4;i++){var c=f.store.create("renew_"+i,identity);bindings.add(f.store.attach(c.session_id(),c.resume_token(),c.client_stream_id(),0));}
+            for(int i=0;i<5;i++){var c=f.store.create("renew_"+i,identity);bindings.add(f.store.attach(c.session_id(),c.resume_token(),c.client_stream_id(),0));}
             long at=f.store.now();for(var b:bindings)f.db.update("UPDATE agent_session SET connection_lease_until=? WHERE session_id=?",at+1000,b.sessionId());
             f.db.update("UPDATE agent_session SET connection_lease_until=1 WHERE session_id=?",bindings.get(1).sessionId());
             f.db.update("UPDATE agent_session SET connection_epoch=connection_epoch+1 WHERE session_id=?",bindings.get(2).sessionId());
             f.db.update("UPDATE agent_session SET identity_expires_at=1 WHERE session_id=?",bindings.get(3).sessionId());
-            var checkpoints=f.store.connectionCheckpoints(bindings,bindings);assertEquals(Set.of(bindings.getFirst()),checkpoints.keySet());
+            f.db.update("DELETE FROM agent_session WHERE session_id=?",bindings.get(4).sessionId());
+            var checkpoints=f.store.connectionCheckpoints(bindings,bindings);assertEquals(Set.of(bindings.getFirst()),checkpoints.keySet());assertTrue(checkpoints.get(bindings.getFirst()).renewed());
             assertTrue(checkpoints.get(bindings.getFirst()).validUntil()>at+2000);
             assertEquals(1,f.db.queryForObject("SELECT connection_lease_until FROM agent_session WHERE session_id=?",Long.class,bindings.get(1).sessionId()));
             assertEquals(at+1000,f.db.queryForObject("SELECT connection_lease_until FROM agent_session WHERE session_id=?",Long.class,bindings.get(2).sessionId()));
@@ -81,10 +82,10 @@ class ConnectionCheckpointTest {
             var s=new UserLoginsTest.Setup(f);s.create("alice",false);var identity=s.identity(s.login("alice"));
             var credentials=f.store.create("delayed_renewal",identity);var binding=f.store.attach(credentials.session_id(),credentials.resume_token(),credentials.client_stream_id(),0);
             var original=s.organization.base.governance;var governance=spy(original);var afterWait=new java.util.concurrent.atomic.AtomicLong();
-            doAnswer(call->{Collection<String> tenants=call.getArgument(0);Supplier<Object> action=call.getArgument(1);return original.connectionRenewals(tenants,()->{
+            doAnswer(call->{Collection<String> tenants=call.getArgument(0);Function<Set<String>,Object> action=call.getArgument(1);return original.withRenewableTenants(tenants,lockedTenants->{
                 try{Thread.sleep(1100);}catch(InterruptedException ex){Thread.currentThread().interrupt();throw new IllegalStateException(ex);}
-                afterWait.set(System.nanoTime());return action.get();
-            });}).when(governance).connectionRenewals(anyCollection(),any());
+                afterWait.set(System.nanoTime());return action.apply(lockedTenants);
+            });}).when(governance).withRenewableTenants(anyCollection(),any());
             ReflectionTestUtils.setField(f.store,"governance",governance);
             var checkpoint=f.store.connectionCheckpoints(List.of(binding),List.of(binding)).get(binding);
             assertNotNull(checkpoint);assertTrue(checkpoint.readStartedAtNanos()>=afterWait.get());assertTrue(checkpoint.readStartedAtNanos()<=System.nanoTime());
@@ -98,9 +99,9 @@ class ConnectionCheckpointTest {
             var first=f.store.create("renew_before_admit",identity);var old=f.store.attach(first.session_id(),first.resume_token(),first.client_stream_id(),0);
             var next=f.store.create("new_admission",identity);s.organization.base.governance.updateResources("team",new TenantGovernance.Resources(1,1),"admin");
             var original=s.organization.base.governance;var governance=spy(original);var locked=new CountDownLatch(1);var release=new CountDownLatch(1);
-            doAnswer(call->{Collection<String> tenants=call.getArgument(0);Supplier<Object> action=call.getArgument(1);return original.connectionRenewals(tenants,()->{
-                locked.countDown();try{if(!release.await(5,TimeUnit.SECONDS))throw new IllegalStateException("test latch timed out");}catch(InterruptedException ex){throw new IllegalStateException(ex);}return action.get();
-            });}).when(governance).connectionRenewals(anyCollection(),any());
+            doAnswer(call->{Collection<String> tenants=call.getArgument(0);Function<Set<String>,Object> action=call.getArgument(1);return original.withRenewableTenants(tenants,lockedTenants->{
+                locked.countDown();try{if(!release.await(5,TimeUnit.SECONDS))throw new IllegalStateException("test latch timed out");}catch(InterruptedException ex){throw new IllegalStateException(ex);}return action.apply(lockedTenants);
+            });}).when(governance).withRenewableTenants(anyCollection(),any());
             ReflectionTestUtils.setField(f.store,"governance",governance);
             var renewed=pool.submit(()->f.store.connectionCheckpoints(List.of(old),List.of(old)));assertTrue(locked.await(5,TimeUnit.SECONDS));
             var started=new CountDownLatch(1);var admitted=pool.submit(()->{started.countDown();return f.store.attach(next.session_id(),next.resume_token(),next.client_stream_id(),0);});

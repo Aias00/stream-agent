@@ -12,6 +12,22 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:transport;MODE=MySQL;DB_CLOSE_DELAY=-1"})
 class TransportIntegrationTest {
     @LocalServerPort int port;
+    @org.springframework.beans.factory.annotation.Autowired io.micrometer.core.instrument.MeterRegistry meters;
+    @Test void heartbeatMetricsCoverTheRealWebSocketAndGrpcBridge()throws Exception {
+        double before=meters.get("agent.gateway.inbound").tags("stage","received","type","heartbeat").counter().count();
+        double forwarded=meters.get("agent.gateway.inbound").tags("stage","forwarded","type","heartbeat").counter().count();
+        double pongs=meters.get("agent.gateway.outbound").tag("type","heartbeat.pong").counter().count();
+        try(var peer=new WirePeer(port)) {
+            String id=UUID.randomUUID().toString();peer.raw(Map.of("type","heartbeat","request_id",id));
+            assertEquals(id,peer.await("heartbeat.pong").path("request_id").asText());
+            assertTrue(meters.get("agent.gateway.inbound").tags("stage","received","type","heartbeat").counter().count()>before);
+            assertTrue(meters.get("agent.gateway.inbound").tags("stage","forwarded","type","heartbeat").counter().count()>forwarded);
+            assertTrue(meters.get("agent.gateway.outbound").tag("type","heartbeat.pong").counter().count()>pongs);
+            assertTrue(meters.get("agent.gateway.ready.wait").tag("outcome","complete").timer().count()>0);
+            assertTrue(meters.get("agent.gateway.grpc.send").tag("outcome","complete").timer().count()>0);
+            assertTrue(meters.getMeters().stream().filter(m->m.getId().getName().startsWith("agent.gateway.")).flatMap(m->m.getId().getTags().stream()).noneMatch(t->t.getValue().equals(id)));
+        }
+    }
     @Test void rejectedCommandsCarryProofButConflictingAcceptedIdsDoNot()throws Exception {
         try(var peer=new WirePeer(port)) {
             String rejectedId=UUID.randomUUID().toString();

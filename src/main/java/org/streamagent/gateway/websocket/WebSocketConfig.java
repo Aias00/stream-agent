@@ -23,6 +23,8 @@ import java.util.concurrent.ArrayBlockingQueue;
 public class WebSocketConfig {
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private org.streamagent.infrastructure.output.RedisOutputNotifications notifications;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private GatewayBridgeMetrics bridgeMetrics;
     private final Set<String> allowedOrigins;
     public WebSocketConfig(@org.springframework.beans.factory.annotation.Value("${agent.gateway.allowed-origins:}")String origins) {
         allowedOrigins=Arrays.stream(origins.split(",")).map(String::trim).filter(s->!s.isEmpty()).collect(java.util.stream.Collectors.toUnmodifiableSet());
@@ -39,6 +41,7 @@ public class WebSocketConfig {
     }
     private Mono<Void> handle(WebSocketSession session, GatewayRpcConnection transport, ObjectMapper mapper, TransportSettings settings) {
         var startedCall=new java.util.concurrent.atomic.AtomicReference<ClientCallStreamObserver<ClientEvent>>();
+        var readiness=new GrpcReadiness(()->{var call=startedCall.get();return call!=null && call.isReady();},Duration.ofMillis(settings.readyTimeoutMs()));
         try {
             // Demo binds HTTP to loopback; reject cross-origin browser connections.
             String origin = session.getHandshakeInfo().getHeaders().getOrigin();
@@ -50,7 +53,7 @@ public class WebSocketConfig {
             Sinks.One<Boolean> identityClosed=Sinks.one();
             var observer = new ClientResponseObserver<ClientEvent, ServerEvent>() {
                 ClientCallStreamObserver<ClientEvent> call;
-                public void beforeStart(ClientCallStreamObserver<ClientEvent> stream) { call = stream; startedCall.set(stream);stream.disableAutoRequestWithInitial(1); }
+                public void beforeStart(ClientCallStreamObserver<ClientEvent> stream) { call = stream; startedCall.set(stream);stream.setOnReadyHandler(readiness::signal);stream.disableAutoRequestWithInitial(1); }
                 public void onNext(ServerEvent e) {
                     try {
                         long bytes=bufferedBytes.addAndGet(e.getSerializedSize());
@@ -101,14 +104,26 @@ public class WebSocketConfig {
                     }
                     return event.build();
                 } catch (Exception ex) { throw new IllegalArgumentException("invalid websocket payload"); }
-            }).concatMap(built -> Flux.interval(Duration.ZERO, Duration.ofMillis(5))
-                        .filter(tick -> observer.call.isReady()).next().timeout(Duration.ofMillis(settings.readyTimeoutMs()))
-                        .doOnNext(tick -> {
+            }).doOnNext(built -> {if(bridgeMetrics!=null)bridgeMetrics.received(built.hasHeartbeat());})
+                .concatMap(built -> Mono.defer(() -> {
+                    long began=System.nanoTime();
+                    return readiness.await()
+                        .doOnSuccess(ignored -> {if(bridgeMetrics!=null)bridgeMetrics.readyWait(began,SignalType.ON_COMPLETE);})
+                        .doOnError(error -> {if(bridgeMetrics!=null)bridgeMetrics.readyWait(began,SignalType.ON_ERROR);})
+                        .doOnCancel(() -> {if(bridgeMetrics!=null)bridgeMetrics.readyWait(began,SignalType.CANCEL);})
+                        .then(Mono.fromRunnable(() -> {
+                            long sendBegan=System.nanoTime();boolean sent=false;
+                            try {
                             if(built.hasText() || built.hasAudioEnd() || built.hasRetryRun() || built.hasInterruptGeneration()) {
                                 try(var span=transport.telemetry().open("agent.gateway.command","",Map.of())) {input.onNext(built.toBuilder().setTraceParent(span.parent()).build());}
                             }else input.onNext(built);
-                        }).then(),1).then();
+                            sent=true;
+                            if(bridgeMetrics!=null)bridgeMetrics.forwarded(built.hasHeartbeat());
+                            }finally{if(bridgeMetrics!=null)bridgeMetrics.sent(sendBegan,sent);}
+                        }));
+                }),1).then();
             return Mono.firstWithSignal(receive, session.send(events.asFlux().limitRate(1).takeUntilOther(identityClosed.asMono()).map(e -> {
+                    if(bridgeMetrics!=null)bridgeMetrics.outbound(e.getType());
                     bufferedBytes.addAndGet(-e.getSerializedSize());
                     observer.call.request(1);
                     if (!e.getAudio().isEmpty()) {
@@ -122,7 +137,7 @@ public class WebSocketConfig {
                     try { return session.textMessage(mapper.writeValueAsString(org.streamagent.infrastructure.output.EventJson.fields(e))); }
                     catch (Exception ex) { throw new IllegalStateException("serialization failure", ex); }
                 })).then(Mono.defer(()->session.close(closingStatus.get()))))
-                .doOnError(error -> org.slf4j.LoggerFactory.getLogger(WebSocketConfig.class).debug("WebSocket bridge failed",error))
+                .doOnError(error -> {if(bridgeMetrics!=null)bridgeMetrics.failed(error);org.slf4j.LoggerFactory.getLogger(WebSocketConfig.class).debug("WebSocket bridge failed",error);})
                 .doFinally(signal -> observer.call.cancel("websocket closed", null));
         }catch(Exception ex){
             var call=startedCall.get();

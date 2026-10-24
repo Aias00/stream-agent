@@ -76,7 +76,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase im
                     var connection=maintenanceOrder.poll();remaining--;if(connection==null)break;
                     if(connection.closed)continue;
                     var binding=connection.binding;long renewMs=store.connectionRenewMs();
-                    boolean renew=binding!=null && renewMs!=Long.MAX_VALUE && at-connection.connectionRenewedAt>=TimeUnit.MILLISECONDS.toNanos(renewMs);
+                    boolean renew=binding!=null && renewMs!=Long.MAX_VALUE && at>=connection.renewalRetryAt && at-connection.connectionRenewedAt>=TimeUnit.MILLISECONDS.toNanos(renewMs);
                     if(!renew && at<connection.nextPollAt){maintenanceOrder.offer(connection);continue;}
                     if(!connection.drainPending.compareAndSet(false,true)) {
                         if(renew)deferredRenewals.add(connection);else maintenanceOrder.offer(connection);
@@ -189,7 +189,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase im
         int pendingAckCount;
         ScheduledFuture<?> ackFlush;
         volatile long nextPollAt;
-        volatile long connectionRenewedAt=openedAt;
+        volatile long connectionRenewedAt=openedAt,renewalRetryAt;
         long checkpointAt,checkpointValidUntil;
         int pollDelayMs=100;
         boolean activeRun;
@@ -204,7 +204,13 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase im
                     if(failed){terminate("connection storage unavailable; reconnect to retry");return;}
                     if(check.binding()!=binding){nextPollAt=0;return;}
                     if(binding!=null && checkpoint==null){terminateStale("stale or expired connection");return;}
-                    if(check.renew())connectionRenewedAt=observedAt;
+                    if(check.renew()) {
+                        if(checkpoint!=null && checkpoint.renewed()){connectionRenewedAt=observedAt;renewalRetryAt=0;}
+                        else {
+                            renewalRetryAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(Math.max(100,maintenance.intervalMs())+ThreadLocalRandom.current().nextLong(25));
+                            telemetry.event("runtime.connection_renewal","deferred");
+                        }
+                    }
                     if(checkpoint!=null) {
                         if(fresh(checkpoint,observedAt)){checkpointAt=observedAt;checkpointValidUntil=checkpoint.validUntil();}
                         else telemetry.event("runtime.connection_checkpoint","stale");
@@ -262,7 +268,9 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase im
                     var snapshot=store.snapshot(binding.sessionId());cursor=((Number)snapshot.get("server_seq")).longValue();
                     send(ServerEvent.newBuilder().setType("recovery.gap").setText("Output retention window expired; restored a snapshot.").setStateJson(store.json(snapshot)).build());
                 }
-                drain();
+                // Attach supplied a durable high-water mark. A caught-up resume has
+                // nothing to read; later maintenance uses fresh checkpoints for new output.
+                drain(null,0,cursor>=binding.highWater());
                 ready();
                 return;
             }
@@ -348,7 +356,8 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase im
             long age=System.nanoTime()-observedAt;
             return checkpoint==null || age>=0 && age<=TimeUnit.MILLISECONDS.toNanos(maintenance.maxCheckpointAgeMs()) && System.currentTimeMillis()<checkpoint.validUntil();
         }
-        void drain(DurableStore.ConnectionCheckpoint checkpoint,long observedAt) {
+        void drain(DurableStore.ConnectionCheckpoint checkpoint,long observedAt) {drain(checkpoint,observedAt,false);}
+        void drain(DurableStore.ConnectionCheckpoint checkpoint,long observedAt,boolean caughtUpResume) {
             if(closed)return;
             if(!fresh(checkpoint,observedAt)){nextPollAt=0;return;}
             long at=System.nanoTime();
@@ -373,7 +382,7 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase im
                 long available=32-(cursor-received);
                 if(available<=0)return;
                 List<ServerEvent> events;
-                try{events=checkpoint!=null && checkpoint.highWater()<=cursor?List.<ServerEvent>of():checkpoint==null?log.read(binding.sessionId(),cursor,(int)Math.min(32,available)):log.read(binding.sessionId(),cursor,(int)Math.min(32,available),checkpoint.highWater());}
+                try{events=caughtUpResume || checkpoint!=null && checkpoint.highWater()<=cursor?List.<ServerEvent>of():checkpoint==null?log.read(binding.sessionId(),cursor,(int)Math.min(32,available)):log.read(binding.sessionId(),cursor,(int)Math.min(32,available),checkpoint.highWater());}
                 catch(org.streamagent.infrastructure.output.OutputReadAdmission.Deferred deferred){nextPollAt=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(deferred.retryMs());return;}
                 if(events.isEmpty()){
                     boolean signalled=log.notificationsActive();

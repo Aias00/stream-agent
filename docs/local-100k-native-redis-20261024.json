@@ -1,0 +1,114 @@
+{
+  "status": "failed",
+  "baseCommit": "529cb734988a349b09c32bc70625992fb5efa67b",
+  "uncommittedFixes": true,
+  "artifactSha256": "48d35e2b23ca47f8af3dee44b6bfc66deb18bf525066d7e8d4255cc2340be5bf",
+  "sourcePatchSha256": "1d76bb95559e712db37d1d6bc028e9a9233f977aa7ce07dfbb4b464984cc04c5",
+  "nonblockingRenewalTenantLocks": true,
+  "redisProbeFixedRate": true,
+  "skipLockedRenewalTenants": true,
+  "changes": [
+    "caught-up resume skips XREAD",
+    "read exception defers without invalidating notification health",
+    "MySQL renewal tenant gate uses FOR SHARE; admission remains exclusive"
+  ],
+  "targetConnections": 100000,
+  "highestSampledConnections": 66837,
+  "peakSampleAt": "2026-10-24T05:05:44.437326+00:00",
+  "completedHolds": [
+    {
+      "connections": 10000,
+      "reachedAt": 1792817489.580283,
+      "heldSeconds": 30
+    },
+    {
+      "connections": 60000,
+      "reachedAt": 1792818075.743718,
+      "heldSeconds": 120
+    }
+  ],
+  "summary": null,
+  "failure": {
+    "type": "RuntimeError",
+    "message": "client 0 reported a failure; original live state capture requested",
+    "readyByClient": [
+      16709,
+      16716,
+      16714,
+      16710
+    ],
+    "elapsedSeconds": 1011.6
+  },
+  "redisDeployment": "native macOS Redis 7.4.11, libc allocator, no cgroup CPU cap, maxmemory 512MiB",
+  "nativeRedis": true,
+  "roleCounts": {
+    "gateway": 4,
+    "runtime": 2,
+    "worker": 2,
+    "nativeClients": 4
+  },
+  "samples": 308,
+  "metricScrapeErrors": 2,
+  "rssSampleErrors": 39,
+  "sampledProcessRssPeakGiB": 9.111343383789062,
+  "poolAcquisitionTimeoutsByNode": {
+    "0": 1.0,
+    "1": 0,
+    "2": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0
+  },
+  "taskLatencyMsFromClientSamples": {},
+  "lockSamples": 473,
+  "lockProbeErrors": 9,
+  "lockModes": [
+    {
+      "table": "agent_tenant_policy",
+      "waiting": "X,REC_NOT_GAP",
+      "blocking": "S,REC_NOT_GAP",
+      "observations": 28
+    }
+  ],
+  "leaseValidation": [],
+  "backupChecks": {
+    "mysql-dump.sql.gz": {
+      "gzipValid": true,
+      "sessionSchema": true,
+      "dumpComplete": true
+    },
+    "failure-live-mysql.sql.gz": {
+      "gzipValid": true,
+      "sessionSchema": true,
+      "dumpComplete": true
+    },
+    "redis-dump.rdb": {
+      "headerValid": true
+    }
+  },
+  "preservation": {
+    "applicationProcessesExited": true,
+    "clientsExited": true,
+    "databaseDump": {
+      "ok": true,
+      "bytes": 7802007
+    },
+    "containers": {
+      "stream-agent-100k-mysql-d70ab58a": "stopped-retained"
+    },
+    "dataDeleted": false,
+    "privateCredentialFilesPreserved": true,
+    "redisSnapshot": true,
+    "dependencyProcessesExited": true
+  },
+  "evidenceDirectory": ".omx/capacity-runs/run-20261024T044951Z-a5a7dc13",
+  "limitations": [
+    "Same-host fake model, JWT fixture; no production TLS/LB/IdP or real-model capacity claim",
+    "Finite holds and activity; not long-term stability or absolute peak",
+    "Source includes multiple local changes; not an isolated causal A/B test",
+    "Sampling is incomplete; bounded JFR may not cover entire run",
+    "Backup files verified but no full restore drill for this run"
+  ]
+}

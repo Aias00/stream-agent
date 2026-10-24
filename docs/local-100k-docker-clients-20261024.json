@@ -1,0 +1,244 @@
+{
+  "status": "failed",
+  "baseCommit": "529cb734988a349b09c32bc70625992fb5efa67b",
+  "uncommittedFixes": true,
+  "artifactSha256": "48d35e2b23ca47f8af3dee44b6bfc66deb18bf525066d7e8d4255cc2340be5bf",
+  "sourcePatchSha256": "1d76bb95559e712db37d1d6bc028e9a9233f977aa7ce07dfbb4b464984cc04c5",
+  "nonblockingRenewalTenantLocks": true,
+  "redisProbeFixedRate": true,
+  "skipLockedRenewalTenants": true,
+  "changes": [
+    "caught-up resume skips XREAD",
+    "read exception defers without invalidating notification health",
+    "MySQL renewal tenant gate uses FOR SHARE; admission remains exclusive"
+  ],
+  "targetConnections": 100000,
+  "highestSampledConnections": 86828,
+  "peakSampleAt": "2026-10-24T06:08:04.998163+00:00",
+  "completedHolds": [
+    {
+      "connections": 10000,
+      "reachedAt": 1792820252.5511591,
+      "heldSeconds": 30
+    },
+    {
+      "connections": 60000,
+      "reachedAt": 1792820814.5932312,
+      "heldSeconds": 120
+    },
+    {
+      "connections": 80000,
+      "reachedAt": 1792821535.055001,
+      "heldSeconds": 180
+    }
+  ],
+  "summary": null,
+  "failure": {
+    "type": "RuntimeError",
+    "message": "client 0 reported a failure; original live state capture requested",
+    "readyByClient": [
+      21719,
+      21728,
+      21710,
+      21722
+    ],
+    "elapsedSeconds": 2037.0
+  },
+  "redisDeployment": "native macOS Redis 7.4.11, libc allocator, no cgroup CPU cap, maxmemory 512MiB",
+  "nativeRedis": true,
+  "macosLatencyThroughputTier": 0,
+  "roleCounts": {
+    "gateway": 4,
+    "runtime": 2,
+    "worker": 2,
+    "clients": 4
+  },
+  "nativeClients": false,
+  "samples": 533,
+  "metricScrapeErrors": 7,
+  "rssSampleErrors": 291,
+  "sampledProcessRssPeakGiB": 8.338577270507812,
+  "poolAcquisitionTimeoutsByNode": {
+    "0": 0,
+    "1": 0,
+    "2": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0
+  },
+  "taskLatencyMsFromClientSamples": {},
+  "clientActivity": [
+    {
+      "client": 0,
+      "runtime": {
+        "stage": "client-runtime",
+        "nodeVersion": "v22.23.3",
+        "websocketBackend": "node-built-in"
+      },
+      "status": "failed",
+      "connections": null,
+      "submitted": 0,
+      "completed": 0,
+      "clientTaskErrors": 0,
+      "reconnected": null,
+      "unexpectedClose": 70,
+      "protocolErrors": 5,
+      "heartbeatMs": null,
+      "heartbeatTimeoutMs": null,
+      "phases": []
+    },
+    {
+      "client": 1,
+      "runtime": {
+        "stage": "client-runtime",
+        "nodeVersion": "v22.23.3",
+        "websocketBackend": "node-built-in"
+      },
+      "status": "failed",
+      "connections": null,
+      "submitted": 0,
+      "completed": 0,
+      "clientTaskErrors": 0,
+      "reconnected": null,
+      "unexpectedClose": 18,
+      "protocolErrors": 7,
+      "heartbeatMs": null,
+      "heartbeatTimeoutMs": null,
+      "phases": []
+    },
+    {
+      "client": 2,
+      "runtime": {
+        "stage": "client-runtime",
+        "nodeVersion": "v22.23.3",
+        "websocketBackend": "node-built-in"
+      },
+      "status": "failed",
+      "connections": null,
+      "submitted": 0,
+      "completed": 0,
+      "clientTaskErrors": 0,
+      "reconnected": null,
+      "unexpectedClose": 16,
+      "protocolErrors": 5,
+      "heartbeatMs": null,
+      "heartbeatTimeoutMs": null,
+      "phases": []
+    },
+    {
+      "client": 3,
+      "runtime": {
+        "stage": "client-runtime",
+        "nodeVersion": "v22.23.3",
+        "websocketBackend": "node-built-in"
+      },
+      "status": "failed",
+      "connections": null,
+      "submitted": 0,
+      "completed": 0,
+      "clientTaskErrors": 0,
+      "reconnected": null,
+      "unexpectedClose": 17,
+      "protocolErrors": 57,
+      "heartbeatMs": null,
+      "heartbeatTimeoutMs": null,
+      "phases": []
+    }
+  ],
+  "lockSamples": 975,
+  "lockProbeErrors": 1,
+  "lockModes": [
+    {
+      "table": "agent_tenant_policy",
+      "waiting": "X,REC_NOT_GAP",
+      "blocking": "S,REC_NOT_GAP",
+      "observations": 248
+    },
+    {
+      "table": "agent_session",
+      "waiting": "X,GAP,INSERT_INTENTION",
+      "blocking": "X",
+      "observations": 2
+    },
+    {
+      "table": "agent_session",
+      "waiting": "X,GAP,INSERT_INTENTION",
+      "blocking": "X,GAP",
+      "observations": 1
+    }
+  ],
+  "leaseValidation": [
+    {
+      "at": 1792821537.227382,
+      "expected": 80000,
+      "sessionRows": 80000,
+      "activeLeases": 80000,
+      "minimumLeaseRemainingMs": 46535
+    },
+    {
+      "at": 1792821598.831691,
+      "expected": 80000,
+      "sessionRows": 80000,
+      "activeLeases": 80000,
+      "minimumLeaseRemainingMs": 58369
+    },
+    {
+      "at": 1792821660.27002,
+      "expected": 80000,
+      "sessionRows": 80000,
+      "activeLeases": 80000,
+      "minimumLeaseRemainingMs": 52783
+    },
+    {
+      "at": 1792821721.655947,
+      "expected": 80000,
+      "sessionRows": 80216,
+      "activeLeases": 80201,
+      "minimumLeaseRemainingMs": -1792821721581
+    }
+  ],
+  "backupChecks": {
+    "mysql-dump.sql.gz": {
+      "gzipValid": true,
+      "sessionSchema": true,
+      "dumpComplete": true
+    },
+    "failure-live-mysql.sql.gz": {
+      "gzipValid": true,
+      "sessionSchema": true,
+      "dumpComplete": true
+    },
+    "redis-dump.rdb": {
+      "headerValid": true
+    }
+  },
+  "preservation": {
+    "applicationProcessesExited": true,
+    "clientsExited": true,
+    "databaseDump": {
+      "ok": true,
+      "bytes": 10086484
+    },
+    "containers": {
+      "stream-agent-100k-client-9ca937ca-3": "stopped-retained",
+      "stream-agent-100k-client-9ca937ca-2": "stopped-retained",
+      "stream-agent-100k-client-9ca937ca-1": "stopped-retained",
+      "stream-agent-100k-client-9ca937ca-0": "stopped-retained",
+      "stream-agent-100k-mysql-9ca937ca": "stopped-retained"
+    },
+    "dataDeleted": false,
+    "privateCredentialFilesPreserved": true,
+    "redisSnapshot": true,
+    "dependencyProcessesExited": true
+  },
+  "evidenceDirectory": ".omx/capacity-runs/run-20261024T053557Z-2750790d",
+  "limitations": [
+    "Same-host fake model, JWT fixture; no production TLS/LB/IdP or real-model capacity claim",
+    "Finite holds and activity; not long-term stability or absolute peak",
+    "Source includes multiple local changes; not an isolated causal A/B test",
+    "Sampling is incomplete; bounded JFR may not cover entire run",
+    "Backup files verified but no full restore drill for this run"
+  ]
+}

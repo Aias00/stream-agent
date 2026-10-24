@@ -1,0 +1,322 @@
+{
+  "status": "failed",
+  "target": 100000,
+  "highestOnlineSample": 68812,
+  "highestOnlineSampleBeforeControllerAbort": 68626,
+  "completedHolds": [
+    {
+      "connections": 10000,
+      "heldSeconds": 30,
+      "reachedAt": 1792842803.6885839
+    },
+    {
+      "connections": 60000,
+      "heldSeconds": 120,
+      "reachedAt": 1792843059.220222
+    }
+  ],
+  "summary": null,
+  "failure": {
+    "at": 1792843306.637581,
+    "type": "RuntimeError",
+    "message": "client reported a failure",
+    "readyByClient": [
+      17000,
+      17000,
+      17000,
+      17000
+    ]
+  },
+  "earliestReadinessFailure": {
+    "at": 1792843308.455,
+    "nodes": [
+      {
+        "alias": "gateway-0",
+        "healthHttp": null,
+        "healthError": "TypeError",
+        "metricsError": "TypeError",
+        "durationMs": 396.72970799996983
+      }
+    ]
+  },
+  "resourceBudget": {
+    "roles": [
+      {
+        "role": "runtime",
+        "index": 0,
+        "alias": "runtime-0",
+        "container": "stream-agent-linux-runtime-0-74108fe9",
+        "heap": 1280,
+        "memory": 1792,
+        "cpu": 2,
+        "processors": 2,
+        "pool": 32
+      },
+      {
+        "role": "runtime",
+        "index": 1,
+        "alias": "runtime-1",
+        "container": "stream-agent-linux-runtime-1-74108fe9",
+        "heap": 1280,
+        "memory": 1792,
+        "cpu": 2,
+        "processors": 2,
+        "pool": 32
+      },
+      {
+        "role": "gateway",
+        "index": 0,
+        "alias": "gateway-0",
+        "container": "stream-agent-linux-gateway-0-74108fe9",
+        "heap": 768,
+        "memory": 1280,
+        "cpu": 1.5,
+        "processors": 2,
+        "pool": 8
+      },
+      {
+        "role": "gateway",
+        "index": 1,
+        "alias": "gateway-1",
+        "container": "stream-agent-linux-gateway-1-74108fe9",
+        "heap": 768,
+        "memory": 1280,
+        "cpu": 1.5,
+        "processors": 2,
+        "pool": 8
+      },
+      {
+        "role": "worker",
+        "index": 0,
+        "alias": "worker-0",
+        "container": "stream-agent-linux-worker-0-74108fe9",
+        "heap": 192,
+        "memory": 384,
+        "cpu": 0.5,
+        "processors": 1,
+        "pool": 8
+      },
+      {
+        "role": "worker",
+        "index": 1,
+        "alias": "worker-1",
+        "container": "stream-agent-linux-worker-1-74108fe9",
+        "heap": 192,
+        "memory": 384,
+        "cpu": 0.5,
+        "processors": 1,
+        "pool": 8
+      }
+    ],
+    "clientMemoryMiB": 384,
+    "clientCpu": 0.5,
+    "resourceMemoryCapMiB": 9984
+  },
+  "boundary": "All application roles, Redis, MySQL and load clients in the same isolated Linux Docker network; different resources/topology from prior Mac-native deployment",
+  "jdk": "openjdk 21.0.2 2024-01-16\nOpenJDK Runtime Environment (build 21.0.2+13-58)\nOpenJDK 64-Bit Server VM (build 21.0.2+13-58, mixed mode, sharing)",
+  "artifactSha256": "cdea2b481a1e5ea0fe7ec2985aa6f143c07ecef2ed92b39271a213b94df1b2bb",
+  "internalNetwork": true,
+  "publishedPorts": false,
+  "metricSamples": 123,
+  "observedMinimumVmMemAvailableMiB": 1748.83203125,
+  "observedMaximumVmSwapUsedMiB": 6.36328125,
+  "hikariAcquisitionTimeouts": 0,
+  "independentRedisErrors": 0,
+  "clients": [
+    {
+      "status": "failed",
+      "connections": null,
+      "ready": 17204,
+      "completed": 0,
+      "submitted": 0,
+      "reconnected": null,
+      "unexpectedClose": 8605,
+      "protocolErrors": 0,
+      "error": "Connections failed during ramp"
+    },
+    {
+      "status": "failed",
+      "connections": null,
+      "ready": 17165,
+      "completed": 0,
+      "submitted": 0,
+      "reconnected": null,
+      "unexpectedClose": 8585,
+      "protocolErrors": 0,
+      "error": "fetch failed"
+    }
+  ],
+  "applicationExitStates": [
+    {
+      "alias": "runtime-0",
+      "oomKilled": false,
+      "exitCode": 143,
+      "finishedAt": "2026-10-24T12:02:29.216410639Z",
+      "running": false
+    },
+    {
+      "alias": "runtime-1",
+      "oomKilled": false,
+      "exitCode": 143,
+      "finishedAt": "2026-10-24T12:02:26.550976104Z",
+      "running": false
+    },
+    {
+      "alias": "gateway-0",
+      "oomKilled": true,
+      "exitCode": 137,
+      "finishedAt": "2026-10-24T12:01:48.295752249Z",
+      "running": false
+    },
+    {
+      "alias": "gateway-1",
+      "oomKilled": true,
+      "exitCode": 137,
+      "finishedAt": "2026-10-24T12:01:53.691269068Z",
+      "running": false
+    },
+    {
+      "alias": "worker-0",
+      "oomKilled": false,
+      "exitCode": 143,
+      "finishedAt": "2026-10-24T12:02:23.883486945Z",
+      "running": false
+    },
+    {
+      "alias": "worker-1",
+      "oomKilled": false,
+      "exitCode": 143,
+      "finishedAt": "2026-10-24T12:02:21.641236867Z",
+      "running": false
+    }
+  ],
+  "jfrFileBytes": {
+    "worker-1.jfr": 10438024,
+    "worker-0.jfr": 10337406,
+    "runtime-1.jfr": 49130737,
+    "runtime-0.jfr": 49460147,
+    "gateway-0.jfr": 0,
+    "gateway-1.jfr": 0
+  },
+  "backupVerification": {
+    "mysql-dump.sql.gz": {
+      "gzipValid": true,
+      "sessionTablePresent": true,
+      "completeFooter": true
+    },
+    "failure-live-mysql.sql.gz": {
+      "gzipValid": true,
+      "sessionTablePresent": true,
+      "completeFooter": true
+    },
+    "redis-dump.rdb": {
+      "headerValid": true
+    }
+  },
+  "preservation": {
+    "dataDeleted": false,
+    "networkRetained": "stream-agent-linux-74108fe9",
+    "volumesRetained": [
+      "stream-agent-linux-audio-74108fe9",
+      "stream-agent-linux-db-74108fe9",
+      "stream-agent-linux-redis-data-74108fe9"
+    ],
+    "containers": {
+      "stream-agent-linux-client-3-74108fe9": {
+        "running": false,
+        "oomKilled": false,
+        "exitCode": 1
+      },
+      "stream-agent-linux-client-2-74108fe9": {
+        "running": false,
+        "oomKilled": false,
+        "exitCode": 1
+      },
+      "stream-agent-linux-client-1-74108fe9": {
+        "running": false,
+        "oomKilled": false,
+        "exitCode": 137
+      },
+      "stream-agent-linux-client-0-74108fe9": {
+        "running": false,
+        "oomKilled": false,
+        "exitCode": 137
+      },
+      "stream-agent-linux-observer-74108fe9": {
+        "running": false,
+        "oomKilled": false,
+        "exitCode": 0
+      },
+      "stream-agent-linux-worker-1-74108fe9": {
+        "running": false,
+        "oomKilled": false,
+        "exitCode": 143
+      },
+      "stream-agent-linux-worker-0-74108fe9": {
+        "running": false,
+        "oomKilled": false,
+        "exitCode": 143
+      },
+      "stream-agent-linux-gateway-1-74108fe9": {
+        "running": false,
+        "oomKilled": true,
+        "exitCode": 137
+      },
+      "stream-agent-linux-gateway-0-74108fe9": {
+        "running": false,
+        "oomKilled": true,
+        "exitCode": 137
+      },
+      "stream-agent-linux-runtime-1-74108fe9": {
+        "running": false,
+        "oomKilled": false,
+        "exitCode": 143
+      },
+      "stream-agent-linux-runtime-0-74108fe9": {
+        "running": false,
+        "oomKilled": false,
+        "exitCode": 143
+      },
+      "stream-agent-linux-redis-74108fe9": {
+        "running": false,
+        "oomKilled": false,
+        "exitCode": 0
+      },
+      "stream-agent-linux-mysql-74108fe9": {
+        "running": false,
+        "oomKilled": false,
+        "exitCode": 0
+      },
+      "stream-agent-linux-init-74108fe9": {
+        "running": false,
+        "oomKilled": false,
+        "exitCode": 0
+      }
+    },
+    "databaseDump": {
+      "ok": true,
+      "bytes": 7984067
+    },
+    "redisSnapshot": true
+  },
+  "hashes": {
+    "controller.py": "cea6b8a6e3e55ee1e2a42e96f9a6f36754b28ea7c4458f522bb41a6e0b40d9f5",
+    "configuration.json": "7b55e5ad28c29028138ecd7f3265e19c37bf97ed14b9291b775617b5482425fc",
+    "image/application.jar": "cdea2b481a1e5ea0fe7ec2985aa6f143c07ecef2ed92b39271a213b94df1b2bb",
+    "harness-ramp.mjs": "2c305371db177083782f3fe9261419e45d0c5e99b5c09fc72a341129647488cc",
+    "observer.mjs": "b888ea1b2b2b119c68d88eaf8b79d57e9b086ad232c9253203f42568c0b53fc4",
+    "frozen-ws-bundle.cjs": "75f1431ea7ee00b2b291a0a72d4fa1c07ae04d999f21a00cd03b8f454a5840fc",
+    "mysql-dump.sql.gz": "f83ec50de1a51e00234628af1790d1423255d78af24d2fc43766e2b8dc808810",
+    "failure-live-mysql.sql.gz": "b63537da513e8529d40fdf82b4e23387d0f729baefdd85eeb456c4bc0b8624bc",
+    "redis-dump.rdb": "7ea2b5661f08d9ced7f1793b3fe8ff02ff6e670f973f792f7b8edfe1e5c8f743",
+    "jdk-source-verification.json": "d84dbe80c4aec2fbbb3c54e870217e3d896dafe771208b0154104d83b96f76d1"
+  },
+  "evidenceDirectory": ".omx/capacity-runs/linux-run-20261024T115206Z-74108fe9",
+  "limitations": [
+    "Local16GiB Linux VM shares resources with other projects; different topology/heaps/quotas from Mac-native trials",
+    "Successful100-connection tasks/reconnect smoke does not validate high-load activity",
+    "Counter samples and captures after first error are not stable capacity",
+    "In-cgroup jcmd used in these trials adds memory; OOM observed during capture does not establish it as first cause",
+    "No full restore drill; verified gzip/schema/footer and RDB header only"
+  ]
+}

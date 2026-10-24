@@ -1,7 +1,7 @@
 // Node 22+. Run only against an isolated fake-model deployment; never prints credentials.
 import { createHmac, randomUUID } from 'node:crypto';
 import { writeFile,readFile,lstat,readdir } from 'node:fs/promises';
-import { performance } from 'node:perf_hooks';
+import { performance, monitorEventLoopDelay } from 'node:perf_hooks';
 
 const env=process.env;
 function number(name,fallback,min,max){const n=Number(env[name]??fallback);if(!Number.isInteger(n)||n<min||n>max)throw new Error(`Invalid ${name}`);return n;}
@@ -35,11 +35,24 @@ if(activityDistribution==='hot-cold'&&env.AGENT_LOAD_CONCURRENCY_STEPS)throw new
 const tenantDailyTokens=number('AGENT_LOAD_TENANT_DAILY_TOKENS',0,0,1000000000000);
 
 const heartbeatMs=number('AGENT_LOAD_HEARTBEAT_MS',10000,1000,30000),deadlineMs=number('AGENT_LOAD_DEADLINE_MS',30000,3000,120000);
+let heartbeatDeadlineMs;
 const prefix=env.AGENT_LOAD_PREFIX||`load-${Date.now().toString(36)}`;
 if(!/^load-[a-zA-Z0-9_-]{1,48}$/.test(prefix))throw new Error('AGENT_LOAD_PREFIX must begin load- and fit 53 characters');
 if(!env.AGENT_LOAD_ADMIN_KEY||!env.AGENT_LOAD_JWT_SECRET||Buffer.byteLength(env.AGENT_LOAD_JWT_SECRET)<32||!env.AGENT_LOAD_ISSUER||!env.AGENT_LOAD_AUDIENCE)throw new Error('Set isolated fixture admin and JWT configuration');
 const startedAt=new Date().toISOString(),opened=[],activityPhases=[],latency={connect:[],heartbeat:[],run:[],reconnect:[]},faults=[];
 let finishing=false,heartbeatTimer,unexpectedClose=0,protocolErrors=0,completed=0,submitted=0,clientTaskErrors=0,expectedRuns=0,progress=0,phaseHeartbeat=null,phaseRunSample=null,phaseProgress=null;
+// Aggregate-only diagnostics: no session IDs, credentials or message bodies.
+const loopDelay=monitorEventLoopDelay({resolution:20});loopDelay.enable();
+let lastDiagnosticAt=performance.now(),lastCpu=process.cpuUsage(),lastUtil=performance.eventLoopUtilization();
+const traffic={heartbeatSent:0,probeReplies:0,pongReceived:0,transportErrors:0,maxHeartbeatSendLatenessMs:0};
+function diagnostics(){
+  const now=performance.now(),elapsed=now-lastDiagnosticAt,cpu=process.cpuUsage(),util=performance.eventLoopUtilization();
+  let live=0,bufferedBytes=0,maxBufferedBytes=0,pendingPongs=0,oldestPingMs=0;
+  for(const peer of opened){if(peer.socket?.readyState===WebSocket.OPEN)live++;const bytes=peer.socket?.bufferedAmount??0;bufferedBytes+=bytes;maxBufferedBytes=Math.max(maxBufferedBytes,bytes);if(peer.ping){pendingPongs++;oldestPingMs=Math.max(oldestPingMs,now-peer.ping.at);}}
+  const value={at:new Date().toISOString(),elapsedMs:elapsed,live,bufferedBytes,maxBufferedBytes,pendingPongs,oldestPingMs,traffic:{...traffic},rssBytes:process.memoryUsage().rss,eventLoop:{p99Ms:loopDelay.percentile(99)/1e6,maxMs:loopDelay.max/1e6,utilization:performance.eventLoopUtilization(util,lastUtil).utilization},cpuCores:(cpu.user-lastCpu.user+cpu.system-lastCpu.system)/Math.max(1,elapsed*1000)};
+  lastDiagnosticAt=now;lastCpu=cpu;lastUtil=util;loopDelay.reset();return value;
+}
+const diagnosticTimer=setInterval(()=>console.log(JSON.stringify({stage:'client-diagnostics',...diagnostics()})),5000);diagnosticTimer.unref();
 const heartbeatSample={values:latency.heartbeat,observations:0,limit:100000};
 const runSample={values:latency.run,observations:0,limit:100000};
 function offer(sample,value){sample.observations++;if(sample.values.length<sample.limit)sample.values.push(value);else{const index=Math.floor(Math.random()*sample.observations);if(index<sample.limit)sample.values[index]=value;}}
@@ -62,24 +75,25 @@ class Peer {
     socket.onmessage=({data})=>{
       try {
         if(typeof data!=='string')throw new Error('Unexpected audio in text load');const event=JSON.parse(data);
+        if(event.type==='heartbeat.ping'){if(socket===this.socket && socket.readyState===WebSocket.OPEN){socket.send(JSON.stringify({type:'heartbeat',request_id:event.request_id}));traffic.probeReplies++;}return;}
         if(event.server_seq>0){if(event.server_seq!==this.cursor+1)throw new Error('Durable event sequence gap or duplicate');this.cursor=event.server_seq;socket.send(JSON.stringify({type:'event.ack',server_seq:this.cursor}));}
         if(event.type==='session.ready'){this.nextSequence=event.expected_client_seq;this.nextHeartbeat=performance.now()+((this.index*137)%heartbeatMs);latency[isReconnect?'reconnect':'connect'].push(performance.now()-start);ready.resolve();}
-        if(event.type==='heartbeat.pong'&&this.ping?.id===event.request_id){const value=performance.now()-this.ping.at;offer(heartbeatSample,value);if(phaseHeartbeat)offer(phaseHeartbeat,value);this.ping=null;}
+        if(event.type==='heartbeat.pong'&&this.ping?.id===event.request_id){traffic.pongReceived++;const value=performance.now()-this.ping.at;offer(heartbeatSample,value);if(phaseHeartbeat)offer(phaseHeartbeat,value);this.ping=null;}
         if(event.type==='text.final'&&this.task)this.task.final=event.text;
         if(event.type==='generation.completed'&&this.task){if(!this.task.final?.trim())throw new Error('Completed task has no final output');const duration=performance.now()-this.task.at;offer(runSample,duration);if(phaseRunSample)offer(phaseRunSample,duration);completed++;this.task.done.resolve(duration);this.task=null;}
         if(['command.nack','generation.failed','recovery.error','recovery.gap'].includes(event.type))throw new Error(`Protocol ${event.type}`);
       }catch(error){fault(error.message);ready.reject(error);this.task?.done.reject(error);}
     };
-    socket.onerror=()=>{ready.reject(new Error('WebSocket transport error'));};
+    socket.onerror=()=>{traffic.transportErrors++;ready.reject(new Error('WebSocket transport error'));};
     socket.onclose=()=>{if(!this.intentional&&!finishing){unexpectedClose++;ready.reject(new Error('Unexpected WebSocket close'));this.task?.done.reject(new Error('Task connection closed'));}};
     await ready.promise;
   }
-  heartbeat(at){if(this.socket?.readyState!==WebSocket.OPEN||at<this.nextHeartbeat)return;if(this.ping){if(at-this.ping.at>deadlineMs){fault('Heartbeat deadline');this.ping=null;}else return;}const id=randomUUID();this.ping={id,at};this.socket.send(JSON.stringify({type:'heartbeat',request_id:id}));this.nextHeartbeat=at+heartbeatMs;}
+  heartbeat(at){if(this.socket?.readyState!==WebSocket.OPEN||at<this.nextHeartbeat)return;if(this.ping){if(at-this.ping.at>=heartbeatDeadlineMs){fault('Heartbeat deadline');this.ping=null;}else return;}if(this.nextHeartbeat>0)traffic.maxHeartbeatSendLatenessMs=Math.max(traffic.maxHeartbeatSendLatenessMs,performance.now()-this.nextHeartbeat);const id=randomUUID();this.ping={id,at};this.socket.send(JSON.stringify({type:'heartbeat',request_id:id}));traffic.heartbeatSent++;this.nextHeartbeat=at+heartbeatMs;}
   async submit(){submitted++;const done=deferred(deadlineMs,'Task completion deadline');this.task={done,at:performance.now(),final:''};try{this.socket.send(JSON.stringify({type:'text.submit',text:'Capacity fixture: respond briefly.',command_id:randomUUID(),client_seq:this.nextSequence++}));return await done.promise;}catch(error){clientTaskErrors++;done.reject(error);try{await done.promise;}catch{}throw error;}}
   async disconnect(){this.intentional=true;this.ping=null;const socket=this.socket;if(!socket||socket.readyState===WebSocket.CLOSED)return;await new Promise(resolve=>{const timer=setTimeout(resolve,3000);socket.addEventListener('close',()=>{clearTimeout(timer);resolve();},{once:true});socket.close();});}
 }
 function summary(values){if(!values.length)return{samples:0};const sorted=[...values].sort((a,b)=>a-b),p=n=>Math.round(sorted[Math.min(sorted.length-1,Math.ceil(sorted.length*n)-1)]*100)/100;return{samples:values.length,p50:p(.5),p95:p(.95),p99:p(.99),max:Math.round(sorted.at(-1)*100)/100};}
-async function metrics(){return Promise.all(metricUrls.map(async(url,instance)=>{const r=await fetch(url,{signal:AbortSignal.timeout(5000)});if(!r.ok)throw new Error(`Metrics HTTP ${r.status}`);const text=await r.text();return{instance,lines:text.split('\n').filter(line=>/^(agent_runtime_(connections|connection_slots_inuse|maintenance_active|heartbeat_maintenance_active|release_(active|pending))|agent_output_(cache_(open|inflight|requests_total|transport_activations_total)|fallback_(inflight|requests_total)|projection_budget_total)|process_cpu_usage|process_resident_memory_bytes|jvm_memory_used_bytes|jvm_threads_live_threads|hikaricp_|agent_database_(http_|unavailable_responses_total)|agent_operations_total\{.*operation="(runtime.connection_(checkpoint|release)|runtime.ack|runtime.heartbeat|durable.sequence_reuse|worker.text_fragment)")/.test(line))};}));}
+async function metrics(){return Promise.all(metricUrls.map(async(url,instance)=>{const r=await fetch(url,{signal:AbortSignal.timeout(5000)});if(!r.ok)throw new Error(`Metrics HTTP ${r.status}`);const text=await r.text();return{instance,lines:text.split('\n').filter(line=>/^(agent_runtime_(connections|connection_slots_inuse|maintenance_active|heartbeat_maintenance_active|release_(active|pending))|agent_output_(cache_(open|inflight|requests_total|transport_activations_total)|fallback_(inflight|requests_total)|projection_budget_total)|process_cpu_usage|process_resident_memory_bytes|jvm_memory_used_bytes|jvm_threads_live_threads|hikaricp_|agent_database_(http_|unavailable_responses_total)|agent_operations_total\{.*operation="(runtime.connection_(checkpoint|release|renewal)|runtime.ack|runtime.heartbeat|durable.sequence_reuse|worker.text_fragment)")/.test(line))};}));}
 async function phaseBarrier(name,index){
   if(!controlDir)return null;
   const value={run:prefix,phase:name,index};await writeFile(`${controlDir}/ready-${index}.json`,JSON.stringify(value),{mode:0o600,flag:'wx'});console.log(JSON.stringify({stage:'barrier',...value}));
@@ -92,7 +106,7 @@ async function phaseBarrier(name,index){
 }
 let result,failure;
 try {
-  for(const base of origins){const config=await request('/api/config',undefined,{},'GET',base);if(!config.auth_required)throw new Error('Load requires authenticated deployment');if(config.mode!=='fake')throw new Error('Load harness requires fake models');}
+  for(const base of origins){const config=await request('/api/config',undefined,{},'GET',base);if(!config.auth_required)throw new Error('Load requires authenticated deployment');if(config.mode!=='fake')throw new Error('Load harness requires fake models');const heartbeatTimeout=config.transport?.heartbeat_timeout_ms??deadlineMs;if(!Number.isSafeInteger(heartbeatTimeout)||heartbeatTimeout<100)throw new Error('Invalid advertised heartbeat timeout');heartbeatDeadlineMs=Math.min(heartbeatDeadlineMs??heartbeatTimeout,heartbeatTimeout);}
   const response=await fetch(origin+'/api/admin/console/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({key:env.AGENT_LOAD_ADMIN_KEY}),signal:AbortSignal.timeout(deadlineMs)});
   if(!response.ok)throw new Error(`Admin HTTP ${response.status}`);const session=await response.json(),cookie=response.headers.get('set-cookie')?.split(';')[0];if(!cookie)throw new Error('Missing management cookie');
   const adminHeaders={Origin:origin,Cookie:cookie,'X-CSRF-Token':session.csrfToken};
@@ -144,9 +158,9 @@ try {
   stage('reconnect');await concurrent(opened.slice(0,reconnect),async peer=>{await peer.disconnect();if(origins.length>1)peer.origin=origins[(origins.indexOf(peer.origin)+1)%origins.length];await peer.connect(true);});
   if(unexpectedClose||protocolErrors||completed!==expectedRuns||submitted!==expectedRuns)throw new Error('Load invariants failed');
   const tenantOrigins=Array.from({length:tenants},()=>new Set());for(const peer of opened)tenantOrigins[peer.index%tenants].add(peer.initialOrigin);
-  result={status:'passed',startedAt,finishedAt:new Date().toISOString(),origin,origins,initialConnectionsByOrigin:origins.map(base=>opened.filter(peer=>peer.initialOrigin===base).length),tenantsSpanningOrigins:tenantOrigins.filter(set=>set.size>1).length,fixture:true,connections:count,tenants,parallel,activityDistribution,activityClientConcurrency:activityDistribution==='hot-cold'?32:parallel,idleMs,activeRuns:active,activityRounds,phaseDurations,phaseConcurrency,tenantDailyTokens,totalRuns:expectedRuns,submitted,clientTaskErrors,activityPhases,reconnected:reconnect,rampMs,unexpectedClose,protocolErrors,completed,latencyMs:Object.fromEntries(Object.entries(latency).map(([name,values])=>[name,name==='heartbeat'?{...summary(values),observations:heartbeatSample.observations}:name==='run'?{...summary(values),observations:runSample.observations}:summary(values)])),metricsBeforeIdle:before[0]?.lines??null,metricsAfterIdle:after[0]?.lines??null,metricsByInstanceBeforeIdle:before,metricsByInstanceAfterIdle:after};
+  result={status:'passed',startedAt,finishedAt:new Date().toISOString(),origin,origins,initialConnectionsByOrigin:origins.map(base=>opened.filter(peer=>peer.initialOrigin===base).length),tenantsSpanningOrigins:tenantOrigins.filter(set=>set.size>1).length,fixture:true,connections:count,tenants,parallel,heartbeatMs,heartbeatTimeoutMs:heartbeatDeadlineMs,activityDistribution,activityClientConcurrency:activityDistribution==='hot-cold'?32:parallel,idleMs,activeRuns:active,activityRounds,phaseDurations,phaseConcurrency,tenantDailyTokens,totalRuns:expectedRuns,submitted,clientTaskErrors,activityPhases,reconnected:reconnect,rampMs,unexpectedClose,protocolErrors,completed,latencyMs:Object.fromEntries(Object.entries(latency).map(([name,values])=>[name,name==='heartbeat'?{...summary(values),observations:heartbeatSample.observations}:name==='run'?{...summary(values),observations:runSample.observations}:summary(values)])),metricsBeforeIdle:before[0]?.lines??null,metricsAfterIdle:after[0]?.lines??null,metricsByInstanceBeforeIdle:before,metricsByInstanceAfterIdle:after};
 }catch(error){failure=error;result={status:'failed',startedAt,finishedAt:new Date().toISOString(),fixture:true,requestedConnections:count,ready:progress,origins,activityPhases,unexpectedClose,protocolErrors,completed,submitted,clientTaskErrors,expectedRuns,incompletePhase:phaseProgress?{...phaseProgress,completed:completed-phaseProgress.completedBefore,submitted:submitted-phaseProgress.submittedBefore,latencyMs:summary(phaseRunSample?.values??[])}:null,faults,error:error.message};}
-finally{finishing=true;clearInterval(heartbeatTimer);stage('close');await concurrent(opened,peer=>peer.disconnect(),48);}
+finally{result.diagnostics=diagnostics();clearInterval(diagnosticTimer);loopDelay.disable();finishing=true;clearInterval(heartbeatTimer);stage('close');await concurrent(opened,peer=>peer.disconnect(),48);}
 if(env.AGENT_LOAD_REPORT)await writeFile(env.AGENT_LOAD_REPORT,JSON.stringify(result,null,2)+'\n',{mode:0o600});
 // All protocol checks, bounded disconnects and report writes have finished. A WebSocket
 // close handshake can retain an Undici handle after its disconnect deadline; do not let

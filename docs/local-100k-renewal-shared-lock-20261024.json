@@ -1,0 +1,129 @@
+{
+  "status": "failed",
+  "baseCommit": "529cb734988a349b09c32bc70625992fb5efa67b",
+  "uncommittedFixes": true,
+  "artifactSha256": "18be2acf8698d753bce498fc058e1f2403df9f27db55eb94d404ca932fa97a1e",
+  "sourcePatchSha256": "90ae758c1174a961f5a3fd2b44ad8fbb9858a6aca6b7a53f23854bccd242444b",
+  "changes": [
+    "caught-up resume skips XREAD",
+    "read exception defers without invalidating notification health",
+    "MySQL renewal tenant gate uses FOR SHARE; admission remains exclusive"
+  ],
+  "targetConnections": 100000,
+  "highestSampledConnections": 54473,
+  "peakSampleAt": "2026-10-24T03:22:54.382495+00:00",
+  "completedHolds": [
+    {
+      "connections": 10000,
+      "reachedAt": 1792811281.661243,
+      "heldSeconds": 30
+    }
+  ],
+  "summary": null,
+  "failure": {
+    "type": "RuntimeError",
+    "message": "client 1 reported a failure; original live state capture requested",
+    "readyByClient": [
+      13500,
+      13574,
+      13500,
+      13500
+    ],
+    "elapsedSeconds": 1016.5
+  },
+  "roleCounts": {
+    "gateway": 4,
+    "runtime": 2,
+    "worker": 2,
+    "nativeClients": 4
+  },
+  "samples": 275,
+  "metricScrapeErrors": 0,
+  "rssSampleErrors": 151,
+  "sampledProcessRssPeakGiB": 7.267974853515625,
+  "poolAcquisitionTimeoutsByNode": {
+    "0": 0,
+    "1": 0,
+    "2": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0
+  },
+  "taskLatencyMsFromClientSamples": {},
+  "lockSamples": 513,
+  "lockProbeErrors": 2,
+  "lockModes": [
+    {
+      "table": "agent_tenant_policy",
+      "waiting": "X,REC_NOT_GAP",
+      "blocking": "S,REC_NOT_GAP",
+      "observations": 306
+    },
+    {
+      "table": "agent_tenant_policy",
+      "waiting": "S,REC_NOT_GAP",
+      "blocking": "X,REC_NOT_GAP",
+      "observations": 337
+    },
+    {
+      "table": "agent_session",
+      "waiting": "X,GAP,INSERT_INTENTION",
+      "blocking": "X,GAP",
+      "observations": 1
+    }
+  ],
+  "leaseValidation": [],
+  "backupChecks": {
+    "mysql-dump.sql.gz": {
+      "gzipValid": true,
+      "sessionSchema": true,
+      "dumpComplete": true
+    },
+    "failure-live-mysql.sql.gz": {
+      "gzipValid": true,
+      "sessionSchema": true,
+      "dumpComplete": true
+    },
+    "redis-dump.rdb": {
+      "headerValid": true
+    }
+  },
+  "preservation": {
+    "applicationProcessesExited": true,
+    "clientsExited": true,
+    "databaseDump": {
+      "ok": true,
+      "bytes": 6504816
+    },
+    "containers": {
+      "stream-agent-100k-redis-52ff0f8f": "stopped-retained",
+      "stream-agent-100k-mysql-52ff0f8f": "stopped-retained"
+    },
+    "dataDeleted": false,
+    "privateCredentialFilesPreserved": true,
+    "redisSnapshot": true
+  },
+  "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261024T030624Z-fd6ddd31",
+  "limitations": [
+    "Same-host fake model, JWT fixture; no production TLS/LB/IdP or real-model capacity claim",
+    "Finite holds and activity; not long-term stability or absolute peak",
+    "Source includes multiple local changes; not an isolated causal A/B test",
+    "Sampling is incomplete; bounded JFR may not cover entire run",
+    "Backup files verified but no full restore drill for this run"
+  ],
+  "firstObservedFailure": {
+    "at": "2026-10-24T03:22:30.786Z",
+    "client": 1,
+    "event": "WebSocket close 1013 realtime delivery unavailable",
+    "exactProbeFailureReasonNotRecordedInThisBuild": true
+  },
+  "laterSqlTimeout": {
+    "at": "2026-10-24T03:23:01.052Z",
+    "location": "Runtime-0 TenantGovernance.connectionRenewals",
+    "afterFirstFailureAndCapture": true
+  },
+  "preFailureObservedMaxRowLockWaitUs": 4354095,
+  "networkMbufMemoryDeniedDelta": 0
+}

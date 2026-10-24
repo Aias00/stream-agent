@@ -49,7 +49,7 @@ class ScimMutationLimitsTest {
         try(var f=new DurableStoreTest.Fixture(backend);var p=new OidcLoginTest.Provider()){
             org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).cleanDisabled(false).load().clean();org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).target("30").load().migrate();
             try(var s=new OidcLoginTest.Setup(f,p)){
-                s.bind("alice","subject-alice");var token=s.token(s.finish(p.begin(s.first,"team",null)));var before=f.db.queryForMap("SELECT * FROM agent_tenant_policy WHERE tenant_id='team'");assertEquals(1,org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).load().migrate().migrationsExecuted);
+                s.bind("alice","subject-alice");var token=s.token(s.finish(p.begin(s.first,"team",null)));var before=f.db.queryForMap("SELECT * FROM agent_tenant_policy WHERE tenant_id='team'");assertEquals(2,org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).load().migrate().migrationsExecuted);
                 var upgraded=f.db.queryForMap("SELECT * FROM agent_tenant_policy WHERE tenant_id='team'");assertEquals(0L,upgraded.remove("scim_mutation_window"));assertEquals(0,upgraded.remove("scim_mutation_attempts"));assertEquals(before,upgraded);assertNotNull(s.identity(token));limiter(f,s,1).admit("team",ScimUsersTest.HEADERS);assertNotNull(s.identity(token));
             }
         }

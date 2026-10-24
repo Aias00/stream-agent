@@ -1,0 +1,329 @@
+{
+  "status": "failed",
+  "commit": "aacdaf4cebd9986c5ec083d1939f6bed94f03293",
+  "targetConnections": 100000,
+  "highestSampledConnections": 80000.0,
+  "summary": null,
+  "failure": {
+    "type": "RuntimeError",
+    "message": "actual online connections fell below stage target: 79996.0 < 80000",
+    "readyByClient": [
+      20000,
+      20000,
+      20000,
+      20000
+    ],
+    "elapsedSeconds": 1757.7
+  },
+  "configuration": {
+    "commit": "aacdaf4cebd9986c5ec083d1939f6bed94f03293",
+    "target": 100000,
+    "dataRetention": "keep all data and stopped containers; never automatically remove volumes",
+    "hardware": {
+      "cpu": "M4 Pro 14 cores",
+      "memoryGiB": 48
+    },
+    "roles": [
+      {
+        "role": "runtime",
+        "index": 0,
+        "pid": 80587,
+        "origin": "http://127.0.0.1:58780",
+        "management": 58781,
+        "grpc": 58782,
+        "heap": "5g",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "runtime",
+        "index": 1,
+        "pid": 80982,
+        "origin": "http://127.0.0.1:58851",
+        "management": 58852,
+        "grpc": 58853,
+        "heap": "5g",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "gateway",
+        "index": 0,
+        "pid": 81275,
+        "origin": "http://192.168.139.3:58878",
+        "management": 58879,
+        "grpc": 0,
+        "heap": "1536m",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "gateway",
+        "index": 1,
+        "pid": 81481,
+        "origin": "http://192.168.139.3:58927",
+        "management": 58928,
+        "grpc": 0,
+        "heap": "1536m",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "gateway",
+        "index": 2,
+        "pid": 81516,
+        "origin": "http://192.168.139.3:58960",
+        "management": 58961,
+        "grpc": 0,
+        "heap": "1536m",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "gateway",
+        "index": 3,
+        "pid": 81819,
+        "origin": "http://192.168.139.3:59011",
+        "management": 59012,
+        "grpc": 0,
+        "heap": "1536m",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "worker",
+        "index": 0,
+        "pid": 82026,
+        "origin": "http://127.0.0.1:59030",
+        "management": 59032,
+        "grpc": 0,
+        "heap": "512m",
+        "effectiveNofile": 65535
+      },
+      {
+        "role": "worker",
+        "index": 1,
+        "pid": 82057,
+        "origin": "http://127.0.0.1:59056",
+        "management": 59057,
+        "grpc": 0,
+        "heap": "512m",
+        "effectiveNofile": 65535
+      }
+    ],
+    "nofile": 65535,
+    "perClientConnections": 25000,
+    "clients": 4,
+    "loadClientEnvironment": "4 Node 22 Linux containers; private VM bridge; Mac services",
+    "steps": [
+      10000,
+      30000,
+      50000,
+      60000,
+      80000,
+      100000
+    ],
+    "holdsSeconds": [
+      30,
+      30,
+      180,
+      120,
+      180,
+      600
+    ],
+    "redisRequired": true,
+    "database": "isolated MySQL 8.0 Docker; 6 CPU / 4GiB / 2GiB buffer pool",
+    "redis": "isolated Redis 7.4 Docker; AOF disabled",
+    "artifactSha256": "ba3da18142aac3e3e74059bb0401b16440d748a3d0710b56cd5b9215f80591ad",
+    "sourceHarnessSha256": "47b4a2fa15a49108ed97a23cc7d7d2224b82082a1eda6929e11749cc2ee0704e",
+    "rampHarnessSha256": "ee460228f890dbc23ca259dcc8f81cc306faa899ebb3fe5e04d610ba181c5b6a",
+    "runtimePoolMax": 32,
+    "maintenanceBatchSize": 256,
+    "maintenanceConcurrency": 2,
+    "heartbeatReadConcurrency": 1,
+    "maximumCheckpointBatches": 3,
+    "connectionLeaseMs": 90000,
+    "heartbeatMs": 10000,
+    "redisTimeoutMs": 1000,
+    "clientParallelismEach": 8,
+    "jvmTimezone": "UTC",
+    "boundary": "same physical host; Linux client containers over private VM bridge to native Mac services; fake; healthy Redis only; no external LB/TLS"
+  },
+  "preservation": {
+    "applicationProcessesExited": true,
+    "clientsExited": true,
+    "databaseDump": {
+      "ok": true,
+      "bytes": 9229241
+    },
+    "containers": {
+      "stream-agent-100k-client-fb4a5471-3": "stopped-retained",
+      "stream-agent-100k-client-fb4a5471-2": "stopped-retained",
+      "stream-agent-100k-client-fb4a5471-1": "stopped-retained",
+      "stream-agent-100k-client-fb4a5471-0": "stopped-retained",
+      "stream-agent-100k-redis-fb4a5471": "stopped-retained",
+      "stream-agent-100k-mysql-fb4a5471": "stopped-retained"
+    },
+    "dataDeleted": false,
+    "privateCredentialFilesPreserved": true,
+    "redisSnapshot": true
+  },
+  "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T160533Z-c2bb6ca1",
+  "samples": 493,
+  "sampleErrors": 11,
+  "rssSampleErrors": 184,
+  "sampledFixtureRssPeakGiB": 7.6649017333984375,
+  "instances": {
+    "runtime-0": {
+      "maxPending": 3.0,
+      "timeouts": 0,
+      "peakOpenFiles": 121.0,
+      "peakHeapMiB": 2789.226516723633,
+      "counters": {
+        "runtime.heartbeat/batched_reply": 3441989.0,
+        "runtime.heartbeat/checkpoint_hit": 1676682.0,
+        "runtime.heartbeat/checkpoint_miss": 3441989.0
+      }
+    },
+    "runtime-1": {
+      "maxPending": 2.0,
+      "timeouts": 0,
+      "peakOpenFiles": 121.0,
+      "peakHeapMiB": 2496.7096252441406,
+      "counters": {
+        "runtime.heartbeat/batched_reply": 3285979.0,
+        "runtime.heartbeat/checkpoint_hit": 1706379.0,
+        "runtime.heartbeat/checkpoint_miss": 3285979.0
+      }
+    },
+    "gateway-0": {
+      "maxPending": 0,
+      "timeouts": 0,
+      "peakOpenFiles": 20069.0,
+      "peakHeapMiB": 1199.5,
+      "counters": {}
+    },
+    "gateway-1": {
+      "maxPending": 0,
+      "timeouts": 0,
+      "peakOpenFiles": 20067.0,
+      "peakHeapMiB": 1089.912094116211,
+      "counters": {}
+    },
+    "gateway-2": {
+      "maxPending": 0,
+      "timeouts": 0,
+      "peakOpenFiles": 20070.0,
+      "peakHeapMiB": 1201.5,
+      "counters": {}
+    },
+    "gateway-3": {
+      "maxPending": 0,
+      "timeouts": 0,
+      "peakOpenFiles": 20068.0,
+      "peakHeapMiB": 1206.0,
+      "counters": {}
+    },
+    "worker-0": {
+      "maxPending": 0,
+      "timeouts": 0,
+      "peakOpenFiles": 41.0,
+      "peakHeapMiB": 188.95692443847656,
+      "counters": {}
+    },
+    "worker-1": {
+      "maxPending": 0,
+      "timeouts": 0,
+      "peakOpenFiles": 41.0,
+      "peakHeapMiB": 188.12683868408203,
+      "counters": {}
+    }
+  },
+  "workerCapacity": null,
+  "snapshots": [
+    {
+      "path": "diagnostics/snapshot-2/snapshot.json",
+      "reason": "failure-before-stop",
+      "complete": true
+    },
+    {
+      "path": "diagnostics/snapshot-0/snapshot.json",
+      "reason": "baseline",
+      "complete": true
+    },
+    {
+      "path": "diagnostics/snapshot-1/snapshot.json",
+      "reason": "failure",
+      "complete": true
+    }
+  ],
+  "clientReports": [
+    {
+      "status": "failed",
+      "startedAt": "2026-10-23T16:06:16.134Z",
+      "finishedAt": "2026-10-23T16:33:59.289Z",
+      "fixture": true,
+      "requestedConnections": 25000,
+      "ready": 20000,
+      "origins": [
+        "http://192.168.139.3:58927"
+      ],
+      "activityPhases": [],
+      "unexpectedClose": 1,
+      "protocolErrors": 0,
+      "completed": 0,
+      "submitted": 0,
+      "clientTaskErrors": 0,
+      "expectedRuns": 0,
+      "incompletePhase": null,
+      "faults": [],
+      "error": "Connection failure during ramp hold"
+    }
+  ],
+  "limitations": [
+    "single M4 Pro host, native Java services, four Docker Linux load clients, fake model, no production TLS/LB/IdP",
+    "online connection capacity differs from activity and model concurrency",
+    "heaps raised to 5GiB/Runtime and 1536MiB/Gateway; not identical resource allocation to prior 50k run",
+    "no cross-gateway reconnect or Redis outage in this run",
+    "sampled peaks and RSS are incomplete observations, not continuous maxima or unique physical RAM",
+    "this run does not prove an absolute capacity peak or resolve earlier intermittent Worker failures"
+  ],
+  "completedPhases": [
+    {
+      "connections": 10000,
+      "reachedAt": 1792771636.965064,
+      "heldSeconds": 30
+    },
+    {
+      "connections": 30000,
+      "reachedAt": 1792771781.8292758,
+      "heldSeconds": 30
+    },
+    {
+      "connections": 50000,
+      "reachedAt": 1792772011.489065,
+      "heldSeconds": 180
+    },
+    {
+      "connections": 60000,
+      "reachedAt": 1792772318.397842,
+      "heldSeconds": 120
+    }
+  ],
+  "backupVerification": {
+    "mysql-dump.sql.gz": {
+      "gzipValid": true,
+      "uncompressedBytes": 38254786,
+      "sessionSchemaPresent": true,
+      "dumpCompleted": true
+    },
+    "failure-live-mysql.sql.gz": {
+      "gzipValid": true,
+      "uncompressedBytes": 38779354,
+      "sessionSchemaPresent": true,
+      "dumpCompleted": true
+    },
+    "redis-dump.rdb": {
+      "bytes": 89,
+      "headerValid": true
+    }
+  },
+  "checksumManifest": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T160533Z-c2bb6ca1/checksums.json",
+  "initialTrigger": "Gateway 1 unexpected close; initial close reason not captured",
+  "loadGeneratorAnswersServerProbes": false,
+  "heartbeatInitiatedIntervalMs": 10000
+}

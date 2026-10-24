@@ -1,0 +1,613 @@
+{
+  "status": "failed",
+  "targetReached": false,
+  "targetConnections": 100000,
+  "serverCommit": "aacdaf4cebd9986c5ec083d1939f6bed94f03293",
+  "serverJarSha256": "ba3da18142aac3e3e74059bb0401b16440d748a3d0710b56cd5b9215f80591ad",
+  "serverBusinessCodeChanged": false,
+  "correctedStandardReference": {
+    "report": "local-100k-protocol-corrected-20261023.json",
+    "peakConnections": 64703.0,
+    "largestCompletedHold": {
+      "connections": 60000,
+      "seconds": 120
+    },
+    "heartbeatInitiatedIntervalMs": 15000,
+    "respondsToServerProbes": true,
+    "pongTimeoutFromServerMs": 45000,
+    "largeLoadTaskPhaseReached": false,
+    "firstObservedError": {
+      "at": "2026-10-23T20:27:56.744Z",
+      "node": "runtime-1",
+      "operation": "output cache XREAD",
+      "exception": "RedisCommandTimeoutException",
+      "timeoutMs": 1000,
+      "subsequentProtection": "required Redis delivery unavailable / 503"
+    },
+    "preFailureGcVisibleEvents": {
+      "0": [
+        {
+          "at": "2026-10-23T20:18:17.411573708Z",
+          "seconds": 0.107395458
+        },
+        {
+          "at": "2026-10-23T20:17:38.436361166Z",
+          "seconds": 0.106160334
+        },
+        {
+          "at": "2026-10-23T20:18:32.287064791Z",
+          "seconds": 0.10087125
+        },
+        {
+          "at": "2026-10-23T20:17:18.422404458Z",
+          "seconds": 0.09888225
+        },
+        {
+          "at": "2026-10-23T20:17:06.949121375Z",
+          "seconds": 0.081901125
+        }
+      ],
+      "1": [
+        {
+          "at": "2026-10-23T20:18:05.006029958Z",
+          "seconds": 0.10462475
+        },
+        {
+          "at": "2026-10-23T20:17:43.632288708Z",
+          "seconds": 0.090639667
+        },
+        {
+          "at": "2026-10-23T20:17:57.281220583Z",
+          "seconds": 0.087859458
+        },
+        {
+          "at": "2026-10-23T20:18:27.052205541Z",
+          "seconds": 0.065126209
+        },
+        {
+          "at": "2026-10-23T20:17:37.223529458Z",
+          "seconds": 0.045338708
+        }
+      ]
+    },
+    "mysqlHealthSamples": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T201010Z-9d2e06f8/mysql-health.jsonl"
+  },
+  "historicalMaximumObserved": {
+    "connections": 80000.0,
+    "protocolGap": "earlier load generator did not reply to server heartbeat.ping; not a validated server capacity ceiling"
+  },
+  "loadGeneratorFix": {
+    "files": [
+      "scripts/load-connections.mjs",
+      "scripts/load-heartbeat.test.mjs",
+      ".github/workflows/verify.yml"
+    ],
+    "behavior": "reply to server probes without replacing outstanding self-ping; derive pong timeout from server config; retain strict failure checks",
+    "regression": "old HEAD script fails network reply assertion; corrected script passes",
+    "proofs": [
+      {
+        "path": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/server-probe-regression-before.log",
+        "sha256": "2c5c8741935b93a7553cd6c6798f1fe68c830cbe4628d854e358f5c08d45d16c"
+      },
+      {
+        "path": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/server-probe-regression-after.log",
+        "sha256": "2ddbbedc91b1e3e89d3be4bca22e7914031b6a7a09c1c1bbe1f1046d0dcd85f6"
+      },
+      {
+        "path": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/final-load-tool-tests.log",
+        "sha256": "fa6687e480704e46bc06d7b4fb70793d7505ada57a32db57c0cee16f9bb0db40"
+      },
+      {
+        "path": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/final-diagnostics-tests.log",
+        "sha256": "fe836cbecd3b6b4f70bec51b58d30c3e45ad72ae7fb3cb63421a0f7337e651ae"
+      }
+    ]
+  },
+  "experiments": [
+    {
+      "report": "local-100k-attempt1-20261023.json",
+      "clientEnvironment": "4 Node 22 Linux containers; private VM bridge; Mac services",
+      "deploymentMode": "separate-roles",
+      "physicalJvms": 8,
+      "gatewayCount": 4,
+      "runtimeCount": 2,
+      "workerCount": 2,
+      "ownHeartbeatMs": 10000,
+      "answersServerProbes": false,
+      "peakConnections": 80000.0,
+      "failure": {
+        "type": "RuntimeError",
+        "message": "actual online connections fell below stage target: 79996.0 < 80000",
+        "readyByClient": [
+          20000,
+          20000,
+          20000,
+          20000
+        ],
+        "elapsedSeconds": 1757.7
+      },
+      "completedPhases": [
+        {
+          "connections": 10000,
+          "reachedAt": 1792771636.965064,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 30000,
+          "reachedAt": 1792771781.8292758,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 50000,
+          "reachedAt": 1792772011.489065,
+          "heldSeconds": 180
+        },
+        {
+          "connections": 60000,
+          "reachedAt": 1792772318.397842,
+          "heldSeconds": 120
+        }
+      ],
+      "preservation": {
+        "applicationProcessesExited": true,
+        "clientsExited": true,
+        "databaseDump": {
+          "ok": true,
+          "bytes": 9229241
+        },
+        "containers": {
+          "stream-agent-100k-client-fb4a5471-3": "stopped-retained",
+          "stream-agent-100k-client-fb4a5471-2": "stopped-retained",
+          "stream-agent-100k-client-fb4a5471-1": "stopped-retained",
+          "stream-agent-100k-client-fb4a5471-0": "stopped-retained",
+          "stream-agent-100k-redis-fb4a5471": "stopped-retained",
+          "stream-agent-100k-mysql-fb4a5471": "stopped-retained"
+        },
+        "dataDeleted": false,
+        "privateCredentialFilesPreserved": true,
+        "redisSnapshot": true
+      },
+      "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T160533Z-c2bb6ca1",
+      "checksums": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T160533Z-c2bb6ca1/checksums.json"
+    },
+    {
+      "report": "local-100k-attempt2-20261023.json",
+      "clientEnvironment": "4 Node 22 Linux containers; private VM bridge; Mac services",
+      "deploymentMode": "separate-roles",
+      "physicalJvms": 10,
+      "gatewayCount": 4,
+      "runtimeCount": 4,
+      "workerCount": 2,
+      "ownHeartbeatMs": 10000,
+      "answersServerProbes": false,
+      "peakConnections": 80000.0,
+      "failure": {
+        "type": "RuntimeError",
+        "message": "client 3 reported a failure; original live state capture requested",
+        "readyByClient": [
+          20000,
+          20000,
+          20000,
+          20000
+        ],
+        "elapsedSeconds": 1938.9
+      },
+      "completedPhases": [
+        {
+          "connections": 10000,
+          "reachedAt": 1792773659.3122728,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 30000,
+          "reachedAt": 1792773848.746485,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 50000,
+          "reachedAt": 1792774182.4927812,
+          "heldSeconds": 180
+        },
+        {
+          "connections": 60000,
+          "reachedAt": 1792774537.362742,
+          "heldSeconds": 120
+        }
+      ],
+      "preservation": {
+        "applicationProcessesExited": true,
+        "clientsExited": true,
+        "databaseDump": {
+          "ok": true,
+          "bytes": 9248129
+        },
+        "containers": {
+          "stream-agent-100k-client-ad2a9988-3": "stopped-retained",
+          "stream-agent-100k-client-ad2a9988-2": "stopped-retained",
+          "stream-agent-100k-client-ad2a9988-1": "stopped-retained",
+          "stream-agent-100k-client-ad2a9988-0": "stopped-retained",
+          "stream-agent-100k-redis-ad2a9988": "stopped-retained",
+          "stream-agent-100k-mysql-ad2a9988": "stopped-retained"
+        },
+        "dataDeleted": false,
+        "privateCredentialFilesPreserved": true,
+        "redisSnapshot": true
+      },
+      "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T163856Z-13077e4b",
+      "checksums": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T163856Z-13077e4b/checksums.json"
+    },
+    {
+      "report": "local-100k-attempt3-20261023.json",
+      "clientEnvironment": "4 Node 22 Linux containers; private VM bridge; Mac services",
+      "deploymentMode": "separate-roles",
+      "physicalJvms": 14,
+      "gatewayCount": 8,
+      "runtimeCount": 4,
+      "workerCount": 2,
+      "ownHeartbeatMs": 10000,
+      "answersServerProbes": false,
+      "peakConnections": 77659.0,
+      "failure": {
+        "type": "RuntimeError",
+        "message": "client 2 reported a failure; original live state capture requested",
+        "readyByClient": [
+          19434,
+          19000,
+          19403,
+          19416
+        ],
+        "elapsedSeconds": 2202.2
+      },
+      "completedPhases": [
+        {
+          "connections": 10000,
+          "reachedAt": 1792775850.794443,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 30000,
+          "reachedAt": 1792776150.5603461,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 50000,
+          "reachedAt": 1792776537.667371,
+          "heldSeconds": 180
+        },
+        {
+          "connections": 60000,
+          "reachedAt": 1792776886.055278,
+          "heldSeconds": 120
+        }
+      ],
+      "preservation": {
+        "applicationProcessesExited": true,
+        "clientsExited": true,
+        "databaseDump": {
+          "ok": true,
+          "bytes": 9004100
+        },
+        "containers": {
+          "stream-agent-100k-client-9c01cb2c-3": "stopped-retained",
+          "stream-agent-100k-client-9c01cb2c-2": "stopped-retained",
+          "stream-agent-100k-client-9c01cb2c-1": "stopped-retained",
+          "stream-agent-100k-client-9c01cb2c-0": "stopped-retained",
+          "stream-agent-100k-redis-9c01cb2c": "stopped-retained",
+          "stream-agent-100k-mysql-9c01cb2c": "stopped-retained"
+        },
+        "dataDeleted": false,
+        "privateCredentialFilesPreserved": true,
+        "redisSnapshot": true
+      },
+      "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T171449Z-ddfec41d",
+      "checksums": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T171449Z-ddfec41d/checksums.json"
+    },
+    {
+      "report": "local-100k-attempt4-20261023.json",
+      "clientEnvironment": "4 Node 22 Linux containers; private VM bridge; Mac services",
+      "deploymentMode": "combined2jvm",
+      "physicalJvms": 2,
+      "gatewayCount": 2,
+      "runtimeCount": 2,
+      "workerCount": 2,
+      "ownHeartbeatMs": 10000,
+      "answersServerProbes": false,
+      "peakConnections": 80000.0,
+      "failure": {
+        "type": "RuntimeError",
+        "message": "client 2 reported a failure; original live state capture requested",
+        "readyByClient": [
+          20000,
+          20000,
+          20000,
+          20000
+        ],
+        "elapsedSeconds": 1184.7
+      },
+      "completedPhases": [
+        {
+          "connections": 10000,
+          "reachedAt": 1792778907.621886,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 30000,
+          "reachedAt": 1792779031.1049101,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 50000,
+          "reachedAt": 1792779208.404674,
+          "heldSeconds": 180
+        },
+        {
+          "connections": 60000,
+          "reachedAt": 1792779498.155465,
+          "heldSeconds": 120
+        }
+      ],
+      "preservation": {
+        "applicationProcessesExited": true,
+        "clientsExited": true,
+        "databaseDump": {
+          "ok": true,
+          "bytes": 9299977
+        },
+        "containers": {
+          "stream-agent-100k-client-1030b523-3": "stopped-retained",
+          "stream-agent-100k-client-1030b523-2": "stopped-retained",
+          "stream-agent-100k-client-1030b523-1": "stopped-retained",
+          "stream-agent-100k-client-1030b523-0": "stopped-retained",
+          "stream-agent-100k-redis-1030b523": "stopped-retained",
+          "stream-agent-100k-mysql-1030b523": "stopped-retained"
+        },
+        "dataDeleted": false,
+        "privateCredentialFilesPreserved": true,
+        "redisSnapshot": true
+      },
+      "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T180720Z-8a8cf0ec",
+      "checksums": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T180720Z-8a8cf0ec/checksums.json"
+    },
+    {
+      "report": "local-100k-native-combined-20261023.json",
+      "clientEnvironment": "4 native Mac Node processes; explicit source-port reuse; existing ws library",
+      "deploymentMode": "combined2jvm",
+      "physicalJvms": 2,
+      "gatewayCount": 2,
+      "runtimeCount": 2,
+      "workerCount": 2,
+      "ownHeartbeatMs": 10000,
+      "answersServerProbes": false,
+      "peakConnections": 69497.0,
+      "failure": {
+        "type": "RuntimeError",
+        "message": "client 3 reported a failure; original live state capture requested",
+        "readyByClient": [
+          17366,
+          17332,
+          17426,
+          17381
+        ],
+        "elapsedSeconds": 1091.1
+      },
+      "completedPhases": [
+        {
+          "connections": 10000,
+          "reachedAt": 1792782363.139918,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 30000,
+          "reachedAt": 1792782494.3403242,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 50000,
+          "reachedAt": 1792782715.274177,
+          "heldSeconds": 180
+        },
+        {
+          "connections": 60000,
+          "reachedAt": 1792783029.171177,
+          "heldSeconds": 120
+        }
+      ],
+      "preservation": {
+        "applicationProcessesExited": true,
+        "clientsExited": true,
+        "databaseDump": {
+          "ok": true,
+          "bytes": 8139742
+        },
+        "containers": {
+          "stream-agent-100k-redis-67106cd7": "stopped-retained",
+          "stream-agent-100k-mysql-67106cd7": "stopped-retained"
+        },
+        "dataDeleted": false,
+        "privateCredentialFilesPreserved": true,
+        "redisSnapshot": true
+      },
+      "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T190458Z-6fc20772",
+      "checksums": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T190458Z-6fc20772/checksums.json"
+    },
+    {
+      "report": "local-100k-native-separated-20261023.json",
+      "clientEnvironment": "4 native Mac Node processes; explicit source-port reuse; existing ws library",
+      "deploymentMode": "separate-roles",
+      "physicalJvms": 8,
+      "gatewayCount": 4,
+      "runtimeCount": 2,
+      "workerCount": 2,
+      "ownHeartbeatMs": 10000,
+      "answersServerProbes": false,
+      "peakConnections": 71279.0,
+      "failure": {
+        "type": "RuntimeError",
+        "message": "client 2 reported a failure; original live state capture requested",
+        "readyByClient": [
+          17743,
+          17805,
+          17852,
+          17880
+        ],
+        "elapsedSeconds": 1212.9
+      },
+      "completedPhases": [
+        {
+          "connections": 10000,
+          "reachedAt": 1792783788.9464371,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 30000,
+          "reachedAt": 1792783935.570186,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 50000,
+          "reachedAt": 1792784203.481986,
+          "heldSeconds": 180
+        },
+        {
+          "connections": 60000,
+          "reachedAt": 1792784525.587363,
+          "heldSeconds": 120
+        }
+      ],
+      "preservation": {
+        "applicationProcessesExited": true,
+        "clientsExited": true,
+        "databaseDump": {
+          "ok": true,
+          "bytes": 8291106
+        },
+        "containers": {
+          "stream-agent-100k-redis-62d3b1ed": "stopped-retained",
+          "stream-agent-100k-mysql-62d3b1ed": "stopped-retained"
+        },
+        "dataDeleted": false,
+        "privateCredentialFilesPreserved": true,
+        "redisSnapshot": true
+      },
+      "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T192806Z-3e8dc813",
+      "checksums": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T192806Z-3e8dc813/checksums.json"
+    },
+    {
+      "report": "local-100k-protocol-corrected-20261023.json",
+      "clientEnvironment": "4 native Mac Node processes; explicit source-port reuse; existing ws library",
+      "deploymentMode": "separate-roles",
+      "physicalJvms": 8,
+      "gatewayCount": 4,
+      "runtimeCount": 2,
+      "workerCount": 2,
+      "ownHeartbeatMs": 15000,
+      "answersServerProbes": true,
+      "peakConnections": 64703.0,
+      "failure": {
+        "type": "RuntimeError",
+        "message": "client 0 reported a failure; original live state capture requested",
+        "readyByClient": [
+          16159,
+          16153,
+          16210,
+          16194
+        ],
+        "elapsedSeconds": 1122.4
+      },
+      "completedPhases": [
+        {
+          "connections": 10000,
+          "reachedAt": 1792786307.008088,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 30000,
+          "reachedAt": 1792786456.547921,
+          "heldSeconds": 30
+        },
+        {
+          "connections": 50000,
+          "reachedAt": 1792786742.097176,
+          "heldSeconds": 180
+        },
+        {
+          "connections": 60000,
+          "reachedAt": 1792787071.2420638,
+          "heldSeconds": 120
+        }
+      ],
+      "preservation": {
+        "applicationProcessesExited": true,
+        "clientsExited": true,
+        "databaseDump": {
+          "ok": true,
+          "bytes": 7535522
+        },
+        "containers": {
+          "stream-agent-100k-redis-a98ab037": "stopped-retained",
+          "stream-agent-100k-mysql-a98ab037": "stopped-retained"
+        },
+        "dataDeleted": false,
+        "privateCredentialFilesPreserved": true,
+        "redisSnapshot": true
+      },
+      "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T201010Z-9d2e06f8",
+      "checksums": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T201010Z-9d2e06f8/checksums.json"
+    }
+  ],
+  "calibrations": [
+    {
+      "root": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/tcp-native-reuse-20261023T184028Z",
+      "result": "100000 native TCP connections, two listeners accepted50000 each in6.29s; transport probe only"
+    },
+    {
+      "root": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T184848Z-0b1b8a78",
+      "result": "native100conn64tasks100reconnect passed"
+    },
+    {
+      "root": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T185200Z-69cda65f",
+      "result": "local-source bind EADDRINUSE; load-generator allocation failure, not a server-capacity result"
+    },
+    {
+      "root": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T185918Z-a753a6e7",
+      "result": "native20000conn64tasks100reconnect passed after bounded preconnect address allocation retry"
+    },
+    {
+      "root": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261023T195530Z-ffec80d5",
+      "result": "cancelled at roughly50000 to correct load-generator protocol parity; not a capacity failure"
+    }
+  ],
+  "validation": {
+    "javaTargeted": 24,
+    "pythonDiagnostics": 7,
+    "nodeTests": 6,
+    "failedNodeNetworkRegressionBeforeFix": true,
+    "fullJavaSuiteRerun": false
+  },
+  "retention": {
+    "persistentRoot": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs",
+    "originalContainersStoppedAndRetained": true,
+    "logicalDumpIntegrityChecked": true,
+    "fullDatabaseRestoreDrillPerformed": false,
+    "credentialsAndRawDataPrivateNotPublished": true,
+    "dataDeleted": false
+  },
+  "dailyService": {
+    "health": "UP",
+    "httpPort": 8080,
+    "internalGrpcPort": 19090,
+    "effectiveNofile": 65535
+  },
+  "rootCauseResolved": false,
+  "limitations": [
+    "earlier experiments have a confirmed client protocol omission; configurations and paths vary, so no one-factor causality claim",
+    "first Redis XREAD command timeout does not prove Redis server failed; client scheduling/network/transport remain candidates",
+    "later JDBC/idle errors overlap failure capture and shutdown and are not automatically initial causes",
+    "snapshots can disturb timing; several runtime virtual-thread exports timed out or were incomplete",
+    "some RSS and management scrapes timed out; sampled peaks are incomplete",
+    "one-hour soak,100kactivity throughput,reconnect-at100k not achieved",
+    "native client uses existing Playwright bundled ws and explicit port reuse; library AND network path differ from Docker built-in WebSocket",
+    "fake models, synthetic JWT, no production TLS/IdP/voice/cross-host validation",
+    "short successful holds are lower bounds, not absolute capacity maxima"
+  ]
+}

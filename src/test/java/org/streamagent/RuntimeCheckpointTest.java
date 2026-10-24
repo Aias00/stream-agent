@@ -21,6 +21,25 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RuntimeCheckpointTest {
+    @Test void caughtUpResumeSkipsOutputReadButLaterCheckpointDeliversNewOutput()throws Exception {
+        var s=new Setup();var allowOutput=new AtomicBoolean();var ready=new CountDownLatch(1);var delivered=new CountDownLatch(1);
+        when(s.store.connectionCheckpoints(anyCollection(),anyCollection())).thenAnswer(call->{
+            Collection<DurableStore.Binding> bindings=call.getArgument(0);var result=new HashMap<DurableStore.Binding,DurableStore.ConnectionCheckpoint>();
+            for(var b:bindings)result.put(b,new DurableStore.ConnectionCheckpoint(allowOutput.get()?1:0,Long.MAX_VALUE));return result;
+        });
+        var event=ServerEvent.newBuilder().setSessionId("empty-resume").setServerSeq(1).setType("text.delta").setText("new output").build();
+        when(s.output.read("empty-resume",0,32,1)).thenReturn(List.of(event));
+        ServerCallStreamObserver<ServerEvent> response=mock(ServerCallStreamObserver.class);when(response.isReady()).thenReturn(true);
+        doAnswer(call->{ServerEvent e=call.getArgument(0);if(e.getType().equals("session.ready"))ready.countDown();if(e.getServerSeq()==1)delivered.countDown();return null;}).when(response).onNext(any());
+        try(var runtime=new SessionRuntime(s.store,s.output,s.audio,s.settings(),s.telemetry,s.security,new RuntimeMaintenanceSettings(16,1,25,1000))) {
+            runtime.connect(response).onNext(ClientEvent.newBuilder().setResume(ResumeRequest.newBuilder().setSessionId("empty-resume").setResumeToken("capability").setClientStreamId("stream").setIdentityToken("verified")).build());
+            assertTrue(ready.await(3,TimeUnit.SECONDS));
+            verify(s.output,never()).read(anyString(),anyLong(),anyInt());
+            verify(s.output,never()).read(anyString(),anyLong(),anyInt(),anyLong());
+            allowOutput.set(true);assertTrue(delivered.await(3,TimeUnit.SECONDS));
+            verify(response,never()).onError(any());
+        }
+    }
     @SuppressWarnings("unchecked")
     @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
     void slowResumeHydrationCannotBeFlushedByTheFollowingReadyControl(boolean revoke)throws Exception {

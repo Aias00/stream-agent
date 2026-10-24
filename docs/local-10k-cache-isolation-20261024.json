@@ -1,0 +1,30 @@
+{
+  "status": "passed",
+  "connections": 10000,
+  "healthyHoldSeconds": 30,
+  "completedTasks": 64,
+  "ordinaryReconnects": 100,
+  "unexpectedClose": 0,
+  "protocolErrors": 0,
+  "outageStartedWithOnline": 10000,
+  "outageAdmissionStatuses": [
+    503,
+    503,
+    503,
+    503
+  ],
+  "reconnectedPerClient": [
+    2500,
+    2500,
+    2500,
+    2500
+  ],
+  "replayedSessions": 64,
+  "replayedEvents": 1651,
+  "recoverySimultaneousOnlineNotSeparatelyGated": true,
+  "artifactSha256": "257557614f8b6ef2b8f57d92b0b44c66a53f71dc7d97480875c16d9aab4050ae",
+  "commit": "529cb734988a349b09c32bc70625992fb5efa67b",
+  "uncommittedCacheFix": true,
+  "evidenceDirectory": "/Users/aias/Work/github/stream-agent/.omx/capacity-runs/run-20261024T021655Z-285be1d7",
+  "databaseAndRedisBackupsVerified": true
+}

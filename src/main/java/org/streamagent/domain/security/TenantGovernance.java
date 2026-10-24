@@ -21,6 +21,7 @@ public class TenantGovernance {
     }
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
+    private final String renewalLock;
     private final boolean enabled;
     private final Policy defaults;
     private final TenantResourceSettings resourceDefaults;
@@ -33,6 +34,10 @@ public class TenantGovernance {
         @Value("${agent.tenant.max-active-runs:16}")int active,@Value("${agent.tenant.daily-tokens:1000000}")long daily,
         @Value("${agent.tenant.monthly-tokens:20000000}")long monthly,TenantResourceSettings resources) {
         this.db=db;this.tx=tx;this.enabled=enabled;this.resourceDefaults=resources;defaults=new Policy(active,daily,monthly);adminAudit=new org.streamagent.domain.admin.AdminAudit(db,new com.fasterxml.jackson.databind.ObjectMapper());
+        // MySQL renewals may share the tenant gate; admission/policy changes still
+        // take its exclusive lock. H2 has no shared row lock syntax.
+        renewalLock=db.execute((org.springframework.jdbc.core.ConnectionCallback<String>)connection->
+            "MySQL".equals(connection.getMetaData().getDatabaseProductName())?" FOR SHARE SKIP LOCKED":" FOR UPDATE");
     }
     private void ensure(String tenant) {
         db.update("INSERT INTO agent_tenant_policy(tenant_id,max_active_runs,daily_tokens,monthly_tokens,updated_at,max_connections,max_running_runs) VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE tenant_id=tenant_id",
@@ -40,12 +45,27 @@ public class TenantGovernance {
     }
     public boolean enabled(){return enabled;}
     public long connectionLeaseMs(){return resourceDefaults.connectionLeaseMs();}
-    /** Renewal must serialize with admission even when multiple sessions are renewed together. */
+    /** Complete exclusive gate, also used by multi-tenant login revocation. Never skip tenants here. */
     public <T>T connectionRenewals(Collection<String> tenants,Supplier<T> action) {
         var sorted=new TreeSet<>(tenants);if(sorted.isEmpty() || sorted.size()>512)throw new IllegalArgumentException("invalid renewal tenants");sorted.forEach(TenantGovernance::validateId);
         return tx.execute(status->{
             var locked=db.queryForList("SELECT tenant_id FROM agent_tenant_policy WHERE tenant_id IN ("+String.join(",",Collections.nCopies(sorted.size(),"?"))+") ORDER BY tenant_id FOR UPDATE",String.class,sorted.toArray());
             if(locked.size()!=sorted.size())throw new IllegalStateException("connection tenant not found");return action.get();
+        });
+    }
+    /** Keep admission exclusive while renewing only tenants whose gates are immediately available. */
+    public <T>T withRenewableTenants(Collection<String> tenants,java.util.function.Function<Set<String>,T> action) {
+        if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("renewal checkpoint requires a fresh transaction");
+        var sorted=new TreeSet<>(tenants);if(sorted.isEmpty() || sorted.size()>512)throw new IllegalArgumentException("invalid renewal tenants");sorted.forEach(TenantGovernance::validateId);
+        var placeholders=String.join(",",Collections.nCopies(sorted.size(),"?"));
+        // Validate outside the renewal transaction: a plain read inside MySQL's
+        // REPEATABLE READ transaction would freeze the later authorization snapshot.
+        if(db.queryForList("SELECT tenant_id FROM agent_tenant_policy WHERE tenant_id IN ("+placeholders+")",String.class,sorted.toArray()).size()!=sorted.size())
+            throw new IllegalStateException("connection tenant not found");
+        return tx.execute(status->{
+            var locked=db.queryForList("SELECT tenant_id FROM agent_tenant_policy WHERE tenant_id IN ("+placeholders+") ORDER BY tenant_id"+renewalLock,String.class,sorted.toArray());
+            return action.apply(Set.copyOf(locked));
         });
     }
     public Resources resourceDefaults(){return new Resources(resourceDefaults.maxConnections(),resourceDefaults.maxRunningRuns());}

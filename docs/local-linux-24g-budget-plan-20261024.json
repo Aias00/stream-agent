@@ -1,0 +1,46 @@
+{
+  "profile": "24g",
+  "minimumVmMemoryGiB": 23,
+  "desiredVmMemoryMiB": 24576,
+  "roles": {
+    "gateway": {
+      "heap": 1280,
+      "memory": 2048,
+      "cpu": 2,
+      "processors": 2,
+      "pool": 8,
+      "direct": 256
+    },
+    "runtime": {
+      "heap": 2048,
+      "memory": 3072,
+      "cpu": 2,
+      "processors": 2,
+      "pool": 32,
+      "direct": 512
+    },
+    "worker": {
+      "heap": 256,
+      "memory": 512,
+      "cpu": 0.5,
+      "processors": 1,
+      "pool": 8,
+      "direct": 128
+    }
+  },
+  "mysqlMemoryMiB": 2048,
+  "mysqlBufferMiB": 1024,
+  "redisMemoryMiB": 768,
+  "redisMaxmemoryMiB": 384,
+  "clientMemoryMiB": 512,
+  "clientHeapMiB": 384,
+  "observerMemoryMiB": 256,
+  "totalMemoryCapMiB": 16384,
+  "totalCpuCap": 13.75,
+  "vmMemoryFloorMiB": 1024,
+  "maxSwapGrowthMiB": 128,
+  "swapInTestContainers": false,
+  "protocolDeadlinesChanged": false,
+  "otherProjectContainersToStopIndividually": false,
+  "requiresOrbStackRestart": true
+}

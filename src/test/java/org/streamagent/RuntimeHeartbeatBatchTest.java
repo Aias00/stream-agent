@@ -17,6 +17,25 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RuntimeHeartbeatBatchTest {
+    @Test void deferredRenewalKeepsItsDueTimeAndRetriesWithBackoff()throws Exception {
+        try(var s=new Setup(new RuntimeMaintenanceSettings(16,1,25,1000))) {
+            var connections=(Collection<?>)org.springframework.test.util.ReflectionTestUtils.getField(s.runtime,"attached");
+            var connection=connections.iterator().next();long old=System.nanoTime()-TimeUnit.SECONDS.toNanos(2);
+            var calls=new CopyOnWriteArrayList<Long>();var deferred=new CountDownLatch(1);var renewed=new CountDownLatch(1);var seenStamp=new java.util.concurrent.atomic.AtomicLong();
+            doAnswer(call->{seenStamp.set((long)org.springframework.test.util.ReflectionTestUtils.getField(connection,"connectionRenewedAt"));deferred.countDown();return null;}).when(s.telemetry).event("runtime.connection_renewal","deferred");
+            when(s.store.connectionCheckpoints(anyCollection(),anyCollection())).thenAnswer(call->{
+                Collection<?> renewing=call.getArgument(1);boolean confirmed=false;
+                if(!renewing.isEmpty()){calls.add(System.nanoTime());confirmed=calls.size()>1;if(confirmed)renewed.countDown();}
+                return Map.of(s.binding,new DurableStore.ConnectionCheckpoint(0,Long.MAX_VALUE,System.nanoTime(),confirmed));
+            });
+            org.springframework.test.util.ReflectionTestUtils.setField(connection,"nextPollAt",System.nanoTime()+TimeUnit.SECONDS.toNanos(20));
+            org.springframework.test.util.ReflectionTestUtils.setField(connection,"connectionRenewedAt",old);
+            when(s.store.connectionRenewMs()).thenReturn(1000L);
+            assertTrue(deferred.await(3,TimeUnit.SECONDS));assertEquals(old,seenStamp.get());
+            assertTrue(renewed.await(3,TimeUnit.SECONDS));assertTrue(calls.get(1)-calls.get(0)>=TimeUnit.MILLISECONDS.toNanos(75));
+            verify(s.response,never()).onError(any());
+        }
+    }
     @Test void staleHeartbeatWaitsForBatchWithoutPerConnectionAuthorizationQueries() throws Exception {
         try(var s=new Setup()) {
             var entered=new CountDownLatch(1);var release=new CountDownLatch(1);

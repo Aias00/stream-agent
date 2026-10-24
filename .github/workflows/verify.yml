@@ -79,6 +79,10 @@ jobs:
           done
       - run: docker pull python:3.12-alpine
       - run: npm ci
+      - name: Validate load client heartbeat protocol
+        run: |
+          node --test scripts/load-heartbeat.test.mjs
+          python3 scripts/collect-load-metrics.test.py
       - name: Build React frontend for the Java application
         run: npm run build:web
       - name: Install native recovery and Redis fault test tools
