@@ -1,34 +1,70 @@
 # Stream Agent
 
-实时语音文字 Agent 的 Java 实现：浏览器 WebSocket → Java 网关 → gRPC 双向流 → 会话 Runtime → 可替换模型接口。支持无密钥模拟模式，以及 OpenAI 兼容的流式 Chat Completions、语音转写和语音合成。
+面向多业务 Agent 接入的 Java 运行时：提供可靠会话、持久任务、流式输出、模型与工具调用，以及租户隔离和执行治理。当前以实时文字/语音应用作为参考入口，正通过不同业务示例验证框架边界；通用业务结果 API、按 Agent 的模型路由和人工审批仍在规划中。
 
-前端使用 React、TypeScript、Vite 和 assistant-ui，提供新建对话、历史切换、本地重命名、流式 Markdown 聊天、任务记录、失败重试和恢复提示；详情展示实际执行步骤、Token 用量、工具记录和 RAG 来源。页面继续复用原持久客户端，构建后随 Java JAR 提供，无需额外 Node 服务。开发与协议适配见 [前端说明](docs/frontend.md)，第三方归属见 [开源许可说明](THIRD_PARTY_NOTICES.md)。
+默认 `fake` 模式无需模型密钥；真实模型通过 OpenAI 兼容的 Chat Completions、ASR、TTS 接口接入。前端使用 React、TypeScript、Vite、assistant-ui，构建后随 Java JAR 分发，无需额外 Node 服务。
 
-新增独立[管理后台](docs/admin-console.md)：配置多个 Agent 的提示词、工具和预算，管理租户配额、用户权限上限与允许的 Agent，查看操作审计。后台默认关闭；需配置本机生成的私有管理密钥后启用，没有默认密码。每个对话固定绑定一个 Agent，各 Agent 共用部署的模型供应商，运行中的任务保持自己的执行配置。
+## 当前能力与架构
 
-后台现可配置[组织成员与角色](docs/security-tenancy.md#组织成员与角色)，按租户分配 scope 与 Agent 范围。角色授权与已验证身份、逐用户上限取交集；停用成员或改变角色授权会取消相关任务并隔离旧连接。可先配置成员后启用校验，或在完成配置后开启 `AGENT_ORGANIZATION_REQUIRE_MANAGED=true` 拒绝未知租户。支持[内置账号密码](docs/user-login.md)与[企业 OIDC 登录](docs/oidc-login.md)，两种入口可明确绑定同一应用账号；目标生产身份源仍需配置与验收。
+后端为一个 Java21 / Spring Boot 工程、一个 JAR，可按 `all`、`gateway`、`runtime`、`worker` 角色运行并独立扩容：Gateway保留会话HTTP/WS入口，Runtime负责连接、顺序与重放，Worker领取持久任务并执行模型/工具。MySQL保存权威状态，Redis是可重建的输出投影，Kafka用于可选Outbox事件投递。
 
-可选 [SCIM Users 同步](docs/scim-provisioning.md)默认关闭，使用独立租户凭据和显式 OIDC subject 扩展，支持账号新建、增停用、删除、分页查询及原子 PATCH。同步服务只能维护自己创建的普通账号，不接管已有手工账号；目标企业目录的字段映射与批量同步仍需联调。
+| 能力 | 当前实现与入口 |
+|---|---|
+| 会话与恢复 | client_seq / command_id去重、ACK、断线重放、连接epoch、租约与背压；[可靠性协议](docs/reliability.md) |
+| 任务执行 | 持久Run、取消、execution epoch fencing、明确的中断恢复与重试语义；[执行控制](docs/execution-controls.md) |
+| 模型与工具 | fake / OpenAI-compatible、受控工具循环、MCP及可选容器Sandbox；[工具接入](docs/tools-mcp-sandbox.md) |
+| 上下文 | 私有及租户ACL共享知识、BM25、Memory、预算裁剪及来源审计；[RAG与Memory](docs/rag-memory.md) |
+| 多租户与身份 | JWT/JWKS、内置账号、OIDC、组织角色、用户权限上限与资源配额；[身份与租户](docs/security-tenancy.md) |
+| Agent与管理 | 持久化多个Agent的提示词/工具/预算、会话固定绑定、配置快照、CSRF和审计；[管理后台](docs/admin-console.md) |
+| 观测与部署 | Prometheus / OpenTelemetry、数据库与工具指标、Compose / Kubernetes模板；[观测](docs/observability.md)、[分布式部署](docs/distributed-deployment.md) |
 
-支持[租户管理员委派](docs/tenant-administration.md)：全局管理员分别指定成员、角色、账号、已有密码重置和审计能力及授权上限。受委派成员只能维护范围内的普通用户，管理员及其关联角色受保护；创建 / 重置强制改密，受共享限流和事务复核约束。企业绑定、配额和再次委派仍由全局后台管理。
+各Agent当前共用部署的模型供应商，部署凭据仅在服务端使用。管理后台、业务示例、MCP及Sandbox按配置显式开启；管理后台没有默认密码。账号同步、租户委派、恢复及存储的具体边界见文末专项文档。
 
-连接维护已改为有界批量检查与续租，空闲连接跳过事件读取。M4 Pro 本机隔离 MySQL / Redis、认证及 fake 模型部署完成 [5 万连接短时验证](docs/local-50k-pool-fix.md)；配置、历史实测与验收边界见[连接容量验证](docs/capacity.md)。生产多副本与长期稳定性仍需目标环境验收。
+源码职责与约束见[后端包边界](docs/backend-packages.md)，产品交互与前端开发见[前端说明](docs/frontend.md)，依赖归属见[开源许可](THIRD_PARTY_NOTICES.md)。
 
-本地从零开始的环境隔离、分档压测、验收与清理步骤见[本地压测操作手册](docs/local-load-testing.md)。
+## 业务接入与模拟验证
 
-后端按 Gateway、Runtime、Worker、共享业务与基础设施分包，入口、依赖约束及代码位置见[后端目录与角色边界](docs/backend-packages.md)。
+新增业务通过现有工具注册接口和独立业务适配器接入，复用会话、Worker、权限、预算与账本。五份Agent配置和可运行的本地业务API位于 [`examples/business-reference/`](examples/business-reference/)，示例默认关闭。
 
-后续 [10 万连接压测](docs/local-100k-results-20261023.md)未通过。已修复压测器遗漏服务端心跳探针回复的缺陷；按页面协议及默认 15 秒主动心跳重测，完成 6 万 / 120 秒，最高采样 64703 时出现缓存超时与不可用保护。旧实验最高采样 8 万，不能当作稳定容量或峰值；各轮现场及数据库备份均已保留。
+| 参考场景 | 验证的业务语义 |
+|---|---|
+| FAQ查询 | 只读、租户隔离、来源及结果schema校验 |
+| 工单备注 | 业务端预登记不可变操作，跨Run/重启核对、去重；写后断连保留UNKNOWN |
+| 资源分配 | 同一名额并发竞争只有一个成功者，明确返回业务拒绝 |
+| 通知入队 | 重复提交不重复入队；QUEUED不等于已送达 |
+| 配额扣减 | 并发不超扣、不出现负数，支持恰好扣完及余额不足的明确拒绝 |
 
-[缓存隔离修复后复测](docs/local-100k-cache-isolation-20261024.md)完成 6 万 / 120 秒，最高采样 61993 时因续租 SQL 超时停止，10 万仍未通过；[1 万功能回归](docs/local-10k-cache-isolation-20261024.md)覆盖任务、重连与 Redis 停机恢复。两轮现场与备份均保留。
+模拟入口需要Java21、Maven和Python3；测试启动独立H2、随机端口HTTP/WS/gRPC及SQLite业务服务，不需要真实模型、MySQL或Redis：
 
-此前原生服务复测完成 **8 万连接保持 180 秒**，10 万仍未通过；各轮最高采样为 96216。增加至 8 Gateway / 4 Runtime 后仍因心跳链路超时失败，不能把采样峰值当作稳定容量。详见[最新容量结论](docs/capacity.md#最新容量结论2026-10-24-utc)及[扩展拓扑报告](docs/local-100k-expanded-roles-20261024.md)。
+```bash
+JAVA_TOOL_OPTIONS=-Duser.timezone=UTC mvn -B -Dfrontend.skip=true \
+  '-Dgroups=business-reference | business-scenarios' test
+```
 
-进一步[诊断对照](docs/local-tcp-path-diagnosis-20261024.md)已在无业务依赖的纯 TCP 测试中复现容器/VM 到 Mac 的传输退化；具体底层组件尚未确认，现阶段不能据此判定服务或机器的绝对容量上限。
+这是确定性规划模型与本地业务API的自动化模拟，不会发送真实通知。生产 `fake` 模型只返回模拟文字，不会主动调用业务工具；手工业务演示需使用支持工具调用的兼容模型。
 
-[全 Linux 容器复测](docs/local-linux-capacity-20261024.md)：24GiB VM、4 Gateway / 2 Runtime / 2 Worker已完成 **10万连接保持600秒**；随后活动阶段Worker获取JDBC连接超时，整轮未通过，任务与重连仍待验收。现场、数据库及可取得的转储均保留。
+当前业务及相关兼容回归 **71项通过，无失败、错误或跳过**。上面的分类命令只跑业务用例；包含原工具/Agent/MCP回归的完整命令、分类、预期和实际结果见[验证分类记录](docs/business-scenario-validation.md)。覆盖正常流程、权限隔离、并发幂等、故障恢复、输入边界、传输异常及取消/撤权，不替代真实业务联调。
 
-工具调用受数据库共享的集群、租户及工具名并发许可约束，Worker 扩容不扩大统一配置的额度；默认分别为 32 / 4 / 8。满额时有界失败，只读重试在退避期间释放许可，写调用不自动重试，见[工具并发准入](docs/tools-mcp-sandbox.md#跨-worker-并发准入)。
+业务端先登记 `operation_id`，模型仅引用已授权的操作；写前重新检查权限和任务状态，未知效果通过业务回执核对。`generation.completed`只代表执行结束，不能替代APPLIED业务回执；已发出的外部请求也不能靠取消保证回滚。完整步骤见[业务接入指南](docs/business-integration.md)。
+
+后续方向见[框架架构演进](docs/framework-architecture-direction.md)与[从工具接入到业务闭环](docs/framework-business-contract.md)：可信业务上下文、模型/连接器绑定、服务端调用与结构化结果分别验收，不把参考示例表述为完整工作流平台。
+
+## 本地容量现状
+
+**已验证单机10万长连接保持10分钟；尚未验证该连接规模下的完整业务处理能力。**
+
+环境为M4 Pro14核/48GiB宿主、24GiB Linux VM，4 Gateway / 2 Runtime / 2 Worker，MySQL、Redis及压测客户端运行在同一隔离Linux网络，模型为fake。
+
+| 验证项 | 结果 |
+|---|---|
+| 100000在线连接保持600秒 | 通过 |
+| 10万在线后的300秒活动任务 | 未通过；约7.5秒后Worker获取JDBC连接超时 |
+| 该规模的100次跨节点重连 | 未完成验收 |
+| 10万并发模型请求、长期生产稳定性 | 未验证 |
+
+[本轮报告](docs/local-100k-linux-24g-4gw-20261024.md)、[Worker排查](docs/local-worker-pool-investigation-20261024.md)记录了首次JDBC错误及后续收尾OOM，两者不能倒推为同一原因。此前5万/6万/8万轮次和跨OS TCP路径诊断继续保留，统一见[容量结论与历史记录](docs/capacity.md)、[Linux压测汇总](docs/local-linux-capacity-20261024.md)。原始现场与数据库备份保留在本机，不随源码提交。
+
+从零开始隔离环境、分档负载、验收和数据保留见[本地压测手册](docs/local-load-testing.md)。在线连接、活动Run、模型/工具并发分别计量；工具集群/租户/工具名并发默认32/4/8，扩容不会扩大共享额度，见[并发准入](docs/tools-mcp-sandbox.md#跨-worker-并发准入)。
 
 ![Stream Agent 浏览器工作空间](docs/images/frontend-workspace.png)
 
@@ -170,7 +206,7 @@ export AGENT_KAFKA_BOOTSTRAP_SERVERS=localhost:9092
 ./scripts/dev.sh
 ```
 
-Topic 默认为 `agent.session.events.v1`，按生产环境策略提前创建。关闭 Kafka 不影响数据库任务恢复，Outbox 留存待发记录。可靠事件默认不清理；可选清理只删除已接收、已终止且满足播放 / Outbox 确认条件的连续前缀。Blob GC 仍未实现，需要监控磁盘占用。
+Topic 默认为 `agent.session.events.v1`，按生产环境策略提前创建。关闭 Kafka 不影响数据库任务恢复，Outbox 留存待发记录。可靠事件默认不清理；可选清理只删除已接收、已终止且满足播放 / Outbox 确认条件的连续前缀。已提供[停写窗口下的音频孤儿回收](docs/audio-gc.md)；在线GC仍未实现，需要监控磁盘占用。
 
 浏览器首次创建 Session 并保存恢复凭据；匿名模式同源只允许一个标签页写入；认证模式按已验证账号限制写入者。未确认命令保存在 IndexedDB，重连原样重发。已接受任务在断线后继续执行。服务重启后，中断的模型任务会进入 `RECOVERY_REQUIRED`，页面提供“重新执行（新任务）”；此操作创建新 generation，不伪装为续接旧流。
 
@@ -190,11 +226,14 @@ export AGENT_REDIS_PORT=6379
 | 路径 | 用途 |
 |---|---|
 | `src/main/proto/session.proto` | gRPC 双向流契约 |
-| `src/main/java/org/streamagent/WebSocketConfig.java` | WS / gRPC 桥接和二进制音频头 |
-| `src/main/java/org/streamagent/SessionRuntime.java` | 连接绑定、命令提交、持久事件补发 |
-| `src/main/java/org/streamagent/durable/` | 事务、任务 Worker、执行隔离、Outbox relay |
-| `src/main/java/org/streamagent/model/` | 模拟及兼容接口适配器 |
-| `src/main/java/org/streamagent/admin/` | Agent 配置、管理登录 / CSRF、目录与审计 |
+| `src/main/java/org/streamagent/gateway/websocket/WebSocketConfig.java` | WS / gRPC 桥接和二进制音频头 |
+| `src/main/java/org/streamagent/runtime/SessionRuntime.java` | 连接绑定、命令提交、持久事件补发 |
+| `src/main/java/org/streamagent/infrastructure/persistence/` | 持久状态、事务及工具账本 |
+| `src/main/java/org/streamagent/worker/execution/` | Worker执行、租约及Outbox投递 |
+| `src/main/java/org/streamagent/worker/model/` | 模拟及兼容接口适配器 |
+| `src/main/java/org/streamagent/gateway/admin/` | 管理HTTP入口、登录及CSRF |
+| `src/main/java/org/streamagent/domain/admin/` | Agent配置、目录与审计 |
+| `src/main/java/org/streamagent/worker/tools/examples/` | 默认关闭的业务参考适配器 |
 | `frontend/` | React / assistant-ui 工作空间、消息与任务视图 |
 | `src/main/resources/static/` | UI 控制器、IndexedDB 客户端、采集和 PCM 播放 |
 

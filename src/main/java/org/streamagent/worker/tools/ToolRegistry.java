@@ -15,8 +15,15 @@ import java.util.*;
 @EnabledRole("worker")
 public class ToolRegistry {
     @FunctionalInterface public interface Invoker {Object invoke(Invocation context,JsonNode arguments)throws Exception;}
-    public record Invocation(DurableStore.Run run,String callId,long deadlineNanos,String traceParent,String tenantId,String userId) {
+    public record Invocation(DurableStore.Run run,String callId,long deadlineNanos,String traceParent,String tenantId,String userId,Runnable revalidate) {
+        public Invocation {Objects.requireNonNull(revalidate,"execution guard required");}
+        public Invocation(DurableStore.Run run,String callId,long deadlineNanos,String traceParent,String tenantId,String userId){this(run,callId,deadlineNanos,traceParent,tenantId,userId,()->{});}
         public Invocation(DurableStore.Run run,String callId,long deadlineNanos,String traceParent){this(run,callId,deadlineNanos,traceParent,"","");}
+        /** Invoke before each external request in a multi-step adapter; ToolEngine supplies the live guard. */
+        public void checkActive(){
+            if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException("tool interrupted");
+            remainingMs();revalidate.run();remainingMs();
+        }
         public long remainingMs(){long remaining=(deadlineNanos-System.nanoTime())/1_000_000;if(remaining<1)throw new IllegalStateException("tool budget expired");return remaining;}
     }
     public record Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator) {

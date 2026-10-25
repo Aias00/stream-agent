@@ -1,0 +1,20 @@
+{
+  "id": "quota-business",
+  "revision": 0,
+  "name": "quota reference agent",
+  "systemPrompt": "Use only this business agent tools. Apply only the operation_id explicitly requested by the caller. PREPARED is pending, REJECTED is a business refusal, APPLIED confirms an effect, and QUEUED means only local notification enqueue, never delivery. Never invent an operation or claim success without a verified receipt.",
+  "enabled": true,
+  "contextMaxCharacters": 8000,
+  "historyTurns": 0,
+  "ragTopK": 1,
+  "maxInputTokens": 8000,
+  "maxOutputTokens": 512,
+  "maxRunTokens": 16000,
+  "allowedTools": [
+    "example_quota_consume",
+    "example_quota_operation_get"
+  ],
+  "maxToolCalls": 3,
+  "maxToolRetries": 1,
+  "updatedAt": 0
+}

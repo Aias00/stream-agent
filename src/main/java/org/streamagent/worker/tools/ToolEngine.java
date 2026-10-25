@@ -32,6 +32,11 @@ public class ToolEngine {
             || failure instanceof org.springframework.web.reactive.function.client.WebClientRequestException
             || failure instanceof org.springframework.web.reactive.function.client.WebClientResponseException e && (e.getStatusCode().value()==429 || e.getStatusCode().is5xxServerError());
     }
+    private void checkInvocation(DurableStore.Run run,String tool,boolean writes,long deadline) {
+        if(Thread.currentThread().isInterrupted() || System.nanoTime()>=deadline)throw new CancellationException("tool execution deadline");
+        if(security!=null)security.requireTool(run.sessionId(),tool,writes);
+        if(Thread.currentThread().isInterrupted() || System.nanoTime()>=deadline || !store.active(run))throw new CancellationException("tool execution no longer active");
+    }
     public String execute(DurableStore.Run run,Models.ToolCall call,int ordinal,Map<String,ToolRegistry.Definition> available,long deadline,String traceParent) {
         if(!"function".equals(call.type()))throw new IllegalArgumentException("unsupported model tool type");
         var policy=org.streamagent.domain.admin.AgentConfiguration.current();
@@ -57,7 +62,7 @@ public class ToolEngine {
                         if(security!=null)security.requireTool(run.sessionId(),name,definition.writes());
                         ledger.attempt(run,started.id(),++attempted);
                         var identity=security==null?null:security.identity(run.sessionId());
-                        invoked=true;value=definition.invoker().invoke(new ToolRegistry.Invocation(run,started.id(),deadline,span.parent(),identity==null?"":identity.tenant(),identity==null?"":identity.user()),parsed);break;
+                        invoked=true;value=definition.invoker().invoke(new ToolRegistry.Invocation(run,started.id(),deadline,span.parent(),identity==null?"":identity.tenant(),identity==null?"":identity.user(),()->checkInvocation(run,name,definition.writes(),deadline)),parsed);break;
                     }
                     catch(Exception failure) {
                         if(!retryable(definition.writes(),failure,attempt,retries))throw failure;

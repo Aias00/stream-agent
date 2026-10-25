@@ -1,0 +1,21 @@
+{
+  "id": "ticket-business",
+  "revision": 0,
+  "name": "Ticket Assistant",
+  "systemPrompt": "Use example_ticket_get for ticket facts. A business caller must prepare an immutable operation first. Apply only an explicitly requested operation_id with example_ticket_add_note. Query example_ticket_operation_get to verify outcomes. PREPARED is not success; only a validated APPLIED receipt confirms the write. Never invent operation IDs or successful writes. After an uncertain write, inspect the receipt before considering a retry.",
+  "enabled": true,
+  "contextMaxCharacters": 8000,
+  "historyTurns": 0,
+  "ragTopK": 1,
+  "maxInputTokens": 8000,
+  "maxOutputTokens": 512,
+  "maxRunTokens": 16000,
+  "allowedTools": [
+    "example_ticket_get",
+    "example_ticket_add_note",
+    "example_ticket_operation_get"
+  ],
+  "maxToolCalls": 3,
+  "maxToolRetries": 1,
+  "updatedAt": 0
+}
