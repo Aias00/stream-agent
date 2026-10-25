@@ -1,0 +1,8 @@
+# Optional override; base Compose remains fully local unless this file is selected explicitly.
+services:
+  collector:
+    environment:
+      LANGFUSE_OTLP_ENDPOINT: ${LANGFUSE_OTLP_ENDPOINT:?Set the Langfuse OTLP base endpoint ending in /api/public/otel}
+      LANGFUSE_AUTH: ${LANGFUSE_AUTH:?Set base64 of the Langfuse public-key colon secret-key pair}
+    volumes:
+      - ./collector.langfuse.yml:/etc/otelcol/config.yml:ro

@@ -30,6 +30,7 @@ public final class DockerSandbox {
     public Map<String,Object> execute(String code,ToolRegistry.Invocation context)throws Exception {
         if(!settings.enabled())throw new ToolFailure("sandbox_disabled",false);
         if(code==null || code.isBlank() || code.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>16384)throw new ToolFailure("sandbox_input_limit",false);
+        context.checkActive();
         if(!permits.tryAcquire())throw new ToolFailure("sandbox_busy",false);
         Process process=null;String name="stream-agent-"+context.callId().replace("-","");
         if(!name.matches("stream-agent-[a-fA-F0-9]{32}")){permits.release();throw new ToolFailure("sandbox_invalid_identity",false);}

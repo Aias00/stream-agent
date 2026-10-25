@@ -35,7 +35,15 @@ public class ContextController {
             try{return work.get();}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.FORBIDDEN);}catch(IllegalArgumentException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"invalid context request");}
         }));}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}
     });}
+    @GetMapping("/runs/{run}/recovery")
+    public Mono<DurableStore.RecoveryAssessment> recovery(@PathVariable String session,@PathVariable String run,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream) {
+        return authorized(session,token,stream,()->{security.require(session,"runs:read");return store.recoveryAssessment(session,run);});
+    }
     public record Document(String title,String source,String content){}
+    @GetMapping("/runs/{run}/history")
+    public Mono<Map<String,Object>> history(@PathVariable String session,@PathVariable String run,@RequestParam(defaultValue="0")long after,@RequestParam(defaultValue="100")int limit,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream) {
+        return authorized(session,token,stream,()->{security.require(session,"runs:read");return store.executionHistory(session,run,after,limit);});
+    }
     public record Search(String query,Integer top_k){}
     public record Fact(String text,Double importance,Long ttl_seconds){}
     @PostMapping("/knowledge") public Mono<Map<String,Object>> ingest(@PathVariable String session,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream,@RequestBody Document document){return authorized(session,token,stream,()->{security.require(session,"knowledge:write");return knowledge.ingest(session,document.title(),document.source()==null?"":document.source(),document.content());});}

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "skills": [
+    {
+      "id": "ticket_followup",
+      "revision": 1,
+      "name": "Ticket follow-up",
+      "instructions": "Use an explicitly supplied, previously prepared operation ID. Query its receipt before applying it. PREPARED is not success; APPLIED requires a verified business receipt. Reconcile uncertain results before considering another attempt. This guidance grants no permissions.",
+      "enabled": true,
+      "allowedAgents": ["ticket-business"],
+      "requiredTools": ["example_ticket_operation_get", "example_ticket_add_note"],
+      "requiredPermissions": ["tools:write"]
+    }
+  ]
+}

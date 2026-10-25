@@ -14,10 +14,12 @@ public class ModelBudget {
     public static class Exceeded extends IllegalStateException {public Exceeded(String message){super(message);}}
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.infrastructure.persistence.ModelUsageRetries usageRetries;
     private static final ThreadLocal<Scope> CURRENT=new ThreadLocal<>();
+    static DurableStore.Run currentRun(){var scope=CURRENT.get();return scope==null?null:scope.run;}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private io.micrometer.core.instrument.MeterRegistry meters;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.TenantGovernance governance;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.admin.AgentConfiguration configuration;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.SessionSecurity security;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.context.Skills skills;
     private final JdbcTemplate db;
     private final DurableStore store;
     private final ModelSettings settings;
@@ -26,10 +28,12 @@ public class ModelBudget {
         if(CURRENT.get()!=null)throw new IllegalStateException("nested model budget scope");
         var permissions=security==null?null:security.openRunPermissions(run);
         org.streamagent.domain.admin.AgentConfiguration.Scope policy=null;
-        try{policy=configuration==null?null:configuration.openForSession(run.sessionId());var scope=new Scope(run,policy,permissions);CURRENT.set(scope);return scope;}
-        catch(RuntimeException ex){if(policy!=null)policy.close();if(permissions!=null)permissions.close();throw ex;}
+        org.streamagent.domain.context.Skills.Scope skillScope=null;
+        try{policy=configuration==null?null:configuration.openForSession(run.sessionId());skillScope=skills==null?null:skills.open(run);var scope=new Scope(run,policy,permissions,skillScope);CURRENT.set(scope);return scope;}
+        catch(RuntimeException ex){if(skillScope!=null)skillScope.close();if(policy!=null)policy.close();if(permissions!=null)permissions.close();throw ex;}
     }
     public static Ticket reserve(int input,int output,String kind) {
+        if(input<0 || output<0 || (long)input+output>Integer.MAX_VALUE)throw new IllegalArgumentException("invalid model token reservation");
         var scope=CURRENT.get();return scope==null?new Ticket(null):scope.reserve(input,output,kind);
     }
     public record Usage(long input,long output){}
@@ -52,10 +56,11 @@ public class ModelBudget {
         final DurableStore.Run run;
         final org.streamagent.domain.admin.AgentConfiguration.Scope policy;
         final org.streamagent.domain.security.SessionSecurity.PermissionScope permissions;
+        final org.streamagent.domain.context.Skills.Scope skillScope;
         final int maxRunTokens;
         boolean closed,finished;
         final List<Ticket> tickets=new ArrayList<>();
-        Scope(DurableStore.Run run,org.streamagent.domain.admin.AgentConfiguration.Scope policy,org.streamagent.domain.security.SessionSecurity.PermissionScope permissions){this.run=run;this.policy=policy;this.permissions=permissions;var current=org.streamagent.domain.admin.AgentConfiguration.current();maxRunTokens=current==null?settings.getMaxRunTokens():current.maxRunTokens();}
+        Scope(DurableStore.Run run,org.streamagent.domain.admin.AgentConfiguration.Scope policy,org.streamagent.domain.security.SessionSecurity.PermissionScope permissions,org.streamagent.domain.context.Skills.Scope skillScope){this.skillScope=skillScope;this.run=run;this.policy=policy;this.permissions=permissions;var current=org.streamagent.domain.admin.AgentConfiguration.current();maxRunTokens=current==null?settings.getMaxRunTokens():Math.min(settings.getMaxRunTokens(),current.maxRunTokens());}
         Ticket reserve(int input,int output,String kind) {
             if(closed || finished)throw new IllegalStateException("model budget already finalized");
             var ticket=new Ticket(UUID.randomUUID().toString());
@@ -86,7 +91,8 @@ public class ModelBudget {
             for(var ticket:tickets)ticket.seal();
             CURRENT.remove();
             RuntimeException failure=null;
-            try{if(policy!=null)policy.close();}catch(RuntimeException ex){failure=ex;}
+            try{if(skillScope!=null)skillScope.close();}catch(RuntimeException ex){failure=ex;}
+            try{if(policy!=null)policy.close();}catch(RuntimeException ex){if(failure==null)failure=ex;else failure.addSuppressed(ex);}
             try{if(permissions!=null)permissions.close();}catch(RuntimeException ex){if(failure==null)failure=ex;else failure.addSuppressed(ex);}
             try{flush();}catch(RuntimeException ex){
                 if(meters!=null)meters.counter("agent.model.usage.persistence","outcome","write_error").increment();

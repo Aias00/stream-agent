@@ -246,6 +246,8 @@ public class DurableStore {
                 var submitter=security!=null && security.enabled()?(caller==null?security.identity(b.sessionId()):caller):null;
                 String callerPermissions=submitter==null?null:json(new TreeSet<>(submitter.permissions()));
                 db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,input_audio,output_text,created_at,updated_at,trace_parent,caller_permissions_json,login_session_id) VALUES(?,?,?,'CREATED',?,?, '',?,?,?,?,?)", run,b.sessionId(),c.id(),text == null ? "" : text,audio,at,at,org.streamagent.infrastructure.observability.ExecutionTelemetry.validParent(c.traceParent())?c.traceParent():"",callerPermissions,submitter==null?null:submitter.loginSession());
+                if(c.type().equals("run.retry"))db.update("UPDATE agent_run SET retry_of_run=? WHERE run_id=?",c.target(),run);
+                transition(run,null,"CREATED",c.type().equals("run.retry")?"explicit_retry":"command_accepted");
                 append(b.sessionId(), ServerEvent.newBuilder().setType("run.created").setGenerationId(run).setCommandId(c.id()).setText(text == null ? "" : text));
             }
             db.update("INSERT INTO agent_command(command_id,session_id,client_seq,fingerprint,run_id) VALUES(?,?,?,?,?)",c.id(),b.sessionId(),c.seq(),fingerprint,run);
@@ -265,10 +267,12 @@ public class DurableStore {
         });
     }
     private void cancelRun(String session, String id, String reason) {
+        Run previous=run(id);
         int changed = db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND session_id=? AND status IN ('CREATED','RUNNING')", now(),now(),id,session);
         if (changed > 0) {
             db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='run_cancelled',finished_at=? WHERE run_id=? AND status='STARTED'",now(),id);
-            db.update("UPDATE agent_step SET status='CANCELLED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",now(),now(),id);
+            finishStages(previous,"CANCELLED",reason);
+            transition(id,previous.status(),"CANCELLED",reason);
             append(session,ServerEvent.newBuilder().setType("generation.cancelled").setGenerationId(id).setText(reason));
         }
     }
@@ -401,6 +405,7 @@ public class DurableStore {
             long at=now();if(governance!=null && !governance.canExecute(current.sessionId(),at))return null;
             at=now(); // Sample the execution lease after potentially slow quota checks.
             db.update("UPDATE agent_run SET status='RUNNING',owner_id=?,execution_epoch=execution_epoch+1,lease_until=?,started_at=?,updated_at=? WHERE run_id=?",owner,at+lease,at,at,id);
+            transition(id,"CREATED","RUNNING","worker_claimed");
             if(governance!=null)governance.dispatched(current.sessionId(),at);
             append(current.sessionId(),ServerEvent.newBuilder().setType("generation.started").setGenerationId(id).setRequestId(current.commandId()));
             return run(id);
@@ -429,6 +434,8 @@ public class DurableStore {
             // A missing-key UPDATE followed by INSERT can deadlock on InnoDB gap locks
             // when different sessions write their first step concurrently.
             long at=now(),finished=status.equals("RUNNING")?0:at;
+            var prior=db.queryForList("SELECT to_status FROM agent_run_transition WHERE run_id=? AND execution_epoch=? AND kind='STEP' AND step_key=? ORDER BY transition_id DESC LIMIT 1",String.class,run.id(),run.epoch(),key);
+            journal(run,"STEP",key,prior.isEmpty()?null:prior.getFirst(),status,"stage_update",at);
             db.update("INSERT INTO agent_step(run_id,step_key,status,updated_at,started_at,finished_at) VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE status=?,updated_at=?,started_at=CASE WHEN started_at=0 THEN ? ELSE started_at END,finished_at=?",
                 run.id(),key,status,at,at,finished,status,at,at,finished);
         });
@@ -436,6 +443,8 @@ public class DurableStore {
     public void complete(Run run, String text) {
         fenced(run,()-> {
             db.update("UPDATE agent_run SET status='COMPLETED',output_text=?,finished_at=?,updated_at=? WHERE run_id=?",text,now(),now(),run.id());
+            finishStages(run,"COMPLETED","run_completed");
+            transition(run.id(),"RUNNING","COMPLETED","execution_completed");
             append(run.sessionId(),ServerEvent.newBuilder().setType("text.final").setGenerationId(run.id()).setText(text));
             append(run.sessionId(),ServerEvent.newBuilder().setType("generation.completed").setGenerationId(run.id()));
         });
@@ -444,10 +453,77 @@ public class DurableStore {
         fenced(run,()-> {
             db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='execution_failed',finished_at=? WHERE run_id=? AND status='STARTED'",now(),run.id());
             db.update("UPDATE agent_run SET status='FAILED',finished_at=?,updated_at=? WHERE run_id=?",now(),now(),run.id());
-            db.update("UPDATE agent_step SET status='FAILED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",now(),now(),run.id());
+            finishStages(run,"FAILED","execution_failed");
+            transition(run.id(),"RUNNING","FAILED","execution_failed");
             boolean writes=db.queryForObject("SELECT COUNT(*) FROM agent_tool_call WHERE run_id=? AND is_write=1 AND tool_name<>'sandbox_execute' AND status IN ('COMPLETED','UNKNOWN')",Integer.class,run.id())>0;
             String message=writes && !reason.contains("uncertain")?"Execution failed after tool writes. Inspect tool history before retrying; earlier operations may have completed.":reason;
             append(run.sessionId(),ServerEvent.newBuilder().setType("generation.failed").setGenerationId(run.id()).setText(message));
+        });
+    }
+    private void journal(Run run,String kind,String step,String from,String to,String reason,long at) {
+        db.update("INSERT INTO agent_run_transition(run_id,session_id,kind,step_key,from_status,to_status,reason_code,owner_id,execution_epoch,occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?)",run.id(),run.sessionId(),kind,step,from,to,reason,run.owner(),run.epoch(),at);
+    }
+    private void committedObservation(String operation,String outcome) {
+        if(telemetry==null)return;
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization() {
+            @Override public void afterCommit(){try{telemetry.event(operation,outcome);}catch(RuntimeException ignored){/* Observability cannot undo a committed transition. */}}
+        });
+    }
+    private void transition(String id,String from,String to,String reason) {
+        Run current=run(id);long at=now();
+        journal(current,"RUN",null,from,to,reason,at);
+        committedObservation("task.transition",to.toLowerCase(java.util.Locale.ROOT));
+        if(to.equals("RUNNING"))db.update("INSERT INTO agent_run_attempt(run_id,execution_epoch,owner_id,status,reason_code,started_at) VALUES(?,?,?,'RUNNING',?,?)",id,current.epoch(),current.owner(),reason,at);
+        else if("RUNNING".equals(from))db.update("UPDATE agent_run_attempt SET status=?,reason_code=?,finished_at=? WHERE run_id=? AND status='RUNNING'",to,reason,at,id);
+    }
+    private void finishStages(Run run,String status,String reason) {
+        long at=now();
+        for(String key:db.queryForList("SELECT step_key FROM agent_step WHERE run_id=? AND status='RUNNING'",String.class,run.id()))journal(run,"STEP",key,"RUNNING",status,reason,at);
+        db.update("UPDATE agent_step SET status=?,finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",status,at,at,run.id());
+    }
+    public Map<String,Object> executionHistory(String session,String id,long after,int limit) {
+        if(after<0 || limit<1 || limit>200)throw new IllegalArgumentException("invalid history page");
+        return sessionTransaction(session,()-> {
+            Run current=run(id);
+            if(current==null || !session.equals(current.sessionId()))throw new IllegalArgumentException("unknown run");
+            var entries=auditRows("SELECT transition_id,kind,step_key,from_status,to_status,reason_code,owner_id,execution_epoch,occurred_at FROM agent_run_transition WHERE run_id=? AND transition_id>? ORDER BY transition_id LIMIT ?",id,after,limit+1);
+            boolean more=entries.size()>limit;
+            if(more)entries=new ArrayList<>(entries.subList(0,limit));
+            var result=new LinkedHashMap<String,Object>();
+            result.put("run_id",id);result.put("status",current.status());
+            result.put("recovery_attempts",db.queryForObject("SELECT recovery_attempts FROM agent_run WHERE run_id=?",Integer.class,id));
+            result.put("retry_of_run",db.queryForObject("SELECT retry_of_run FROM agent_run WHERE run_id=?",String.class,id));
+            result.put("entries",entries);result.put("has_more",more);
+            result.put("next_after",entries.isEmpty()?after:number(entries.getLast(),"transition_id"));
+            result.put("attempts",auditRows("SELECT execution_epoch,owner_id,status,reason_code,started_at,finished_at FROM agent_run_attempt WHERE run_id=? ORDER BY execution_epoch LIMIT 200",id));
+            return result;
+        });
+    }
+    private List<Map<String,Object>> auditRows(String sql,Object... arguments) {
+        return db.query(sql,(row,index)-> {
+            var values=new LinkedHashMap<String,Object>();var metadata=row.getMetaData();
+            for(int column=1;column<=metadata.getColumnCount();column++)values.put(metadata.getColumnLabel(column).toLowerCase(java.util.Locale.ROOT),row.getObject(column));
+            return values;
+        },arguments);
+    }
+    public record RecoveryAssessment(String run_id,String status,String action,boolean retry_requires_new_run,
+                                     boolean checkpoint_resume_supported,int completed_writes,int uncertain_writes) {}
+
+    /** Advisory only: callers must still reconcile external effects and revalidate retry admission. */
+    public RecoveryAssessment recoveryAssessment(String session,String id) {
+        return sessionTransaction(session,()-> {
+            Run run=run(id);
+            if(run==null || !session.equals(run.sessionId()))throw new IllegalArgumentException("unknown run");
+            int completed=db.queryForObject("SELECT COUNT(*) FROM agent_tool_call WHERE run_id=? AND is_write=1 AND status='COMPLETED'",Integer.class,id);
+            int uncertain=db.queryForObject("SELECT COUNT(*) FROM agent_tool_call WHERE run_id=? AND is_write=1 AND status IN ('STARTED','UNKNOWN')",Integer.class,id);
+            boolean retryable=Set.of("RECOVERY_REQUIRED","FAILED","CANCELLED").contains(run.status());
+            String action=switch(run.status()) {
+                case "CREATED" -> "WAIT_FOR_WORKER";
+                case "RUNNING" -> "WAIT_FOR_EXECUTION_OR_LEASE_RECOVERY";
+                case "COMPLETED" -> "REPLAY_COMMITTED_OUTPUT";
+                default -> uncertain>0 || completed>0?"RECONCILE_BUSINESS_EFFECTS_BEFORE_RETRY":"EXPLICIT_RETRY_NEW_RUN";
+            };
+            return new RecoveryAssessment(id,run.status(),action,retryable,false,completed,uncertain);
         });
     }
     public void recoverExpired() { recoverExpired(32,250); }
@@ -456,7 +532,11 @@ public class DurableStore {
     private RecoveryCursor recoveryCursor=RECOVERY_START;
     /** Bounded admission budget; a JDBC operation already in flight follows its own timeout. */
     public synchronized int recoverExpired(int batch,long workBudgetMs) {
+        return recoverExpired(batch,workBudgetMs,0);
+    }
+    public synchronized int recoverExpired(int batch,long workBudgetMs,int maxRestarts) {
         if(batch<1 || batch>256 || workBudgetMs<1 || workBudgetMs>5000)throw new IllegalArgumentException("invalid recovery limits");
+        if(maxRestarts<0 || maxRestarts>10)throw new IllegalArgumentException("invalid automatic recovery limit");
         long at=now();
         var expired=expiredPage(recoveryCursor,at,batch);
         if(expired.isEmpty() && !recoveryCursor.equals(RECOVERY_START)) {
@@ -474,11 +554,29 @@ public class DurableStore {
                 // Keep session -> run lock order. Another worker's recovery must not wait on this session.
                 if(db.queryForList("SELECT session_id FROM agent_session WHERE session_id=? FOR UPDATE SKIP LOCKED",String.class,session).isEmpty())return 0;
                 long checkedAt=now();
+                var state=db.queryForList("SELECT recovery_attempts,output_seq FROM agent_run WHERE run_id=?",id);
+                if(state.isEmpty())return 0;
+                Run previous=run(id);
+                boolean restart=number(state.getFirst(),"recovery_attempts")<maxRestarts
+                    && number(state.getFirst(),"output_seq")==0
+                    && db.queryForObject("SELECT COUNT(*) FROM agent_tool_call WHERE run_id=?",Integer.class,id)==0;
+                String decision=restart?"requeued":maxRestarts==0?"disabled":number(state.getFirst(),"recovery_attempts")>=maxRestarts?"limit_reached":number(state.getFirst(),"output_seq")>0?"blocked_output":"blocked_tools";
                 int n=db.update("UPDATE agent_run SET status='RECOVERY_REQUIRED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING' AND lease_until<=?",checkedAt,checkedAt,id,checkedAt);
                 if(n>0) {
                     db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='execution_lost',finished_at=? WHERE run_id=? AND status='STARTED'",checkedAt,id);
-                    db.update("UPDATE agent_step SET status='RECOVERY_REQUIRED',finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING'",checkedAt,checkedAt,id);
-                    append(session,ServerEvent.newBuilder().setType("run.recovery_required").setGenerationId(id).setText("Execution lease expired; retry explicitly with a new generation."));
+                    finishStages(previous,"RECOVERY_REQUIRED","lease_expired");
+                    transition(id,"RUNNING","RECOVERY_REQUIRED",restart?"lease_expired":"lease_expired_"+decision);
+                    if(restart) {
+                        committedObservation("worker.recovery.decision","requeued");
+                        var priorContext=db.queryForList("SELECT provenance,context_characters,created_at FROM agent_run_context WHERE run_id=?",id);
+                        if(!priorContext.isEmpty())append(session,ServerEvent.newBuilder().setType("run.context_archived").setGenerationId(id).setText(json(priorContext.getFirst())));
+                        db.update("UPDATE agent_run SET status='CREATED',owner_id=NULL,lease_until=0,finished_at=0,recovery_attempts=recovery_attempts+1 WHERE run_id=?",id);
+                        transition(id,"RECOVERY_REQUIRED","CREATED","automatic_restart");
+                        append(session,ServerEvent.newBuilder().setType("run.requeued").setGenerationId(id).setText("Execution lease expired before committed output or tool calls; queued for automatic restart."));
+                    }else {
+                        committedObservation("worker.recovery.decision",decision);
+                        append(session,ServerEvent.newBuilder().setType("run.recovery_required").setGenerationId(id).setText("Execution lease expired; automatic restart blocked by committed output, tool history, or restart limit. Inspect history before retrying."));
+                    }
                 }
                 return n;
             });

@@ -6,7 +6,7 @@ import com.networknt.schema.*;
 
 /** No external schema resolution; bounded schemas and input trees. */
 public final class ArgumentsValidator {
-    private final ObjectMapper json=new ObjectMapper(JsonFactory.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build());
+    private final ObjectMapper json=new ObjectMapper(JsonFactory.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build()).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final JsonSchema schema;
     public ArgumentsValidator(JsonNode definition) {this(definition,true);}
     ArgumentsValidator(JsonNode definition,boolean requireObject) {

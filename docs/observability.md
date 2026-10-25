@@ -1,5 +1,42 @@
 # 执行链路可观测性与任务指标
 
+AI 专用观测已增加逐次 Provider 请求的 generation、Agent / tool / retriever 类型和可选正文脱敏，通过 OTLP 接入 Langfuse；配置和验收边界见 [Langfuse 接入](langfuse.md)。
+
+## 任务流转与恢复观测
+
+任务持久审计见[状态流转和执行尝试](task-state-audit.md)。新增 runs/{run}/history 会话接口可以查逐条状态变化、每次 Worker 领取和恢复谱系，不以进程日志或抽样 Trace 作为唯一依据。
+
+| 指标 / 追踪 | 含义 |
+|---|---|
+| agent_operations_total{operation="task.transition",outcome} | 当前进程成功提交的 Run 状态变化次数，outcome 为小写状态；包含自动重排的中间 RECOVERY_REQUIRED，不等于待处理积压 |
+| agent_operations_total{operation="worker.recovery.decision",outcome} | 成功提交的恢复决策次数，outcome 只取 requeued / disabled / limit_reached / blocked_output / blocked_tools |
+| agent_operations_total{operation="worker.recovery.scan",outcome} | 扫描结束次数，success 包含空扫描，error 表示扫描异常；扫描中已提交部分任务后发生异常时，已提交决策仍保留 |
+| agent_operation_duration_seconds{operation="worker.recovery.scan",outcome} | 扫描耗时直方图；Trace 的 recovery.processed 属性记录本次成功扫描处理数，不增加指标标签 |
+| agent_tasks_persisted{status="RECOVERY_REQUIRED"} | 当前仍需核对的任务数，来自持久汇总；不要用状态变化速率推导当前积压 |
+| agent_tools_persisted{status="UNKNOWN"} | 结果不明工具数，包括读工具，需要结合台账识别业务副作用 |
+
+扫描 span 没有具体 Run 父级，是 Worker 的周期运维操作；任务实际重新执行仍沿用持久 traceparent，并使用新的 execution.epoch 属性区分 attempt。扫描失败日志使用既有脱敏异常诊断。无客户端在线也会恢复；查询接口不会启动扫描。
+
+恢复决策和状态计数在事务提交后增加，重启会归零且存在提交后计数前的故障窗口；准确历史以数据库为准。标签不使用 Run、会话、租户、owner、异常正文或动态阶段名。
+
+排障可依次查看：
+
+1. agent_tasks_persisted 和 agent_tasks_aggregate_timestamp，先确认持久状态与采集新鲜度。共享数据库的副本取 max，不能相加。
+2. worker.recovery.scan 的 error 速率及耗时，再看 Hikari pending、超时和数据库故障，区分扫描慢与模型慢。
+3. worker.recovery.decision 的 blocked_* / limit_reached；查询该 Run 的 history、tools 和 context 定位阻断条件。
+4. 按 Run ID / epoch 关联结构化日志和执行 Trace，查看模型、工具、RAG、TTS 等耗时。Run 最新时间字段不代表所有 attempt 的累计时长。
+
+参考查询：
+
+```promql
+sum by (job, instance, outcome) (rate(agent_operations_total{operation="worker.recovery.decision"}[5m]))
+sum by (job, instance) (rate(agent_operations_total{operation="worker.recovery.scan",outcome="error"}[5m]))
+histogram_quantile(0.95, sum by (le, job, instance) (rate(agent_operation_duration_seconds_bucket{operation="worker.recovery.scan"}[5m])))
+max by (status) (agent_tasks_persisted{status="RECOVERY_REQUIRED"})
+```
+
+现有仓库提供 Prometheus、Grafana、OTel Collector 和 Tempo 的部署配置，以及采集失联、任务失败、汇总过期、数据库等待等告警规则；配置存在不等于当前机器已启动或已接入生产。本次新增恢复指标尚未增加专用 Grafana 面板或恢复告警规则，也未验收真实 Alertmanager 通知和独立日志存储。没有重新执行高并发压测，不能据此宣称新增审计开销已满足此前容量目标。
+
 ## SCIM 与身份续验告警
 
 `AgentScimServiceFailures` 对每个 job / instance 检查两个来源：HTTP busy / unavailable 响应，或共享变更准入 unavailable。任一来源的五分钟失败速率大于零并持续满足两分钟即告警；同一实例同时出现两种信号只形成一条告警。准入计数也能覆盖尚未形成 HTTP 响应的预算故障。成功、正常 429 限流、身份拒绝、非法请求、资源冲突和不存在不触发该规则。for 约束的是滚动速率条件，不意味着每个请求连续失败两分钟，单次故障也可能在窗口内保持条件。
@@ -44,7 +81,7 @@ AgentLoginCleanupFailures 按 job / instance / table 的五分钟失败速率大
 
 当前链路为 `agent.gateway.command → agent.runtime.command → agent.run → agent.stage.asr / llm / tts`。命令在 Gateway 创建 span，W3C traceparent 通过 protobuf ClientEvent 传递，Runtime 的接受命令 span context 与 Run 同事务保存。Worker 即使晚于连接关闭才领取任务，也从持久 context 创建子 span；异步线程、任务排队和输出重放不会丢掉关联关系。
 
-采样关闭只影响导出，合法 trace context 仍可关联。无效 context 被忽略，不采信全零 trace / span ID。重复命令可以产生新的接入 span，但不重写原任务的持久 context，也不重复创建任务。重试会创建新 Run 与新执行 span；此前中断的 Run 保持其状态及追踪记录。
+采样关闭只影响导出，合法 trace context 仍可关联。无效 context 被忽略，不采信全零 trace / span ID。重复命令可以产生新的接入 span，但不重写原任务的持久 context，也不重复创建任务。显式 run.retry 创建新 Run 与新执行 span；此前中断的 Run 保持其状态及追踪记录。Worker 的有条件自动重排沿用原 Run，下一次领取使用新 execution_epoch 和新执行 span，逐次历史见状态审计。
 
 阶段回调只入有界生产链路的信号队列，由协作式 Worker 记录阶段状态与 span，避免 Reactor 取消中断 JDBC。阶段 span 起点取实际回调时间，包含等待第一段模型输出的时间。传输 ACK / heartbeat 不创建逐包业务 span，避免按 token 生成追踪数据。当前 trace 覆盖任务和模型阶段；RAG、工具、MCP、Sandbox 已接入同一追踪框架。
 

@@ -11,8 +11,8 @@ import java.util.List;
 @Configuration
 @org.streamagent.bootstrap.deployment.EnabledRole("worker")
 public class ModelConfiguration {
-    @Bean Models models(ModelSettings settings, ObjectMapper mapper) {
-        if (settings.getMode().equals("compatible")) return new CompatibleModels(settings, mapper);
+    @Bean Models models(ModelSettings settings, ObjectMapper mapper,org.springframework.beans.factory.ObjectProvider<ModelObservations> observations) {
+        if (settings.getMode().equals("compatible")) return new CompatibleModels(settings, mapper,observations.getIfAvailable());
         if (!settings.getMode().equals("fake")) throw new IllegalArgumentException("agent.models.mode must be fake or compatible");
         return new Models() {
             public Flux<String> chat(List<Message> messages) {

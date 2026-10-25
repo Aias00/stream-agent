@@ -44,6 +44,12 @@ class ObservabilityIntegrationTest {
     @Test void tracesSurviveAsyncQueueAndDurableMetricsIgnoreDuplicateDelivery()throws Exception {
         try(var peer=new WirePeer(port)) {
             var command=peer.text("可观测性");peer.await("generation.completed");
+            await().atMost(Duration.ofSeconds(3)).untilAsserted(()-> {
+                assertTrue(meters.get("agent.operations").tags("operation","task.transition","outcome","completed").counter().count()>=1);
+                assertTrue(meters.get("agent.operations").tags("operation","worker.recovery.scan","outcome","success").counter().count()>=1);
+                assertTrue(spans.spans.stream().anyMatch(s->s.getName().equals("worker.recovery.scan")));
+            });
+            double createdTransitions=meters.get("agent.operations").tags("operation","task.transition","outcome","created").counter().count();
             var headers=Map.of("Authorization","Bearer "+peer.credentials.path("resume_token").asText(),"X-Client-Stream",peer.credentials.path("client_stream_id").asText());
             String path="/api/sessions/"+peer.credentials.path("session_id").asText()+"/metrics";
             JsonNode before=WirePeer.JSON.readTree(get(path,headers).body());
@@ -59,6 +65,7 @@ class ObservabilityIntegrationTest {
             assertTrue(spans.spans.stream().anyMatch(s->s.getName().equals("agent.stage.llm")&&s.getTraceId().equals(traceId)));
             peer.acks.clear();peer.raw(command);assertEquals("duplicate",peer.acks.poll(3,TimeUnit.SECONDS).path("text").asText());
             JsonNode after=WirePeer.JSON.readTree(get(path,headers).body());assertEquals(before,after);
+            assertEquals(createdTransitions,meters.get("agent.operations").tags("operation","task.transition","outcome","created").counter().count());
             await().atMost(Duration.ofSeconds(12)).untilAsserted(()->{metrics.collect();assertTrue(meters.find("agent.tasks.persisted").tag("status","COMPLETED").gauge().value()>=1);});
             assertEquals(401,get(path,Map.of("Authorization","Bearer wrong","X-Client-Stream",peer.credentials.path("client_stream_id").asText())).statusCode());
             assertEquals(401,get("/api/admin/tasks/summary",Map.of()).statusCode());

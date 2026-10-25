@@ -1,5 +1,9 @@
 # 消息顺序、持久任务与重启恢复
 
+任务恢复建议接口、字段含义和后续检查点边界见[任务恢复判断](task-recovery.md)。
+
+逐次状态流转、执行尝试、事务保证和历史查询见[状态审计](task-state-audit.md)。
+
 ## 1. 实现范围与保证
 
 本文对应当前代码的持久化协议。逐片输出、Redis Streams、音频缓存与播放 ACK 的新增细节见 [可靠输出重放](output-replay.md)。系统支持配置多个 Agent，每个 Session 固定绑定其中一个，每个 Run 仍由一个 Agent 执行。任务执行独立于 WebSocket：关闭页面或断线不会取消已接受的任务。Agent 配置与即时用户撤权的区别见[管理后台](admin-console.md)，模型能力和音频格式沿用架构方案。
@@ -12,7 +16,7 @@
 | ACK | 命令、任务 / 取消意图、事件、Outbox 同事务提交后发送 | ACK 不代表模型执行完成 |
 | 服务端事件 | Session 内连续 server_seq；最终结果和终态先落库再交付 | 供应商未提交到日志的输出恢复 |
 | 断线 | 任务继续运行；重连补发持久事件 | 网络连接本身不断开 |
-| 服务重启 | CREATED 继续执行；过期 RUNNING 进入 RECOVERY_REQUIRED | 恢复供应商的在途 ASR / LLM / TTS 解码器 |
+| 服务重启 | CREATED 继续执行；无输出且无工具记录的过期 RUNNING 有限次自动重排，其余进入 RECOVERY_REQUIRED | 恢复供应商的在途 ASR / LLM / TTS 解码器 |
 | 执行隔离 | 单次抢占获胜者、租约续期、execution_epoch 条件写入 | 对未来外部写工具提供天然 exactly-once |
 | Kafka | Outbox、ACK 后标记、失败重试、稳定 event_id | 消费者业务副作用自动幂等 |
 
@@ -97,6 +101,7 @@ stateDiagram-v2
     RUNNING --> FAILED: 模型错误或超时
     RUNNING --> CANCELLED: 取消意图提交
     RUNNING --> RECOVERY_REQUIRED: 租约过期
+    RUNNING --> CREATED: 租约过期且无输出/工具记录，未耗尽恢复次数
     RECOVERY_REQUIRED --> [*]
     COMPLETED --> [*]
     FAILED --> [*]
@@ -109,7 +114,7 @@ Worker 默认每 100 ms 扫描 CREATED，本实例最多 16 个活动任务，�
 
 每次阶段更新、转写落库、最终完成或失败，都必须匹配 RUNNING、owner_id、execution_epoch 和未过期租约。取消和恢复会递增 epoch。旧进程即使恢复执行，也无法写入结果。收到 interrupt 后先持久化取消意图，Worker 定时和输出边界检查执行权。ASR、工具规划和最终模型流共享协作取消信号；取消会解除 HTTP 订阅并唤醒等待中的 Worker，释放执行槽，不中断 JDBC 线程。已进入的同步 MCP / Sandbox 调用仍遵循各自的有界超时与结果 fencing；关闭本地 HTTP 订阅也不代表供应商已撤销远端处理或费用。
 
-服务停止时保留在途任务记录，不将其误报为完成。新进程发现过期租约后，将任务及未完成阶段标成 RECOVERY_REQUIRED，并写入 run.recovery_required 事件。模型请求已经执行但结果未提交时，不自动重做，避免重复输出和额外计费。
+服务停止时保留在途任务记录，不将其误报为完成。Worker 启动后立即异步扫描，并持续定时检查。无提交输出、无工具台账且未耗尽恢复次数的过期任务，失效旧 epoch 后自动重新排队同一 Run；模型请求可能重做并产生额外费用，旧 token 预留不会清除。其余任务及未完成阶段标为 RECOVERY_REQUIRED，并写入 run.recovery_required 事件，保留现场等待核对。自动重排默认最多 2 次，可通过 AGENT_WORKER_RECOVERY_MAX_RESTARTS 配置或设为 0 关闭。
 
 CREATED 与输入在同一事务提交，因此“已 ACK 但尚未开始”的任务可以由重启后的 Worker 接着执行。运行中的供应商请求无法精确续接，页面提供“重新执行（新任务）”。
 

@@ -19,6 +19,7 @@ public class ToolEngine {
     @org.springframework.beans.factory.annotation.Value("${agent.tools.retry-backoff-ms:100}") private long backoffMs=100;
     @jakarta.annotation.PostConstruct void validateRetry(){if(maxRetries<0 || maxRetries>5 || backoffMs<1 || backoffMs>2000)throw new IllegalArgumentException("invalid tool retry policy");}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.SessionSecurity security;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.context.Skills skills;
     private final ToolLedger ledger;
     private final DurableStore store;
     private final ToolSettings settings;
@@ -32,7 +33,13 @@ public class ToolEngine {
             || failure instanceof org.springframework.web.reactive.function.client.WebClientRequestException
             || failure instanceof org.springframework.web.reactive.function.client.WebClientResponseException e && (e.getStatusCode().value()==429 || e.getStatusCode().is5xxServerError());
     }
+    private void requireAllowed(String name,ToolRegistry.Definition definition,org.streamagent.domain.admin.AgentConfiguration.Configuration policy) {
+        if(definition==null || !name.equals(definition.name()) || !settings.allowed().contains(name)
+            || definition.writes() && !settings.allowWrites() || policy!=null && !policy.allowedTools().contains(name))
+            throw new IllegalArgumentException("tool not allowed by deployment and agent policy");
+    }
     private void checkInvocation(DurableStore.Run run,String tool,boolean writes,long deadline) {
+        if(skills!=null)skills.checkActive(run.sessionId());
         if(Thread.currentThread().isInterrupted() || System.nanoTime()>=deadline)throw new CancellationException("tool execution deadline");
         if(security!=null)security.requireTool(run.sessionId(),tool,writes);
         if(Thread.currentThread().isInterrupted() || System.nanoTime()>=deadline || !store.active(run))throw new CancellationException("tool execution no longer active");
@@ -40,16 +47,20 @@ public class ToolEngine {
     public String execute(DurableStore.Run run,Models.ToolCall call,int ordinal,Map<String,ToolRegistry.Definition> available,long deadline,String traceParent) {
         if(!"function".equals(call.type()))throw new IllegalArgumentException("unsupported model tool type");
         var policy=org.streamagent.domain.admin.AgentConfiguration.current();
-        int maxCalls=policy==null?settings.maxCalls():policy.maxToolCalls();
-        int retries=policy==null?maxRetries:policy.maxToolRetries();
-        if(ordinal>maxCalls || !settings.enabled())throw new IllegalStateException("tool call budget exceeded");
+        int maxCalls=policy==null?settings.maxCalls():Math.min(settings.maxCalls(),policy.maxToolCalls());
+        int retries=policy==null?maxRetries:Math.min(maxRetries,policy.maxToolRetries());
+        if(ordinal<1 || ordinal>maxCalls || !settings.enabled())throw new IllegalStateException("tool call budget exceeded");
         String name=call.function().name(),arguments=call.function().arguments();var definition=available.get(name);
         String schema=definition==null?"":definition.parameters().toString();
-        var started=ledger.start(run,ordinal,call.id(),name,arguments,TextTerms.hash(schema),definition!=null && definition.writes());if(started.cached())return started.result();
-        try(var span=telemetry.detached("agent.tool.call",traceParent,Map.of("run.id",run.id(),"session.id",run.sessionId(),"tool.name",name,"tool.call_id",started.id()))) {
+        var started=ledger.start(run,ordinal,call.id(),name,arguments,TextTerms.hash(schema),definition!=null && definition.writes());if(started.cached()) {
+            requireAllowed(name,definition,policy);checkInvocation(run,name,definition.writes(),deadline);
+            definition.validator().parse(arguments);return started.result();
+        }
+        try(var span=telemetry.detached("agent.tool.call",traceParent,Map.of("run.id",run.id(),"session.id",run.sessionId(),"execution.epoch",String.valueOf(run.epoch()),"tool.name",name,"tool.call_id",started.id(),"langfuse.observation.type","tool"))) {
             String result,status="COMPLETED",error="";boolean invoked=false;
             try {
-                if(definition==null || policy!=null && !policy.allowedTools().contains(name))throw new IllegalArgumentException("tool not allowed");
+                requireAllowed(name,definition,policy);
+                if(skills!=null)skills.checkActive(run.sessionId());
                 if(!store.active(run) || System.nanoTime()>=deadline)throw new CancellationException("tool deadline or execution fence");
                 var parsed=definition.validator().parse(arguments);
                 Object value=null;int attempted=0;
@@ -60,6 +71,7 @@ public class ToolEngine {
                         // Database lock waits count against the budget. Recheck cancellation and authorization after admission.
                         if(!store.active(run) || System.nanoTime()>=deadline || Thread.currentThread().isInterrupted())throw new CancellationException("tool admission fenced or timed out");
                         if(security!=null)security.requireTool(run.sessionId(),name,definition.writes());
+                        if(skills!=null)skills.checkActive(run.sessionId());
                         ledger.attempt(run,started.id(),++attempted);
                         var identity=security==null?null:security.identity(run.sessionId());
                         invoked=true;value=definition.invoker().invoke(new ToolRegistry.Invocation(run,started.id(),deadline,span.parent(),identity==null?"":identity.tenant(),identity==null?"":identity.user(),()->checkInvocation(run,name,definition.writes(),deadline)),parsed);break;
@@ -84,6 +96,10 @@ public class ToolEngine {
                 else ResultValidator.depth(resultJson.valueToTree(value),0);
                 result=store.json(Map.of("ok",true,"value",value));
                 if(TextTerms.characters(result)>settings.maxResultCharacters())throw new IllegalArgumentException("tool result budget exceeded");
+                if(System.nanoTime()>=deadline)throw new ToolFailure("tool_deadline_exceeded",definition.writes() && invoked);
+                if(security!=null)security.requireTool(run.sessionId(),name,definition.writes());
+                if(skills!=null)skills.checkActive(run.sessionId());
+                if(System.nanoTime()>=deadline)throw new ToolFailure("tool_deadline_exceeded",definition.writes() && invoked);
             }catch(CancellationException ex){span.cancelled();throw ex;}
             catch(Exception ex) {
                 error=ex instanceof DurableStore.ProtocolException?"tool_permission_denied":ex instanceof ToolFailure failure?failure.code():ex instanceof IllegalArgumentException?"invalid_or_disallowed_tool":"tool_execution_failed";
@@ -92,6 +108,7 @@ public class ToolEngine {
                 result=store.json(Map.of("ok",false,"error",error,"outcome_uncertain",status.equals("UNKNOWN")));span.error(error);
             }
             ledger.finish(run,started.id(),status,result,error);
+            span.tag("tool.status",status);
             if(status.equals("UNKNOWN"))throw new ToolLedger.UncertainOutcome();
             return result;
         }

@@ -53,9 +53,9 @@ public class ExecutionTelemetry {
         public String parent(){return context(span);}
         public String traceId(){return span.context().traceId();}
         public void tag(String name,String value){span.tag(name,value);attributes.put(name,value);}
-        public void error(String category){outcome="error";span.tag("error.type",category);}
+        public void error(String category){outcome="error";span.tag("error.type",category);span.tag("langfuse.observation.level","ERROR");}
         public void error(String category,Throwable failure){error(category);errorDetails=FailureDiagnostics.describe(failure);errorDetails.forEach(span::tag);}
-        public void cancelled(){outcome="cancelled";}
+        public void cancelled(){outcome="cancelled";span.tag("langfuse.observation.level","WARNING");}
         @Override public void close(){
             if(ended)return;ended=true;
             try {

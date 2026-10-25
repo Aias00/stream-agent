@@ -8,6 +8,8 @@ import org.springframework.stereotype.Component;
 public class ModelSettings {
     private String mode = "fake", baseUrl = "https://api.openai.com/v1", apiKey = "";
     private String chatModel = "", asrModel = "", ttsModel = "", voice = "alloy";
+    private String provider="openai-compatible";
+    public String getProvider(){return provider;} public void setProvider(String value){provider=value;}
     private int maxInputTokens=16000,maxOutputTokens=2048,maxRunTokens=64000;
     public int getMaxInputTokens(){return maxInputTokens;} public void setMaxInputTokens(int v){maxInputTokens=v;}
     public int getMaxOutputTokens(){return maxOutputTokens;} public void setMaxOutputTokens(int v){maxOutputTokens=v;}

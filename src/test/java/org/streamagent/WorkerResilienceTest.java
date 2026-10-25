@@ -17,6 +17,18 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class WorkerResilienceTest {
+    @Test void startupScansWithoutHttpAndScheduledScanRetriesStartupFailure()throws Exception {
+        var store=mock(DurableStore.class);
+        var scanned=new CountDownLatch(1);var calls=new AtomicInteger();
+        when(store.recoverExpired(32,250,2)).thenAnswer(invocation->{scanned.countDown();if(calls.getAndIncrement()==0)throw new IllegalStateException("temporarily unavailable");return 0;});
+        var worker=new RunWorker(store,mock(Models.class),mock(AudioStorage.class),10000,mock(ExecutionTelemetry.class),"worker",0,1,mock(ContextService.class),mock(AgentTools.class),mock(ModelBudget.class));
+        try {
+            worker.start();
+            assertTrue(scanned.await(5,TimeUnit.SECONDS));
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(2)).until(()->!((java.util.concurrent.atomic.AtomicBoolean)ReflectionTestUtils.getField(worker,"recovering")).get());
+            worker.recover();verify(store,times(2)).recoverExpired(32,250,2);
+        }finally{worker.close();}
+    }
     static final class Running implements AutoCloseable {
         final DurableStore store=mock(DurableStore.class);
         final ExecutionTelemetry telemetry=mock(ExecutionTelemetry.class);

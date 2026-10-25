@@ -44,7 +44,9 @@ public final class McpClient implements AutoCloseable {
         throw new IllegalStateException("MCP catalog pagination limit");
     }
     public JsonNode call(String name,JsonNode arguments,ToolRegistry.Invocation context)throws Exception {
+        context.checkActive();
         long deadline=System.nanoTime()+Duration.ofMillis(Math.min(5000,context.remainingMs())).toNanos();initialize(remaining(deadline));
+        context.checkActive();
         var result=rpc("tools/call",Map.of("name",name,"arguments",arguments,"_meta",Map.of("stream-agent/session-id",context.run().sessionId(),"stream-agent/run-id",context.run().id(),"stream-agent/call-id",context.callId(),"stream-agent/tenant-id",context.tenantId(),"stream-agent/user-id",context.userId())),remaining(deadline));
         if(!result.isObject() || !result.path("content").isArray())throw new IllegalStateException("invalid MCP tool result");
         if(result.path("isError").asBoolean(false))throw new IllegalStateException("MCP tool returned an error");

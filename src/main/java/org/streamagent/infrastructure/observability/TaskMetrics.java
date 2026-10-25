@@ -51,20 +51,20 @@ public class TaskMetrics {
             "SUM(CASE WHEN first_output_at>0 AND started_at>0 THEN first_output_at-started_at ELSE 0 END) AS first_output_ms,"+
             "SUM(CASE WHEN first_output_at>0 AND started_at>0 THEN 1 ELSE 0 END) AS first_output_tasks,"+
             "SUM(CASE WHEN finished_at>0 AND started_at>0 THEN finished_at-started_at ELSE 0 END) AS execution_ms,"+
-            "SUM(CASE WHEN finished_at>0 AND started_at>0 THEN 1 ELSE 0 END) AS finished_tasks "+
+            "SUM(CASE WHEN finished_at>0 AND started_at>0 THEN 1 ELSE 0 END) AS finished_tasks,SUM(recovery_attempts) AS recovery_attempts "+
             "FROM agent_run WHERE "+filter+" GROUP BY status ORDER BY status",(r,i)-> {
                 var row=new LinkedHashMap<String,Object>();row.put("status",r.getString("status"));
-                for(String name:List.of("tasks","text_characters","audio_bytes","queue_ms","started_tasks","first_output_ms","first_output_tasks","execution_ms","finished_tasks"))row.put(name,r.getLong(name));
+                for(String name:List.of("tasks","text_characters","audio_bytes","queue_ms","started_tasks","first_output_ms","first_output_tasks","execution_ms","finished_tasks","recovery_attempts"))row.put(name,r.getLong(name));
                 return row;
             },args);
         var toolGroups=db.query("SELECT t.status,COUNT(*) AS calls FROM agent_tool_call t JOIN agent_run r ON t.run_id=r.run_id WHERE r.created_at>=? AND r.created_at<?"+(session==null?"":" AND t.session_id=?")+" GROUP BY t.status ORDER BY t.status",(r,i)->Map.<String,Object>of("status",r.getString(1),"calls",r.getLong(2)),args);
         return Map.of("since",since,"until",until,"groups",rows,"tool_groups",toolGroups,"source","durable_database","time_unit","milliseconds");
     }
     public List<Map<String,Object>> runs(String session) {
-        return db.query("SELECT run_id,status,trace_parent,created_at,started_at,first_output_at,finished_at,text_characters,audio_bytes FROM agent_run WHERE session_id=? ORDER BY created_at DESC LIMIT 100",(r,i)-> {
+        return db.query("SELECT run_id,status,trace_parent,retry_of_run,recovery_attempts,created_at,started_at,first_output_at,finished_at,text_characters,audio_bytes FROM agent_run WHERE session_id=? ORDER BY created_at DESC LIMIT 100",(r,i)-> {
             var row=new LinkedHashMap<String,Object>();
-            for(String name:List.of("run_id","status","trace_parent"))row.put(name,r.getString(name));
-            for(String name:List.of("created_at","started_at","first_output_at","finished_at","text_characters","audio_bytes"))row.put(name,r.getLong(name));return row;
+            for(String name:List.of("run_id","status","trace_parent","retry_of_run"))row.put(name,r.getString(name));
+            for(String name:List.of("recovery_attempts","created_at","started_at","first_output_at","finished_at","text_characters","audio_bytes"))row.put(name,r.getLong(name));return row;
         },session);
     }
     public List<Map<String,Object>> steps(String session,String run) {

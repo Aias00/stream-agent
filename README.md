@@ -16,7 +16,7 @@
 | 上下文 | 私有及租户ACL共享知识、BM25、Memory、预算裁剪及来源审计；[RAG与Memory](docs/rag-memory.md) |
 | 多租户与身份 | JWT/JWKS、内置账号、OIDC、组织角色、用户权限上限与资源配额；[身份与租户](docs/security-tenancy.md) |
 | Agent与管理 | 持久化多个Agent的提示词/工具/预算、会话固定绑定、配置快照、CSRF和审计；[管理后台](docs/admin-console.md) |
-| 观测与部署 | Prometheus / OpenTelemetry、数据库与工具指标、Compose / Kubernetes模板；[观测](docs/observability.md)、[分布式部署](docs/distributed-deployment.md) |
+| 观测与部署 | Prometheus / OpenTelemetry、Langfuse AI 观测、数据库与工具指标、Compose / Kubernetes模板；[观测](docs/observability.md)、[Langfuse 接入](docs/langfuse.md)、[分布式部署](docs/distributed-deployment.md) |
 
 各Agent当前共用部署的模型供应商，部署凭据仅在服务端使用。管理后台、业务示例、MCP及Sandbox按配置显式开启；管理后台没有默认密码。账号同步、租户委派、恢复及存储的具体边界见文末专项文档。
 
@@ -46,6 +46,10 @@ JAVA_TOOL_OPTIONS=-Duser.timezone=UTC mvn -B -Dfrontend.skip=true \
 当前业务及相关兼容回归 **71项通过，无失败、错误或跳过**。上面的分类命令只跑业务用例；包含原工具/Agent/MCP回归的完整命令、分类、预期和实际结果见[验证分类记录](docs/business-scenario-validation.md)。覆盖正常流程、权限隔离、并发幂等、故障恢复、输入边界、传输异常及取消/撤权，不替代真实业务联调。
 
 业务端先登记 `operation_id`，模型仅引用已授权的操作；写前重新检查权限和任务状态，未知效果通过业务回执核对。`generation.completed`只代表执行结束，不能替代APPLIED业务回执；已发出的外部请求也不能靠取消保证回滚。完整步骤见[业务接入指南](docs/business-integration.md)。
+
+业务 Skill 已支持[配置式定义与授权过滤](docs/skills.md)：按Agent绑定、Skill scope、额外权限和依赖工具可用性过滤后才装配到模型上下文；不授予底层工具权限，默认关闭。
+
+框架入口另有[统一执行约束](docs/framework-execution-constraints.md)：部署上限不可被Agent配置放大，工具白名单/写开关和缓存访问均在执行侧复核，参数与迟到结果也受校验。
 
 后续方向见[框架架构演进](docs/framework-architecture-direction.md)与[从工具接入到业务闭环](docs/framework-business-contract.md)：可信业务上下文、模型/连接器绑定、服务端调用与结构化结果分别验收，不把参考示例表述为完整工作流平台。
 
@@ -221,7 +225,7 @@ export AGENT_REDIS_PORT=6379
 
 默认 `AGENT_AUDIO_BLOB_DIR=./data/audio`，该目录和数据库都需要保留。默认使用本地 / 共享持久卷，可显式切换[私有 S3 后端](docs/audio-storage.md)。Redis 可停止或清空，可靠日志仍在数据库中。`AGENT_OUTPUT_RETENTION_MS=0` 默认不清理，Redis 自身的 TTL 不影响可靠日志。
 
-详见 [输出重放与 Redis Streams](docs/output-replay.md)。完整事务边界、状态机、重放与故障矩阵见 [消息顺序与重启恢复](docs/reliability.md)。
+详见 [输出重放与 Redis Streams](docs/output-replay.md)。完整事务边界、状态机、重放与故障矩阵见 [消息顺序与重启恢复](docs/reliability.md)；逐次状态流转、执行尝试和恢复谱系见 [任务状态审计](docs/task-state-audit.md)。
 
 | 路径 | 用途 |
 |---|---|

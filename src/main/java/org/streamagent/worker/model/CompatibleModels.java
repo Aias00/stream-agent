@@ -20,7 +20,12 @@ public final class CompatibleModels implements Models {
     private final ModelSettings settings;
     private final ObjectMapper mapper;
     private final WebClient http;
+    private final ModelObservations observations;
     public CompatibleModels(ModelSettings settings, ObjectMapper mapper) {
+        this(settings,mapper,null);
+    }
+    public CompatibleModels(ModelSettings settings,ObjectMapper mapper,ModelObservations observations) {
+        this.observations=observations;
         this.settings = settings; this.mapper = mapper;
         if (settings.getChatModel().isBlank()) throw new IllegalArgumentException("AGENT_MODELS_CHAT_MODEL is required");
         var builder = WebClient.builder().baseUrl(settings.getBaseUrl().replaceAll("/+$", ""))
@@ -31,8 +36,8 @@ public final class CompatibleModels implements Models {
     private record Request(Map<String,Object> body,ModelBudget.Ticket ticket){}
     private Request request(List<Message> messages,List<ToolSpec> tools) {
         var policy=org.streamagent.domain.admin.AgentConfiguration.current();
-        int maxInput=policy==null?settings.getMaxInputTokens():policy.maxInputTokens();
-        int maxOutput=policy==null?settings.getMaxOutputTokens():policy.maxOutputTokens();
+        int maxInput=policy==null?settings.getMaxInputTokens():Math.min(settings.getMaxInputTokens(),policy.maxInputTokens());
+        int maxOutput=policy==null?settings.getMaxOutputTokens():Math.min(settings.getMaxOutputTokens(),policy.maxOutputTokens());
         var body=new LinkedHashMap<String,Object>();body.put("model",settings.getChatModel());body.put("stream",true);body.put("messages",messages);
         body.put("max_completion_tokens",maxOutput);
         body.put("stream_options",Map.of("include_usage",true));
@@ -51,7 +56,9 @@ public final class CompatibleModels implements Models {
     @Override public Flux<ChatChunk> chat(List<Message> messages,List<ToolSpec> tools) {
         // Reserve on the owning worker, before reactive I/O leaves its budget/security scope.
         var request=request(messages,tools);
-        return Flux.defer(() -> {
+        var captured=observations==null?null:observations.capture();
+        return Flux.deferContextual(context -> {
+            var generation=observations==null?null:observations.start(context.getOrDefault(ModelObservations.Context.class,captured),"chat",settings.getChatModel(),settings.getProvider(),messages,Map.of("max_completion_tokens",request.body().get("max_completion_tokens")));
             var turn=new StreamingTurn(!tools.isEmpty());
             return http.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(request.body())
@@ -66,14 +73,20 @@ public final class CompatibleModels implements Models {
                     try {
                         JsonNode node = mapper.readTree(data);
                         request.ticket().usage(node.path("usage"));
+                        if(generation!=null)generation.usage(node.path("usage"));
                         if (node.has("error")) throw new IllegalStateException("chat upstream returned an error");
                         String text=turn.accept(node.path("choices").path(0));
+                        if(generation!=null)generation.chunk(text);
+                        if(generation!=null && node.path("choices").path(0).path("delta").path("tool_calls").isArray()
+                            && !node.path("choices").path(0).path("delta").path("tool_calls").isEmpty())generation.first();
                         if (!text.isEmpty()) sink.next(new ChatChunk(text,List.of()));
                     } catch (Exception ex) { sink.error(new IllegalStateException("invalid or incomplete chat stream", ex)); }
                 }).concatWith(Flux.defer(()->{
                     var calls=turn.finish();
+                    if(generation!=null && !calls.isEmpty())generation.first();
                     return calls.isEmpty()?Flux.empty():Flux.just(new ChatChunk("",calls));
-                }));
+                })).doOnError(error->{if(generation!=null)generation.error(error);})
+                .doFinally(signal->{if(generation!=null)generation.end(signal);});
         });
     }
     private static final class StreamingTurn {
@@ -140,23 +153,33 @@ public final class CompatibleModels implements Models {
         MultipartBodyBuilder body = new MultipartBodyBuilder();
         body.part("model", settings.getAsrModel()); body.part("response_format", "json");
         body.part("file", new ByteArrayResource(wav(pcm)) { @Override public String getFilename() { return "utterance.wav"; } }).contentType(MediaType.parseMediaType("audio/wav"));
-        return http.post().uri("/audio/transcriptions").body(BodyInserters.fromMultipartData(body.build()))
+        var captured=observations==null?null:observations.capture();
+        return Mono.deferContextual(context->{
+            var generation=observations==null?null:observations.start(context.getOrDefault(ModelObservations.Context.class,captured),"transcription",settings.getAsrModel(),settings.getProvider(),null,Map.of("audio_bytes",pcm.length));
+            return http.post().uri("/audio/transcriptions").body(BodyInserters.fromMultipartData(body.build()))
             .retrieve().onStatus(HttpStatusCode::isError, r -> r.releaseBody().thenReturn(new IllegalStateException("ASR upstream HTTP " + r.statusCode().value())))
             .bodyToMono(JsonNode.class).timeout(Duration.ofSeconds(20))
             .switchIfEmpty(Mono.error(new IllegalStateException("empty ASR response")))
-            .map(n -> { String text = n.path("text").asText("").strip(); if (text.isEmpty() || text.length() > 4000) throw new IllegalStateException("ASR text empty or too long"); return text; });
+            .map(n -> { String text = n.path("text").asText("").strip(); if (text.isEmpty() || text.length() > 4000) throw new IllegalStateException("ASR text empty or too long");if(generation!=null)generation.chunk(text);return text; })
+            .doOnError(error->{if(generation!=null)generation.error(error);}).doFinally(signal->{if(generation!=null)generation.end(signal);});
+        });
     }
     public Flux<byte[]> synthesize(String text) {
         if (!settings.isTtsEnabled()) return Flux.empty();
         if (settings.getTtsModel().isBlank()) return Flux.error(new IllegalStateException("TTS model is not configured"));
-        return http.post().uri("/audio/speech").contentType(MediaType.APPLICATION_JSON)
+        var captured=observations==null?null:observations.capture();
+        return Flux.deferContextual(context->{
+            var generation=observations==null?null:observations.start(context.getOrDefault(ModelObservations.Context.class,captured),"speech",settings.getTtsModel(),settings.getProvider(),text,Map.of("voice",settings.getVoice()));
+            return http.post().uri("/audio/speech").contentType(MediaType.APPLICATION_JSON)
             .bodyValue(Map.of("model", settings.getTtsModel(), "voice", settings.getVoice(), "input", text, "response_format", "pcm"))
             .retrieve().onStatus(HttpStatusCode::isError, r -> r.releaseBody().thenReturn(new IllegalStateException("TTS upstream HTTP " + r.statusCode().value())))
             .bodyToFlux(org.springframework.core.io.buffer.DataBuffer.class).timeout(Duration.ofSeconds(15))
             .map(buffer -> {
-                try { byte[] bytes = new byte[buffer.readableByteCount()]; buffer.read(bytes); return bytes; }
+                try { byte[] bytes = new byte[buffer.readableByteCount()]; buffer.read(bytes);if(generation!=null && bytes.length>0)generation.first();return bytes; }
                 finally { org.springframework.core.io.buffer.DataBufferUtils.release(buffer); }
-            }).doOnDiscard(org.springframework.core.io.buffer.DataBuffer.class, org.springframework.core.io.buffer.DataBufferUtils::release);
+            }).doOnDiscard(org.springframework.core.io.buffer.DataBuffer.class, org.springframework.core.io.buffer.DataBufferUtils::release)
+            .doOnError(error->{if(generation!=null)generation.error(error);}).doFinally(signal->{if(generation!=null)generation.end(signal);});
+        });
     }
     public static byte[] wav(byte[] pcm) {
         ByteBuffer b = ByteBuffer.allocate(44 + pcm.length).order(ByteOrder.LITTLE_ENDIAN);

@@ -14,6 +14,7 @@ public class ContextService {
     private static final String LIVE_CONTEXT = "You are Stream Agent, answering with a live language model through the configured provider. Earlier demo replies about simulated mode or unconfigured models are obsolete; do not adopt them as your identity. Answer normally. Only claim access to real-time data or tools when it is provided by the current context.";
     @Value("${agent.models.mode:fake}") private String modelMode="fake";
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.SessionSecurity security;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private Skills skills;
     private final Retriever retriever;
     private final MemoryService memory;
     private final DurableStore store;
@@ -32,18 +33,20 @@ public class ContextService {
     }
     public List<Models.Message> prepare(DurableStore.Run run,String query,String traceParent) {
         var policy=org.streamagent.domain.admin.AgentConfiguration.current();
-        int contextBudget=policy==null?budget:policy.contextMaxCharacters();
-        int topK=policy==null?ragTopK:policy.ragTopK();
+        int contextBudget=policy==null?budget:Math.min(budget,policy.contextMaxCharacters());
+        int topK=policy==null?ragTopK:Math.min(ragTopK,policy.ragTopK());
         int historyTurns=policy==null?10:policy.historyTurns();
         String systemPrompt=policy==null?"":policy.systemPrompt();
         String identityContext=security==null?"":security.context(run.sessionId());
         boolean live=modelMode.equals("compatible");
         String runtimeContext=live?LIVE_CONTEXT:"";
-        int mandatory=TextTerms.characters(runtimeContext)+TextTerms.characters(identityContext)+TextTerms.characters(query)+TextTerms.characters(systemPrompt);
+        var skillMessages=skills==null?List.<Models.Message>of():skills.messages(run.sessionId());
+        int skillCharacters=skillMessages.stream().mapToInt(m->TextTerms.characters(m.content())).sum();
+        int mandatory=skillCharacters+TextTerms.characters(runtimeContext)+TextTerms.characters(identityContext)+TextTerms.characters(query)+TextTerms.characters(systemPrompt);
         ContextBudget.require(mandatory,contextBudget);
         List<Retriever.Hit> hits;List<MemoryService.Memory> memories;
         store.step(run,"RAG","RUNNING");
-        try(var span=telemetry.detached("agent.stage.rag",traceParent,Map.of("run.id",run.id(),"session.id",run.sessionId()))) {
+        try(var span=telemetry.detached("agent.stage.rag",traceParent,Map.of("run.id",run.id(),"session.id",run.sessionId(),"langfuse.observation.type","retriever"))) {
             hits=ragEnabled && allowed(run.sessionId(),"knowledge:read")?retriever.retrieve(run.sessionId(),query,topK,Math.min(4000,contextBudget/4)):List.of();span.tag("rag.hits",String.valueOf(hits.size()));
         }
         store.step(run,"RAG","COMPLETED");store.step(run,"MEMORY","RUNNING");
@@ -69,6 +72,7 @@ public class ContextService {
             int size=TextTerms.characters(user.content())+TextTerms.characters(answer.content());
             if(used+size>contextBudget)break;selected.add(0,answer);selected.add(0,user);used+=size;
         }
+        messages.addAll(0,skillMessages);
         if(!identityContext.isEmpty())messages.add(0,new Models.Message("system",identityContext));
         if(!systemPrompt.isBlank())messages.add(0,new Models.Message("system",systemPrompt));
         if(!runtimeContext.isEmpty())messages.add(0,new Models.Message("system",runtimeContext));
@@ -77,12 +81,17 @@ public class ContextService {
         var sources=hits.stream().map(hit->Map.of("chunk_id",hit.chunk_id(),"document_id",hit.document_id(),"score",hit.score(),"sha256",TextTerms.hash(hit.text()))).toList();
         var facts=memories.stream().map(m->Map.of("memory_id",m.memory_id(),"version",m.version(),"sha256",TextTerms.hash(m.text()))).toList();
         var provenanceData=new LinkedHashMap<String,Object>();
+        provenanceData.put("execution_epoch",run.epoch());
         provenanceData.put("knowledge",sources);provenanceData.put("memory",facts);provenanceData.put("strategy","bm25");
         provenanceData.put("retrieval_policy",retriever instanceof KnowledgeService k?k.policy():Map.of());provenanceData.put("top_k",topK);
         provenanceData.put("history_messages",selected.size());provenanceData.put("model_mode",modelMode);
         provenanceData.put("agent_revision",policy==null?0:policy.revision());provenanceData.put("agent_id",policy==null?"default":policy.id());
+        if(skills!=null)provenanceData.put("skills",skills.provenance(run.sessionId()));
         String provenance=store.json(provenanceData);
-        boolean committed=store.fenced(run,()->db.update("INSERT INTO agent_run_context(run_id,session_id,provenance,context_characters,created_at) VALUES(?,?,?,?,?)",run.id(),run.sessionId(),provenance,characters,store.now()));
+        boolean committed=store.fenced(run,()-> {
+            int updated=db.update("UPDATE agent_run_context SET provenance=?,context_characters=?,created_at=? WHERE run_id=? AND session_id=?",provenance,characters,store.now(),run.id(),run.sessionId());
+            if(updated==0)db.update("INSERT INTO agent_run_context(run_id,session_id,provenance,context_characters,created_at) VALUES(?,?,?,?,?)",run.id(),run.sessionId(),provenance,characters,store.now());
+        });
         if(!committed)throw new CancellationException("execution fenced during context construction");
         return List.copyOf(messages);
     }

@@ -125,3 +125,7 @@ JAVA_TOOL_OPTIONS=-Duser.timezone=UTC mvn -B -Dfrontend.skip=true \
 | 多主机MySQL/Redis、重连风暴、长时间负载与10万在线下业务吞吐 | 未执行；本轮没有容量压力测试 |
 | 人工审批、通用Run结果API、无会话业务提交与订阅 | 未实现；仍按框架演进文档分别验收 |
 | 全仓库Maven verify与完整浏览器回归 | 本轮未执行；不以专项回归替代 |
+
+框架层部署上限、缓存重新鉴权、严格JSON、迟到结果、模型预算及MCP/Sandbox出口的约束与新增验证统一记录于[框架执行约束](framework-execution-constraints.md)，属于后续加固，不覆盖或替代上面的71项历史验证。
+
+业务Skill的目录过滤、权限快照、撤权、预算及角色隔离另见[Skill分类验证](skills.md#分类验证)，不把Skill指引当作权限或业务成功依据。

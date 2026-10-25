@@ -141,3 +141,9 @@ Span 包含 agent.model.turn、agent.tool.call、agent.mcp.catalog / call、agen
 召回质量评测、只读工具重试及持久 token 预算的参数和边界见 [执行控制说明](execution-controls.md)。
 
 JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户上下文见 [身份与租户隔离](security-tenancy.md)。
+
+## 框架入口加固
+
+工具目录不是唯一准入点，ToolEngine也会复核部署/Agent白名单与写开关，缓存命中仍重新鉴权，参数要求单一完整JSON。Agent工具次数/重试、模型与上下文预算不能扩大对应部署上限；迟到写结果保留不确定语义。MCP实际调用及Sandbox启动前使用可信Invocation执行检查。规则、验证及同步Java调用的能力边界见[框架执行约束](framework-execution-constraints.md)。
+
+业务Skill指引在上下文装配前按权限和依赖工具过滤，机制与工具目录过滤分开；Skill不授予工具权限。配置与边界见[业务Skill](skills.md)。

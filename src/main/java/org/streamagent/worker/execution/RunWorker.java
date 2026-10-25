@@ -43,6 +43,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
     private volatile boolean closed,draining,started;
     private final Object lifecycle=new Object();
     private final java.util.concurrent.atomic.AtomicBoolean polling=new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicBoolean recovering=new java.util.concurrent.atomic.AtomicBoolean();
     private final java.util.concurrent.atomic.AtomicBoolean stopping=new java.util.concurrent.atomic.AtomicBoolean();
     private final long drainMs;
     private final int maxActive;
@@ -131,12 +132,25 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
     }
     @Scheduled(fixedDelayString="${agent.worker.recovery-ms:1000}")
     public void recover() {
-        if(!closed && !draining && started)store.recoverExpired(recoveryBatch,recoveryBudgetMs);
+        if(closed || draining || !started || !recovering.compareAndSet(false,true))return;
+        org.streamagent.infrastructure.observability.ExecutionTelemetry.Scope scan=null;
+        try {
+            scan=telemetry.open("worker.recovery.scan","",Map.of());
+            int recovered=store.recoverExpired(recoveryBatch,recoveryBudgetMs,recoveryMaxRestarts);
+            if(scan!=null)scan.tag("recovery.processed",String.valueOf(recovered));
+        }catch(RuntimeException failure){
+            if(scan!=null)scan.error("recovery_failed",failure);
+            throw failure;
+        }
+        finally {
+            try{if(scan!=null)scan.close();}finally{recovering.set(false);}
+        }
     }
+    @Value("${agent.worker.recovery.max-restarts:2}") private int recoveryMaxRestarts=2;
     @Value("${agent.worker.recovery-batch:32}") private int recoveryBatch=32;
     @Value("${agent.worker.recovery-budget-ms:250}") private long recoveryBudgetMs=250;
     @jakarta.annotation.PostConstruct void validateRecovery() {
-        if(recoveryBatch<1 || recoveryBatch>256 || recoveryBudgetMs<1 || recoveryBudgetMs>5000)
+        if(recoveryBatch<1 || recoveryBatch>256 || recoveryBudgetMs<1 || recoveryBudgetMs>5000 || recoveryMaxRestarts<0 || recoveryMaxRestarts>10)
             throw new IllegalArgumentException("invalid worker recovery limits");
     }
     public void reconcile() {
@@ -158,7 +172,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
         org.streamagent.infrastructure.observability.ExecutionTelemetry.Scope execution=null;
         try {
             if(observations!=null)observations.record(DISPATCH,System.nanoTime()-work.dispatchedAt);
-            execution=telemetry.open("agent.run",measure(observations,TRACE_CONTEXT,()->store.traceParent(run.id())),Map.of("run.id",run.id(),"session.id",run.sessionId(),"execution.epoch",String.valueOf(run.epoch())));
+            execution=telemetry.open("agent.run",measure(observations,TRACE_CONTEXT,()->store.traceParent(run.id())),Map.of("run.id",run.id(),"session.id",run.sessionId(),"execution.epoch",String.valueOf(run.epoch()),"langfuse.observation.type","agent"));
             work.traceParent=execution.parent();
             executeBody(work,execution);
         }catch(Exception ex) {
@@ -183,12 +197,14 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
     private void executeBody(Work work,org.streamagent.infrastructure.observability.ExecutionTelemetry.Scope execution) {
         var run=work.run;
         try(var budget=measure(observations,POLICY,()->modelBudget.open(run))) {
+            var agentPolicy=org.streamagent.domain.admin.AgentConfiguration.current();
+            if(agentPolicy!=null){execution.tag("agent.id",agentPolicy.id());execution.tag("agent.revision",String.valueOf(agentPolicy.revision()));}
             if(work.cancelled || closed)return;
             String text=run.text();
             if(text.isEmpty()) {
                 store.step(run,"ASR","RUNNING");
                 try(var asr=telemetry.detached("agent.stage.asr",execution.parent(),Map.of("run.id",run.id(),"session.id",run.sessionId()))) {
-                    try{text=work.cancellation.await(()->models.transcribe(run.audio()),Duration.ofSeconds(25));}
+                    try{text=work.cancellation.await(()->models.transcribe(run.audio()).contextWrite(c->c.put(org.streamagent.worker.model.ModelObservations.Context.class,org.streamagent.worker.model.ModelObservations.context(run,execution.parent()))),Duration.ofSeconds(25));}
                     catch(RuntimeException ex){if(work.cancellation.getAsBoolean())asr.cancelled();else asr.error("model_failed");throw ex;}
                 }
                 if(text==null || text.isBlank())throw new IllegalStateException("empty transcription");
@@ -218,7 +234,8 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                 var output=work.cancellation.guard(OutputBatching.apply(pipeline.output(turnOutput,(step,state)->work.steps.add(new String[]{step,state,String.valueOf(System.currentTimeMillis())})),outcome->telemetry.event("worker.text_fragment",outcome)))
                     .timeout(Duration.ofSeconds(60))
                     .takeUntilOther(reactor.core.publisher.Mono.delay(Duration.ofNanos(Math.max(1,TimeUnit.SECONDS.toNanos(90)-(System.nanoTime()-generationStarted))))
-                        .flatMap(t->reactor.core.publisher.Mono.error(new IllegalStateException("generation deadline"))));
+                        .flatMap(t->reactor.core.publisher.Mono.error(new IllegalStateException("generation deadline"))))
+                    .contextWrite(c->c.put(org.streamagent.worker.model.ModelObservations.Context.class,org.streamagent.worker.model.ModelObservations.context(run,execution.parent())));
                 var turnText=new StringBuilder();
                 try(Stream<ServerEvent> stream=output.toStream(1)) {
                     work.stream=stream;
@@ -261,6 +278,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             renewalThreads=new ThreadPoolExecutor(renewConcurrency,renewConcurrency,0,TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(maxActive),Thread.ofVirtual().name("worker-renew-",0).factory(),new ThreadPoolExecutor.AbortPolicy());
             started=true;
+            threads.execute(()->{try{recover();}catch(RuntimeException failure){LOG.warn("Worker startup recovery failed; scheduled scan will retry error_detail={}",org.streamagent.infrastructure.observability.FailureDiagnostics.describe(failure));}});
             renewalTimer.scheduleWithFixedDelay(()->{try{renew();}catch(RuntimeException failure){LOG.warn("Worker renewal dispatch failed error_detail={}",org.streamagent.infrastructure.observability.FailureDiagnostics.describe(failure));}},renewMs,renewMs,TimeUnit.MILLISECONDS);
         }
     }

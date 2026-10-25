@@ -17,13 +17,16 @@ class RestartRecoveryTest {
     String base;
     // File database fsync and child JVM scheduling can pause for seconds on shared CI hosts.
     void start()throws Exception {start(100);}
-    void start(long pollMs)throws Exception {
+    void start(long pollMs,String... extra)throws Exception {
         int port;try(var socket=new java.net.ServerSocket(0)){port=socket.getLocalPort();}base="http://127.0.0.1:"+port;
         String javaBinary=Path.of(System.getProperty("java.home"),"bin","java").toString();
         String cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
-        process=new ProcessBuilder(javaBinary,"-cp",cp,"org.streamagent.Application","--server.port="+port,"--agent.grpc.port=0","--agent.models.mode=fake",
+        var arguments=new ArrayList<>(List.of(javaBinary,"-cp",cp,"org.streamagent.Application","--server.port="+port,"--agent.grpc.port=0","--agent.models.mode=fake",
             "--spring.datasource.url=jdbc:h2:file:"+directory.resolve("state")+";MODE=MySQL;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0",
-            "--agent.worker.poll-ms="+pollMs,"--agent.worker.lease-ms=5000","--agent.worker.renew-ms=300","--agent.kafka.enabled=false")
+            "--agent.worker.poll-ms="+pollMs,"--agent.worker.lease-ms=5000","--agent.worker.renew-ms=300","--agent.kafka.enabled=false"));
+        // Replace defaults rather than supplying duplicate Spring command-line properties.
+        for(String argument:extra){String key=argument.substring(0,argument.indexOf('=')+1);arguments.removeIf(value->value.startsWith(key));arguments.add(argument);}
+        process=new ProcessBuilder(arguments)
             .redirectErrorStream(true).redirectOutput(processLog(port).toFile()).start();
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(25);
         while(System.nanoTime()<end){
@@ -37,6 +40,30 @@ class RestartRecoveryTest {
         Path logs=Path.of("target","restart-process-logs");Files.createDirectories(logs);return logs.resolve("process-"+port+".log");
     }
     void kill()throws Exception {if(process!=null&&process.isAlive()){process.destroyForcibly();assertTrue(process.waitFor(10,TimeUnit.SECONDS));}}
+    @Test void inFlightModelWithoutOutputRecoversAutomaticallyAfterHardCrash()throws Exception {
+        var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+        var provider=com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        provider.createContext("/v1/chat/completions",exchange->{
+            entered.countDown();try{release.await(30,TimeUnit.SECONDS);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}finally{exchange.close();}
+        });provider.start();
+        try {
+            start(100,"--agent.models.mode=compatible","--agent.models.chat-model=fixture","--agent.models.base-url=http://127.0.0.1:"+provider.getAddress().getPort()+"/v1");
+            JsonNode credentials;String id;
+            try(var first=new WirePeer(base,null,0)) {
+                credentials=first.credentials;first.text("automatic restart");
+                id=first.await("generation.started").path("run_id").asText();
+                assertTrue(entered.await(10,TimeUnit.SECONDS));kill();release.countDown();
+            }
+            start();
+            try(var resumed=new WirePeer(base,credentials,0)) {
+                if(resumed.durable.stream().noneMatch(e->e.path("type").asText().equals("generation.completed")))resumed.await("generation.completed",30);
+                assertTrue(resumed.durable.stream().anyMatch(e->e.path("type").asText().equals("run.requeued")));
+                assertTrue(resumed.durable.stream().anyMatch(e->e.path("type").asText().equals("run.context_archived")));
+                var runs=resumed.snapshot().path("runs");assertEquals(1,runs.size());
+                assertEquals(id,runs.get(0).path("run_id").asText());assertEquals("COMPLETED",runs.get(0).path("status").asText());
+            }
+        }finally{release.countDown();provider.stop(0);kill();}
+    }
     @Test void acceptedQueuedAudioSurvivesRestartAndExecutesAutomatically()throws Exception {
         try {
             start(60000);JsonNode credentials;long cursor;
@@ -103,6 +130,7 @@ class RestartRecoveryTest {
             start();JsonNode credentials;Map<String,Object> command;String id;long cursor;
             try(var first=new WirePeer(base,null,0)){
                 credentials=first.credentials;command=first.text("进程强杀恢复测试");id=first.await("generation.started").path("generation_id").asText();cursor=first.cursor;
+                first.await("text.delta"); // Committed partial output deliberately blocks automatic restart.
                 kill(); // Do not rely on a clean shutdown hook or on a command ACK.
             }
             start();

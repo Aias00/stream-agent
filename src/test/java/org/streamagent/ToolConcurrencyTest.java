@@ -131,7 +131,16 @@ class ToolConcurrencyTest {
             org.flywaydb.core.Flyway.configure().dataSource(n.f.db.getDataSource()).cleanDisabled(false).load().clean();
             org.flywaydb.core.Flyway.configure().dataSource(n.f.db.getDataSource()).target("17").load().migrate();
             n.f.legacyOutput(true);
-            var call=n.call("legacy","read_fixture");var before=n.ledger.calls(call.run().sessionId(),call.run().id());
+            // Seed the V17 writer's rows explicitly: the current writer requires V34 audit tables.
+            var identity=new SessionSecurity.Identity("legacy","alice",Set.of("runs:read","runs:execute"),Map.of(),System.currentTimeMillis()+120000);
+            var credentials=n.f.store.create(UUID.randomUUID().toString(),identity);
+            String runId=UUID.randomUUID().toString(),commandId=UUID.randomUUID().toString(),owner=UUID.randomUUID().toString();long at=n.f.store.now();
+            n.f.db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,output_text,owner_id,execution_epoch,lease_until,created_at,updated_at,started_at) VALUES(?,?,?,'RUNNING','fixture','',?,1,?,?,?,?)",runId,credentials.session_id(),commandId,owner,at+60000,at,at,at);
+            n.f.db.update("INSERT INTO agent_command(command_id,session_id,client_seq,fingerprint,run_id) VALUES(?,?,1,?,?)",commandId,credentials.session_id(),"0".repeat(64),runId);
+            n.f.db.update("UPDATE agent_session SET client_seq=1 WHERE session_id=?",credentials.session_id());
+            var legacyRun=n.f.store.run(runId);
+            var call=new Call(legacyRun,n.ledger.start(legacyRun,1,"provider_call","read_fixture","{}","fixture",false).id());
+            var before=n.ledger.calls(call.run().sessionId(),call.run().id());
             org.flywaydb.core.Flyway.configure().dataSource(n.f.db.getDataSource()).load().migrate();
             n.f.legacyOutput(false);
             assertEquals(call.run(),n.f.store.run(call.run().id()));assertEquals(before,n.ledger.calls(call.run().sessionId(),call.run().id()));assertTrue(n.f.store.active(call.run()));
