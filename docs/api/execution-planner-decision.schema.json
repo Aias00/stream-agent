@@ -1,0 +1,56 @@
+{
+  "type": "object",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "action": {
+          "const": "delegate"
+        },
+        "calls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "member": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+              },
+              "input": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "member",
+              "input"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 4
+        }
+      },
+      "required": [
+        "action",
+        "calls"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "action": {
+          "const": "finish"
+        },
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

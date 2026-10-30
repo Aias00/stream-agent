@@ -43,19 +43,23 @@ V18 添加容量锁与许可表。准入事务按“容量锁 → Session”锁�
 
 满额返回 `tool_capacity_exceeded`，不建立无界等待队列。只读调用可按既有预算、退避与重试次数重试；每次尝试单独申请，退避期间释放许可。写调用不自动重试，未调用时被容量拒绝记为 FAILED、`outcome_uncertain=false`、attempts=0。同一 Run 内再次请求相同写参数仍复用原台账结果；新 Run 不继承此去重。数据库准入失败时拒绝执行，不降级为进程内限流。
 
-数据库等待也消耗工具预算；获得许可后再次检查有效执行者、权限、截止时间与线程中断，再记录尝试并调用。许可在 invoker 返回后的 finally 中释放，使用随机 permit token 防止旧执行者删除替代许可。只有释放事务提交成功才标记本地许可关闭；失败后同一许可可再次 close，串行化并发 close，并以原 token 安全重试。数据库持续不可用且调用方无法重试时，仍由许可到期回收兜底。任务取消或 Run 租约失效不会提前清空仍可能在运行的许可。Worker 崩溃时，许可保留至原工具预算截止加回收余量，下一次准入回收；没有为已失效 Run 自动延长许可。
+数据库等待也消耗工具预算；获得许可后再次检查有效执行者、权限、截止时间与线程中断，再记录尝试并调用。许可在 invoker 返回后的 finally 中申请释放，使用随机 permit token 防止旧执行者删除替代许可。只有释放事务提交成功才标记本地许可关闭；失败后同一许可可再次 close，串行化并发 close，并以原 token 安全重试。数据库持续不可用且调用方无法重试时，仍由许可到期回收兜底。任务取消或 Run 租约失效不会提前清空仍可能在运行的许可。普通工具在 Worker 崩溃后保留许可至原预算截止加回收余量，下一次准入回收；Sandbox 若清理未确认则继续保留并计数，详见下文持久执行记录。
 
 这些是应用侧有期限的准入许可，不能保证失联后远端操作已经停止。MCP 使用有界 HTTP；超时或线程中断会取消本地交换，但远端写仍可能继续。自定义 invoker 必须遵守 `deadlineNanos` / `remainingMs()`，禁止返回后继续后台执行；需要远端严格并发或副作用隔离时，还需服务方限流、幂等键 / fencing 与核对。未遵守期限的工具或长时间进程暂停可能超过许可期限；不能将它描述为外部服务的严格互斥锁。
 
-所有 Worker 必须使用一致配置。改变共享限制应停止新任务、排空调用后统一更新并重启 Worker；降额不会强制中断既有调用。当前无管理页面动态配置或按工具名自定义额度，亦不保证各租户严格公平排队；租户上限用于限制单租户占用。MCP 启动时的目录发现及规划模型请求不属于工具执行许可，Sandbox 原有单进程上限仍额外生效。
+工具准入与释放的观测均为尽力记录：指标异常不会丢失已提交许可的返回值，不会替换容量拒绝 / 策略漂移错误，也不会遮蔽数据库释放失败。释放事务失败时保留原异常和同 token 重试能力，成功后不因指标失败重新释放。
+
+V48 增加 `agent_tool_capacity_policy`。第一个启用工具的 Worker 在容量锁内初始化集群的 global / tenant / tool / sandbox 上限及过期余量；后续 Worker 必须与该持久策略一致，配置漂移返回 `tool_capacity_policy_mismatch`，`toolCapacity` readiness 为 DOWN，不会用本机配置覆盖集群策略。纯模型 Worker 不初始化该策略。`AGENT_SANDBOX_MAX_CONCURRENT` 现在同时约束集群沙箱许可总量，原进程内上限仍额外生效；未知清理也计入所有对应额度。
+
+改变限制应停止新的工具任务、排空调用并核对未清理沙箱，在同一容量锁事务中更新持久策略、递增 revision，再统一更新 Worker 配置后恢复接单，操作步骤见[分布式部署](distributed-deployment.md#共享工具额度变更)。降额不会强制中断既有调用。当前无管理页面动态配置或按工具名自定义额度，亦不保证各租户严格公平排队。MCP 启动时的目录发现及规划模型请求不属于工具执行许可。
 
 全局容量行会串行化短小的准入和释放事务，实际吞吐受数据库延迟与锁竞争影响，需在目标工具负载下压测；万连接空闲测试不能替代此项。
 
 配置类已补显式构造绑定，`OperationalSettingsBindingTest` 校验非默认工具总量 / 租户 / 工具名上限和过期余量不会被无参构造忽略，非法覆盖值会阻止启动。部署配置与手工构造设置的测试需分别核验，不能仅依据默认值回归判断覆盖值已生效。
 
-许可释放另记录 `agent_operations_total{operation="agent.tool.release",outcome="released|absent|error"}`：released 为事务提交且删除匹配 token 的行，absent 为事务成功但原 token 已不存在（例如许可过期后被替代），error 为释放事务异常；同一许可成功 close 后重复 close 不重复计数。外层事务内 close 的调用约束错误不计作数据库释放故障。AgentToolPermitReleaseFailures 按 job / instance 的 error 五分钟速率连续两分钟大于零告警；正常 absent 不触发。指标不含 tenant / tool / call 标识。数据库持续不可用时仍依赖修复或租约到期后的清理，不因指标存在而宣称名额已归还。
+许可释放另记录 `agent_operations_total{operation="agent.tool.release",outcome="released|absent|cleanup_pending|error"}`：released 为事务提交且删除匹配 token 的行，absent 为事务成功但原 token 已不存在（例如许可过期后被替代），error 为释放事务异常；同一许可成功 close 后重复 close 不重复计数。外层事务内 close 的调用约束错误不计作数据库释放故障。AgentToolPermitReleaseFailures 按 job / instance 的 error 五分钟速率连续两分钟大于零告警；正常 absent 不触发。指标不含 tenant / tool / call 标识。数据库持续不可用时仍依赖修复或租约到期后的清理，不因指标存在而宣称名额已归还。
 
-Prometheus `agent_tools_permits` 使用数据库时间统计未过期许可，默认随持久指标每 5 秒刷新；同一数据库的副本取 max，不能相加。`agent_operations_total` 的 operation=`agent.tool.admission`、outcome=`accepted / global_limited / tenant_limited / tool_limited / duplicate_limited` 为逐实例事件计数，可对速率求和。许可可能覆盖取消后未返回的调用，数值不是供应商确认的运行数；时间新鲜度由 `agent_tasks_aggregate_timestamp` 判断。无 tenant / tool / run 高基数标签。
+Prometheus `agent_tools_permits` 使用数据库时间统计未过期许可，并计入尚未确认清理的过期沙箱许可，默认随持久指标每 5 秒刷新；同一数据库的副本取 max，不能相加。`agent_operations_total` 的 operation=`agent.tool.admission`、outcome=`accepted / global_limited / tenant_limited / tool_limited / sandbox_limited / duplicate_limited / policy_mismatch` 为逐实例事件计数，可对速率求和。许可可能覆盖取消后未返回的调用，数值不是供应商确认的运行数；时间新鲜度由 `agent_tasks_aggregate_timestamp` 判断。无 tenant / tool / run 高基数标签。
 
 ## 持久台账与失败语义
 
@@ -99,6 +103,7 @@ V5 的 agent_tool_call 在外部操作之前写 STARTED，保存 Run / Session /
 
 - 支持协议 2025-06-18 / 2025-03-26 的 initialize、notifications/initialized、tools/list（有限分页）、tools/call；校验 JSON-RPC ID、会话头和协商后的 MCP-Protocol-Version。
 - POST Accept 包含 application/json 与 text/event-stream，支持有界 JSON / SSE 响应。整体响应（包括 body）有超时和 1 MiB 上限，不能用持续不结束的 SSE 绕过时间预算。
+- 初始化排队、握手、目录分页或工具调用共用入口的绝对截止时间，获得初始化锁后不重新计时。工具调用取自身剩余预算与 5 秒中的较小值；等待锁时每轮最多等待 50ms 并复核执行有效性，期限已过或已取消的调用不会在解锁后补发请求。复核仍受数据库等待和线程调度影响，50ms 不是端到端取消保证。
 - 只接收文字工具 content；图片、resource 等类型当前明确拒绝。没有 stdio、本地 MCP 进程、sampling、roots、elicitation、服务器主动执行、GET SSE 恢复或 OAuth 自动授权。
 - 非 loopback 地址必须 HTTPS，禁止 URL userinfo，不跟随重定向。这里只能约束配置的传输目标，不能替代远程工具自身的网络 / 数据权限控制。
 - token_env 读取运行环境的 Bearer 密钥，密钥不写入配置、模型消息或台账。HTTP 404 清除 MCP 会话，当前调用不自动重发；后续允许的调用可以重新握手。
@@ -108,11 +113,31 @@ V5 的 agent_tool_call 在外部操作之前写 STARTED，保存 Run / Session /
 
 ## Sandbox
 
-默认关闭。使用 sandbox_execute 需要三项：AGENT_SANDBOX_ENABLED=true、允许列表包含 sandbox_execute、AGENT_TOOLS_ALLOW_WRITES=true。只支持固定 Python 镜像，模型只提供 code，不能选择镜像、命令、Docker 参数、挂载、网络或资源上限。
+默认关闭。在工具总开关开启后，使用 sandbox_execute 还需要 AGENT_SANDBOX_ENABLED=true、部署 / Agent 允许列表包含 sandbox_execute、AGENT_TOOLS_ALLOW_WRITES=true，以及当前身份的工具权限。只支持固定 Python 镜像，模型只提供 code，不能选择镜像、命令、Docker 参数、挂载、网络或资源上限。
+
+应用 API 另需 `AGENT_SANDBOX_APPLICATION_ENABLED=true`，并配置 `AGENT_SANDBOX_POLICY_ID` / `AGENT_SANDBOX_POLICY_VERSION`，默认分别为 `python` / `1`。应用模式要求 `AGENT_SANDBOX_IMAGE` 固定到有效 `@sha256:` 摘要。后台通过管理目录选择部署预置策略，发布时冻结完整沙箱工具契约；后续创建、派发及执行检查当前策略与授权。应用只能获得该能力版本的沙箱权限，不能调用任意写工具。单 Agent、固定工作流、多 Agent 成员与后台试运行复用同一 v2 基础能力，具体发布流程见[应用 Sandbox](agent-tasks.md#发布-sandbox-能力)。
 
 执行边界：无网络、非 root 65534、只读根文件系统、无宿主目录挂载、无 Docker socket、capabilities 全移除、no-new-privileges、默认 Docker seccomp、64 PID、128 MiB 内存 / swap 上限、0.5 CPU、有界 tmpfs。清空 Docker 自动注入的代理环境变量；不向容器传模型 / MCP 凭证。没有宿主 shell 或任意本机 Python fallback。
 
-宿主最多等待 AGENT_SANDBOX_TIMEOUT_MS（默认 3 秒，最多 10 秒）加有限清理时间，输出默认最多 8192 字节。超时 / 输出超额会停止容器。源码通过 stdin 传入容器自己的有界临时目录，因此支持远程 daemon，不依赖宿主路径同名挂载。容器内还运行固定、不可由用户替换的 PID 1 监督程序，限制输入与独立 Python 子进程的总时间；监督进程设为不可 dump，超时结束 PID namespace。因此 Worker / Docker CLI 被 SIGKILL 后也不是依赖原 Worker 的 finally 才能结束代码。脚本退出码和有界 stdout 作为工具结果返回。
+执行预算受 AGENT_SANDBOX_TIMEOUT_MS（默认 3 秒，最多 10 秒）与工具剩余时间共同限制，之后还有有界 I/O 收尾和容器清理。输出默认最多 8192 字节；返回值还受工具整体 JSON 结果和模型上下文预算限制，沙箱输出上限不替代这些限制。超时 / 输出超额会发起终止与清理。源码通过 stdin 传入容器自己的有界临时目录，因此支持远程 daemon，不依赖宿主路径同名挂载。容器内还运行固定、不可由用户替换的 PID 1 监督程序，限制输入与独立 Python 子进程的总时间；监督进程设为不可 dump，超时结束 PID namespace。因此 Worker / Docker CLI 被 SIGKILL 后也不是依赖原 Worker 的 finally 才能结束代码。脚本退出码和有界 stdout 作为工具结果返回。
+
+启动前及运行期间复验当前任务、租约 / epoch、应用授权和冻结策略。运行循环约每 100ms 发起一次复验；实际响应还受数据库等待及线程调度影响，不承诺取消后恰好 100ms 内结束。取消、撤权或期限失效时停止本地 Docker CLI 并尝试删除容器；清理共用 2 秒等待预算。线程在运行或清理期间被中断也会继续有界清理，释放本地并发名额并恢复中断标志。普通用户会话仍要求原来的工具和写权限，应用沙箱的特殊授权不扩大到其他写工具。
+
+V47 的 `agent_sandbox_execution` 在启动 Docker 前独立提交，记录 call / Run / epoch / owner、真实 daemon ID、每次物理尝试唯一的容器名、截止时间及清理状态。容器带 attempt / backend 标签，实际删除前检查标签并取得不可变 container ID；不会对同名异归属容器执行删除。监督程序采用绝对截止时间，CLI / daemon 延迟启动不会重新获得完整执行预算。
+
+后台 reconciler 只处理本 daemon 上的 `CLEANUP_PENDING` 或已经失去对应活租约的记录，领取清理有独立 token / lease，旧清理者不能覆盖新领取结果。状态仅为 `STARTING → RUNNING → CLEANUP_PENDING / CLEANED`；清理只处理物理资源，不重放代码，也不将工具 UNKNOWN 改成成功。`--rm` 后正常退出、已观察 container ID 后确认缺失或明确未启动可确认 CLEANED。若 Worker 崩溃后从未观察到容器，只查询到空列表不足以排除迟到创建：保留 PENDING，不能自动归还名额。
+
+清理不确定时返回 `sandbox_cleanup_failed`，工具台账进入 UNKNOWN、停止后续工具循环；取消 / fencing 异常保留主因。`agent.sandbox.cleanup` 的 `removed|absent|error|not_started` 指标分别表示已删除、已确认不存在、未确认与未启动。未 CLEANED 的共享许可在 close 时标记 `release_requested=1`，即使租约过期仍占额度；清理确认后由下一次准入回收。`agent.tool.release` 新增 `cleanup_pending`，本地信号量释放不代表共享许可或远端资源已经释放。
+
+无法自动确认时，运维必须连接记录中相同 daemon、核对 attempt 标签及进程/容器确实结束，再经受控维护代码调用 `SandboxExecutions.manualCleanupConfirmed(executionId, backendId, operator, reason)`。该方法拒绝仍有活 Run / 清理租约的记录并保留操作者与依据；未提供面向应用的解锁 API。不要直接删除 journal 或 permit 行。记录当前随工具审计保留，尚无自动归档清理。
+
+启用 Sandbox 的 Worker 每 10 秒异步探测 Docker CLI / daemon、注册 runtime 及已预拉的镜像，单轮默认 3 秒、缓存 30 秒过期。未探测、失败或缓存过期时不领取 Sandbox 任务，普通任务仍可领取；`sandbox` readiness 为 DOWN。`AGENT_SANDBOX_BACKEND_ID` 可留空自动使用真实 daemon ID，显式配置必须与其一致；运行中 daemon 身份改变会拒绝后续沙箱操作，修复后须重启 Worker。探测不拉镜像、不启动容器，不能替代真实隔离验收。
+
+新执行准入和已有资源清理分别判断健康状态。探测确认仍是同一 daemon 后，即使镜像缺失 / digest 不符或 runtime 不可用，已有容器仍可清理；本轮成功核对的 daemon 身份使用独立的新鲜度期限，不沿用旧准入时间或仅凭历史 backend ID 删除。CLI / daemon 失联、身份不符 / 改变、身份探测过期或 Worker 关闭时拒绝清理，保留 journal 和共享许可。清理确认只解除资源占用，不修改工具 UNKNOWN，也不会恢复新任务准入。Sandbox 配置关闭时仍不自动探测或清理，应在停用前完成清理，或由连接相同 daemon 的启用 Worker 接管。
+
+实际启动和清理时还会在各自预算内用 `docker info` 核对本次端点的 daemon ID；不把缓存视为物理归属证据。Docker endpoint 必须稳定指向单个 daemon，禁止负载均衡到多个 daemon 或透明切换后端。独立 CLI 请求之间任意切换仍有检查与使用的时间窗口，前置探测不能替代该部署约束。
+
+Worker 与 Docker daemon 宿主须保持时间同步，容器监督程序的绝对期限依赖该条件；进程内检查仍使用单调时钟，监督程序同时限制剩余相对预算。时钟偏差不能用作已清理证据，物理状态不确定时共享许可继续保留。
 
 普通应用镜像不含 Docker CLI，不应把生产宿主 docker.sock 挂载给 Worker。可选构建 `docker build --target sandbox-worker -t stream-agent:sandbox-worker .` 提供可信 CLI broker，指向专用隔离主机的 Docker daemon，使用 DOCKER_HOST / DOCKER_TLS_VERIFY / DOCKER_CERT_PATH 保护传输。运维需预先拉取固定镜像 / digest，避免镜像下载占用任务时限；当前默认 python:3.12-alpine 用于演示，生产应验证并锁定 digest。
 
@@ -132,11 +157,13 @@ Span 包含 agent.model.turn、agent.tool.call、agent.mcp.catalog / call、agen
 - BoundedHttpCancellationTest：线程中断取消在途 HTTP 交换并保留中断状态。
 - CompatibleToolPlanningTest：普通聊天单次 SSE 和首片实时交付、工具分片拼装及两次请求完成、tool_call_id 回填、每轮预算统计、截断 / 无效调用拒绝和取消。
 - McpIntegrationTest：真实 HTTP MCP 服务，握手、Bearer / 版本 / Session 头、分页、SSE、元数据作用域、相关性校验、超时、大正文、重定向拒绝，以及与 RAG / Memory 的组合上下文。
-- SandboxIsolationTest / SandboxAgentIntegrationTest：真实 Docker 的权限、文件 / 网络限制、时间 / 输出预算、模型调用与 Worker SIGKILL 后的独立监督。开发机无 Docker，相关测试仅在 CI 的 SANDBOX_TEST_ENABLED=true 下执行，不能将本地跳过说成已验证。
+- McpDeadlineTest：真实 HTTP 与初始化门闩，覆盖三个入口排队超时不发请求、取消等待者不影响持有者、失败初始化后的剩余预算、并发只初始化一次、404 后重新握手及关闭会话。
+- DockerSandboxLifecycleTest：用受控 Process 检查冻结策略参数、取消 / 撤权、时间 / 输出上限、并发许可、中断恢复和清理不确定性；不执行宿主 Python，不将进程替身当作容器隔离验收。
+- SandboxIsolationTest / SandboxAgentIntegrationTest：真实 Docker 的权限、文件 / 网络限制、时间 / 输出预算、运行中取消、模型调用与 Worker SIGKILL 后的独立监督。仅在提供 Docker 环境且设置 SANDBOX_TEST_ENABLED=true 时执行，不能将本地跳过说成已验证。
 
 协议依据：[OpenAI Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[MCP 2025-06-18 Transports](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)。实际读取官方正文；本实现只覆盖以上声明的兼容子集，不包含文档中的所有新模型 / 新工具能力。
 
-本版完整 CI 已通过全部 66 项后端测试，无跳过，包含真实 Docker 专项；最终版本和运行证据见 [验收记录](validation.md)。
+历史 CI 证据和当前版本实际运行 / 跳过的范围见[验收记录](validation.md)，早期容器验收结果不能替代本轮代码的目标环境回归。
 
 召回质量评测、只读工具重试及持久 token 预算的参数和边界见 [执行控制说明](execution-controls.md)。
 
@@ -144,6 +171,6 @@ JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户�
 
 ## 框架入口加固
 
-工具目录不是唯一准入点，ToolEngine也会复核部署/Agent白名单与写开关，缓存命中仍重新鉴权，参数要求单一完整JSON。Agent工具次数/重试、模型与上下文预算不能扩大对应部署上限；迟到写结果保留不确定语义。MCP实际调用及Sandbox启动前使用可信Invocation执行检查。规则、验证及同步Java调用的能力边界见[框架执行约束](framework-execution-constraints.md)。
+工具目录不是唯一准入点，ToolEngine也会复核部署/Agent白名单与写开关，缓存命中仍重新鉴权，参数要求单一完整JSON。Agent工具次数/重试、模型与上下文预算不能扩大对应部署上限；迟到写结果保留不确定语义。MCP实际调用及Sandbox启动前、运行期间使用可信Invocation执行检查。规则、验证及同步Java调用的能力边界见[框架执行约束](framework-execution-constraints.md)。
 
 业务Skill指引在上下文装配前按权限和依赖工具过滤，机制与工具目录过滤分开；Skill不授予工具权限。配置与边界见[业务Skill](skills.md)。

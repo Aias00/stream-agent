@@ -1,0 +1,119 @@
+package org.streamagent.sdk.v1;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+
+/** Bounded JDK transport. Credentials go only to the configured origin; redirects are never followed. */
+public final class AgentHttp implements AutoCloseable {
+  private final URI origin;
+  private final String apiKey;
+  private final int maxResponseBytes;
+  private final HttpClient client;
+
+  public AgentHttp(URI origin, boolean allowLoopbackHttp, String apiKey,
+      Duration connectTimeout, int maxResponseBytes) {
+    this.origin = origin(origin.toString(), allowLoopbackHttp);
+    if (apiKey == null || apiKey.isBlank() || apiKey.length() > 8192
+        || apiKey.chars().anyMatch(c -> c < 33 || c > 126)) throw new ProtocolException("INVALID_CREDENTIAL");
+    bounded(connectTimeout, Duration.ofSeconds(30));
+    if (maxResponseBytes < 1024 || maxResponseBytes > 1048576) throw new ProtocolException("INVALID_BUDGET");
+    this.apiKey = apiKey; this.maxResponseBytes = maxResponseBytes;
+    this.client = HttpClient.newBuilder().connectTimeout(connectTimeout)
+        .followRedirects(HttpClient.Redirect.NEVER).build();
+  }
+
+  public CompletableFuture<HttpResponse<byte[]>> request(String method, String path,
+      byte[] json, String idempotencyKey, V1Protocol.Identity identity, Duration timeout) {
+    bounded(timeout, Duration.ofMinutes(10));
+    if (!Set.of("GET", "POST", "DELETE").contains(method)) throw new ProtocolException("INVALID_METHOD");
+    var request = builder(path, identity, timeout).header("Accept", "application/json");
+    if (idempotencyKey != null) {
+      if (!idempotencyKey.matches("[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}")) throw new ProtocolException("INVALID_IDEMPOTENCY_KEY");
+      request.header("Idempotency-Key", idempotencyKey);
+    }
+    if (json != null) {
+      if (json.length > 1048576) throw new ProtocolException("REQUEST_BUDGET");
+      request.header("Content-Type", "application/json").method(method, HttpRequest.BodyPublishers.ofByteArray(json));
+    } else request.method(method, HttpRequest.BodyPublishers.noBody());
+    var body = new BoundedBody(maxResponseBytes);
+    return deadline(client.sendAsync(request.build(), ignored -> body), timeout, body::cancel);
+  }
+
+  public CompletableFuture<HttpResponse<Boolean>> events(String taskId, long committedSequence,
+      V1Protocol.Identity identity, Duration timeout, SseBody body) {
+    // Sequence zero means no committed durable frame. Never advance it from received partial bytes.
+    if (committedSequence < 0) throw new ProtocolException("INVALID_CURSOR");
+    V1Protocol.sequence(taskId, taskId + ":" + Math.max(1, committedSequence));
+    bounded(timeout, Duration.ofMinutes(10));
+    var request = builder("/api/v1/tasks/" + taskId + "/events?preview=true", identity, timeout)
+        .header("Accept", "text/event-stream");
+    if (committedSequence > 0) request.header("Last-Event-ID", taskId + ":" + committedSequence);
+    var errorBody = new BoundedBody(maxResponseBytes);
+    var response = client.sendAsync(request.GET().build(), info -> {
+      if (info.statusCode() != 200) return HttpResponse.BodySubscribers.mapping(
+          errorBody, ignored -> false);
+      String type = info.headers().firstValue("Content-Type").orElse("");
+      if (!type.split(";", 2)[0].strip().equalsIgnoreCase("text/event-stream")) {
+        throw new ProtocolException("INVALID_CONTENT_TYPE");
+      }
+      return body;
+    });
+    return deadline(response, timeout, () -> { body.cancel(); errorBody.cancel(); });
+  }
+
+  private static <T> CompletableFuture<HttpResponse<T>> deadline(
+      CompletableFuture<HttpResponse<T>> source, Duration timeout, Runnable cancelBody) {
+    var bounded = new CompletableFuture<HttpResponse<T>>();
+    source.whenComplete((result, error) -> {
+      if (error == null) bounded.complete(result); else bounded.completeExceptionally(error);
+    });
+    bounded.orTimeout(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
+    bounded.whenComplete((result, error) -> {
+      if (error != null) { cancelBody.run(); source.cancel(true); }
+    });
+    return bounded;
+  }
+
+  private HttpRequest.Builder builder(String path, V1Protocol.Identity identity, Duration timeout) {
+    String uuid = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
+    if (path == null || !(path.equals("/api/v1/tasks") || path.equals("/api/v1/context-resources")
+        || path.equals("/api/v1/capabilities") || path.matches("/api/v1/tasks/" + uuid
+            + "(?:/(?:result|cancel)|/events\\?preview=true)?"))) {
+      throw new ProtocolException("INVALID_PATH");
+    }
+    if (identity == null) throw new ProtocolException("INVALID_IDENTITY");
+    URI destination;
+    try { destination = origin.resolve(path); }
+    catch (IllegalArgumentException e) { throw new ProtocolException("INVALID_PATH"); }
+    if (!origin.getRawAuthority().equals(destination.getRawAuthority())
+        || !origin.getScheme().equals(destination.getScheme())) throw new ProtocolException("INVALID_ORIGIN");
+    var builder = HttpRequest.newBuilder(destination).timeout(timeout).header("X-API-Key", apiKey);
+    if (!identity.applicationScoped()) {
+      builder.header("X-Agent-Tenant", identity.tenant()).header("X-Agent-Subject", identity.subject());
+    }
+    return builder;
+  }
+
+  public static URI origin(String value, boolean allowLoopbackHttp) {
+    try {
+      URI uri = URI.create(value);
+      String host = uri.getHost();
+      boolean loopback = host != null && Set.of("localhost", "127.0.0.1", "[::1]", "::1").contains(host);
+      if (!("https".equals(uri.getScheme()) || ("http".equals(uri.getScheme()) && loopback && allowLoopbackHttp))
+          || host == null || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null
+          || !(uri.getPath().isEmpty() || "/".equals(uri.getPath()))) throw new ProtocolException("INVALID_ORIGIN");
+      return URI.create(uri.getScheme() + "://" + uri.getRawAuthority());
+    } catch (IllegalArgumentException | NullPointerException e) { throw new ProtocolException("INVALID_ORIGIN"); }
+  }
+  private static void bounded(Duration value, Duration max) {
+    if (value == null || value.isNegative() || value.isZero() || value.compareTo(max) > 0) {
+      throw new ProtocolException("INVALID_TIMEOUT");
+    }
+  }
+  @Override public void close() { client.shutdownNow(); }
+}

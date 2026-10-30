@@ -1,0 +1,105 @@
+{
+  "type": "object",
+  "properties": {
+    "input": {
+      "type": "object"
+    },
+    "result_schema": {
+      "type": "object"
+    },
+    "members": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "input_schema": {
+            "type": "object"
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000000
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "input_schema",
+          "max_tokens"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 8
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "member": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "result": {}
+        },
+        "required": [
+          "step",
+          "member",
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 32
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8
+    },
+    "max_rounds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8
+    },
+    "remaining_steps": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 32
+    },
+    "remaining_tokens": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000000
+    },
+    "max_parallel": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4
+    }
+  },
+  "required": [
+    "input",
+    "result_schema",
+    "members",
+    "observations",
+    "round",
+    "max_rounds",
+    "remaining_steps",
+    "remaining_tokens",
+    "max_parallel"
+  ],
+  "additionalProperties": false
+}

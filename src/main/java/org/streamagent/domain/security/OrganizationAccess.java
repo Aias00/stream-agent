@@ -141,6 +141,7 @@ public class OrganizationAccess {
     }
     private Organization requireOrganization(String tenant){var organization=organization(tenant);if(organization.revision()==0)throw new Missing();return organization;}
     private <T>T mutate(String tenant,Supplier<T> action) {
+        TenantNamespaces.requireUserTenant(tenant);
         if(!governance.enabled())throw new IllegalStateException("organization management requires authentication");
         return governance.tenant(tenant,action);
     }

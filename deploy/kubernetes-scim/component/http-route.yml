@@ -1,0 +1,17 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: agent-scim
+  namespace: stream-agent
+spec:
+  parentRefs:
+    - name: agent-edge
+      sectionName: https
+  hostnames: [agent.example.com]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /api/scim/v2}
+      backendRefs:
+        - name: agent-gateway
+          port: 8080
+      timeouts: {request: 0s, backendRequest: 0s}

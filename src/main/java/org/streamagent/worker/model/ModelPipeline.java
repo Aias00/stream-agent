@@ -8,11 +8,12 @@ import java.util.*;
 
 public final class ModelPipeline {
     private final Models models;
+    private final boolean speechEnabled;
     // One pipeline per run; audio sequence and answer limits span tool/model turns.
     private final int[] segment = {0};
     private final long[] audioBytes = {0};
     private int characters;
-    public ModelPipeline(Models models) { this.models = models; }
+    public ModelPipeline(Models models) { this.models = models;this.speechEnabled=org.streamagent.domain.model.ExecutionSelection.current()==null; }
         public Flux<ServerEvent> output(Flux<String> text, java.util.function.BiConsumer<String,String> progress) {
             StringBuilder pending = new StringBuilder();
             return text.publishOn(reactor.core.scheduler.Schedulers.boundedElastic(), 1).doOnComplete(() -> progress.accept("LLM", "COMPLETED")).concatMap(delta -> {
@@ -43,6 +44,7 @@ public final class ModelPipeline {
             return 0;
         }
         Flux<ServerEvent> speech(String text, int segment, long[] total, java.util.function.BiConsumer<String,String> progress) {
+            if(!speechEnabled)return Flux.empty();
             return Flux.defer(() -> {
                 int[] chunk = {0};
                 // Reframe arbitrary HTTP chunks to bounded, sample-aligned PCM blocks.

@@ -6,17 +6,87 @@ import org.springframework.stereotype.Component;
 @Component
 @ConfigurationProperties(prefix = "agent.models")
 public class ModelSettings {
+    /** Named routes are provisioned by operators; management APIs never accept endpoints or secrets. */
+    public static class Route {
+        private String baseUrl="",apiKey="",provider="openai-compatible",protocol="openai-chat",providerProfile="none",capacityBucket="default";private boolean enabled=true;
+        public String getBaseUrl(){return baseUrl;}public void setBaseUrl(String value){baseUrl=value;}
+        public String getApiKey(){return apiKey;}public void setApiKey(String value){apiKey=value;}
+        public String getProvider(){return provider;}public void setProvider(String value){provider=value;}
+        public String getProtocol(){return protocol;}public void setProtocol(String value){protocol=value;}
+        public String getProviderProfile(){return providerProfile;}public void setProviderProfile(String value){providerProfile=value;}
+        public String getCapacityBucket(){return capacityBucket;}public void setCapacityBucket(String value){capacityBucket=value;}
+        public boolean isEnabled(){return enabled;}public void setEnabled(boolean value){enabled=value;}
+    }
+    private java.util.Map<String,Route> routes=new java.util.LinkedHashMap<>();
+    public java.util.Map<String,Route> getRoutes(){return routes;}
+    public void setRoutes(java.util.Map<String,Route> value){routes=value;}
+    public java.util.List<String> routeNames(){var names=new java.util.TreeSet<String>();names.add("default");routes.forEach((id,route)->{if(route.isEnabled())names.add(id);});return java.util.List.copyOf(names);}
+    public ModelSettings forBinding(ExecutionSelection.ModelBinding binding){
+        var result=new ModelSettings();result.setMode("compatible");result.setChatModel(binding.model());result.routeId=binding.route();
+        if(binding.route().equals("default")){
+            if(!"compatible".equals(mode))throw new IllegalStateException("model route unavailable");
+            result.setBaseUrl(baseUrl);result.setApiKey(apiKey);result.setProvider(provider);
+            result.setProtocol(protocol);result.setProviderProfile(providerProfile);result.setCapacityBucket(capacityBucket);
+        }else{
+            var route=routes.get(binding.route());if(route==null || !route.isEnabled() || route.getBaseUrl()==null || route.getBaseUrl().isBlank())throw new IllegalStateException("model route unavailable");
+            result.setBaseUrl(route.getBaseUrl());result.setApiKey(route.getApiKey());result.setProvider(route.getProvider());
+            result.setProtocol(route.getProtocol());result.setProviderProfile(route.getProviderProfile());result.setCapacityBucket(route.getCapacityBucket());
+        }
+        result.setMaxInputTokens(maxInputTokens);result.setMaxOutputTokens(maxOutputTokens);result.setMaxRunTokens(maxRunTokens);result.setMaxSseEventBytes(maxSseEventBytes);
+        result.setMaxStreamBytes(maxStreamBytes);result.setMaxStreamEvents(maxStreamEvents);
+        // Gateway metadata may omit endpoints. Resolving an execution binding may not:
+        // this pure check is also used before a Worker consumes the task's lease/epoch.
+        result.validateBudgets();validateEndpoint(result.getBaseUrl());
+        return result;
+    }
     private String mode = "fake", baseUrl = "https://api.openai.com/v1", apiKey = "";
     private String chatModel = "", asrModel = "", ttsModel = "", voice = "alloy";
-    private String provider="openai-compatible";
+    private String provider="openai-compatible",protocol="openai-chat",providerProfile="none";
+    private String routeId="default",capacityBucket="default";
+    /** Runtime identity is selected from a published binding, never accepted from caller configuration. */
+    public String getRouteId(){return routeId;}
+    public String getCapacityBucket(){return capacityBucket;}public void setCapacityBucket(String value){capacityBucket=value;}
     public String getProvider(){return provider;} public void setProvider(String value){provider=value;}
+    public String getProtocol(){return protocol;} public void setProtocol(String value){protocol=value;}
+    public String getProviderProfile(){return providerProfile;} public void setProviderProfile(String value){providerProfile=value;}
     private int maxInputTokens=16000,maxOutputTokens=2048,maxRunTokens=64000;
+    private int maxSseEventBytes=262144,maxStreamBytes=4194304,maxStreamEvents=8192;
+    public int getMaxSseEventBytes(){return maxSseEventBytes;} public void setMaxSseEventBytes(int value){maxSseEventBytes=value;}
+    public int getMaxStreamBytes(){return maxStreamBytes;} public void setMaxStreamBytes(int value){maxStreamBytes=value;}
+    public int getMaxStreamEvents(){return maxStreamEvents;} public void setMaxStreamEvents(int value){maxStreamEvents=value;}
+    public void validateStreaming(){
+        if(maxSseEventBytes<16384 || maxSseEventBytes>1048576)throw new IllegalArgumentException("agent.models.max-sse-event-bytes must be between 16384 and 1048576");
+        if(maxStreamBytes<16384 || maxStreamBytes>67108864)throw new IllegalArgumentException("agent.models.max-stream-bytes must be between 16384 and 67108864");
+        if(maxStreamEvents<16 || maxStreamEvents>65536)throw new IllegalArgumentException("agent.models.max-stream-events must be between 16 and 65536");
+        validateProtocol(protocol,providerProfile);
+    }
+    private static void validateProtocol(String protocol,String profile){
+        if(protocol==null || !java.util.Set.of("openai-chat","openai-responses","anthropic","gemini").contains(protocol))throw new IllegalArgumentException("unsupported model protocol");
+        if(profile==null || !java.util.Set.of("none","deepseek-chat").contains(profile))throw new IllegalArgumentException("unsupported model provider profile");
+        if(profile.equals("deepseek-chat") && !protocol.equals("openai-chat"))throw new IllegalArgumentException("deepseek-chat requires openai-chat protocol");
+    }
     public int getMaxInputTokens(){return maxInputTokens;} public void setMaxInputTokens(int v){maxInputTokens=v;}
     public int getMaxOutputTokens(){return maxOutputTokens;} public void setMaxOutputTokens(int v){maxOutputTokens=v;}
     public int getMaxRunTokens(){return maxRunTokens;} public void setMaxRunTokens(int v){maxRunTokens=v;}
     @jakarta.annotation.PostConstruct public void validateBudgets(){
+        validateStreaming();
+        validateCapacityBucket(capacityBucket);
         if(!java.util.Set.of("fake","compatible").contains(mode))throw new IllegalArgumentException("agent.models.mode must be fake or compatible");
         if(maxInputTokens<64 || maxInputTokens>1000000 || maxOutputTokens<1 || maxOutputTokens>128000 || maxRunTokens<maxOutputTokens || maxRunTokens>10000000)throw new IllegalArgumentException("invalid model token budgets");
+        if(routes==null || routes.size()>32)throw new IllegalArgumentException("invalid model routes");
+        routes.forEach((id,route)->{if(id==null || !id.matches("[A-Za-z0-9_-]{1,64}") || id.equals("default") || route==null)throw new IllegalArgumentException("invalid model route");
+            validateProtocol(route.getProtocol(),route.getProviderProfile());
+            validateCapacityBucket(route.getCapacityBucket());
+            if(route.getBaseUrl()!=null && !route.getBaseUrl().isBlank())validateEndpoint(route.getBaseUrl());});
+    }
+    private static void validateEndpoint(String value) {
+        if(value==null || value.isBlank())throw new IllegalArgumentException("invalid model route endpoint");
+        var uri=java.net.URI.create(value);
+        if(!("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) || uri.getHost()==null || uri.getUserInfo()!=null || uri.getQuery()!=null || uri.getFragment()!=null)
+            throw new IllegalArgumentException("invalid model route endpoint");
+    }
+    private static void validateCapacityBucket(String value){
+        if(value==null || !value.matches("[a-z0-9_-]{1,64}"))throw new IllegalArgumentException("invalid model capacity bucket");
     }
     private boolean ttsEnabled = false;
     public String getMode() { return mode; } public void setMode(String v) { mode = v; }

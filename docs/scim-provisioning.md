@@ -158,7 +158,7 @@ docker compose --env-file deploy/distributed/.env -f deploy/distributed/compose.
 
 ## Kubernetes 可选入口与配置挂载
 
-默认 Kubernetes Ingress 不发布 SCIM 路由。需要账号同步时，使用 `deploy/kubernetes-scim` 覆盖：它在原 TLS 主机增加 `/api/scim/v2` 前缀，并为三个应用 Deployment 挂载同名 `agent-scim` Secret 的 `scim.yml`。保留原登录、WebSocket、存储和管理接口路由边界，不提供 Secret 默认内容。
+默认 Kubernetes Gateway API 入口不发布 SCIM 路由。需要账号同步时，使用 `deploy/kubernetes-scim` 覆盖：它增加独立的 `HTTPRoute agent-scim`，将同一 TLS 主机上的 `/api/scim/v2` 前缀绑定到基础 `Gateway` 的 HTTPS 监听器，并为三个应用 Deployment 挂载同名 `agent-scim` Secret 的 `scim.yml`。入口证书继续使用 `agent-ingress-tls` Secret；SCIM 主机名须与基础 HTTPS 入口一致。保留原登录、WebSocket、存储和管理接口路由边界，不提供 Secret 默认内容。Gateway API CRD、Envoy Gateway 及转发信任设置按[分布式部署](distributed-deployment.md)准备。
 
 先按基础部署流程准备 namespace、数据库及其他必需 Secret，并完成登录 / OIDC 配置。随后从受保护的本地文件创建同步配置 Secret，再应用覆盖：
 
@@ -171,4 +171,4 @@ kubectl apply -k deploy/kubernetes-scim
 
 文件只包含同步摘要、固定角色和准入设置。卷只读，权限 0440，基础 Pod 的 fsGroup 10001 提供读取权限；Secret 或必需 key 缺失时 Pod 不会以空配置继续启动。不要把渲染后的 Secret 保存到仓库或普通日志。此覆盖基于默认本地音频存储清单；同时使用 S3 时选择 `deploy/kubernetes-s3-scim`，它复用同一同步组件并继承 S3 存储补丁。准备相同的 agent-scim Secret、实际私有 bucket / region 和云端访问身份后，用 `kubectl apply -k deploy/kubernetes-s3-scim` 代替上述应用命令。联合覆盖移除本地音频 PVC，不会迁移已有音频；已有数据须先按音频迁移说明处理。
 
-Secret 更新不热加载 Spring 配置，更新后须滚动重启 Gateway、Runtime、Worker 并等待全部完成。轮换先并存两个摘要，全部副本更新后切换目录凭据，再移除旧摘要并再次完成滚动更新；如需立即吊销，先阻断同步入口并等待全部旧副本退出。变更共享额度时同样需要一致配置。应用覆盖前替换示例 TLS 主机和证书，并验证外部目录能够到达入口。清单渲染通过不代表实际集群、Ingress 控制器或企业目录联调已通过。
+Secret 更新不热加载 Spring 配置，更新后须滚动重启 Gateway、Runtime、Worker 并等待全部完成。轮换先并存两个摘要，全部副本更新后切换目录凭据，再移除旧摘要并再次完成滚动更新；如需立即吊销，先阻断同步入口并等待全部旧副本退出。变更共享额度时同样需要一致配置。应用覆盖前替换示例 TLS 主机和证书，并验证外部目录能够到达入口。清单渲染通过不代表实际集群、Gateway API 控制器与数据面或企业目录联调已通过。

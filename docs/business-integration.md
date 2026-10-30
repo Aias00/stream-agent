@@ -1,5 +1,7 @@
 # 业务接入与流程模拟
 
+本文描述原生 Session 会话中的业务工具适配与模拟验证，HTTP/WS 使用原生身份协议。业务后端使用 API Key 时，无工具生成见[v1](application-api.md)，显式 serviceScoped 只读工具任务见已实现但默认关闭的[P1 / v2](agent-tasks.md)。本文的原生用户工具和写入示例不会自动开放给 v2；人工交互与受控写入仍是[后续计划](agent-platform-plan.md)。
+
 本轮实现两个外部业务适配示例：只读FAQ、工单查询与备注写入。两者共用现有HTTP/WS、SessionRuntime、RunWorker、Agent配置、权限、工具账本和输出恢复，不修改这些核心类，也不新增依赖或插件SPI。示例默认关闭，仅在worker/all角色显式启用。
 
 后续增加资源分配、通知入队和配额扣减三个不同语义的场景，正常/异常/边界用例统一记录于[业务验证分类](business-scenario-validation.md)。
@@ -100,7 +102,7 @@ AGENT_TOOLS_ALLOWED=example_faq_search,example_ticket_get,example_ticket_add_not
 4. 显式装配适配类，加入部署工具白名单与Agent白名单，并配置调用者工具scope；写还需部署允许和`tools:write`。
 5. 复用本轮测试形态，证明授权拒绝没有副作用、超时不盲目重做写、未知结果可核对，且两个业务之间无越权或历史串用。
 
-自定义上下文贡献、Provider按Agent路由、结构化业务输入/结果协议和人工审批尚未在本轮实现，后续按[框架演进方向](framework-architecture-direction.md)独立验收。
+应用能力已支持模型绑定、执行配置和结构化生成协议；本文的原生工具适配尚未通过应用 API 开放。工具型应用任务、自定义上下文贡献和持久人工审批按[中台实施计划](agent-platform-plan.md)分阶段交付。
 
 ## 业务操作闭环
 
@@ -134,7 +136,7 @@ PREPARED表示已登记但未应用，receipt_id为空；APPLIED表示事务已�
 
 写工具先查询已登记操作。若已APPLIED，直接返回可信回执，不再发送写请求；若PREPARED，才申请同一操作的业务写入。查询是当时快照，跨调用的并发安全仍由业务端事务和唯一键保证，不依赖“先查后写”本身。未登记ID、其他主体的操作、模型附带note/tenant等额外参数均被拒绝。
 
-目前结构化回执复用现有工具账本/result_json保存，可通过原工具审计接口关联到Run。Run或generation.completed仅代表执行完成，不能替代APPLIED业务回执；通用的Run业务结果API、操作登记的框架HTTP入口和持久审批状态尚未实现。
+目前结构化回执复用现有工具账本/result_json保存，可通过原工具审计接口关联到Run。Run或generation.completed仅代表执行完成，不能替代APPLIED业务回执。应用 `/api/v1/tasks/{id}/result` 返回经过 Schema 校验的生成结果；工具操作的通用可信回执 API、操作登记的框架 HTTP 入口和持久审批状态尚未实现。
 
 ## 按业务流程串联模拟
 

@@ -20,7 +20,9 @@ class WorkerObservationsTest {
         var telemetry=org.mockito.Mockito.mock(org.streamagent.infrastructure.observability.ExecutionTelemetry.class);
         var run=new DurableStore.Run("run","session","command","RUNNING","text",new byte[0],"",1,"worker",Long.MAX_VALUE);
         org.mockito.Mockito.when(store.candidates()).thenReturn(java.util.List.of("run"));
-        org.mockito.Mockito.when(store.claim("run","worker",10000)).thenReturn(run);
+        // A real claim changes CREATED to RUNNING; immediate slot refill cannot
+        // claim the same execution again after failure persistence is attempted.
+        org.mockito.Mockito.when(store.claim("run","worker",10000)).thenReturn(run).thenReturn(null);
         org.mockito.Mockito.when(store.traceParent("run")).thenThrow(new IllegalStateException("private exception text"));
         var worker=new org.streamagent.worker.execution.RunWorker(store,org.mockito.Mockito.mock(org.streamagent.domain.model.Models.class),
                 org.mockito.Mockito.mock(org.streamagent.infrastructure.output.AudioStorage.class),10000,telemetry,"worker",0,1,

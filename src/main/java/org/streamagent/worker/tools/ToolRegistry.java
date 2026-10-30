@@ -1,5 +1,6 @@
 package org.streamagent.worker.tools;
 import org.streamagent.domain.tools.ToolSettings;
+import org.streamagent.domain.tools.SandboxPolicy;
 
 import org.streamagent.domain.context.KnowledgeService;
 import org.streamagent.domain.context.MemoryService;
@@ -14,6 +15,15 @@ import java.util.*;
 @Component
 @EnabledRole("worker")
 public class ToolRegistry {
+    /** A published contract or grant no longer matches this worker. Never continue a degraded task. */
+    public static final class PolicyViolation extends IllegalStateException {public PolicyViolation(){super("published tool contract is unavailable or no longer authorized");}}
+    /**
+     * Shared deployment adapter: invocations for different runs/apps may overlap. Implementations must
+     * be thread-safe and keep identity, credentials, arguments, buffers and cancellation invocation-local.
+     * Treat arguments as read-only; never route a response through a shared "current request" field.
+     * Check context.checkActive() before each external request and release resources on every exit.
+     * A remote tool call ID is not globally unique; use the supplied run identity when correlating work.
+     */
     @FunctionalInterface public interface Invoker {Object invoke(Invocation context,JsonNode arguments)throws Exception;}
     public record Invocation(DurableStore.Run run,String callId,long deadlineNanos,String traceParent,String tenantId,String userId,Runnable revalidate) {
         public Invocation {Objects.requireNonNull(revalidate,"execution guard required");}
@@ -26,10 +36,20 @@ public class ToolRegistry {
         }
         public long remainingMs(){long remaining=(deadlineNanos-System.nanoTime())/1_000_000;if(remaining<1)throw new IllegalStateException("tool budget expired");return remaining;}
     }
-    public record Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator) {
-        public Models.ToolSpec spec(){return new Models.ToolSpec("function",new Models.FunctionSpec(name,description,parameters));}
+    public record Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator,String version,boolean serviceScoped,SandboxPolicy sandboxPolicy) {
+        public Definition {
+            parameters=parameters.deepCopy();
+            if(version==null || !version.matches("[A-Za-z0-9_.-]{1,32}") || serviceScoped && (resultValidator==null || writes && sandboxPolicy==null)
+                || sandboxPolicy!=null && (!"sandbox_execute".equals(name) || !"1".equals(version) || !writes || !serviceScoped))throw new IllegalArgumentException("invalid tool contract metadata");
+        }
+        public Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator,String version,boolean serviceScoped){this(name,description,parameters,writes,invoker,validator,resultValidator,version,serviceScoped,null);}
+        public Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator){this(name,description,parameters,writes,invoker,validator,resultValidator,"1",false,null);}
+        @Override public JsonNode parameters(){return parameters.deepCopy();}
+        public Models.ToolSpec spec(){return new Models.ToolSpec("function",new Models.FunctionSpec(name,description,parameters()));}
+        public String contractHash(){return resultValidator==null?"":org.streamagent.domain.access.AgentTaskPolicy.contractHash(name,version,parameters,resultValidator.definition(),sandboxPolicy);}
     }
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.SessionSecurity security;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.access.ApiAccess apiAccess;
     private final Map<String,Definition> definitions=new LinkedHashMap<>();
     private final ToolSettings settings;
     public ToolRegistry(ToolSettings settings,DurableStore store,KnowledgeService knowledge,MemoryService memory,ObjectMapper json) {
@@ -63,16 +83,95 @@ public class ToolRegistry {
         catch(java.io.IOException ex){throw new IllegalStateException(ex);}
     }
     public synchronized void register(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,JsonNode outputSchema) {
+        register(name,"1",description,parameters,writes,invoker,outputSchema,!writes && Set.of("clock_now","math_calculate").contains(name));
+    }
+    /** Trusted deployment adapters opt in explicitly; read-only alone does not imply service scope. */
+    public synchronized void registerServiceReadOnly(String name,String version,String description,JsonNode parameters,JsonNode outputSchema,Invoker invoker) {
+        if(name==null || name.startsWith("knowledge_") || name.startsWith("memory_") || name.startsWith("sandbox_") || name.startsWith("mcp_"))throw new IllegalArgumentException("tool requires a delegated user or connection scope");
+        register(name,version,description,parameters,false,invoker,Objects.requireNonNull(outputSchema),true);
+    }
+    /** Only the built-in isolated execution adapter may register this service-scoped effect. */
+    synchronized void registerSandbox(SandboxPolicy policy,Invoker invoker) {
+        Objects.requireNonNull(policy);
+        register("sandbox_execute","Run bounded Python code in an isolated container without network or host access. No package installation.",SandboxPolicy.inputSchema(),true,invoker,SandboxPolicy.resultSchema(policy.maxOutputBytes()),policy);
+    }
+    private void register(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,JsonNode outputSchema,SandboxPolicy policy) {
+        register(name,"1",description,parameters,writes,invoker,outputSchema,true,policy);
+    }
+    private void register(String name,String version,String description,JsonNode parameters,boolean writes,Invoker invoker,JsonNode outputSchema,boolean serviceScoped) {
+        register(name,version,description,parameters,writes,invoker,outputSchema,serviceScoped,null);
+    }
+    private void register(String name,String version,String description,JsonNode parameters,boolean writes,Invoker invoker,JsonNode outputSchema,boolean serviceScoped,SandboxPolicy policy) {
         if(!name.matches("[A-Za-z0-9_-]{1,64}") || description.length()>2000 || definitions.size()>=64 || definitions.containsKey(name))throw new IllegalArgumentException("invalid or duplicate registered tool");
-        definitions.put(name,new Definition(name,description,parameters.deepCopy(),writes,invoker,new ArgumentsValidator(parameters),outputSchema==null?null:new ResultValidator(outputSchema)));
+        // The validator must own the same immutable contract as the fingerprint, not an adapter's mutable JsonNode.
+        JsonNode input=parameters.deepCopy();
+        definitions.put(name,new Definition(name,description,input,writes,invoker,new ArgumentsValidator(input),outputSchema==null?null:new ResultValidator(outputSchema),version,serviceScoped,policy));
     }
     public Map<String,Definition> snapshot(String session) {
+        var published=published(session);
+        if(published!=null && published.agentTaskPolicy()!=null)return strictSnapshot(session,published);
         var filtered=new LinkedHashMap<String,Definition>();snapshot().forEach((name,definition)->{if(security==null || security.allowsTool(session,name,definition.writes()))filtered.put(name,definition);});return Collections.unmodifiableMap(filtered);
+    }
+    private org.streamagent.domain.access.ApiAccess.Definition published(String session){return apiAccess==null?null:apiAccess.published(session);}
+    public boolean agentTask(String session){var published=published(session);return published!=null && published.agentTaskPolicy()!=null;}
+    private synchronized Map<String,Definition> registered(){return Map.copyOf(definitions);}
+    /** Local compatibility only: no identity lookups, database access or remote probes during claim. */
+    public boolean supports(org.streamagent.domain.access.ApiAccess.Definition frozen) {
+        if(frozen==null || frozen.agentTaskPolicy()==null)return true;
+        if(!settings.enabled())return false;
+        var registered=registered();
+        var selected=new LinkedHashMap<String,Definition>();
+        for(var contract:frozen.agentTaskPolicy().tools()) {
+            var definition=registered.get(contract.name());
+            if(definition==null || !definition.serviceScoped()
+                || definition.writes() && (definition.sandboxPolicy()==null || !settings.allowWrites())
+                || !Objects.equals(definition.sandboxPolicy(),contract.sandboxPolicy())
+                || !settings.allowed().contains(contract.name()) || !frozen.agent().allowedTools().contains(contract.name())
+                || !definition.version().equals(contract.version()) || !definition.contractHash().equals(contract.contractHash()))return false;
+            selected.put(contract.name(),definition);
+        }
+        return selected.size()<=16 && selected.values().stream().mapToInt(d->d.spec().toString().length()).sum()<=32000;
+    }
+    private Map<String,Definition> strictSnapshot(String session,org.streamagent.domain.access.ApiAccess.Definition published) {
+        if(!settings.enabled() || security==null)throw new PolicyViolation();
+        var registered=registered();
+        // identity() rechecks capability/client/agent revocation, including the frozen run permissions.
+        security.identity(session);
+        var allowed=new LinkedHashMap<String,Definition>();
+        var current=org.streamagent.domain.admin.AgentConfiguration.current();
+        for(var contract:published.agentTaskPolicy().tools()) {
+            var definition=registered.get(contract.name());
+            if(definition==null || !definition.serviceScoped() || definition.writes() && (definition.sandboxPolicy()==null || !settings.allowWrites())
+                || !Objects.equals(definition.sandboxPolicy(),contract.sandboxPolicy()) || !settings.allowed().contains(contract.name())
+                || !published.agent().allowedTools().contains(contract.name()) || current!=null && !current.allowedTools().contains(contract.name())
+                || !definition.version().equals(contract.version()) || !definition.contractHash().equals(contract.contractHash()))throw new PolicyViolation();
+            security.requireTool(session,contract.name(),definition.writes());
+            allowed.put(contract.name(),definition);
+        }
+        requireBounded(allowed);return Collections.unmodifiableMap(allowed);
+    }
+    /** Revalidate the entire frozen catalog, so missing dependencies cannot turn into an untooled answer. */
+    public void revalidate(String session,Map<String,Definition> selected) {
+        var published=published(session);
+        if(published==null || published.agentTaskPolicy()==null)throw new PolicyViolation();
+        var current=strictSnapshot(session,published);
+        if(!current.keySet().equals(selected.keySet()))throw new PolicyViolation();
+        for(var entry:current.entrySet())if(entry.getValue()!=selected.get(entry.getKey()))throw new PolicyViolation();
+    }
+    /** Called again after admission, at dispatch, and before returning a ledger cache hit. */
+    public void requireCurrent(String session,Definition selected) {
+        var published=published(session);
+        if(published==null || published.agentTaskPolicy()==null)return;
+        var current=strictSnapshot(session,published);
+        if(selected==null || current.get(selected.name())!=selected)throw new PolicyViolation();
+    }
+    private static void requireBounded(Map<String,Definition> allowed) {
+        if(allowed.size()>16 || allowed.values().stream().mapToInt(d->d.spec().toString().length()).sum()>32000)throw new IllegalStateException("tool catalog budget exceeded");
     }
     public synchronized Map<String,Definition> snapshot() {
         if(!settings.enabled())return Map.of();
         var policy=org.streamagent.domain.admin.AgentConfiguration.current();
         var allowed=new LinkedHashMap<String,Definition>();for(String name:settings.allowed()){var definition=definitions.get(name);if(definition!=null && (policy==null || policy.allowedTools().contains(name)) && (!definition.writes() || settings.allowWrites()))allowed.put(name,definition);}
-        if(allowed.size()>16 || allowed.values().stream().mapToInt(d->d.spec().toString().length()).sum()>32000)throw new IllegalStateException("tool catalog budget exceeded");return Collections.unmodifiableMap(allowed);
+        requireBounded(allowed);return Collections.unmodifiableMap(allowed);
     }
 }

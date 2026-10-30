@@ -25,6 +25,8 @@ public class WebSocketConfig {
     private org.streamagent.infrastructure.output.RedisOutputNotifications notifications;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private GatewayBridgeMetrics bridgeMetrics;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private WebSocketEventEncoder eventEncoder=WebSocketEventEncoder.defaults();
     private final Set<String> allowedOrigins;
     public WebSocketConfig(@org.springframework.beans.factory.annotation.Value("${agent.gateway.allowed-origins:}")String origins) {
         allowedOrigins=Arrays.stream(origins.split(",")).map(String::trim).filter(s->!s.isEmpty()).collect(java.util.stream.Collectors.toUnmodifiableSet());
@@ -124,19 +126,12 @@ public class WebSocketConfig {
                 }),1).then();
             return Mono.firstWithSignal(receive, session.send(events.asFlux().limitRate(1).takeUntilOther(identityClosed.asMono()).map(e -> {
                     if(bridgeMetrics!=null)bridgeMetrics.outbound(e.getType());
+                    var encoded=eventEncoder.encode(session,mapper,e);
                     bufferedBytes.addAndGet(-e.getSerializedSize());
-                    observer.call.request(1);
-                    if (!e.getAudio().isEmpty()) {
-                        var id = UUID.fromString(e.getGenerationId());
-                        var packet = java.nio.ByteBuffer.allocate(72 + e.getAudio().size());
-                        packet.put((byte)2).put((byte)2).putShort((short)0).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits())
-                            .putInt(e.getSegmentSeq()).putInt(e.getChunkSeq()).putLong(e.getPtsMs()).putInt(e.getAudio().size()).putLong(e.getServerSeq()).putLong(e.getOutputSeq());
-                        var eventId=UUID.fromString(e.getEventId());packet.putLong(eventId.getMostSignificantBits()).putLong(eventId.getLeastSignificantBits()).put(e.getAudio().toByteArray());
-                        return session.binaryMessage(factory -> factory.wrap(packet.array()));
-                    }
-                    try { return session.textMessage(mapper.writeValueAsString(org.streamagent.infrastructure.output.EventJson.fields(e))); }
-                    catch (Exception ex) { throw new IllegalStateException("serialization failure", ex); }
+                    try{observer.call.request(1);return encoded;}
+                    catch(RuntimeException failure){encoded.release();throw failure;}
                 })).then(Mono.defer(()->session.close(closingStatus.get()))))
+                .onErrorResume(WebSocketEventEncoder.FrameTooLarge.class,failure->session.close(CloseStatus.TOO_BIG_TO_PROCESS))
                 .doOnError(error -> {if(bridgeMetrics!=null)bridgeMetrics.failed(error);org.slf4j.LoggerFactory.getLogger(WebSocketConfig.class).debug("WebSocket bridge failed",error);})
                 .doFinally(signal -> observer.call.cancel("websocket closed", null));
         }catch(Exception ex){

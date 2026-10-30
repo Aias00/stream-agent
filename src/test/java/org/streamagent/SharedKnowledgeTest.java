@@ -197,16 +197,43 @@ class SharedKnowledgeTest {
             org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).cleanDisabled(false).load().clean();
             org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).target("19").load().migrate();
             f.legacyOutput(true);
-            var s=new UserAccessPolicyTest.Setup(f);var c=s.create("legacy","alice");var b=s.attach(c);
-            var knowledge=new KnowledgeService(f.db,f.store,s.json);knowledge.ingest(c.session_id(),"Legacy","private","orchid legacy private");
-            var run=f.store.claim(f.store.accept(b,DurableStoreTest.command(1,"orchid")).runId(),"legacy-worker",30000);
-            var before=f.db.queryForMap("SELECT * FROM agent_session WHERE session_id=?",c.session_id());var documents=knowledge.list(c.session_id());var hits=knowledge.retrieve(c.session_id(),"orchid",4,4000);
-            org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).load().migrate();
+            // Populate the V19 contract directly: current accept/claim also write
+            // the execution journal introduced in V34.
+            var s=new UserAccessPolicyTest.Setup(f);
+            String session=UUID.randomUUID().toString(),runId=UUID.randomUUID().toString(),command=UUID.randomUUID().toString();
+            String token=UUID.randomUUID()+"-"+UUID.randomUUID(),stream="legacy_shared_knowledge";
+            long at=f.store.now(),expires=at+120000;
+            var identity=s.identity("legacy","alice");
+            f.db.update("INSERT INTO agent_tenant_policy(tenant_id,max_active_runs,daily_tokens,monthly_tokens,updated_at) VALUES('legacy',100,100000,200000,?)",at);
+            f.db.update("INSERT INTO agent_session(session_id,token_hash,client_stream_id,client_seq,connection_epoch,created_at,tenant_id,user_id,identity_json,identity_expires_at,agent_id,connection_lease_until) VALUES(?,?,?,1,7,?,'legacy','alice',?,?,'default',?)",session,org.streamagent.domain.access.ApiAccess.hash(token),stream,at,f.store.json(identity),identity.expiresAt(),expires);
+            f.db.update("INSERT INTO agent_command(command_id,session_id,client_seq,fingerprint,run_id) VALUES(?,?,1,'legacy-fixture',?)",command,session,runId);
+            f.db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,output_text,execution_epoch,owner_id,lease_until,created_at,updated_at,started_at,caller_permissions_json) VALUES(?,?,?,'RUNNING','orchid','',3,'legacy-worker',?,?,?,?,?)",runId,session,command,expires,at,at,at,f.store.json(identity.permissions()));
+            var c=new DurableStore.Credentials(session,token,stream);var b=new DurableStore.Binding(session,7,2,0,0);var run=f.store.run(runId);
+            // Seed only V19 columns. Current knowledge writers/readers require the V57 version metadata.
+            String document=UUID.randomUUID().toString(),chunk=UUID.randomUUID().toString(),body="orchid legacy private";
+            String fingerprint=org.streamagent.domain.context.TextTerms.hash(f.store.json(List.of("Legacy","private",body)));
+            f.db.update("INSERT INTO agent_document(document_id,session_id,fingerprint,title,source,created_at) VALUES(?,?,?,?,?,?)",document,session,fingerprint,"Legacy","private",at);
+            f.db.update("INSERT INTO agent_chunk(chunk_id,document_id,session_id,ordinal,body,term_frequencies,token_count) VALUES(?,?,?,0,?,?,3)",chunk,document,session,body,"{\"orchid\":1,\"legacy\":1,\"private\":1}");
+            var before=f.db.queryForMap("SELECT * FROM agent_session WHERE session_id=?",c.session_id());
+            var documentBefore=f.db.queryForMap("SELECT * FROM agent_document WHERE document_id=?",document);
+            org.springframework.jdbc.core.RowMapper<Map<String,Object>> legacyChunk=(r,i)->Map.of("chunk_id",r.getString("chunk_id"),"document_id",r.getString("document_id"),"session_id",r.getString("session_id"),
+                "ordinal",r.getInt("ordinal"),"body",r.getString("body"),"term_frequencies",r.getString("term_frequencies"),"token_count",r.getInt("token_count"));
+            var chunksBefore=f.db.query("SELECT * FROM agent_chunk WHERE document_id=? ORDER BY ordinal",legacyChunk,document);
+            var upgrade=org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).load();int pending=upgrade.info().pending().length;
+            assertTrue(pending>0);assertEquals(pending,upgrade.migrate().migrationsExecuted);
             f.legacyOutput(false);
+            var knowledge=new KnowledgeService(f.db,f.store,s.json);
             var org=new OrganizationAccess(f.db,s.json,s.governance,f.store,s.audit);var shared=new SharedKnowledge(f.db,s.json,f.store,s.governance,org,s.security,s.audit);
             var beans=new StaticListableBeanFactory();beans.addBean("shared",shared);ReflectionTestUtils.setField(s.security,"sharedKnowledge",beans.getBeanProvider(SharedKnowledge.class));ReflectionTestUtils.setField(knowledge,"sharedKnowledge",shared);
-            assertEquals(before,f.db.queryForMap("SELECT * FROM agent_session WHERE session_id=?",c.session_id()));assertEquals(run,f.store.run(run.id()));assertTrue(f.store.active(run));assertTrue(f.store.owns(b));
-            assertEquals(documents,knowledge.list(c.session_id()));assertEquals(hits,knowledge.retrieve(c.session_id(),"orchid",4,4000));assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM agent_session_knowledge",Integer.class));
+            var migrated=f.db.queryForMap("SELECT * FROM agent_session WHERE session_id=?",c.session_id());before.forEach((column,value)->assertEquals(value,migrated.get(column),column));
+            assertEquals(run,f.store.run(run.id()));assertTrue(f.store.active(run));assertTrue(f.store.owns(b));
+            var documentAfter=f.db.queryForMap("SELECT * FROM agent_document WHERE document_id=?",document);documentBefore.forEach((column,value)->assertEquals(value,documentAfter.get(column),column));
+            assertEquals(chunksBefore,f.db.query("SELECT * FROM agent_chunk WHERE document_id=? ORDER BY ordinal",legacyChunk,document));
+            assertEquals(List.of(Map.of("document_id",document,"title","Legacy","source","private","created_at",at,"revision",1L,"format","text/plain","index_version","bm25-v1:700:80","updated_at",at)),knowledge.list(c.session_id()));
+            assertNull(f.db.queryForObject("SELECT original_content FROM agent_document WHERE document_id=?",String.class,document));
+            var hits=knowledge.retrieve(c.session_id(),"orchid",4,4000);assertEquals(1,hits.size());var hit=hits.getFirst();
+            assertEquals(chunk,hit.chunk_id());assertEquals(document,hit.document_id());assertEquals("Legacy",hit.title());assertEquals("private",hit.source());assertEquals(body,hit.text());assertTrue(hit.score()>0);
+            assertEquals(1L,hit.document_revision());assertEquals("bm25-v1:700:80",hit.index_version());assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM agent_session_knowledge",Integer.class));
         }
     }
 

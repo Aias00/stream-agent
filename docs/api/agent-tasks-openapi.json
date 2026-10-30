@@ -1,0 +1,2027 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Stream Agent controlled-tool agent tasks",
+    "version": "2.0.0-p1",
+    "description": "Implemented P1 surface, disabled by default. Requires agent.api.enabled and agent.api.agent-tasks-enabled with identity enforcement. HTTPS only, except explicitly enabled loopback development HTTP. One X-API-Key, no simultaneous Authorization header. Native /ws and API v1 are separate protocols. Supports authorized service-scoped read-only tools and explicitly enabled fixed-policy sandbox execution. Sandbox policies and container privileges are deployment-controlled and frozen into the published capability; task callers cannot override them. Future interactions, external business writes, user delegation, MCP connections and native user resources are not included. Application task events support SSE and receive-only WebSocket subscriptions with optional HTTP business ACK; native /ws remains a separate protocol. Bounded workflows use a separate opt-in /api/v2/workflows API, documented in workflows-openapi.json; v3 execution modes reuse these leaf task contracts. Optional X-Agent-Tenant and X-Agent-Subject headers must be supplied together when using administrator-enabled business tenancy. These are case-sensitive trusted-backend assertions, not user credentials. New tasks bind both values immutably; every read, cancel, replay, ACK and interaction must use the same pair. Missing headers select legacy scope only. Per-application, business-tenant and subject quotas apply together. An application policy may require the pair on new task creation. V58 context_refs accepts immutable text references uploaded through POST /api/v1/context-resources. Requires context:read in addition to task creation permission. Ordered references are frozen atomically; omitted and [] preserve legacy idempotency. Resources do not grant native Session, knowledge, Skill, Memory, tool or connection permissions. V59 body-retention policies are opt-in. Accepted active or recoverable executions retain referenced text; only never-bound resources or resources whose entire referenced execution set is safely terminal can be purged after the configured retention window. Purging preserves metadata, frozen references, upload idempotency and terminal task/result replay. New bindings to expired resources return 410 CONTEXT_RESOURCE_DELETED. V62 optionally binds an application-owned immutable retrieval profile at capability publication. Tasks retain their existing request fields; automatic BM25 retrieval uses the persisted application/business-tenant/subject identity and current knowledge authorization. Profile snapshots propagate to every v1/v2 leaf in v3 executions. Native knowledge permissions are not granted. See ../application-rag.md for the administrator-managed knowledge API and rollout requirements."
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "security": [
+    {
+      "ApplicationApiKey": []
+    }
+  ],
+  "paths": {
+    "/api/v2/capabilities": {
+      "get": {
+        "operationId": "listAgentTaskCapabilities",
+        "summary": "List granted, enabled v2 capabilities",
+        "x-required-scope": "capabilities:read",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Capability"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v2/capabilities/{id}": {
+      "get": {
+        "operationId": "getAgentTaskCapability",
+        "summary": "Get a granted capability version",
+        "x-required-scope": "capabilities:read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]{1,100}$"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]{1,32}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capability"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v2/tasks": {
+      "post": {
+        "operationId": "createAgentTask",
+        "summary": "Submit a controlled-tool agent task",
+        "x-required-scope": "tasks:create",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Relative /api/v2/tasks/{id} location."
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTask"
+              },
+              "example": {
+                "capability_id": "utility.calculate",
+                "capability_version": "1",
+                "input": {
+                  "expression": "12*(3+4)"
+                },
+                "required_features": [
+                  "read_only_tools",
+                  "tool_progress"
+                ],
+                "accepts_interactions": []
+              }
+            }
+          }
+        },
+        "description": "Same application, v2 namespace, key and canonical request return the original task current snapshot. Changing the request under the same key returns 409. v1 uses a separate create namespace. No arbitrary tool list, user delegation, connections, URL or file attachments; bounded text context_refs use the separate v1 resource API. V58 context_refs accepts immutable text references uploaded through POST /api/v1/context-resources. Requires context:read in addition to task creation permission. Ordered references are frozen atomically; omitted and [] preserve legacy idempotency. Resources do not grant native Session, knowledge, Skill, Memory, tool or connection permissions. V59 body-retention policies are opt-in. Accepted active or recoverable executions retain referenced text; only never-bound resources or resources whose entire referenced execution set is safely terminal can be purged after the configured retention window. Purging preserves metadata, frozen references, upload idempotency and terminal task/result replay. New bindings to expired resources return 410 CONTEXT_RESOURCE_DELETED.",
+        "x-conditional-scopes": {
+          "context:read": "Required only when context_refs is nonempty on new admission."
+        }
+      }
+    },
+    "/api/v2/tasks/{id}": {
+      "get": {
+        "operationId": "getAgentTask",
+        "summary": "Read the persisted task snapshot",
+        "x-required-scope": "tasks:read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v2/tasks/{id}/result": {
+      "get": {
+        "operationId": "getAgentTaskResult",
+        "summary": "Read the validated final result",
+        "x-required-scope": "tasks:read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "description": "409 RESULT_NOT_READY for active tasks; 409 TASK_HAS_NO_RESULT for terminal tasks without a validated result, including schema failures. Cross-application and v1 task IDs return 404."
+      }
+    },
+    "/api/v2/tasks/{id}/events": {
+      "get": {
+        "operationId": "subscribeAgentTaskEvents",
+        "summary": "Subscribe to replayable task and tool events",
+        "x-required-scope": "tasks:read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Explicit opt-in to unvalidated generation fragments. Never save these fragments as a recipe. Fixed at consumer registration; changing it returns 409 CONSUMER_OPTIONS_MISMATCH. Filtered previews can leave sequence gaps."
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f-]{36}:[1-9][0-9]{0,18}$"
+            },
+            "description": "Exactly one task UUID followed by a colon and a positive committed sequence, e.g. 65e94f97-7d73-4057-bb2a-287ed1383695:3. Must belong to this task and must not exceed its current sequence. Omit for full replay. In consumer mode this header is validated for format/task/high watermark but cannot advance the business ACK or skip unacknowledged events."
+          },
+          {
+            "name": "consumer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "description": "Opt into durable consumption. First subscription registers a stable consumer at sequence zero (maximum 16/task); preview is fixed on registration. Reconnect starts after the persisted business ACK, regardless of Last-Event-ID. Registration after required history was pruned fails with 410."
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE: journal events use Event JSON, with matching id/event fields. Non-journal task.snapshot and stream.error omit id and use separate shapes. Connected/heartbeat comments carry no data.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "x-event-schemas": {
+                  "journal": {
+                    "$ref": "#/components/schemas/Event"
+                  },
+                  "task.snapshot": {
+                    "$ref": "#/components/schemas/Snapshot"
+                  },
+                  "stream.error": {
+                    "$ref": "#/components/schemas/StreamError"
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-Accel-Buffering": {
+                "schema": {
+                  "const": "no"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "410": {
+            "description": "EVENT_HISTORY_EXPIRED: the requested cursor is older than the retained journal floor. Fetch the task/result snapshot; do not resubmit execution. Only sent before SSE response headers; later expiry is stream.error with retryable=false.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "CONSUMER_OPTIONS_MISMATCH: preview differs from the registered consumer projection.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "CONSUMER_LIMITED (at most 16 consumers/task), STREAM_LIMITED, or request rate limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Process then persist the event ID; replay may repeat events. preview defaults false and filtering may leave sequence gaps. A terminal event closes the stream; reconnecting after its ID returns a terminal snapshot then closes. Disconnect does not cancel execution. Shared v1/v2/v3 SSE/WebSocket admission: 8 subscriptions/application, 128/Gateway, 300 seconds/connection, 30-second lease. Credentials and ownership are rechecked. V2 terminal public events default to seven-day retention. New deadlines are finished_at + retention; historical terminal tasks receive a full grace period when first initialized. A persisted expiry is the earliest cleanup time, and cleanup advances the retained floor in bounded batches. Opening with a cursor below the deleted floor returns HTTP 410 EVENT_HISTORY_EXPIRED; an existing stream receives that code through stream.error with retryable=false. Fetch the task/result, then resume from its last_event_id to receive a terminal snapshot. Tasks, results, idempotency and native audit are not deleted. Pages contain at most 64 events and 262144 UTF-8 JSON payload bytes by default; byte-limited pages continue immediately. Complete encoded SSE frames are limited to 131072 bytes. Pending Netty body writes are bounded to 524288 bytes. The 30000ms stall watchdog tracks incomplete headers/body/trailer write promises; a zero body-byte gauge can still have a pending header or trailer. Pure waiting for model content with no incomplete writes does not trigger this watchdog. These byte limits do not cover kernel/TLS buffers or total connection memory. Oversized stored payloads produce a post-handshake stream.error with EVENT_FRAME_TOO_LARGE and retryable=false. Encoded-frame overflow or stalled writes may close without an error frame, including an incomplete frame; never advance Last-Event-ID for an incomplete event. Closing a subscription does not cancel execution. Optional consumer mode adds explicit cumulative business acknowledgements and at-least-once replay. Register before retention removes needed history. Unacknowledged registered consumers pin cleanup at their minimum ACK; consumers have no automatic expiry, reset or delete API. Multiple connections sharing a consumer share one checkpoint, without exclusive delivery; coordinate business processing before acknowledging a higher event.",
+        "x-stream-default-limits": {
+          "page_bytes": 262144,
+          "max_frame_bytes": 131072,
+          "max_pending_write_bytes": 524288,
+          "write_stall_ms": 30000,
+          "page_events": 64
+        }
+      }
+    },
+    "/api/v2/tasks/{id}/cancel": {
+      "post": {
+        "operationId": "cancelAgentTask",
+        "summary": "Cancel with a task revision and idempotency key",
+        "x-required-scope": "tasks:cancel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelReceipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelTask"
+              },
+              "example": {
+                "expected_revision": 1
+              }
+            }
+          }
+        },
+        "description": "Same task/key/body replays the committed receipt before CAS. New commands with stale revision return 409, even after completion. A matching revision on a terminal task preserves its terminal state. P1 cancels directly, without CANCELLING. At most 128 command receipts/task. An uncertain network response is retried with the original key/body."
+      }
+    },
+    "/api/v2/tasks/{id}/consumers/{consumer}": {
+      "get": {
+        "operationId": "getEventConsumerV2",
+        "security": [
+          {
+            "ApplicationApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "consumer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "description": "Requires tasks:read. Read an already registered consumer; this endpoint does not register it. HTTPS and application/protocol isolation are unchanged.",
+        "responses": {
+          "200": {
+            "description": "Durable consumer checkpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventConsumer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_CONSUMER_ID or INVALID_EVENT_ACK (foreign, zero, malformed or ahead of delivered/event sequence).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "CONSUMER_NOT_FOUND, unknown task, protocol mismatch or application ownership mismatch.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/tasks/{id}/consumers/{consumer}/ack": {
+      "post": {
+        "operationId": "acknowledgeTaskEventsV2",
+        "security": [
+          {
+            "ApplicationApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "consumer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "description": "Requires tasks:read. After committing business updates, event-ID deduplication and the local processing checkpoint in one business transaction, cumulatively acknowledge event_id. ACK is monotonic and idempotent; retry after a lost response. It cannot exceed the storage delivery watermark and cannot acknowledge another task. No Idempotency-Key is needed. Do not ACK merely because EventSource received an event or because one later event completed out of order.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventAcknowledgement"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable consumer checkpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventConsumer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_CONSUMER_ID or INVALID_EVENT_ACK (foreign, zero, malformed or ahead of delivered/event sequence).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "CONSUMER_NOT_FOUND, unknown task, protocol mismatch or application ownership mismatch.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "INPUT_TOO_LARGE: ACK JSON exceeds 1024 UTF-8 bytes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/tasks/{id}/events/ws": {
+      "get": {
+        "operationId": "subscribeTaskEventsWebSocketV2",
+        "summary": "Subscribe to application task events over WebSocket",
+        "security": [
+          {
+            "ApplicationApiKey": []
+          }
+        ],
+        "x-required-scope": "tasks:read",
+        "description": "Receive-only application event WebSocket, not native /ws. Requires a standard WebSocket Upgrade plus exactly one X-API-Key handshake header. The server validates credentials, application/protocol ownership, Last-Event-ID, consumer and capacity before returning 101. No key in URL/query, no Authorization header, and no Sec-WebSocket-Protocol are accepted. Only single-valued preview/consumer query parameters are accepted. Browser WebSocket APIs cannot directly set X-API-Key; use a trusted backend connection. Each complete UTF-8 text frame contains JSON {event,id?,data?,comment?,retry_ms?}. data is unchanged from the equivalent SSE event; IDs have identical replay/ACK semantics. Connected/heartbeat comments use event=stream.comment and no id. Non-persistent snapshots and stream.error have no id; durable v3 task.snapshot baselines do have id. The client must not send application text/binary messages; these close with 1008. Commands and business ACK remain HTTP, including POST /consumers/{consumer}/ack. Closing the socket does not cancel a task. SSE and WebSocket share 8 subscriptions/application and 128/Gateway across v1/v2/v3, 300-second connections and 30-second renewable leases. Reconnect using Last-Event-ID or consumer ACK. Default encoded-frame limit is 131072 UTF-8 bytes, pending-write budget 524288 bytes and write-stall timeout 30000ms; these exclude kernel/TLS buffers. Encoded-frame overflow may close with 1009; stalled writes or transport failures may close without a final error message. Persist a cursor only after a complete message; on 410 replace local state from GET task/result. A WebSocket frame is not a business ACK. preview defaults false; enabling it selects the same unvalidated preview projection as SSE.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Explicit opt-in to unvalidated generation fragments. Never save these fragments as a recipe. Fixed at consumer registration; changing it returns 409 CONSUMER_OPTIONS_MISMATCH. Filtered previews can leave sequence gaps."
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f-]{36}:[1-9][0-9]{0,18}$"
+            },
+            "description": "Exactly one task UUID followed by a colon and a positive committed sequence, e.g. 65e94f97-7d73-4057-bb2a-287ed1383695:3. Must belong to this task and must not exceed its current sequence. Omit for full replay. In consumer mode this header is validated for format/task/high watermark but cannot advance the business ACK or skip unacknowledged events."
+          },
+          {
+            "name": "consumer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "description": "Opt into durable consumption. First subscription registers a stable consumer at sequence zero (maximum 16/task); preview is fixed on registration. Reconnect starts after the persisted business ACK, regardless of Last-Event-ID. Registration after required history was pruned fails with 410."
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "WebSocket Upgrade accepted. Subsequent server messages follow the x-websocket-message-schema; this response has no HTTP JSON body.",
+            "headers": {
+              "Upgrade": {
+                "schema": {
+                  "const": "websocket"
+                }
+              },
+              "Connection": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Upgrade"
+              },
+              "Sec-WebSocket-Accept": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "EVENT_HISTORY_EXPIRED: the requested cursor is older than the retained journal floor. Fetch the task/result snapshot; do not resubmit execution. Only sent before SSE response headers; later expiry is stream.error with retryable=false.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "CONSUMER_OPTIONS_MISMATCH: preview differs from the registered consumer projection.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "CONSUMER_LIMITED (at most 16 consumers/task), STREAM_LIMITED, or request rate limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST, INVALID_EVENT_CURSOR, INVALID_CONSUMER_ID, INVALID_WEBSOCKET_PROTOCOL or invalid Upgrade handshake; v3 also rejects preview=true with PREVIEW_UNSUPPORTED.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "INVALID_API_KEY. Exactly one X-API-Key header is required; URL/subprotocol/Authorization credentials are not supported.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "x-websocket-message-schema": {
+          "$ref": "#/components/schemas/WebSocketMessage"
+        },
+        "x-stream-default-limits": {
+          "page_bytes": 262144,
+          "max_frame_bytes": 131072,
+          "max_pending_write_bytes": 524288,
+          "write_stall_ms": 30000,
+          "page_events": 64,
+          "max_streams_per_application": 8,
+          "max_streams_per_gateway": 128,
+          "connection_seconds": 300,
+          "lease_seconds": 30
+        },
+        "externalDocs": {
+          "description": "Application event transport and replay protocol",
+          "url": "../application-api.md"
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ApplicationApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": "Backend-held application credential. API key rotation does not itself cancel accepted tasks."
+      }
+    },
+    "responses": {
+      "Problem": {
+        "description": "Handled authentication, authorization, validation, conflict, quota or availability error. 429/503 include Retry-After: 1. Framework errors are not guaranteed to use this body.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "CreateTask": {
+        "type": "object",
+        "properties": {
+          "capability_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,100}$"
+          },
+          "capability_version": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,32}$"
+          },
+          "input": {
+            "type": "object",
+            "description": "Validated by the published input schema; serialized input <=4000 UTF-16 code units and <=16000 UTF-8 bytes."
+          },
+          "business_reference": {
+            "type": "object",
+            "maxProperties": 8,
+            "propertyNames": {
+              "pattern": "^[a-zA-Z0-9_.-]{1,64}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "description": "Correlation only; serialized object is limited to 1024 UTF-8 bytes. It does not convey user identity or resource authorization."
+          },
+          "required_features": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "enum": [
+                "read_only_tools",
+                "sandbox_execution",
+                "tool_progress"
+              ]
+            },
+            "description": "Every requested feature must be supported by the selected capability frozen contract, not merely by the deployment. Otherwise admission returns 422 FEATURE_UNSUPPORTED. Idempotent replay retains the original request and task snapshot."
+          },
+          "accepts_interactions": {
+            "type": "array",
+            "maxItems": 0,
+            "items": {
+              "type": "string"
+            }
+          },
+          "deadline_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300,
+            "description": "May only shorten the effective capability, application and execution-profile deadline."
+          },
+          "context_refs": {
+            "type": "array",
+            "maxItems": 4,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/ContextRef"
+            },
+            "description": "Distinct resource IDs, in frozen request order. Aggregate original text <=64000 Unicode code points and <=262144 UTF-8 bytes. Must match the exact application, business tenant and subject. Nonempty references require context:read. Deleted resources reject new binding with 410; accepted tasks retain their references. [] and omitted are equivalent; null is invalid. Full text plus wrapper counts toward execution/model budgets; input remains <=4000 UTF-16 code units and <=16000 UTF-8 bytes."
+          }
+        },
+        "required": [
+          "capability_id",
+          "capability_version",
+          "input"
+        ],
+        "additionalProperties": false,
+        "description": "P1 only. JSON body <=16000 UTF-8 bytes, nesting <=24; duplicate fields and trailing JSON are rejected. Unsupported features yield 422; unknown fields yield 400."
+      },
+      "CancelTask": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "additionalProperties": false
+      },
+      "Task": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "protocol_version": {
+            "const": "2"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "COMPLETED",
+              "FAILED",
+              "CANCELLED",
+              "EXPIRED"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "capability_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,100}$"
+          },
+          "capability_version": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,32}$"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "deadline": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "business_reference": {
+            "type": "object",
+            "maxProperties": 8,
+            "propertyNames": {
+              "pattern": "^[a-zA-Z0-9_.-]{1,64}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "description": "Correlation only; serialized object is limited to 1024 UTF-8 bytes. It does not convey user identity or resource authorization."
+          },
+          "result_status": {
+            "enum": [
+              "PENDING",
+              "VALIDATED",
+              "INVALID"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "type": "object",
+            "properties": {
+              "self": {
+                "type": "string"
+              },
+              "result": {
+                "type": "string"
+              },
+              "events": {
+                "type": "string"
+              },
+              "websocket_events": {
+                "type": "string",
+                "description": "Application event WebSocket URL; authenticate with the X-API-Key handshake header."
+              }
+            },
+            "required": [
+              "self",
+              "result",
+              "events",
+              "websocket_events"
+            ],
+            "additionalProperties": false
+          },
+          "event_sequence": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "last_event_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f-]{36}:(0|[1-9][0-9]{0,18})$"
+          },
+          "min_retained_sequence": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "description": "Highest deleted event sequence plus one. Starts at 1; equals event_sequence + 1 after full journal cleanup. Resume after min_retained_sequence - 1 to read the retained suffix; use last_event_id after replacing local state from a task/result snapshot."
+          },
+          "events_expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0,
+            "description": "Persisted earliest cleanup time in UTC epoch milliseconds. Default v2 retention is seven days after finished_at. Null for active tasks, disabled retention or historical terminal tasks awaiting initialization. Historical initialization grants a full new window. Setting retention to zero pauses cleanup without clearing an existing timestamp; changing retention does not rewrite existing deadlines."
+          },
+          "task_expires_at": {
+            "type": "null"
+          },
+          "idempotency_expires_at": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "id",
+          "protocol_version",
+          "status",
+          "revision",
+          "capability_id",
+          "capability_version",
+          "created_at",
+          "deadline",
+          "business_reference",
+          "result_status",
+          "error",
+          "links",
+          "event_sequence",
+          "last_event_id",
+          "min_retained_sequence",
+          "events_expires_at",
+          "task_expires_at",
+          "idempotency_expires_at"
+        ],
+        "additionalProperties": false,
+        "description": "Current persisted state. P1 has no waiting/CANCELLING state. V40 adds terminal public-event retention; tasks/results/idempotency are not pruned. A snapshot with event_sequence 0 has no usable Last-Event-ID."
+      },
+      "Result": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "validation": {
+            "const": "VALIDATED"
+          },
+          "schema_hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "capability_version": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,32}$"
+          },
+          "data": {
+            "type": "object",
+            "description": "Validated against the published result schema; structure validation is not a business-success receipt."
+          }
+        },
+        "required": [
+          "task_id",
+          "validation",
+          "schema_hash",
+          "capability_version",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "CancelReceipt": {
+        "type": "object",
+        "properties": {
+          "command_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "accepted_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "task": {
+            "$ref": "#/components/schemas/Task"
+          }
+        },
+        "required": [
+          "command_id",
+          "accepted_revision",
+          "task"
+        ],
+        "additionalProperties": false,
+        "description": "Same key and original body replay the original receipt before CAS. The embedded task is the snapshot captured by that command; GET retrieves current state."
+      },
+      "Capability": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,100}$"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,32}$"
+          },
+          "task_protocol_versions": {
+            "type": "array",
+            "items": {
+              "const": "2"
+            },
+            "minItems": 1,
+            "maxItems": 1
+          },
+          "execution_kind": {
+            "const": "agent_task"
+          },
+          "runtime": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "native"
+              },
+              "version": {
+                "const": "1"
+              },
+              "features": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "structured_result",
+                    "tool_calling"
+                  ]
+                },
+                "minItems": 2,
+                "maxItems": 2,
+                "uniqueItems": true
+              },
+              "capabilities": {
+                "type": "object",
+                "properties": {
+                  "streaming": {
+                    "const": true
+                  },
+                  "cancellation": {
+                    "const": true
+                  },
+                  "structured_result": {
+                    "const": true
+                  },
+                  "tool_calling": {
+                    "const": true
+                  },
+                  "interaction": {
+                    "const": false
+                  },
+                  "checkpoint": {
+                    "const": false
+                  },
+                  "handoff": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "streaming",
+                  "cancellation",
+                  "structured_result",
+                  "tool_calling",
+                  "interaction",
+                  "checkpoint",
+                  "handoff"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "kind",
+              "version",
+              "features",
+              "capabilities"
+            ],
+            "additionalProperties": false
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "read_only_tools",
+                "sandbox_execution",
+                "tool_progress"
+              ]
+            },
+            "minItems": 2,
+            "maxItems": 3,
+            "uniqueItems": true,
+            "description": "Contains tool_progress and the features actually present in the frozen tool policy: read_only_tools, sandbox_execution, or both."
+          },
+          "input_schema": {
+            "type": "object"
+          },
+          "result_schema": {
+            "type": "object"
+          },
+          "tool_policy": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "read_only",
+                  "sandbox",
+                  "mixed"
+                ]
+              },
+              "max_calls": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 16
+              },
+              "max_parallel_calls": {
+                "const": 1
+              },
+              "sandbox": {
+                "type": "object",
+                "description": "Present when sandbox_execute is authorized. This public summary omits the deployment image, runtime, and full tool contract.",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "version": {
+                    "type": "string",
+                    "maxLength": 32
+                  },
+                  "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 10000
+                  },
+                  "max_output_bytes": {
+                    "type": "integer",
+                    "minimum": 256,
+                    "maximum": 65536
+                  }
+                },
+                "required": [
+                  "id",
+                  "version",
+                  "timeout_ms",
+                  "max_output_bytes"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "mode",
+              "max_calls",
+              "max_parallel_calls"
+            ],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "enum": [
+                        "sandbox",
+                        "mixed"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "sandbox"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "sandbox"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "interaction_kinds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 0
+          },
+          "limits": {
+            "type": "object",
+            "properties": {
+              "max_task_seconds": {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 300
+              },
+              "max_interaction_seconds": {
+                "const": 0
+              }
+            },
+            "required": [
+              "max_task_seconds",
+              "max_interaction_seconds"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "task_protocol_versions",
+          "execution_kind",
+          "runtime",
+          "features",
+          "input_schema",
+          "result_schema",
+          "tool_policy",
+          "interaction_kinds",
+          "limits"
+        ],
+        "additionalProperties": false
+      },
+      "Problem": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599
+          },
+          "code": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code",
+          "request_id"
+        ],
+        "additionalProperties": false,
+        "description": "Handled application errors. No HTTP retryable field is currently emitted. Framework-level 404/415 errors may use a different shape."
+      },
+      "Snapshot": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "$ref": "#/components/schemas/Task"
+          },
+          "result": {
+            "$ref": "#/components/schemas/Result"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "additionalProperties": false,
+        "description": "Non-journal SSE task.snapshot, without an SSE id or envelope. Result appears only for completed tasks. Replace the local projection rather than appending preview text."
+      },
+      "StreamError": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "retryable"
+        ],
+        "additionalProperties": false,
+        "description": "No SSE id. EVENT_HISTORY_EXPIRED and EVENT_FRAME_TOO_LARGE have retryable=false: fetch task/result and replace local state; do not endlessly retry the same cursor. Transport/encoded-frame failures may close without an error event. An incomplete frame never advances the client cursor."
+      },
+      "PreviewData": {
+        "type": "object",
+        "properties": {
+          "delta": {
+            "type": "string"
+          },
+          "validation": {
+            "const": "UNVALIDATED"
+          }
+        },
+        "required": [
+          "delta",
+          "validation"
+        ],
+        "additionalProperties": false
+      },
+      "ToolStartedData": {
+        "type": "object",
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tool": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "status": {
+            "const": "STARTED"
+          }
+        },
+        "required": [
+          "call_id",
+          "tool",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "ToolCompletedData": {
+        "type": "object",
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tool": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "status": {
+            "const": "COMPLETED"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cached": {
+            "const": true
+          }
+        },
+        "required": [
+          "call_id",
+          "tool",
+          "status",
+          "duration_ms"
+        ],
+        "additionalProperties": false
+      },
+      "ToolFailedData": {
+        "description": "A confirmed tool failure keeps the original FAILED wire shape. Only trusted sandbox execution can emit UNKNOWN with an explicit uncertain-outcome marker. No code, stdout, image or native error is exposed.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "call_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "tool": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "status": {
+                "const": "FAILED"
+              },
+              "duration_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "error": {
+                "const": "TOOL_EXECUTION_FAILED"
+              },
+              "cached": {
+                "const": true
+              }
+            },
+            "required": [
+              "call_id",
+              "tool",
+              "status",
+              "duration_ms",
+              "error"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "tool": {
+                "const": "sandbox_execute"
+              },
+              "status": {
+                "const": "UNKNOWN"
+              },
+              "duration_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "error": {
+                "const": "TOOL_OUTCOME_UNCERTAIN"
+              },
+              "outcome_uncertain": {
+                "const": true
+              }
+            },
+            "required": [
+              "call_id",
+              "tool",
+              "status",
+              "duration_ms",
+              "error",
+              "outcome_uncertain"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "EventEnvelope": {
+        "type": "object",
+        "properties": {
+          "protocol_version": {
+            "const": "2"
+          },
+          "event_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f-]{36}:[1-9][0-9]{0,18}$"
+          },
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sequence": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$"
+          },
+          "task_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "occurred_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "task.accepted",
+              "task.running",
+              "task.queued",
+              "task.preview",
+              "tool.started",
+              "tool.completed",
+              "tool.failed",
+              "task.completed",
+              "task.failed",
+              "task.cancelled",
+              "task.expired"
+            ]
+          },
+          "data": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "protocol_version",
+          "event_id",
+          "task_id",
+          "sequence",
+          "task_revision",
+          "occurred_at",
+          "type",
+          "data"
+        ],
+        "additionalProperties": false,
+        "description": "Persisted event. sequence remains a decimal string, is task-local and matches the suffix of event_id. Tools and previews advance sequence, not task_revision."
+      },
+      "Event": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/EventEnvelope"
+          },
+          {
+            "oneOf": [
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.accepted"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "const": "QUEUED"
+                      }
+                    },
+                    "required": [
+                      "status"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.running"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "const": "RUNNING"
+                      }
+                    },
+                    "required": [
+                      "status"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.queued"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "const": "QUEUED"
+                      }
+                    },
+                    "required": [
+                      "status"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.preview"
+                  },
+                  "data": {
+                    "$ref": "#/components/schemas/PreviewData"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "tool.started"
+                  },
+                  "data": {
+                    "$ref": "#/components/schemas/ToolStartedData"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "tool.completed"
+                  },
+                  "data": {
+                    "$ref": "#/components/schemas/ToolCompletedData"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "tool.failed"
+                  },
+                  "data": {
+                    "$ref": "#/components/schemas/ToolFailedData"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.completed"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "const": "COMPLETED"
+                      },
+                      "result": {
+                        "$ref": "#/components/schemas/Result"
+                      }
+                    },
+                    "required": [
+                      "status",
+                      "result"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.failed"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "const": "FAILED"
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "status",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.cancelled"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "const": "CANCELLED"
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "status",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.expired"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "const": "EXPIRED"
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "status",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "EventConsumer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "consumer_id",
+          "preview",
+          "last_ack_seq",
+          "last_ack_event_id",
+          "delivered_seq",
+          "event_sequence",
+          "min_retained_sequence"
+        ],
+        "properties": {
+          "consumer_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+          },
+          "preview": {
+            "type": "boolean"
+          },
+          "last_ack_seq": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Decimal journal sequence; use a 64-bit integer or arbitrary-precision representation, never a JavaScript Number."
+          },
+          "last_ack_event_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delivered_seq": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Highest journal sequence read from storage for delivery, including filtered positions; not proof of socket receipt or business completion."
+          },
+          "event_sequence": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Decimal journal sequence; use a 64-bit integer or arbitrary-precision representation, never a JavaScript Number."
+          },
+          "min_retained_sequence": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Decimal journal sequence; use a 64-bit integer or arbitrary-precision representation, never a JavaScript Number."
+          }
+        },
+        "description": "Task-scoped durable cumulative business checkpoint, shared across keys of the same application. ACK does not prove external transaction completion; the caller declares that all visible events up to it were durably processed."
+      },
+      "EventAcknowledgement": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "event_id"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "maxLength": 56,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]{0,18}$"
+          }
+        },
+        "description": "Only event_id is accepted. Duplicate JSON keys, trailing JSON, unknown fields and non-string values are rejected. Body is at most 1024 UTF-8 bytes."
+      },
+      "WebSocketMessage": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f-]{36}:[1-9][0-9]{0,18}$"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Event"
+              },
+              {
+                "$ref": "#/components/schemas/Snapshot"
+              },
+              {
+                "$ref": "#/components/schemas/StreamError"
+              }
+            ]
+          },
+          "comment": {
+            "type": "string"
+          },
+          "retry_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "event"
+        ],
+        "additionalProperties": false,
+        "description": "One complete UTF-8 JSON text frame. event is always present; other fields follow the original SSE frame. Comment frames use stream.comment. No id means no cursor advancement. data keeps the original protocol-version-specific SSE payload."
+      },
+      "ContextRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource_id",
+          "revision",
+          "sha256"
+        ],
+        "properties": {
+          "resource_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Copy the upload receipt; current immutable resources use revision 1. A mismatch returns 409 CONTEXT_RESOURCE_CHANGED."
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "SHA-256 of the exact original UTF-8 text bytes; no normalization."
+          }
+        }
+      }
+    },
+    "parameters": {
+      "BusinessTenant": {
+        "name": "X-Agent-Tenant",
+        "in": "header",
+        "required": false,
+        "description": "Opaque identity asserted by the trusted application backend. Must accompany the other business scope header; IDs are case-sensitive. Replay and task operations must retain the original pair. Not an authorization value from business_reference.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$"
+        }
+      },
+      "BusinessSubject": {
+        "name": "X-Agent-Subject",
+        "in": "header",
+        "required": false,
+        "description": "Opaque identity asserted by the trusted application backend. Must accompany the other business scope header; IDs are case-sensitive. Replay and task operations must retain the original pair. Not an authorization value from business_reference.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$"
+        }
+      }
+    }
+  }
+}

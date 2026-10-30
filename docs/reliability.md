@@ -16,7 +16,7 @@
 | ACK | 命令、任务 / 取消意图、事件、Outbox 同事务提交后发送 | ACK 不代表模型执行完成 |
 | 服务端事件 | Session 内连续 server_seq；最终结果和终态先落库再交付 | 供应商未提交到日志的输出恢复 |
 | 断线 | 任务继续运行；重连补发持久事件 | 网络连接本身不断开 |
-| 服务重启 | CREATED 继续执行；无输出且无工具记录的过期 RUNNING 有限次自动重排，其余进入 RECOVERY_REQUIRED | 恢复供应商的在途 ASR / LLM / TTS 解码器 |
+| 服务重启 | 安全的 CREATED 继续执行；准备模式允许且无模型预留 / 工具 / 输出的过期 RUNNING 有限次自动重排，其余进入 RECOVERY_REQUIRED | 恢复供应商的在途 ASR / LLM / TTS 解码器 |
 | 执行隔离 | 单次抢占获胜者、租约续期、execution_epoch 条件写入 | 对未来外部写工具提供天然 exactly-once |
 | Kafka | Outbox、ACK 后标记、失败重试、稳定 event_id | 消费者业务副作用自动幂等 |
 
@@ -101,20 +101,22 @@ stateDiagram-v2
     RUNNING --> FAILED: 模型错误或超时
     RUNNING --> CANCELLED: 取消意图提交
     RUNNING --> RECOVERY_REQUIRED: 租约过期
-    RUNNING --> CREATED: 租约过期且无输出/工具记录，未耗尽恢复次数
+    RUNNING --> CREATED: 准备模式允许且无模型/工具/输出，恢复次数未满
     RECOVERY_REQUIRED --> [*]
     COMPLETED --> [*]
     FAILED --> [*]
     CANCELLED --> [*]
 ```
 
-重试不会把旧终态改回 RUNNING，而是接受一个新的 run.retry 命令并创建新的 run_id / generation。失败、取消及恢复待处理的任务允许显式重试。已有成功 ASR 文本会复用，避免重复识别；否则复用持久 PCM。启用写工具后，新 Run 可能再次执行旧任务已完成的副作用；必须先检查工具台账并使用服务方幂等能力，不能把 retry 当作跨服务 exactly-once。
+重试不会把旧终态改回 RUNNING，而是接受一个新的 run.retry 命令并创建新的 run_id / generation。失败、取消及恢复待处理的任务允许显式重试。已有成功 ASR 文本会复用，避免重复识别；否则复用持久 PCM。新 Run 可能再次调用模型并产生费用，也可能再次执行旧任务已完成的工具副作用；必须先检查模型与工具台账并使用服务方幂等能力，不能把 retry 当作跨服务 exactly-once。
 
 Worker 默认每 100 ms 扫描 CREATED，本实例最多 16 个活动任务，使用虚拟线程执行。抢占、完成与恢复统一按 Session 行锁顺序执行，避免多个 Worker 同时提交同一 Session 的终态。RUNNING 默认租约 10 秒，每 2 秒续期；时间由数据库 CURRENT_TIMESTAMP(3) 提供。
 
 每次阶段更新、转写落库、最终完成或失败，都必须匹配 RUNNING、owner_id、execution_epoch 和未过期租约。取消和恢复会递增 epoch。旧进程即使恢复执行，也无法写入结果。收到 interrupt 后先持久化取消意图，Worker 定时和输出边界检查执行权。ASR、工具规划和最终模型流共享协作取消信号；取消会解除 HTTP 订阅并唤醒等待中的 Worker，释放执行槽，不中断 JDBC 线程。已进入的同步 MCP / Sandbox 调用仍遵循各自的有界超时与结果 fencing；关闭本地 HTTP 订阅也不代表供应商已撤销远端处理或费用。
 
-服务停止时保留在途任务记录，不将其误报为完成。Worker 启动后立即异步扫描，并持续定时检查。无提交输出、无工具台账且未耗尽恢复次数的过期任务，失效旧 epoch 后自动重新排队同一 Run；模型请求可能重做并产生额外费用，旧 token 预留不会清除。其余任务及未完成阶段标为 RECOVERY_REQUIRED，并写入 run.recovery_required 事件，保留现场等待核对。自动重排默认最多 2 次，可通过 AGENT_WORKER_RECOVERY_MAX_RESTARTS 配置或设为 0 关闭。
+服务停止时保留在途任务记录，不将其误报为完成。Worker 启动后立即异步扫描，并持续定时检查。V61 在预算与扩展执行前持久写入 `PREPARING`，纯文本和已声明安全的内置执行链才能标为 `REPLAYABLE`；尚未进入准备的任务为 `UNSTARTED`。只有后两种模式且整个 Run 无模型预留、工具台账、已提交输出并未耗尽恢复次数时，才失效旧 epoch 并自动重排同一 Run。已有模型准入记录即使尚未收到输出，也不自动重做。其余任务及未完成阶段标为 RECOVERY_REQUIRED，并写入 run.recovery_required 事件，保留现场等待核对；旧 token 预留不会清除。自动重排默认最多 2 次，可通过 AGENT_WORKER_RECOVERY_MAX_RESTARTS 配置或设为 0 关闭。
+
+尚未执行的音频任务可以首次运行；进入音频准备后则保守阻断自动重排，不因转写文本已经保存而放开。升级前已运行或已被重排的旧任务缺少准备证明，V61 迁移标为 `UNKNOWN`，不得直接领取重跑。完整模式、升级和扩展声明边界见[任务恢复](task-recovery.md)。
 
 CREATED 与输入在同一事务提交，因此“已 ACK 但尚未开始”的任务可以由重启后的 Worker 接着执行。运行中的供应商请求无法精确续接，页面提供“重新执行（新任务）”。
 

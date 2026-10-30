@@ -6,12 +6,14 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.streamagent.domain.model.ModelSettings;
 import org.streamagent.domain.model.Models;
 import org.streamagent.worker.model.ModelConfiguration;
+import org.streamagent.worker.model.ModelCapacity;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ModelRoleIsolationTest {
     ApplicationContextRunner context(String role,String mode) {
         return new ApplicationContextRunner().withPropertyValues("agent.deployment.role="+role)
             .withUserConfiguration(ModelConfiguration.class)
+            .withBean(ModelCapacity.class,()->org.mockito.Mockito.mock(ModelCapacity.class))
             .withBean(ObjectMapper.class,ObjectMapper::new)
             .withBean(ModelSettings.class,()->{var settings=new ModelSettings();settings.setMode(mode);return settings;});
     }

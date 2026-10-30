@@ -218,7 +218,7 @@ function AssistantMessage() {
         )}
         {run.status === "RECOVERY_REQUIRED" && (
           <p className="run-notice">
-            服务重启中断了这次生成。已保存的内容仍在，可以重新执行为一个新任务。
+            本次执行已中断，已保存的内容仍在。重新执行会创建新任务，可能再次调用模型并计费；涉及工具操作请先核对结果。
           </p>
         )}
         {run.status === "FAILED" && (

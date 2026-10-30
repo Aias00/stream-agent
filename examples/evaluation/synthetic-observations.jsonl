@@ -1,0 +1,20 @@
+{"id": "fact-01", "status": "ok", "hits": [{"fixture": "tasks", "text": "任务受理后返回 task_id，结果通过任务查询接口领取。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "fact-02", "status": "ok", "hits": [{"fixture": "memory", "text": "测试偏好记录的默认有效期为二十四小时。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "fact-03", "status": "ok", "hits": [{"fixture": "knowledge", "text": "测试知识库每个文档最多允许六千字符。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "fact-04", "status": "ok", "hits": [{"fixture": "tasks", "text": "本测试服务的任务租约为四十秒，执行者必须在期限内续租。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "para-01", "status": "ok", "hits": [{"fixture": "tasks", "text": "重复请求沿用同一个幂等键时返回原任务，不创建第二个任务。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "para-02", "status": "ok", "hits": [{"fixture": "transport", "text": "关闭观察连接只停止推送，不自动取消后台任务。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "para-03", "status": "ok", "hits": [{"fixture": "memory", "text": "用户删除偏好后，后续生成不得再次读取该偏好。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "para-04", "status": "ok", "hits": [{"fixture": "knowledge", "text": "查询结果携带来源标识；来源标识不证明模型回答一定正确。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "cross-01", "status": "ok", "hits": [{"fixture": "tasks", "text": "任务受理后返回 task_id，结果通过任务查询接口领取。"}, {"fixture": "tasks", "text": "重复请求沿用同一个幂等键时返回原任务，不创建第二个任务。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "cross-02", "status": "ok", "hits": [{"fixture": "memory", "text": "偏好记录使用 memory_key 标识，每次更新增加 revision。"}, {"fixture": "memory", "text": "用户删除偏好后，后续生成不得再次读取该偏好。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "cross-03", "status": "ok", "hits": [{"fixture": "deployment", "text": "青禾测试服务发布前必须备份数据库并记录构建摘要。"}, {"fixture": "deployment", "text": "发布回滚保留任务记录和事件日志，不通过清空数据库回退。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "cross-04", "status": "ok", "hits": [{"fixture": "transport", "text": "事件使用单调递增 seq，客户端处理完成后提交业务 ACK。"}, {"fixture": "transport", "text": "关闭观察连接只停止推送，不自动取消后台任务。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "ctx-01", "status": "ok", "hits": [{"fixture": "memory", "text": "偏好记录使用 memory_key 标识，每次更新增加 revision。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "ctx-02", "status": "ok", "hits": [{"fixture": "transport", "text": "重连后从已确认序号的下一条开始补发持久事件。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "ctx-03", "status": "ok", "hits": [{"fixture": "knowledge", "text": "知识文档使用 document_id 标识，索引发布前保留旧版本。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "ctx-04", "status": "ok", "hits": [{"fixture": "deployment", "text": "模型配置修改后，需要确认全部执行副本使用相同策略版本。"}], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "oos-01", "status": "ok", "hits": [], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "oos-02", "status": "ok", "hits": [], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "oos-03", "status": "ok", "hits": [], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}
+{"id": "oos-04", "status": "ok", "hits": [], "latency_ms": {"retrieval": 1.0, "total": 1.0}, "generation": {"status": "not_run"}}

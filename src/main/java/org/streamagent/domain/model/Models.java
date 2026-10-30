@@ -4,6 +4,8 @@ import reactor.core.publisher.*;
 import java.util.List;
 
 public interface Models {
+    /** No upstream or other external effects before a durable model reservation; custom adapters must opt in. */
+    default boolean replaySafeBeforeModelAdmission(){return false;}
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     record Message(String role,String content,List<ToolCall> tool_calls,String tool_call_id) {
         public Message(String role,String content){this(role,content,null,null);}

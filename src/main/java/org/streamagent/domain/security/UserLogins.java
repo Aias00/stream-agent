@@ -74,10 +74,11 @@ public class UserLogins {
     PreparedPassword preparePassword(String password){hashOutsideTransaction();requireManagement();return new PreparedPassword(hasher.encode(password));}
     private static void hashOutsideTransaction(){if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("credential hashing requires no outer transaction");}
     public Account create(String tenant,Created request,String actor) {
+        TenantNamespaces.requireUserTenant(tenant);
         return createPrepared(tenant,prepareCreation(request),actor);
     }
     Account createPrepared(String tenant,PreparedCreation prepared,String actor) {
-        requireManagement();
+        TenantNamespaces.requireUserTenant(tenant);requireManagement();
         return governance.tenant(tenant,()->{
             if(organizations.organization(tenant).revision()==0)throw new OrganizationAccess.Missing();
             if(!db.queryForList("SELECT user_id FROM agent_user_account WHERE tenant_id=? AND login_name=?",tenant,prepared.name).isEmpty())throw new Conflict();
@@ -148,7 +149,7 @@ public class UserLogins {
     }
     /** Called only after a server-side OIDC code exchange and ID token verification. */
     Issued oidc(String tenant,String subject,String providerKey,String expectedAccountKey,String sid,long issuedAt,long flowDeadline,long flowEpoch) {
-        available();if(!oidc.enabled() || !oidc.providerKey().equals(providerKey))throw new Rejected(401,"invalid_login");validateSubject(subject);
+        available();requireLoginTenant(tenant);if(!oidc.enabled() || !oidc.providerKey().equals(providerKey))throw new Rejected(401,"invalid_login");validateSubject(subject);
         return store.transaction(()->{lockOidcLifecycle();return governance.tenant(tenant,()->{
             long at=store.now();if(at>=flowDeadline)throw new Rejected(401,"invalid_login");
             if(!db.queryForList("SELECT 1 FROM agent_oidc_logout_event WHERE provider_key=? AND expires_at>? AND issued_at>=? AND (subject_hash IS NULL OR subject_hash=?) AND (sid_hash IS NULL OR sid_hash=?) LIMIT 1",providerKey,at,issuedAt,hash(subject),sid==null?null:hash(sid)).isEmpty())throw new Rejected(401,"invalid_login");
@@ -195,7 +196,7 @@ public class UserLogins {
     }
     static void validateSubject(String subject){if(subject==null || subject.isBlank() || !subject.matches("[\\x20-\\x7e]{1,255}"))throw new IllegalArgumentException("invalid OIDC subject");}
     public Issued password(String tenant,String name,String password,String address,String expectedAccountKey) {
-        available();name=loginName(name);TenantGovernance.validateId(tenant);throttle(tenant,name,address);
+        available();requireLoginTenant(tenant);name=loginName(name);TenantGovernance.validateId(tenant);throttle(tenant,name,address);
         var rows=stored(tenant,name,false);var candidate=rows.isEmpty()?null:rows.getFirst();
         boolean matches=hasher.matches(password,candidate==null?null:candidate.hash());
         if(!matches || candidate==null || !candidate.enabled())throw new Rejected(401,"invalid_login");
@@ -305,6 +306,7 @@ public class UserLogins {
     private LoginSession live(String id,boolean business) {
         available();var rows=db.queryForList("SELECT l.session_id,l.csrf_token,l.tenant_id,l.user_id,l.password_revision,l.revoked,l.expires_at,l.auth_source,l.provider_key,l.subject_hash,a.enabled AS account_enabled,a.password_revision AS current_revision,a.password_change_required,a.display_name,CASE WHEN a.password_hash IS NULL THEN 0 ELSE 1 END AS has_password FROM agent_login_session l JOIN agent_user_account a ON a.tenant_id=l.tenant_id AND a.user_id=l.user_id WHERE l.session_id=?",id);
         if(rows.isEmpty())throw new Rejected(401,"login_session_expired");var row=rows.getFirst();long expiry=((Number)row.get("expires_at")).longValue();
+        if(TenantNamespaces.reserved((String)row.get("tenant_id")))throw new Rejected(401,"login_session_expired");
         boolean federated="oidc".equals(row.get("auth_source"));
         if(federated && (!oidc.enabled() || !oidc.providerKey().equals(row.get("provider_key")) || db.queryForObject("SELECT COUNT(*) FROM agent_oidc_binding WHERE tenant_id=? AND user_id=? AND provider_key=? AND subject_hash=?",Integer.class,row.get("tenant_id"),row.get("user_id"),row.get("provider_key"),row.get("subject_hash"))!=1))throw new Rejected(401,"login_session_expired");
         boolean change=!federated && ((Number)row.get("password_change_required")).intValue()==1;
@@ -331,6 +333,7 @@ public class UserLogins {
         return new Issued(Map.of("accessToken",token,"expiresAt",expiry,"csrfToken",session.csrf(),"passwordChangeRequired",false,"accountKey",SessionSecurity.accountKey(new SessionSecurity.Identity(session.tenant(),session.user(),Set.of(),Map.of(),0))),cookie);
     }
     private Set<String> permissions(Stored account) {
+        requireLoginTenant(account.tenant());
         var blocked=db.queryForObject("SELECT COUNT(*) FROM agent_identity_block WHERE tenant_id=? AND (user_id='' OR user_id=?)",Integer.class,account.tenant(),account.user());if(blocked>0)throw new Rejected(401,"invalid_login");
         var identity=new SessionSecurity.Identity(account.tenant(),account.user(),organizations.loginPermissions(account.tenant(),account.user()),Map.of(),Long.MAX_VALUE);
         return policies.effective(identity).permissions();
@@ -375,13 +378,14 @@ public class UserLogins {
     }
     long oidcLoginEpoch(String tenant){return LoginEpoch.current(db,tenant);}
     void oidcStartThrottle(String tenant,String address) {
-        TenantGovernance.validateId(tenant);
+        requireLoginTenant(tenant);TenantGovernance.validateId(tenant);
         boolean accepted=store.transaction(()->{
             long at=store.now();if(!bucket(hash("oidc-address:"+address),at,60000,settings.attemptsPerAddress()))return false;
             return bucket(hash("oidc-tenant:"+tenant),at,60000,settings.attemptsPerAddress());
         });if(!accepted)throw new Rejected(429,"login_rate_limited");
     }
     private void sessionCsrf(LoginSession session,String csrf){if(csrf==null || !MessageDigest.isEqual(session.csrf().getBytes(StandardCharsets.UTF_8),csrf.getBytes(StandardCharsets.UTF_8)))throw new Rejected(403,"invalid_login_csrf");}
+    private static void requireLoginTenant(String tenant){if(TenantNamespaces.reserved(tenant))throw new Rejected(401,"invalid_login");}
     private void checkExpected(Stored account,String expected){if(expected!=null && !expected.isEmpty() && !key(account).equals(expected))throw new Rejected(409,"login_account_changed");}
     private String key(Stored account){return SessionSecurity.accountKey(new SessionSecurity.Identity(account.tenant(),account.user(),Set.of(),Map.of(),0));}
     private void available(){if(!enabled())throw new Rejected(404,"user_login_disabled");}

@@ -1,0 +1,104 @@
+package org.streamagent.infrastructure.observability;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import java.util.*;
+
+/** Best-effort, bounded tracing of durable task boundaries. Never the task's state authority. */
+@Component
+public class TaskTelemetry {
+    public record Link(String parent,Map<String,String> attributes,long createdAt,long queuedAt) {
+        public Link {parent=ExecutionTelemetry.validParent(parent)?parent:"";attributes=attributes==null?Map.of():Map.copyOf(attributes);}
+    }
+    public record OutputPosition(long sequence,long firstOutputAt){}
+    public record CompletionState(String runStatus,String resultValidation,boolean epochMatches){}
+    private final JdbcTemplate db;
+    private final ExecutionTelemetry telemetry;
+    public TaskTelemetry(JdbcTemplate db,ExecutionTelemetry telemetry){this.db=db;this.telemetry=telemetry;}
+    public static Link emptyLink(String parent){return new Link(parent,Map.of(),0,0);}
+    public String context(){try{return telemetry.context();}catch(RuntimeException failure){return "";}}
+
+    /** Called only with an internally owned or already-authorized run, once per boundary, never per token. */
+    public Link loadRun(String runId) {
+        try {
+            var rows=db.queryForList("""
+                SELECT r.trace_parent,r.session_id,r.created_at,r.execution_epoch,
+                       t.task_id,t.client_id,t.protocol_version,w.workflow_id,w.node_id,w.node_kind,w.round_no,p.execution_mode,
+                       (SELECT MAX(j.occurred_at) FROM agent_run_transition j
+                        WHERE j.run_id=r.run_id AND j.kind='RUN' AND j.to_status='CREATED') AS queued_at
+                FROM agent_run r LEFT JOIN agent_api_task t ON t.run_id=r.run_id
+                LEFT JOIN agent_api_workflow_node w ON w.task_id=t.task_id
+                LEFT JOIN agent_api_workflow p ON p.workflow_id=w.workflow_id WHERE r.run_id=?
+                """,runId);
+            if(rows.isEmpty())return emptyLink("");var row=rows.getFirst();var tags=new LinkedHashMap<String,String>();
+            tags.put("run.id",runId);tags.put("session.id",(String)row.get("session_id"));
+            tags.put("execution.epoch",row.get("execution_epoch").toString());
+            tags.put("langfuse.observation.metadata.run_id",runId);
+            tags.put("langfuse.observation.metadata.execution_epoch",row.get("execution_epoch").toString());
+            if(row.get("task_id")!=null) {
+                tags.put("api.task_id",row.get("task_id").toString());tags.put("api.client_id",row.get("client_id").toString());
+                tags.put("api.protocol_version",row.get("protocol_version").toString());
+                tags.put("langfuse.observation.metadata.task_id",row.get("task_id").toString());
+                tags.put("langfuse.observation.metadata.client_id",row.get("client_id").toString());
+                tags.put("langfuse.observation.metadata.protocol_version",row.get("protocol_version").toString());
+                tags.put("langfuse.trace.metadata.task_id",row.get("task_id").toString());
+            }
+            if(row.get("workflow_id")!=null) {
+                tags.put("workflow.id",row.get("workflow_id").toString());tags.put("workflow.node_id",row.get("node_id").toString());
+                tags.put("langfuse.trace.metadata.workflow_id",row.get("workflow_id").toString());
+                tags.put("langfuse.observation.metadata.workflow_id",row.get("workflow_id").toString());
+                tags.put("langfuse.observation.metadata.workflow_node_id",row.get("node_id").toString());
+                tags.put("execution.mode",row.get("execution_mode").toString());tags.put("workflow.node_kind",row.get("node_kind").toString());
+                tags.put("workflow.round",row.get("round_no").toString());
+                tags.put("langfuse.observation.metadata.execution_mode",row.get("execution_mode").toString());
+            }
+            long created=((Number)row.get("created_at")).longValue();
+            long queued=row.get("queued_at") instanceof Number value?value.longValue():created;
+            return new Link((String)row.get("trace_parent"),tags,created,queued);
+        }catch(RuntimeException unavailable){return emptyLink("");}
+    }
+    public OutputPosition outputPosition(String runId,long epoch) {
+        try {
+            var rows=db.queryForList("SELECT output_seq,first_output_at FROM agent_run WHERE run_id=? AND execution_epoch=?",runId,epoch);
+            if(rows.isEmpty())return null;var row=rows.getFirst();
+            return new OutputPosition(((Number)row.get("output_seq")).longValue(),((Number)row.get("first_output_at")).longValue());
+        }catch(RuntimeException unavailable){return null;}
+    }
+    public CompletionState completionState(String runId,long epoch) {
+        try {
+            var rows=db.queryForList("SELECT r.status,r.execution_epoch,t.result_status FROM agent_run r LEFT JOIN agent_api_task t ON t.run_id=r.run_id WHERE r.run_id=?",runId);
+            if(rows.isEmpty())return null;var row=rows.getFirst();
+            return new CompletionState((String)row.get("status"),Objects.toString(row.get("result_status"),""),((Number)row.get("execution_epoch")).longValue()==epoch);
+        }catch(RuntimeException unavailable){return null;}
+    }
+    public Observation start(String operation,Link link){return start(operation,link,Map.of());}
+    public Observation start(String operation,Link link,Map<String,String> extra) {
+        Link selected=link==null?emptyLink(""):link;
+        try {
+            var tags=attributes(selected,extra);
+            return new Observation(telemetry.detached(operation,selected.parent(),tags),selected.parent());
+        }catch(RuntimeException unavailable){return new Observation(null,selected.parent());}
+    }
+    private static Map<String,String> attributes(Link link,Map<String,String> extra) {
+        var tags=new HashMap<>(link.attributes());tags.put("langfuse.observation.type","span");tags.putAll(extra);return tags;
+    }
+    public void interval(String operation,Link link,Map<String,String> extra,long startedAt,long finishedAt) {
+        if(startedAt<=0 || finishedAt<startedAt)return;
+        Observation span=null;
+        try {
+            span=new Observation(telemetry.detachedAt(operation,link.parent(),attributes(link,extra),startedAt),link.parent());
+            span.closeAt(finishedAt);
+        }catch(RuntimeException unavailable){if(span!=null)span.close();}
+    }
+    public static final class Observation implements AutoCloseable {
+        private final ExecutionTelemetry.Scope span;private final String fallback;
+        private Observation(ExecutionTelemetry.Scope span,String fallback){this.span=span;this.fallback=fallback;}
+        public String parent(){try{return span==null?fallback:span.parent();}catch(RuntimeException unavailable){return fallback;}}
+        public void tag(String key,String value){try{if(span!=null)span.tag(key,value);}catch(RuntimeException ignored){}}
+        /** Do not export exception messages, request payloads, credentials or consumer names. */
+        public void error(Throwable failure){try{if(span!=null)span.error("operation_failed");}catch(RuntimeException ignored){}}
+        public void cancelled(){try{if(span!=null)span.cancelled();}catch(RuntimeException ignored){}}
+        @Override public void close(){try{if(span!=null)span.close();}catch(RuntimeException ignored){}}
+        private void closeAt(long finishedAt){try{if(span!=null)span.closeAt(finishedAt);}catch(RuntimeException ignored){}}
+    }
+}

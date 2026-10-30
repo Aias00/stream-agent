@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.security.oauth2.jwt.*;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.streamagent.infrastructure.persistence.DurableStore;
+import org.streamagent.infrastructure.persistence.DatabaseClock;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -36,20 +37,39 @@ public class SessionSecurity {
     public SessionSecurity(JdbcTemplate db,ObjectMapper json,boolean enabled,String secret,String issuer,String audience) {
         this(db,json,enabled,secret,issuer,audience,"","tenant_id","scope");
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.access.ApiAccess> apiClients;
+    private org.streamagent.domain.access.ApiAccess api(){return apiClients==null?null:apiClients.getIfAvailable();}
+    /** API service expiry is the DB-created task deadline; external identities retain JWT/login time. */
+    private long identityTime(Identity identity) {
+        var access=api();
+        return access!=null && access.serviceIdentity(identity)?DatabaseClock.now(db):System.currentTimeMillis();
+    }
+    private boolean expired(Identity identity){return identity.expiresAt()<=identityTime(identity);}
+    /** Only durable business authority is checked here; local execution availability is checked before claim separately. */
+    public boolean serviceClaimAllowed(String session) {
+        var access=api();if(access==null || !access.serviceSession(session))return true;
+        try{require(session,"runs:execute");return true;}catch(DurableStore.ProtocolException|org.streamagent.domain.access.ApiProblem denied){access.rejectedClaim(session);return false;}
+    }
     private final String tenantClaim,scopeClaim;
     public SessionSecurity(JdbcTemplate db,ObjectMapper json,@Value("${agent.auth.enabled:false}")boolean enabled,
         @Value("${agent.auth.jwt-secret:}")String secret,@Value("${agent.auth.issuer:}")String issuer,@Value("${agent.auth.audience:}")String audience,@Value("${agent.auth.jwk-set-uri:}")String jwks,
         @Value("${agent.auth.tenant-claim:tenant_id}")String tenantClaim,@Value("${agent.auth.scope-claim:scope}")String scopeClaim) {
         this(db,json,enabled,secret,issuer,audience,jwks,tenantClaim,scopeClaim,false);
     }
-    @org.springframework.beans.factory.annotation.Autowired
     public SessionSecurity(JdbcTemplate db,ObjectMapper json,@Value("${agent.auth.enabled:false}")boolean enabled,
         @Value("${agent.auth.jwt-secret:}")String secret,@Value("${agent.auth.issuer:}")String issuer,@Value("${agent.auth.audience:}")String audience,
         @Value("${agent.auth.jwk-set-uri:}")String jwks,@Value("${agent.auth.tenant-claim:tenant_id}")String tenantClaim,@Value("${agent.auth.scope-claim:scope}")String scopeClaim,
         @Value("${agent.login.enabled:false}")boolean loginEnabled) {
+        this(db,json,enabled,secret,issuer,audience,jwks,tenantClaim,scopeClaim,loginEnabled,false);
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public SessionSecurity(JdbcTemplate db,ObjectMapper json,@Value("${agent.auth.enabled:false}")boolean enabled,
+        @Value("${agent.auth.jwt-secret:}")String secret,@Value("${agent.auth.issuer:}")String issuer,@Value("${agent.auth.audience:}")String audience,
+        @Value("${agent.auth.jwk-set-uri:}")String jwks,@Value("${agent.auth.tenant-claim:tenant_id}")String tenantClaim,@Value("${agent.auth.scope-claim:scope}")String scopeClaim,
+        @Value("${agent.login.enabled:false}")boolean loginEnabled,@Value("${agent.api.enabled:false}")boolean apiEnabled) {
         this.db=db;this.json=json;this.enabled=enabled;this.tenantClaim=tenantClaim;this.scopeClaim=scopeClaim;
         if(!enabled){decoder=null;return;}
-        if(loginEnabled && secret.isBlank() && issuer.isBlank() && audience.isBlank() && jwks.isBlank()){decoder=null;return;}
+        if((loginEnabled || apiEnabled) && secret.isBlank() && issuer.isBlank() && audience.isBlank() && jwks.isBlank()){decoder=null;return;}
         if(issuer.isBlank() || audience.isBlank() || tenantClaim.isBlank() || scopeClaim.isBlank())throw new IllegalArgumentException("identity issuer, audience and claim names required");
         if(!jwks.isBlank()) {
             var uri=java.net.URI.create(jwks);String host=uri.getHost();
@@ -77,10 +97,11 @@ public class SessionSecurity {
     }
     public Identity requireCaller(String session,Identity caller,String permission,boolean allowExpiredStored) {
         if(!enabled)return new Identity("","",Set.of(),Map.of(),0);
-        if(caller==null || !validId(caller.tenant()) || !validId(caller.user()) || caller.expiresAt()<=System.currentTimeMillis())throw denied();
+        if(caller==null || !validId(caller.tenant()) || !validId(caller.user()))throw denied();
+        long at=identityTime(caller);if(caller.expiresAt()<=at)throw denied();
         var rows=db.queryForList("SELECT tenant_id,user_id,identity_expires_at,agent_id FROM agent_session WHERE session_id=?",session);
         if(rows.isEmpty())throw denied();var owner=rows.getFirst();long expiry=((Number)owner.get("identity_expires_at")).longValue();
-        if(!caller.tenant().equals(owner.get("tenant_id")) || !caller.user().equals(owner.get("user_id")) || expiry<0 || !allowExpiredStored && expiry<=System.currentTimeMillis())throw denied();
+        if(!caller.tenant().equals(owner.get("tenant_id")) || !caller.user().equals(owner.get("user_id")) || expiry<0 || !allowExpiredStored && expiry<=identityTime(caller))throw denied();
         checkBlocked(caller);
         var effective=effective(caller,(String)owner.get("agent_id"));
         requireKnowledgeDependencies(session,effective,(String)owner.get("agent_id"));
@@ -92,6 +113,7 @@ public class SessionSecurity {
         return effective(identity,null);
     }
     private Identity effective(Identity identity,String agent) {
+        var access=api();if(access!=null && access.serviceIdentity(identity)){access.requireServiceAgent(identity,agent);return identity;}
         var org=organizations==null?null:organizations.getIfAvailable();
         var effective=org==null?identity:org.effective(identity,agent);
         var policies=userPolicies==null?null:userPolicies.getIfAvailable();
@@ -131,7 +153,7 @@ public class SessionSecurity {
             if(decoder==null)throw denied();
             var jwt=decoder.decode(bearer.substring(7));
             String tenant=jwt.getClaimAsString(tenantClaim),user=jwt.getSubject();
-            if(!validId(tenant) || !validId(user) || jwt.getExpiresAt()==null || !jwt.getExpiresAt().isAfter(Instant.now()))throw denied();
+            if(!validId(tenant) || TenantNamespaces.reserved(tenant) || !validId(user) || jwt.getExpiresAt()==null || !jwt.getExpiresAt().isAfter(Instant.now()))throw denied();
             if(local!=null && local.isApplicationSubject(tenant,user))throw denied();
             var permissions=new HashSet<String>();Object scopes=jwt.getClaims().get(scopeClaim);
             if(scopes!=null){
@@ -151,6 +173,11 @@ public class SessionSecurity {
     public static DurableStore.ProtocolException denied(){return new DurableStore.ProtocolException("unauthorized",0);}
     public void checkBlocked(Identity identity) {
         if(!enabled)return;
+        // Persisted pre-upgrade user sessions need the same boundary as fresh
+        // JWTs. Only internally created, separately validated service identities
+        // may use the application namespace.
+        var access=api();
+        if(TenantNamespaces.reserved(identity.tenant()) && (access==null || !access.serviceIdentity(identity)))throw denied();
         var local=logins==null?null:logins.getIfAvailable();
         if(identity.loginSession()!=null){if(local==null || !local.enabled())throw denied();try{local.requireLive(identity);}catch(UserLogins.Rejected ex){throw denied();}}
         else if(local!=null && local.isApplicationSubject(identity.tenant(),identity.user()))throw denied();
@@ -159,7 +186,7 @@ public class SessionSecurity {
     }
     public void bind(String session,Identity identity) {
         if(!enabled)return;
-        if(identity==null || !validId(identity.tenant()) || !validId(identity.user()) || identity.expiresAt()<=System.currentTimeMillis())throw denied();
+        if(identity==null || !validId(identity.tenant()) || !validId(identity.user()) || expired(identity))throw denied();
         checkBlocked(identity);
         requireAgent(identity,db.queryForObject("SELECT agent_id FROM agent_session WHERE session_id=?",String.class,session));
         try {db.update("UPDATE agent_session SET tenant_id=?,user_id=?,identity_json=?,identity_expires_at=?,login_session_id=? WHERE session_id=?",identity.tenant(),identity.user(),json.writeValueAsString(identity),identity.expiresAt(),identity.loginSession(),session);}
@@ -175,10 +202,17 @@ public class SessionSecurity {
             try {var identity=json.readValue(r.getString(3),Identity.class);if(!identity.tenant().equals(r.getString(1)) || !identity.user().equals(r.getString(2)) || identity.expiresAt()!=r.getLong(4) || !Objects.equals(identity.loginSession(),r.getString(6)))throw denied();return new StoredIdentity(identity,r.getString(5));}
             catch(Exception ex){throw denied();}
         },session);
-        if(rows.isEmpty() || rows.getFirst().identity().expiresAt()<=System.currentTimeMillis())throw denied();
+        if(rows.isEmpty() || expired(rows.getFirst().identity()))throw denied();
         var identity=rows.getFirst().identity();
         checkBlocked(identity);
-        var effective=effective(identity,rows.getFirst().agent());
+        var access=api();
+        Identity effective;
+        if(access!=null && access.serviceIdentity(identity)) {
+            // Session validation already checks the live application/agent grant.
+            // Service identities have no additional native-user policy projection.
+            access.requireServiceSession(session,identity,rows.getFirst().agent());
+            effective=identity;
+        }else effective=effective(identity,rows.getFirst().agent());
         var run=CURRENT_RUN.get();
         if(run!=null && run.session().equals(session)) {
             var capped=new HashSet<>(effective.permissions());capped.retainAll(run.permissions());
@@ -189,8 +223,8 @@ public class SessionSecurity {
     }
     public boolean allowsAgent(Identity identity,String agent) {
         if(!enabled)return true;
-        if(identity==null || !validId(identity.tenant()) || !validId(identity.user()) || identity.expiresAt()<=System.currentTimeMillis() || agent==null || !agent.matches("[A-Za-z0-9_-]{1,64}"))return false;
-        try{checkBlocked(identity);var org=organizations==null?null:organizations.getIfAvailable();if(org!=null && !org.allowsAgent(identity,agent))return false;var policies=userPolicies==null?null:userPolicies.getIfAvailable();return policies==null || policies.allowsAgent(identity,agent);}
+        if(identity==null || !validId(identity.tenant()) || !validId(identity.user()) || expired(identity) || agent==null || !agent.matches("[A-Za-z0-9_-]{1,64}"))return false;
+        try{checkBlocked(identity);var access=api();if(access!=null && access.serviceIdentity(identity)){access.requireServiceAgent(identity,agent);return true;}var org=organizations==null?null:organizations.getIfAvailable();if(org!=null && !org.allowsAgent(identity,agent))return false;var policies=userPolicies==null?null:userPolicies.getIfAvailable();return policies==null || policies.allowsAgent(identity,agent);}
         catch(DurableStore.ProtocolException ex){return false;}
     }
     public void requireAgent(Identity identity,String agent){if(!allowsAgent(identity,agent))throw denied();}
@@ -198,6 +232,13 @@ public class SessionSecurity {
     public boolean allowsTool(String session,String name,boolean writes){
         if(!enabled)return true;var identity=identity(session);
         String resource= switch(name){case "knowledge_search" -> "knowledge:read";case "memory_search" -> "memory:read";case "memory_put" -> "memory:write";default -> "";};
+        var access=api();
+        // Isolated code execution is the only service-side write-shaped operation.
+        // Its complete policy is frozen and rechecked; no generic write grant is minted.
+        if(access!=null && access.serviceIdentity(identity)) {
+            if(!"2".equals(identity.profile().get("api_protocol_version")) || !resource.isEmpty())return false;
+            if(writes)return identity.permissions().contains("tool:"+name) && access.allowsServiceSandbox(identity,name);
+        }
         return (resource.isEmpty() || identity.permissions().contains(resource)) && identity.permissions().contains("tool:"+name) && (!writes || identity.permissions().contains("tools:write"));
     }
     public void requireTool(String session,String name,boolean writes){if(!allowsTool(session,name,writes))throw denied();}

@@ -1,5 +1,547 @@
 # 企业级能力首版验收记录
 
+## 2026-10-30 检索策略目录选择
+
+能力发布增加按应用选择已启用检索策略版本，支持应用分页、目录刷新和清除绑定。切换应用清空策略引用，按应用原文再次过滤目录响应，停用版本不提供选择。保留手填入口及服务端发布授权检查。16 项浏览器回归与前端构建通过，包含跨应用切换和停用版本过滤。本轮仅前端修改，后端测试沿用 V62 全量记录；打包使用 skipTests。
+
+已备份并重启至 `20261030-021208-application-rag`，数据库仍 V62，SHA-256 `2520f8809799dfcb0c0cb5f10efc39124e32966998a25858f98514e0d5a8a06d`；本机及 Tailscale readiness / liveness 正常，38 份历史资料仍保留正文，两个业务后端健康。
+
+## 2026-10-30 应用知识管理页面
+
+接入应用页面新增知识库创建与修改、Agent 白名单、三种资料范围、文档导入删除、策略 JSON 发布、复制新版本及启停。切换资料范围会清除旧选择，写入携带当前库 revision；策略所属应用不能在页面越权修改，变更继续由管理员 Cookie / CSRF API 校验。删除与停用提供影响确认。
+
+浏览器回归 12/12、前端类型检查及构建通过；本轮仅前端改动，后端沿用此前全量 1,812 项验证，打包使用 skipTests，没有将打包记为测试。已备份并重启至 `20261030-015343-application-rag`，数据库仍 V62，SHA-256 `9d56211648be2ba03452361ed7ab0ccac1c4ce55cf07340f4d131a29972bb9b0`。本机与 Tailscale 健康正常，38 份上下文资料仍保留正文，两个业务应用知识目录保持为空；未自动导入真实业务资料或改绑能力。
+
+## 2026-10-30 应用知识库与版本化检索策略
+
+V62 新增应用知识库、资料与分块、不可变检索策略版本、任务知识依赖表。资料按 APPLICATION / TENANT / SUBJECT 分区，先用应用及业务身份过滤，再在有界分块集合内做 BM25。业务身份通过摘要定位并精确比较原文，避免 MySQL collation 混淆大小写。管理员通过独立 Cookie / Origin / CSRF 管理资料和策略；业务任务沿用既有 API Key 和请求字段，不接受任意知识库或策略覆盖。
+
+能力发布冻结完整策略，v1/v2、三种 v3 模式与展开子流程均保留绑定；旧无绑定定义的 JSON/hash 保持。父流程受理、子任务派生和执行会话门禁均检查实时授权。停用策略、收紧库授权或删除资料，在应用门禁内终止已绑定依赖的活动叶子 Run；删除按资料作用域过滤，父流程及已完成子结果保持既有恢复与复用语义。新策略版本或新增文档不取消已受理任务，实际检索使用当时可见资料并记录库版本。受理时保存依赖，执行时校验依赖完整性，查询由显式会话索引支持。
+
+文档按标题、来源、正文及业务作用域对活跃记录去重；响应丢失后可用原 revision 重放完全相同输入。删除清正文和分块、保留有界墓碑，当前 revision 可以显式重导为新 ID。配额、revision、文档和索引处于同一事务；不改变原生知识权限和 `context_refs`。检索组件缺失或 RAG 总开关关闭时明确失败，最终上下文裁掉的引用也从来源映射移除。trace 包含应用检索策略 ID/版本，持久审计保存来源与摘要而不保存正文或查询。
+
+第一批相关后端回归 **60/60** 通过；数据库、发布、真实 HTTP、上下文、身份和分布式部署专项 **50/50** 通过。最后增加依赖索引并减少实时授权的重复查询后，存储与上下文专项 **22/22** 通过，其中存储包含 H2 + MySQL 8.4.13 的 18 次数据库场景及 1 项配置校验，另有 3 项 H2 上下文边界。各轮存在重复用例，不合并为独立总数。MySQL 测试 schema、独立容器和匿名卷已清理。
+
+真实 HTTP 模型 fixture 验证 v1/v2/v3 子任务实际携带授权资料、租户大小写和用户隔离、任务幂等不再次调用模型；模型已收到资料后停用策略，会取消上游响应、拒绝滞后输出及完成，并只发布一次公开终态。所有资料和模型响应均为合成内容，没有调用真实供应商。新增 Context 专项还覆盖组件缺失、总开关关闭及实际命中被最终预算裁空。发布表单浏览器回归 **14/14** 通过，前端类型检查、构建与许可证收集成功；四份 OpenAPI 的 **503** 个本地引用及路径参数校验通过。
+
+首轮全量发现新增策略校验对旧执行能力探测使用的无绑定局部定义过严，导致 4 项旧测试错误。已恢复无绑定的构造器行为，同时保留策略引用与快照必须匹配的约束；相关兼容与发布回归 **26/26** 通过。首轮日志单独保留为 `application-rag-full-verify-initial.log` / `.json`。
+
+最终全量 `mvn verify` 成功：**1,812 项，1,772 通过、40 环境相关跳过、0 失败 / 错误**，耗时 8 分 16 秒，独立 Redis 已停止。第二轮全量曾出现 SandboxApplicationHttpTest 6 项队列等待超时；同一代码单独重跑 7/7、最终全量 7/7 均通过，偶发超时原因尚未确定，原日志保留为 `application-rag-full-verify-second.log` / `.json`，不将重跑视为已定位根因。
+
+中台已备份并升级至 **`20261030-005105-application-rag`**，数据库 **V62**，JAR SHA-256：`3419bfeb1f426cd7cbcd84d15cb9a0d8efd03bfd12bc8e3af08fe65db0f426ab`。本机和 Tailscale HTTPS readiness / liveness 均为 UP，原配置与启动参数保持；18 条历史任务结果与 SSE 终态、78 项业务检查和 14 项数据 / 配置保留检查通过，38 份资源元数据一致且仍保留正文。两个应用的新知识目录可读且为空，没有自动配置或改绑业务能力，没有新增真实模型任务。最终回执为 `application-rag-final-verification.json`，离线备份位于 `backups/pre-application-rag-20261030-005105`。
+
+实现、配置示例和首版边界见[应用 RAG](application-rag.md)。本轮只实现托管词法检索；向量、重排、外部检索连接器、业务侧资料写入 API 以及完整知识管理页面尚未实现。策略冻结不等于资料快照，已送往模型的正文无法撤回，历史完成结果不因资料删除而重写。
+
+## 2026-10-29 执行准备门禁与模型准入后的崩溃恢复
+
+V61 为 Run 增加 `recovery_mode`。Worker 在打开模型预算、技能或执行扩展前先持久标记 PREPARING；只有纯文本、实际 Native 运行时及模型 / 工具 / 上下文链均声明可安全重放后才标记 REPLAYABLE。未进入执行准备的 UNSTARTED 任务仍可自动恢复；已有任何模型预留（包括摘要、旧 epoch 或尚未订阅请求）、工具记录、输出或未知准备状态时转 RECOVERY_REQUIRED，保留原现场与许可，不从头调用模型。模式变更均受 owner / epoch / 活跃租约校验，容量等待不能清除不安全的准备标记。
+
+迁移将旧 RUNNING 与已领取过的旧 CREATED 标为 UNKNOWN；后续恢复或领取会保守隔离，真正未领取的旧队列仍可执行。应用 API 保持原任务 FAILED / task.failed，SDK 与业务端不自动创建新意图；原生显式重试创建新 Run，界面提示可能再次调用模型和计费。没有应用任务适配器或事件投影器的节点跳过应用终态处理；组件齐全但模型不兼容的节点仍优先处理原 task deadline，避免漏发公开终态。
+
+相关既有回归 **71/71** 通过，新增 Worker 场景 **5/5** 通过：技能打开前门禁已提交、安全上下文可由另一 Worker 恢复、真实 ASR HTTP 在途禁止重跑、失去执行权后不调用扩展、异常清理阶段仍保留不安全门禁。单独的真实子 JVM 强杀测试 **1/1** 通过：同一 compatible HTTP fixture 重启后请求总数仍为 1，原任务进入 RECOVERY_REQUIRED，没有自动重排、输出或伪造完成。
+
+最终持久化专项在 **H2 + MySQL 8.4.13 共 20/20** 通过，覆盖 V60→V61 迁移、模式事务和 fencing、全部模型历史阻断、许可与预留保留、独立事务准入 / 恢复竞争、缺失 API 投影器、原期限优先与唯一公开终态；API 期限专项另 **12/12** 通过。并发场景使用受控数据库时钟推进租约，不通过更新被外键锁住的 Run 来模拟时间。测试 schema、独立 MySQL 容器及匿名卷已清理。前端类型检查、构建与许可证收集成功。
+
+最终全量 `mvn verify` 成功：**1,777 项，1,737 通过、40 环境相关跳过、0 失败 / 错误**，耗时 9 分 24 秒。全量使用 H2 和独立 Redis，MySQL 以以上专项证据为准；跳过未计作通过，测试 Redis 已停止。JAR 内 V61 迁移、持久客户端脚本及全部前端制品与当前构建一致，无旧版本前端散列文件混入。全量日志及回执为私有运行目录下的 `replay-guard-full-verify.log` / `.json`。
+
+中台已备份并升级至 **`20261029-230715-replay-guard`**，数据库 **V61**，JAR SHA-256：`6351687aaddd4c765c9aa012a1231aaa7e491fc44d47b7dcbcce64f26752ede0`。原环境文件与启动参数已核对，共享模型容量治理和正文回收仍关闭；本机及 Tailscale HTTPS readiness / liveness 均为 UP。18 条 Interview / Food 历史任务的正式结果与 SSE 终态、78 项业务 API 检查和 14 项数据 / 配置保留检查全部通过，38 份历史上下文资源元数据一致且仍保留正文。没有创建新的真实模型任务，也没有重启两个业务后端。最终回执为 `replay-guard-final-verification.json`，离线备份位于 `backups/pre-replay-guard-20261029-230715`。
+
+该能力阻止已知或未证明安全的整任务自动重放，不是模型 Token 检查点，也不保证供应商 exactly-once。扩展必须如实声明安全能力，模型与工具仍须先经过持久准入；显式新 Run 重试仍可能产生新的调用。原生会话恢复语义、应用映射及升级限制见[任务恢复](task-recovery.md)。
+
+## 2026-10-29 共享模型容量持久等待
+
+V60 在原 Run 保存最早领取时间、首次等待的绝对截止时间和等待次数。临时并发满额至少退避 1 秒，当前 RPM / TPM 耗尽等待持久窗口结束；单请求预留超过整个 TPM 立即失败。仅在首次请求尚未获准、没有历史模型预留 / 工具 / 输出 / 原始音频、且实际执行器及扩展调用链明确可重放时，才把原任务退回 `CREATED` / `QUEUED`。保持 task ID、幂等键及父工作流引用，关闭旧 attempt / stage 并提升 epoch；释放执行名额，保留 pending 配额。
+
+等待期限取首次等待后 60 秒、原生成期限与 API 原 deadline 的最早值，重启或重新领取不延长。许可释放提交后发送提示，延后时间仍由数据库控制；独立有界超时维护不依赖本机模型配置是否可用。仍等待时到期返回 `MODEL_CAPACITY_WAIT_EXPIRED`，原 API deadline 已到则优先 `TASK_DEADLINE_EXCEEDED`；已获准执行的流继续受冻结的剩余生成预算约束。生命周期资源清理失败、自定义模型 / 上下文没有安全声明或已有摘要请求时均不重排。
+
+首轮定向后端回归 **83/83** 通过；随后增加并发续租的最终 fence 回归，最终持久化专项在 **H2 + MySQL 8.4.13 共 30/30** 通过，HTTP / Worker / 重放安全专项 **29/29** 通过。后两组包含前轮用例，不应相加作独立测试总数。真实本地 HTTP fixture 证明拒绝时没有供应商请求或用量、同任务恢复后只调用一次、工具与摘要后不从头执行、取消撤权后不恢复、持续 SSE 也不能重置持久期限；所有请求使用合成内容，不访问真实模型。新增 Chromium 协议回归 **1/1** 通过，验证 `run.requeued` 和 IndexedDB 状态、事件游标原子提交，不触发重新提交。临时 MySQL 的测试 schema、容器与匿名卷已清理。
+
+最终全量 `mvn verify` 成功：**1,762 项，1,722 通过、40 环境相关跳过、0 失败 / 错误**，耗时 9 分 36 秒。全量使用 H2 和独立 Redis，MySQL 以以上专项证据为准；环境跳过未计作通过，测试 Redis 已停止。全量日志及回执为私有运行目录下的 `capacity-wait-full-verify.log` / `.json`。
+
+中台已备份并升级至 **`20261029-213019-capacity-wait`**，数据库 **V60**，JAR SHA-256：`8c8ab35e1fe58f6b6d5a020254085dccc64c84a05a0c3f8181f444b4faeea587`。共享容量治理仍关闭、正文回收仍关闭，原环境文件与启动参数已逐字节核对；本机和 Tailscale HTTPS readiness / liveness 均为 UP。18 条 Interview / Food 历史任务的正式结果与 SSE 终态、78 项业务 API 检查和 14 项数据 / 配置保留检查全部通过，38 份历史上下文资源正文及元数据保持。没有创建新的真实模型任务，也没有重启两个业务后端。最终回执为 `capacity-wait-final-verification.json`，离线备份位于 `backups/pre-capacity-wait-20261029-213019`。
+
+实现及升级边界见[模型容量](model-capacity.md)。不增加配置或修改已持久化的容量策略正文；旧 Worker 不识别延后领取时间，部署时须统一升级。此保证只覆盖容量等待路径，不改变已有崩溃租约恢复规则。
+
+## 2026-10-29 上下文资源正文生命周期
+
+V59 为外部上下文资源增加正文回收时间和扫描水位。未绑定资源按上传时间计算可选 TTL；已绑定资源按上传时间与所有引用完成时间的最大值计算保留期。只有全部原 Run 为 `COMPLETED` / `FAILED` / `CANCELLED`、全部父工作流为这些状态或 `EXPIRED`，并且完成时间有效、Run 租约已结束时才可回收。`RECOVERY_REQUIRED`、人工等待、仍可派生节点的父流程、未知状态和缺失关联保留正文。
+
+清理逐资源使用独立 READ COMMITTED 事务，按 tenant → client → resource 顺序获得非阻塞锁，锁后重新检查数据库时钟、绑定及状态。每批最多配置数量的候选，固定扫描截止时间避免被跳过的前缀因活跃后缀不断更新而永不回访。任务受理、工作流派生与清理共享应用租户门禁，多 Worker 不能重复回收或删除刚提交的引用。
+
+回收只清空正文并记录 `deleted` / `purged_at`，保留资源 ID、摘要、大小、原任务引用和上传幂等回执。释放正文数量 / 字节配额，元数据 4096 / 1024 条上限继续生效。新增 `body_retained` / `purged_at` 元数据；已有任务结果仍可查询，同 key 上传仍返回原回执，新引用已回收资源返回 410。
+
+两个保留期默认均为 0，不执行扫描；启用后默认 dry-run，只更新扫描水位和候选计数。定时任务限定 `worker` / `all`，指标只带 `mode` 标签；正文数和字节数仅在事务提交成功后计入回收指标。全部部署模板已透传配置，首次启用流程和边界见[上下文资源](context-resources.md#删除取消与保留)。
+
+定向验证 **31/31 通过，0 失败 / 错误 / 跳过**，包含真实 MySQL 8.4.13 与 H2 的核心回收、租约、缺失引用、并发受理、多清理者、扫描回访、配额和 V58→V59 迁移；另外覆盖真实人工等待与回复派生、父工作流过期、实际 HTTP 和 Worker 角色隔离。部署配置测试 **17/17** 通过，包含两份 Compose 的实际渲染；三份 OpenAPI JSON 与本地引用检查通过。MySQL 验收使用独立临时容器，测试 schema 已清空，容器及其匿名卷已移除。
+
+随后增加配置边界与真实 HTTP 元数据断言，最终全量 `mvn verify` 成功：**1,726 项，1,686 通过、40 环境相关跳过、0 失败 / 错误**，耗时 8 分 16 秒。该轮使用 H2 和独立 Redis，MySQL 专项以此前定向结果为准；音频维护 / 数据库恢复、部分 MySQL 并发及 Docker Sandbox 的环境跳过未计作通过。测试 Redis 已停止。
+
+中台已备份并升级至 **`20261029-202010-context-retention`**，数据库 **V59**，JAR SHA-256：`128cadb2c76b92d05273d4b5afa88978495e2a8dae223f4f3a559308dafe7437`。两个保留期仍为 `0`、dry-run 为 `true`，六个清理计数均为零。38 份历史资源原元数据一致且全部保留正文；18 条 Interview / Food 历史任务的正式结果与 SSE 终态、78 项业务 API 检查和 14 项数据 / 配置保留检查全部通过。本机及 Tailscale HTTPS readiness / liveness 均正常，两个业务后端健康；本轮没有创建真实模型任务或清理真实资料。
+
+全量日志及回执为私有运行目录下的 `context-retention-full-verify.log` / `.json`、`context-retention-final-verification.json`；升级前离线数据库与配置备份位于 `backups/pre-context-retention-20261029-202010`。此实现不回收资源墓碑、任务结果、模型供应商留存或历史备份，也不保证数据库文件立即缩小。
+
+## 2026-10-29 Java 与 TypeScript SDK 及业务接入
+
+新增独立 Java 21 SDK `org.streamagent:stream-agent-java-sdk:0.1.0` 与 Node.js 服务端 SDK `@stream-agent/client@0.1.0`，均无运行时第三方依赖，不进入中台服务的依赖树。实现 v1 任务 / 结果绑定、固定版本及 Schema 摘要校验、有界 HTTP/SSE、显式业务身份和持久操作适配。Java 通过宿主 `JsonCodec` 与 `OperationStore` 组合现有调度；TypeScript 提供 `ensureTask` / `observe`。详见 [SDK 边界与使用](../sdk/README.md)。
+
+Interview 的实际 HTTP/SSE、任务回执、恢复判定和结果提交接入 Java SDK，保留 JPA journal、owner 校验、短事务和原事件表。Food 的派发及流消费接入 TypeScript SDK，保留 Prisma 事务、家庭权限、Worker 租约与 fencing。未知提交使用原 key，已知任务只恢复原 task；SSE 回调提交成功后才推进持久游标。API Key 轮换不改变业务意图，历史应用级身份不因新配置自动切换为业务租户身份。末尾带 `/` 的合法 origin 可兼容恢复，不接受不同主机、业务路径或 URL 规范化隐藏的路径。
+
+业务仓库保存固定 JAR / npm tarball、源文件摘要及制品校验和；默认构建不依赖相邻 checkout、绝对路径或 `mavenLocal()`。打包先清理并重建，核对前后源文件一致；两套制品重复构建字节相同。新增独立 SDK CI job，使用 Java 21 / Node 22；本机 TypeScript 实际运行环境为 Node 24，未将尚未运行的远端 CI 计作通过。
+
+验证结果：
+
+- 两端均执行同一份 **48 项**共享协议用例，包括 task/result 绑定、恢复动作、UTF-8/SSE、事务提交失败、410 和取消。另有网络、路径、身份及存储适配边界回归；Java **57/57**、TypeScript **61/61** 全部通过。
+- Interview 全量 `:app:test :app:bootJar`：**653 项，603 通过、50 环境相关跳过、0 失败 / 错误**。新增真实 JPA adapter 回归验证原 key、task、owner、游标和锁后刷新。业务 JAR 中的 SDK 与 vendor 字节相同。
+- Food 工作区类型检查、API / Web / 小程序构建通过；最终固定包在独立临时 PostgreSQL 上运行完整测试，**35/35 通过，0 跳过**。包含真实子进程中断恢复、跨实例通知重连、撤权、旧能力版本与旧身份恢复、非法结果拒绝。修复了 SDK 接入后两类错误提示丢失原断开 / 关联错误语义的问题，保留原测试断言。
+- 最终制品只读调用本机中台：Interview **17 条**、Food **1 条**历史任务的任务绑定、正式结果和 SSE 终态全部通过；Interview 另有 **78 项**业务 API 检查通过，涵盖账号隔离、进度、历史报告及创建意图。升级前后 **14 项**数据与配置保留检查通过，业务行、应用授权、能力与任务记录保持。
+
+Interview 后端已备份并重启为 JAR `605df0038fdf25df09a86fb861e9ad49b511969b04e7c91d22b64e794365d6cf`，Food 仅重启 API；两者与中台健康检查均为 200。中台继续使用 `20261029-173103-review-fixes`，本轮无数据库迁移、能力重新发布或新模型任务，Food 网站未启动。临时测试 PostgreSQL 已停止。
+
+Java SDK JAR SHA-256：`0f7b2ae72d6b1750b92bc6b5cf05630427e2e879d8138d36039d2ea58f59257d`；TypeScript tarball SHA-256：`6f6117ef8199ed6fa827b8d1c7f8f44b027f61fd2168f08ebe3fa82f04e42540`。本机测试日志为 `/tmp/interview-sdk-full.log`、`/tmp/stream-agent-typescript-sdk-tests.log` 和 `/Volumes/data/.stream-agent-runtime/sdk-food-full-tests.log`；只读验收及保留检查回执位于同一私有运行目录。制品尚未发布公共仓库；SDK 首版不包含 v2/v3、WebSocket、Webhook 或自动业务 ACK。
+
+## 2026-10-29 Worker 路由准入、任务时钟与 RPC 就绪修复
+
+API Worker 在列出候选、领取和恢复过期租约前，使用任务冻结的 `modelBinding` 解析本节点模型配置。缺少命名路由、路由停用、空或非法端点、协议不兼容时，该节点不领取、不推进执行 epoch，也不将任务标记失败；具备相应配置的 Worker 可继续领取和恢复。检查仅解析本地配置，不探测上游模型。Gateway 仍可加载不含执行端点的路由元数据；默认路由必须启用兼容模型模式并提供有效端点才能执行。
+
+API 内部服务身份的到期时间来自数据库创建的任务期限，`bind`、`readIdentity`、`allowsAgent` 和 `requireCaller` 现统一用数据库时间判断，不再受 Worker / Gateway JVM 时钟领先或落后的影响。普通 JWT 和本地登录身份保留原到期语义；现有应用授权、任务期限、续租和结果写入 fencing 继续生效。
+
+Gateway readiness 改为调用带内部鉴权的标准 gRPC `Health/Check`，指定 SessionService，并复用 service key / mTLS。500ms 总期限内允许冷连接或 IDLE 通道建立连接；错密钥、未实现 Health、服务未就绪、不可达或超时均为 DOWN。探针不创建业务会话，Runtime 启动后发布 SERVING、关闭前撤销。分角色升级须先升级全部 Runtime，再升级 Gateway；一次探针只验证实际选中的后端，见[分布式部署](distributed-deployment.md)。
+
+本轮定向验证 **92 项全部通过，0 失败 / 错误 / 跳过**，分为两次独立运行：
+
+- 路由及身份时钟相关 10 个测试类 **83/83**：`WorkerModelRouteEligibilityTest` 在共享隔离 H2 上配置两个独立 Worker，覆盖 v1/v2 的缺路由、空端点、停用和非法端点，验证不可执行节点不消耗领取 / 恢复机会，正确节点可接手并完成；`ApiServiceIdentityClockTest` 覆盖数据库相对 JVM 领先 / 落后 5 分钟、v2 一秒期限、到期前续租及到期后拒绝迟到结果，另验证普通身份仍依 JVM 时间到期。相关模型配置、权限、恢复、应用任务及登录回归一并通过。
+- RPC 健康及启动资源清理 **9/9**：`GrpcHealthTest` 覆盖冷连接、IDLE、服务状态变化、断开、错误 / 缺少凭据、旧 Runtime、挂起响应的期限及 Worker 无 RPC 依赖；`GrpcStartupCleanupTest` 验证端口冲突、TLS 配置错误和非法远程绑定的资源清理。
+
+验证使用 Java 21、`-Dgrpc.codegen.version=1.78.0 -Dfrontend.skip=true`；路由与时钟运行显式移除 `MYSQL_TEST_URL`，日志为 `/tmp/stream-worker-route-clock-tests.log`。定向用例使用隔离数据库，不访问真实模型；不将其视为目标环境容量验收。随后中台全量 `mvn verify` 通过：**1,712 项，1,670 通过、42 跳过、0 失败/错误**。跳过项为 MySQL、Docker Sandbox 及需显式 Redis 测试端口的用例，未计作通过。
+
+### Interview 并发状态与评估恢复
+
+Interview 的进度及创建意图在行锁后刷新 JPA 实体，防止迟到请求回退已交卷状态或复活已删除会话。新增 owner 授权的创建意图与持久进度 GET；复制创建链接恢复原参数，提交响应失败时先核对数据库进度，错误可见且不添加重复成功气泡。异步回调按组件存活和请求代次隔离，旧会话响应不能跳转新页面。
+
+交卷和评估意图同事务提交；Redis Stream 作为通知，由数据库扫描补投。评估使用 attempt、租约及续租，报告和完成态原子提交；过期 attempt / 已删除资源不能回写。报告 GET 改为纯持久读取，历史失败不自动重做。完整语义与新迁移见 Interview 的 `docs/stream-agent-integration.md`。
+
+Interview 全量 `:app:test :app:bootJar` 通过：**650 项，601 通过、49 既有跳过、0 失败/错误**；前端构建及最新 **21/21** mocked-HTTP 浏览器用例通过，覆盖原文字/SSE入口、创建恢复、未知提交核对和跨页面迟到响应。新增真实 H2/JPA 与消费模板测试覆盖 OSIV 竞争、进程重启等价恢复、通知失败、重复领取、续租丢失取消和终态保护。现有 PostgreSQL 副本执行 V20261103 后，旧业务列逐行相同；副本已删除。
+
+### 本地部署与只读验收
+
+中台已更新至 `20261029-173103-review-fixes`，SHA-256 `7af2ca1220d03d88d8412fca0d5820ef16004cf5aa612438899a937b72f9ac38`，数据库仍为 V58。停止空闲实例后已校验离线数据库备份，位于运行目录 `backups/pre-review-fixes-20261029-173103`。Interview 后端 SHA-256 `3d9f1346b6bf96b2700b825b7253bfd174f6e3e21c48dbf7ac90489f89ca97c5`，数据库迁移至 V20261103，备份位于业务 `.local/backups/pre-review-fixes-20261029-172208`；前后端均重启。
+
+部署后 **79/79** 真实接口及数据核对通过：两个现有账号恢复各自冻结意图、持久答案/进度和报告，拒绝跨 owner 读取；相同原始 requestId 仍按账号命名空间区分。5 场面试、30 条答案、24 条 operation、2,255 条业务事件及已有材料保持不变。中台历史能力、任务、配额及授权保持一致（授权集合按集合语义比较）。中台本地/HTTPS、Interview 前后端和 Food 健康检查均返回 200。没有创建模型任务、重发能力或调整应用密钥。本轮验证故障恢复机制及升级兼容，不新增真实模型中断/容量验收结论。
+
+测试及部署回执在中台私有运行目录的 `review-fixes-{full-verify,deployment,live-verification}.json`，Interview 的 `.local/runtime/review-fixes-{full-verify,migration-check,deployment}.json`；浏览器日志为业务 `.local/runtime/frontend-recovery-final.log`。服务账号和业务数据不写入仓库。
+
+## 2026-10-29 简历结果契约与版本恢复修复
+
+此前简历输出把评分维度“结构、表达”用于建议分类，触发原 Schema 的 `RESULT_SCHEMA_INVALID`。完整嵌套 Schema 已传到模型，未发现传输裁剪；业务提示词未明确区分评分维度和建议分类。中台为新发布定义补入通用规则：enum/const 按原值选取，核对必填项、额外字段和数值/文本/数组边界。没有扁平化条件 Schema，也没有启用供应商 `response_format` 或自动重做任务。
+
+Interview 使用独立 Agent 发布 `interview.resume.analyze@2`，明确四种建议分类及归类规则。结果 Schema 与摘要均保持原值，非法“结构/表达”仍被拒绝。原七份 `@1` 制品与远端定义保留，应用只增加 `@2` 授权，API Key、配额及其他客户端配置保持。客户端按精确 catalog 路径加载各版本契约，在 journal 行锁内选择已有冻结版本或新操作的首选版本；原输入摘要算法、身份、材料回执和幂等键保持，涵盖已完成、失败、运行中和提交结果未知场景。其余六类能力仍使用 `@1`。
+
+中台全量 `verify` **1,691 项：1,649 通过、42 跳过、0 失败/错误**；跳过为 MySQL 35、Docker Sandbox 5、需要指定隔离 Redis 的输出通知测试 2。新协议定向回归 40/40 通过，覆盖 v1/v2 嵌套中文枚举到实际 HTTP 模型请求、合法/非法枚举及 const/字段/数值边界、旧定义字节与 hash 保留及预算。Interview 全量 **636 项：587 通过、49 跳过、0 失败/错误**；Python 验收脚本 23/23 通过。脚本支持逐能力版本覆盖并保持旧参数和旧计划的版本语义，不以当前默认值解释旧验收记录。
+
+中台已更新至 `20261029-094456-schema-contract`，JAR SHA-256 为 `6168fc7a93c18051a29accfca89e5468063ed2a21c60ec8111c36d471f8416f4`，无数据库迁移，仍为 V58。停止空闲实例后的数据库备份位于 `/Volumes/data/.stream-agent-runtime/backups/pre-schema-contract-20261029-094456`。重启前后全部历史发布定义及 Food/Interview 任务记录相同。Interview 后端 JAR 为 `b6cf73133228eaf562fb9244799772f959546c7d438979fef6cbc6acf6a2422e`，独立 PostgreSQL 备份为业务 `.local/backups/pre-resume-v2-20261029-094654`；仅将新简历首选版本设为 2，其余配置保持。发布回执为中台运行目录的 `resume-v2-publication.json`，测试与部署回执分别保存于两边私有运行目录。
+
+原失败简历在同账号、同简历下显式推进至 generation 3，仅新建一个 `@2` 分析任务，现已 `COMPLETED` / `VALIDATED`；分类全部符合原枚举，原两个 `@1` 失败回执保持。另以 B 账号在自己的空间上传新材料，首次分析使用 `@2`，后续出题、两批评分及汇总继续使用 `@1`；新上传到报告共 6 个任务全部通过，12 份回答、首题后刷新恢复、报告展示与再次刷新一致性均通过。该新流程收到 959 条模型增量、626 次可见预览更新。两段合计 7 个任务，没有随机换 ID 重试或调整配额。
+
+真实验收回执为业务 `.local/runtime/browser-resume-v2-reanalysis/report.json` 和 `.local/runtime/browser-new-resume-flow/browser-new-resume-20261029-01/report.json`。材料与答案为合成样本，仅用于协议和业务闭环验证；不把自然语言约束解释为供应商严格约束解码保证，最终 Schema 和业务校验仍决定能否进入业务结果。
+
+## 2026-10-29 Interview 账号隔离与流式接入
+
+本轮调整业务接入方，中台仍运行 V58 的 `20261029-042338-context-resources`，未重发能力、轮换应用密钥或打开 v2/v3。Interview 新增管理员预置本地账号、Cookie 会话、Origin/CSRF 校验和个人空间；资源按可信登录态中的 tenant/user 隔离。新中台调用声明 `workspace:<tenantId>` / `user:<userId>`，浏览器身份头不能覆盖它。历史 8 条操作显式归属既有账号，并保留原 `interview/interview-backend` 中台身份用于重放。
+
+Interview 应用租户策略修订由 1 升为 2，允许登记 16 个租户、每租户 1 个主体。应用总额度保持未完成 8、运行 2、RPM 1000、日预留 100 万 Token、任务上限 300 秒；个人空间及主体分别受未完成 4、运行 1、RPM 300、日预留 25 万、月预留 775 万 Token 约束。该设置支持当前个人空间演示，不代表企业组织共享或 SSO 已接入。
+
+上游任务事件通过 SSE 接收，完整事件和游标先提交业务数据库，再经已登录用户的 `/api/agent/events` 推送到浏览器。事件序号、重连快照、预览缓冲和慢连接限制均有边界。`task.completed` 与业务验收成功分开：固定 Schema 摘要及结果类型检查通过后才记录 `operation.completed` / `VALIDATED`；预览不写入题目、分数或报告。关闭浏览器流不会取消持久任务。当前未增加业务 ACK。
+
+最终 Interview 后端全量回归 **609 项，560 通过、49 跳过、0 失败/错误**；前端构建、5 项预览解析测试、3 项浏览器交互测试和 17 项 Python 脚本测试通过。上游终态事件已经携带验过摘要的结果时直接消费，缺少结果或事件历史过期才查询原任务；原已完成任务只读重放 5/5 通过，没有发起新模型任务。后端已重启至不可变 JAR，SHA-256 为 `a4b0a40189f5eb5fa3a6a7a60444cbe355ca4a7715c243c24d7785e16b79f6e5`；独立 PostgreSQL 迁移至 `20261102`，部署前备份位于业务 `.local/backups/pre-account-sse-20261029-145800`。测试跳过项和真实模型失败均保留，不计作通过。
+
+真实双账号验收共 47 项，46 项通过、1 项模型结果失败。通过项覆盖双向列表/详情/修改/删除/导出/引用权限、匿名和伪造身份、CSRF/Origin、SSE 操作与游标隔离、同文件分账号存储、同 requestId 跨账号独立及同账号幂等重放。B 账号仅新增两个任务：简历分析因 `RESULT_SCHEMA_INVALID` 失败；方向出题最终完成并通过结果校验。出题首次读取返回业务码 7003，使用原创建意图恢复成功，任务 ID 未增加；首次瞬态失败的精确原因未确认。私有证据为 `/Volumes/data/interview/.local/runtime/account-isolation-report.json`。
+
+随后 A 账号浏览器创建在 `RESULT_COMMIT` 阶段复现失败。真实 JPA/OSIV 跨线程回归确定：SSE 已提交完成状态，但 HTTP 请求的行锁查询仍返回一阶缓存中的旧实体。业务适配器已为操作行、事件序号行增加锁后刷新，并刷新快照游标与预览；多事件跨线程完成后序号连续、结果验证落库的回归通过。保留现有 OSIV 以兼容业务 LAZY 读取，不扩大数据库事务覆盖外部模型调用。
+
+真实 Chromium 已验证模型增量通过页面展示。新上传的简历及一次显式重新分析均因模型建议分类包含 Schema 未允许的“表达”等值失败，分别保留原任务，不自动换 ID 重做；该失败不能记录为“新上传到报告全链路通过”。前一次八任务成功基线仍见下节，与本轮新样本分开。
+
+OSIV 修复部署后，浏览器用原创建意图恢复，复用原已完成的简历题任务，再执行方向出题、两批评分和汇总；总计严格为 5 个任务，全部 `COMPLETED` / `VALIDATED`。同一会话的 12 份回答、首题后刷新恢复、最终报告展示与再次刷新均通过；累计 637 条模型增量、371 次可见预览更新，包含修复前原任务的 43 条增量和 30 次更新。本次复用既有成功分析的简历，未重新分析上述失败样本。私有证据为业务 `.local/runtime/browser-existing-resume-flow/browser-existing-resume-20261029-01/`，不用于模型评分质量或容量结论。
+
+Food 同轮固定兼容能力版本 2/3/4 的 Schema 摘要，版本 5 的结果结构尚不兼容，因此拒绝新任务配置；当前仍使用 `food.recipe.generate@4`。SSE 完成/快照及历史过期后的结果恢复使用同一固定摘要，并保留历史任务能力版本。隔离原生 PostgreSQL 上 33 项测试通过，API 类型检查与构建通过；Food API 已重启，未执行 seed，网站未启动。这不替代当前菜谱新生成的真实模型验收。
+
+## 2026-10-29 V58 部署与面试业务真实联调
+
+中台已升级至 `20261029-042338-context-resources`，运行 JAR 的 SHA-256 为 `c6dcb2df2432f42945a3688d2f8d2cfaed15c60a5697f9376d7a04df02c69458`。首次部署完成 V54→V58 迁移；主机重启后再次启动时确认 schema 已为 58，无重复迁移。仍仅运行统一实例 `127.0.0.1:18080` / `19090`；本机与既有 Tailscale HTTPS 的 liveness/readiness 均为 200/UP。
+
+升级前离线备份位于 `/Volumes/data/.stream-agent-runtime/backups/pre-v58-20261029-042338`，重启恢复前再次校验数据库备份，位于 `backups/pre-restart-20261029-131211`。发布元数据仍由系统盘的 `~/Library/Application Support/stream-agent/current-release.json` 记录。运行目录的 `interview-publication.json` 和 `interview-integration-verification.json` 保存发布及本轮验证回执，凭据仅存在私有配置中。
+
+独立 `interview` 应用已授予 `tasks:create/read`、`context:read/write`、`capabilities:read`，绑定 `interview` 租户与 `interview-backend` 主体。7 份固定 `@1` 制品的远端 Schema 摘要均与业务 manifest 一致，使用中台 `group/free-models` 路由和独立执行配置。原有 Food 客户端配置和 37 条历史任务逐字段保持不变。Interview Key 读取 Food 任务返回 404；错误租户/主体在本地单租户、单主体的登记额度门禁返回 `BUSINESS_TENANT_LIMITED` / `BUSINESS_SUBJECT_LIMITED`，合法身份仍返回 200。这项检查不能替代多租户已登记身份之间的行级隔离和容量测试。
+
+业务独立 PostgreSQL `5434/interview`、Redis `6382`、RustFS `9100/9101` 健康，12 个 Flyway 迁移成功。业务后端 `8082` 与前端 `5176` 已启动，修复启动器缺少 pnpm 时使用本地 Node/Vite，并为实际前端 Origin 补充私有 CORS 配置。该环境使用单独的 `colima-interview`，未启动旧 default 虚拟机或改动 Food 服务。
+
+使用合成简历和答案，通过真实业务 HTTP API 完成八个中台任务，覆盖全部七类已发布能力：
+
+| 能力 | 本轮任务数 | 验证 |
+|---|---:|---|
+| `interview.resume.analyze` | 1 | 上传原文、分析状态、分项及总分一致 |
+| `interview.questions.direction` | 2 | 独立方向面试及简历混合面试中的方向题 |
+| `interview.questions.resume` | 1 | 简历题、追问、连续题号与父题关联 |
+| `interview.evaluation.batch` | 1 | 六个持久回答、原始题号、评分及参考答案 |
+| `interview.evaluation.summary` | 1 | 汇总反馈与按题评分计算的报告均分 |
+| `interview.jd.extract` | 1 | 合法开放分类、唯一键、标签及优先级 |
+| `interview.schedule.parse` | 1 | 实际走 AI 路径，日期、时间、第二轮及电话形式匹配 |
+
+主流程 `demo-20261029` 的七个任务全部通过业务数据库的 `stream_agent_operations` 关联检查；日程单独一条同样完成关联。随后以 Interview 原 Key 逐条读取中台结果，八条均为 `VALIDATED`、固定版本和 Schema 摘要匹配。业务回执保存在 `/Volumes/data/interview/app/build/reports/interview-smoke/demo-20261029/{report,schedule-report}.json`，包含冻结操作和任务 ID；没有通过更换业务 ID 重试失败任务。
+
+此前单独 JD 测试把 `categoryCatalog` 误当作封闭分类白名单，属于验收假设错误。已发布协议及原业务语义允许合法新分类，只有服务器参考文件路径受可信映射限制。补充 Gateway/Skill 的 12 项 Java 回归和 16 项 Python 烟测回归通过；历史 JD 结果按正确契约复核通过，未覆盖或重新发布 `@1`。
+
+真实 Chromium 对当前 5176 的模拟面试、历史记录、简历页面和创建弹窗完成只读验收，16 次页面 API 均 HTTP 200 / 业务码 200，JS、控制台和网络错误为 0。未在浏览器中再提交模型任务；证据位于业务 `.local/runtime/browser-review/`。
+
+八个任务全部完成后，仅重启 Interview 后端，再用原始请求正文和 `requestId` 回放方向、简历两次创建请求，均返回原会话及原六道题。简历会话的六条回答、已完成评分和反馈保持一致；业务操作仍为八条，所有任务 ID 不变。证据为业务 `.local/runtime/restart-idempotency-report.json`。这验证完成后重启的幂等回放，不包含任务执行中断或提交结果未知时的故障恢复。
+
+本次结论仅为本机文字业务闭环及持久关联通过，不是模型质量、延迟分位数或生产容量基准。此历史基线执行时，页面仍使用业务 HTTP 等待与查询，尚未接入 SSE 流式呈现和本地账号；后续实现及验证见上节。企业 SSO、实时语音和知识库迁移仍属于后续范围。下节保留代码阶段的测试记录，其“未部署”描述对应当时状态，不代表当前运行情况。
+
+## 2026-10-29 外部上下文资源与独立面试业务接入
+
+中台新增 V58 [受授权上下文资源](context-resources.md)：应用通过固定协议上传不可变文本，以有序 `context_refs` 绑定 v1/v2/v3 任务。所有权精确到应用、业务租户、主体；版本与 SHA-256 在接收时冻结，已接收任务在资源软删除后仍能完成。短 `input` 的 4,000 UTF-16 长度限制保持不变。材料数量、字符、UTF-8 字节及应用/主体存储配额分别限制；没有新增任意 URL/文件读取，也没有放开原生 Session、知识库、Skill 或 Memory 权限。
+
+新业务位于独立 `/Volumes/data/interview`，从参考工程复制 Git 历史并保留许可。面试提示词、Schema、题目分配、回答和报告逻辑留在业务工程，中台没有新增面试领域 Controller 或表。7 套固定能力使用当前中台的真实 `previewPublication/register` 路径在隔离 H2 中发布并回读，全部 Schema 摘要一致；本地假模型 SSE 的 HTTP → Worker → VALIDATED 结果闭环通过，材料正文/名称注入、短输入不变、元数据审计及幂等回放均符合契约。该结果证明协议兼容，不代表真实模型质量或目标中台已经发布。
+
+新增资源 Java 回归 **10/10 通过**。使用独立临时 Redis 执行中台全量 `verify`：**1,687 项，1,647 通过、40 跳过、0 失败/错误**。跳过项仍为 MySQL 35 和 Docker Sandbox 5；V58 本轮验证 H2，未做目标 MySQL 迁移或容量压测。Nginx/部署配置测试 **16/16**、三份 OpenAPI 本地引用检查、管理前端类型检查及构建通过；后台客户端表单可单独授予 `context:read/write`，默认不勾选。
+
+最终 JAR 为 `target/stream-agent-0.1.0-SNAPSHOT.jar`，SHA-256 `c6dcb2df2432f42945a3688d2f8d2cfaed15c60a5697f9376d7a04df02c69458`。663 个编译 class、V58 迁移和本轮重建的全部前端产物与包内字节一致。证据：`/tmp/stream-agent-context-resources-full-verify.log`、`/tmp/stream-agent-context-resources-results.json`、`/tmp/interview-capability-compatibility-report.json`；跨工程临时复现入口为 `/tmp/run-interview-capability-compatibility.sh`。
+
+独立面试前端完成构建与 Chromium 两项交互回归，覆盖创建、逐题回答、刷新恢复、完成及未迁移入口关闭。业务后端的配置、凭据、启动与验收边界见其 `README.md` 和 `docs/stream-agent-integration.md`。本轮未部署/重启现有中台或 Food，未写入实际业务数据库、未在目标中台发布能力、未提交或推送；参考目录未修改。
+
+## 2026-10-29 参考工程能力整合与回归
+
+本轮将参考工程中的可复用机制接入现有权限、执行与预算体系：
+
+- [质量评测](quality-evaluation.md)：6 份合成文档、20 条 dev / holdout 样本、证据覆盖与拒答统计、JSON / Markdown 报告及版本比较。保留旧评测入口；在线检索和离线导入分别标记，合成样本不作为真实模型效果结论。
+- [Skill 内容包](skill-packages.md)：manifest、主指引、按有效问题匹配的参考资料、启动快照与实际内容哈希；保留原有 catalog、权限过滤和撤权语义。macOS 使用受控只读目录兼容路径。当前外部应用没有 `skill:*` 授权与发布绑定，不宣称 Food 任务自动使用这些内容。
+- [增量摘要](conversation-summaries.md)：V56 持久化同 Session 摘要、覆盖游标与来源；默认关闭，零历史任务不启用。为主生成保留预算与时间，输入同时服从字符和真实模型请求字节估值；超长输入先缩批、再显式截断并累计审计标志。摘要失败不推进游标，取消 / 失权 / 过期仍遵守原执行契约。
+- [知识索引版本](knowledge-indexing.md)：V57 原文、revision、索引参数版本、UTF-8 文本 / Markdown 导入、CAS 替换和原子重建，命中携带实际版本。保留旧引用及可验证的旧文档恢复；未增加 PDF / Office 解析、Embedding 或异步索引队列。
+- [批量执行](batch-execution.md)：v1 客户端逐项保存幂等键、任务 ID 和结果，支持有限并发与中断续跑；失败终态不自动重做。独立可选 `result.items@1` 验收固定 ID、数量和状态一致性，默认 allowlist 不变；没有新增服务端批次协议或自动业务写入。
+
+新增 Java 回归 **64 项**：内容包 32、知识版本 10、增量摘要 11、辅助预算 4、逐项结果验收 7。使用隔离 Redis 执行后端全量 `verify`，最初 **1,676 项**发现两个旧夹具不再匹配当前实现：MCP 撤权用例假设固定检查次数，V19 升级用例在升级前调用了依赖 V57 字段的新知识服务。分别改为在真实握手完成后撤权、按旧表结构准备数据再升级验证。最后定向 `verify` **54/54 通过**，包含上述修复、摘要累计截断标记和逐项验收的有界权限复核优化，并完成打包。
+
+全量加定向补跑后，各测试类最终报告合计 **1,677 项，1,637 通过、40 跳过、0 失败 / 错误**。40 项为 MySQL 35、Docker Sandbox 5；本轮数据库新增用例运行 H2，不代表已完成 MySQL 迁移、目标容量或真实供应商质量验收。未修改前端，构建复用已有前端产物。
+
+Python 评测 **21/21**、批量客户端 **18/18**；部署配置 **16/16**（包含真实 Compose 配置渲染）、Kubernetes 路由 **10/10**、预算 **5/5** 通过。这些测试没有调用当前运行服务或真实模型。包边界检查覆盖 242 个生产 Java 源文件；使用文档本地文件链接及新增 / 修改文件空白检查通过。
+
+JAR 为 `target/stream-agent-0.1.0-SNAPSHOT.jar`，SHA-256：`f39daf2379ea312e101c946b6d953207e53e8ff55c0d509ebf5fe92b67078edb`。658 个 class 与最终编译产物一致，V56 / V57 迁移与源码一致。日志及合计：`/tmp/stream-agent-interview-integration-verify.log`、`/tmp/stream-agent-interview-integration-final.log`、`/tmp/stream-agent-interview-integration-results.json`；批量日志为 `/tmp/stream-agent-interview-batch-tests.log`。
+
+本轮未修改 Food、参考工程、实际数据库或运行配置，未部署、重启、提交或推送。最近确认运行发布仍为下文 V54；新增数据库结构和开关尚未应用到该实例。
+
+## 2026-10-28 架构 review 四项缺陷修复
+
+- Worker 在领取前检查共享模型策略。配置不一致或检查失败时保留排队任务的状态 / epoch，由健康副本领取；暂停后至少间隔 1 秒重试，恢复检查成功前不继续推进候选游标。已有执行的续租、协调和清理保持运行，实际模型准入仍再次复核策略。
+- 根 Compose、分布式 Compose、Kubernetes ConfigMap 及两份环境示例补齐 7 个 V55 容量变量，默认关闭；持久策略变更仍需维护窗口，环境变量不会覆盖已有策略。
+- MCP 初始化锁等待、握手、目录及调用共享原始截止时间；等待期间检查执行取消，过期等待者不会在解锁后补发请求。保留 404 当前调用失败、后续调用重新初始化及关闭会话语义。
+- 工具许可观测改为尽力记录。指标失败不再丢失已提交许可，不替换原始拒绝或数据库释放错误；释放失败后仍可用原 token 重试。
+
+新增 Java 回归 **18 项**：`WorkerModelAdmissionTest` 6 项、`McpDeadlineTest` 8 项、`ToolConcurrencyTest` 4 项。使用真实本地 HTTP、H2 和隔离 Redis，最终定向 `verify` **167/167 通过，0 失败 / 错误 / 跳过**，覆盖全部 `Worker*Test`、`ModelCapacity*Test`、共享模型 HTTP、MCP 和工具并发。初次执行发现关闭测试的旧 mock 预期需允许领取前检查，同时 Redis 缺少本机工具路径；更新断言并配置隔离测试 Redis 后完成上述回归。未重复执行后端全量；本轮未运行 MySQL、Docker Sandbox 或容量压测。
+
+部署配置测试 **16/16 通过**，包含真实 `docker compose config` 渲染；Kubernetes 路由 **10/10**、预算 **5/5**，4 套 Kustomize 渲染后的路由、预算、容量默认值及凭证角色边界检查通过。这些为离线配置检查，未连接集群或启动容器。包边界检查（235 个 Java 源文件）、修改文档本地文件链接与空白检查通过。README 与架构 / 部署文档已区分源码能力、当前 V54 发布和历史验收。
+
+已完成 JAR 打包，SHA-256 为 `9db9f29f02d3fa323443424369bb5338489b78bfbfa3bb42cf49a30f9b83e380`，修改的四个主类与编译产物一致；前端未改动，构建复用已有前端产物。日志和摘要：`/tmp/stream-agent-review-fixes-verify.log`、`/tmp/stream-agent-review-fixes-artifact.json`。本轮未修改 Food、实际数据库或运行配置，未部署、重启、提交或推送；运行服务仍为下文 V54 发布。
+
+## 2026-10-28 V55 模型路由共享容量代码回归
+
+在已有应用、业务租户及用户额度之上，补充真实 chat 的共享并发、固定分钟 RPM 与 TPM 预留。默认和命名路由通过显式 bucket 汇总，多个 Worker 使用同一持久策略及许可；策略漂移包含开关和 route→bucket 映射。预算与准入同事务提交，拒绝已有外层事务，数据库失败不降级。每轮关闭流后释放许可，再执行工具；取消、绝对截止、未订阅和重复订阅均有保护。容量失败通过任务查询和持久失败事件的 `MODEL_CAPACITY_*` 错误码返回。ASR/TTS 不在本轮范围，配置和维护要求见[模型容量](model-capacity.md)。
+
+新增 **44 项**回归：`ModelCapacityTest` 12、`ModelCapacitySettingsTest` 16、`ModelCapacityHealthTest` 2、`SharedModelCapacityHttpTest` 9、`ModelCapacityFailurePublicationTest` 4、`ModelCapacityMigrationTest` 1。覆盖两个治理实例共享数据库、同桶多路由、独立桶、并发争抢、分钟与 Token 边界、回滚、配置漂移、旧许可释放、观测失败、HTTP 取消和装配竞态、工具轮间释放、任务失败投影及 V54→V55 历史数据保留。
+
+使用隔离 Redis 执行后端全量 `mvn -Dgrpc.codegen.version=1.78.0 -Dfrontend.skip=true verify`，执行 **1,595 项**。发现普通 Worker 异常误走新增失败方法，影响 3 个既有故障处理回归；修复为仅容量异常使用新方法后，补跑全部 `Worker*Test`、`ModelCapacity*Test`、共享模型 HTTP 与既有工具/传输集成，**140/140 通过**并完成 JAR 打包。各测试类最终报告合计 **1,555 通过、40 跳过、0 失败/错误**；这是全量执行加修复后定向补跑的结果。40 项跳过为 MySQL 35、Docker Sandbox 5；新增数据库用例本轮只执行 H2，不代表 MySQL 或目标容量验收。前端未改动，构建复用已有前端产物。
+
+包边界检查、文档本地链接和空白检查通过。JAR 已确认包含 V55 迁移与模型容量组件，迁移内容与源码一致；SHA-256 为 `abee0b94792797e7c3fc6f518b5dde23d0462684ce22b8ac96a68968b3b7711b`。日志与汇总：`/tmp/stream-agent-model-capacity-verify.log`、`/tmp/stream-agent-model-capacity-final.log`、`/tmp/stream-agent-model-capacity-results.json`。
+
+本轮未修改 Food、生产数据库或运行配置，未重启服务。Agent 与 Food 直连健康检查正常，当前运行包仍为下文 V54 发布。新增容量治理默认关闭；部署 V55 后必须核对共享策略并统一升级 Worker，才能启用并声称额度跨实例生效。
+
+## 2026-10-28 V54 与 Food 业务租户接入部署
+
+按用户授权完成中台、Food API、网站和本地 PostgreSQL 重启。此前 `/Volumes/data` 一度被 macOS 系统访问策略拒绝，内核日志包含 Node 和 PostgreSQL 的 `deny file-read-data`，而卷挂载和普通目录权限正常；访问随后恢复，未修改系统授权或目录权限。具体触发原因尚未确定。
+
+停止业务服务后，离线备份 Food PostgreSQL 至 `/Volumes/data/food/.local/backups/pre-business-tenants-offline-20261028-190855`；中台数据库、音频、配置及旧发布元数据备份至 `/Users/aias/Library/Application Support/stream-agent/backups/pre-business-tenants-20261028-190855`。目录 0700、文件 0600，保留原 API Key 与旧发布包。未执行 Food seed。
+
+中台发布 `/Users/aias/Library/Application Support/stream-agent/releases/20261028-190855-business-tenants/stream-agent.jar`，SHA-256 `31c79c16e8aed926603522f49ee2fe73dedc27fcc173bf4ba4ccbb146c65cdbe`，PID `76825`；启动迁移 V51→V52→V53→V54 成功。仍为单个统一实例，HTTP/gRPC 为 `127.0.0.1:18080` / `127.0.0.1:19090`，旧 18081/19091 无监听。Food 已应用 `202610280003_agent_business_tenancy`，API 管理进程 PID `80444`、网站 PID `80445`，PostgreSQL PID `76814`。
+
+`food-development` 业务租户策略已启用且 `required=true`，Food 已设置 `STREAM_AGENT_BUSINESS_TENANCY_ENABLED=true`。应用总额继续为未完成 16 / 运行 4 / RPM 120 / 日预留 100 万；家庭为未完成 8 / 运行 2 / RPM 60 / 日预留 25 万，家庭内用户为未完成 4 / 运行 1 / RPM 30 / 日预留 10 万。切换前没有未完成任务，3 条 Food 历史记录保持双空 legacy 身份，不回填。
+
+本机与 Tailscale HTTPS readiness/liveness、Food API、Tailscale 网站与其 API 代理均返回 200。原 Key 可读取全部 37 条历史中台任务；Food 3 条历史结果仍为 2 个 `VALIDATED`、1 个预期失败。通过公开 HTTPS 重放 108 条历史 SSE 事件；WSS 收到 109 帧、终态后 1000 正常关闭。成对业务头访问能力目录成功，缺一个头返回 400，带新身份读取旧 legacy 任务返回 404，而原无头访问仍成功。Food 实际客户端模块的身份透传及历史快照访问通过；本轮未创建新模型任务，不作为新菜谱生成到草稿保存的全链路验收。
+
+完整验证记录保存于两边备份目录的 `verification.json`；中台当前发布元数据已更新。
+
+## 2026-10-28 应用内业务租户、用户配额与 Food 适配
+
+V54 增加应用内业务租户政策、租户与用户登记、Session 身份绑定、日/月预留账本，并给工作流和委派持久绑定两级身份。应用原有总额度保留，子级准入、Worker 执行、请求频率与模型预算同时受限。公共 v1/v2/v3 HTTP、SSE、WebSocket、ACK、人工回复和委派操作严格校验冻结身份；后台支持 CAS 配置。协议、限制与协调升级步骤见[应用内业务租户](application-business-tenants.md)。
+
+- `ApplicationTenantsTest`：默认关闭/required 与 legacy 兼容、大小写精确隔离、不可重绑、并发准入、两个 DurableStore 争抢三级名额、容量释放、批量候选过滤、跨 Key RPM、预算失败三层整体回滚、登记数量限制；另提供 MySQL RR 旧快照专项回归。
+- `ApplicationBusinessScopeHttpTest`：v1/v2 任务和 v2/v3 父派生、私有身份隔离、同幂等键跨身份互不冲突、legacy 双向不可见、SSE/WS/ACK、人工回复及回执、关闭新建后已接受流程继续、scoped 委派正向执行与跨身份拒绝。
+- `ApplicationTenantsMigrationTest`：V53→V54 既有任务、结果、幂等和委派记录逐字段保留；不从历史业务字段或 subject 推断归属，新增 scope 为空，重复迁移无变更。
+- 管理 HTTP 回归验证身份、CSRF、严格类型、未知字段及 CAS；前端新增 4 项真实浏览器回归，完整后台套件 **76/76**，TypeScript 和生产构建通过。
+- Food 增加 `AiAttempt` 身份快照和成对数据库约束，创建、SSE 重连、历史过期后的查询与结果恢复都复用快照。隔离 `food_test` PostgreSQL 上完整 **24/24** 通过，API 类型检查通过；默认开关关闭，未修改实际运行配置或业务数据库。
+
+Java 全量执行 **1,551 项**。初次执行中 5 个 Redis 用例因测试进程未包含本机工具路径报错，修正测试环境后与最终协议/迁移回归一并补跑 **12/12**；另使用独立临时 Redis 补跑通知测试 **2/2**。当前各测试类最终报告汇总 **1,511 通过、40 跳过、0 失败/错误**；这是全量执行加定向补跑的结果。40 项跳过为 MySQL（35）及 Docker Sandbox（5），不代表真实 MySQL 多实例或目标容量已验收。最后两次定向 `verify` 均成功并完成打包。
+
+日志：`/tmp/stream-agent-business-tenants-verify.log`、`/tmp/stream-agent-business-tenants-final.log`、`/tmp/stream-agent-business-tenants-redis-notifications.log`、`/tmp/stream-agent-business-tenants-admin-tests.log`。JAR 与编译目录、前端产物逐文件校验一致，包含 V54；明细及 SHA-256 见 `/tmp/stream-agent-business-tenants-artifact.json`。包边界、修改文档中的本地链接、OpenAPI JSON 内部引用及空白检查通过。
+
+本轮完成代码和构建，尚未重启或部署两边服务。启用必须统一升级中台角色，随后迁移 Food 并开启 `STREAM_AGENT_BUSINESS_TENANCY_ENABLED`；旧无头任务及模糊提交重试处理完之后，再要求新任务必带身份。业务头由受信后端声明，Food 仍负责成员权限；本轮不提供每家庭的独立工具/流连接额度、CPU/内存硬隔离或供应商级 RPM/TPM 限流。
+
+## 2026-10-28 多任务并发上下文与消息隔离
+
+本轮补齐此前缺少的组合并发回归，并明确 `LifecycleProcessor` / 工具 `Invoker` 的共享实例、只读参数、调用局部状态、异步上下文与取消清理契约。机制、接入约束及执行入口见[并发隔离](concurrency-isolation.md)。本轮没有修改生产执行逻辑，也没有新增数据库迁移、修改 Food、重启或部署服务。
+
+- `ConcurrentTaskIsolationHttpTest`：24 个真实 v2 HTTP 工具任务跨 6 个应用共用同一 Agent / 模型 / 工具。8 个 Worker 槽位在实际上游 SSE 门闩处重叠，至少 4 个工具调用同时进入；首轮响应内验证分片交错。每个运行故意收到同一个上游 tool-call ID，但持久工具调用 ID、Session、Run 和结果独立。
+- 24 条公共 SSE 均在首次预览后断开，再按各自 Last-Event-ID 重连；合并后逐项比较持久日志的 ID、事件类型及完整 JSON，包括无 ID 快照在内的所有帧均检查外来任务标记。模型请求还复核应用身份，工具返回与账本核对租户、Session、Run、唯一输入标记。
+- 其中 4 个任务在工具完成、最终 JSON 首片持久后经真实 HTTP CAS 取消，释放迟到的模型尾片并验证旧执行写入被拒绝；其他 20 个任务完成。检查取消任务不能产生最终结果、各任务最终输出无外来标记、跨任务游标拒绝及跨应用读取拒绝。
+- `ConcurrentTaskWebSocketIsolationHttpTest`：6 个同应用 / 同 Agent 的 v1 任务，真实 HTTP、数据库与 WebSocket，替换 Worker 调度后直接驱动已领取 Run 的 fenced 输出。一个连接断开期间其余继续接收；重连补齐该任务日志，另一个任务取消后拒绝迟到写入，其余完成；各自完整载荷核对、观察租约清理和拒绝路径均通过。该用例专测传输，不记作真实模型调用。
+- `ProcessorConcurrencyTest`：16 个作用域共享处理器注册表，验证配置贡献、输出限制计数、单流取消及超限隔离；另验证跨线程使用 / 关闭 scope 被拒绝，同一 Worker 线程在异常后执行新任务不会残留旧 scope。
+
+新增 4 个测试均通过。相关定向回归覆盖上下文、处理器、工具任务、SSE / WebSocket、模型流背压、取消、执行写入 fencing、工作流并行绑定与竞争：**106 项，105 通过，1 跳过，0 失败 / 错误**，耗时 39.473 秒。跳过的是缺少 `MYSQL_TEST_URL` 的 MySQL Repeatable Read 竞争用例。最后另补模型请求应用身份归属断言，仅重跑变更后的组合测试，1/1 通过（12.679 秒）。
+
+验证命令使用 Java 21、`-Dgrpc.codegen.version=1.78.0 -Dfrontend.skip=true`，通过 Maven `-Dtest` 选择上述新增测试及 16 个相关测试类。未重复执行上轮全量构建；本轮未改前端代码或生产运行行为，无新增打包发布。包层级检查（230 个 Java 源文件）、文档本地链接和 `git diff --check` 通过。
+
+日志：`/tmp/stream-agent-concurrency-final.log`、`/tmp/stream-agent-concurrency-identity.log`；初次新增组合验证见 `/tmp/stream-agent-concurrency-combined.log`。全部模型 / 工具为本地确定性夹具，数据库为 H2；这些结果不证明 MySQL 多实例、真实 Magpie / Food、任意第三方插件线程安全、全协议组合或目标并发容量。现有运行服务保持原版本。
+
+## 2026-10-28 应用后端委派与连接登记
+
+本轮补入 V53，源码与接口说明见[应用委派与连接管理](application-delegations.md)。每个应用显式启用受信后端委派策略后，持 API Key 的后端可签发应用内主体、能力、scope、精确资源与连接范围的限时记录；v3 三种模式冻结引用并复核当前授权，人工回答须携带原委派。该模式不提供独立用户登录证明，任务读取仍按应用授权，业务用户 ACL 由接入方验证。
+
+已覆盖：
+
+- 签发权限交集、跨应用与大小写隔离、确定性幂等、Key 轮换、到期、策略及连接 revision 失效；历史命令回执不因撤销而改写。
+- 原生 `service` 身份保持隔离；授权主体、资源与凭据引用不进入模型请求或进度事件。连接目录固定目的地 / 凭据来源摘要，配置漂移拒绝旧授权；真实密钥值不入库或审计。
+- 委派撤销、策略保存、连接保存与活动 Session 输出串行化：并发测试分别持有输出事务，确认撤权等待其提交，返回后旧 Run 无法继续写出；精确连接 / 委派撤销不取消无关委派，普通无委派任务保持可用。
+- 真实 Spring HTTP → 委派 → 人工输入 → 回复 → Worker / 模型 SSE → 完成；公开重复 / 未知字段、后台 Cookie / Origin / CSRF / CAS、标量强转、浮点修订和集合重复值均有拒绝回归。
+- V52 → V53 增量迁移保留旧任务、人工回答和幂等数据，不为历史任务虚构用户授权。此次该迁移测试只运行 H2，未提供 MySQL 环境。
+
+最终 `mvn -B -Dgrpc.codegen.version=1.78.0 clean verify` 成功：**1,529 项，1,490 通过，39 跳过，0 失败 / 错误**，耗时 12 分 11 秒。包含前端依赖安装、TypeScript、生产构建与 JAR 打包；使用独立临时 Redis，结束后清理，未修改现有服务端口。39 项跳过来自未配置的 MySQL（34）及 Docker Sandbox（5），不代表生产多实例、目标容量或真实业务连接验收。
+
+后台完整回归 **72/72**；之后仅对“启用策略必须包含 tasks:create”做局部调整，对应 **4/4** 浏览器回归及 TypeScript 再次通过。新增后端测试为 `ApplicationDelegationsTest` 12 项、`DelegatedExecutionTest` 12 项、`DelegationsHttpTest` 3 项、`ApplicationDelegationsMigrationTest` 1 项，全部包含在最终全量验证内。
+
+包边界检查通过（230 个 Java 源文件）；v3 与后台试运行 OpenAPI 共 186 个引用可解析，试运行 Schema 明确拒绝 `delegation_id`。最终 JAR 中 675 个编译 / 资源文件、6 个前端文件和 4 个前端资产与构建输出逐字节一致，包含 V53；SHA-256：`e2c3771d77d4cdf64069b661f8297401313ed87353b666e0cb68bf97c25fca68`。
+
+日志：`/tmp/stream-agent-delegations-verify.log`、`/tmp/stream-agent-delegation-admin-full.log`、`/tmp/stream-agent-delegation-admin-final.log`。本轮没有重启或部署；原运行实例仍为 V51，V52 / V53 未迁移到运行库。连接部分仅实现登记、授权与可信适配器凭据解析，不会自动将模型 / MCP 改路由，也没有新增 Food HTTP 工具或业务写入。部署前需统一升级全部角色；后续仍需受控调用适配器、业务操作幂等与回执、MySQL 并发 / 恢复验证及授权数据保留策略。
+
+## 2026-10-28 持久人工输入与节点恢复
+
+v3 `WORKFLOW` 新增 `HUMAN_INPUT` 节点，可位于固定版本子流程内，使用冻结的请求输入、回答 Schema 和独立交互期限。人工节点不创建 Task / Run、不占 Worker 名额；有效回答作为持久节点结果供下游绑定或最终结果使用。图仍最多 8 个展开节点、3 层引用且至少有一个普通 TASK。单个交互最多等待 1 天，根等待预算最多 7 天并覆盖各交互期限之和，活动执行预算仍最多 300 秒；总期限在受理时固定。
+
+V52 新增交互 / 回答命令表、活动期限、等待起点及节点交互摘要。等待只在没有在途或可运行普通任务时暂停活动计时；并行模型继续消耗活动预算。回答事务创建后续已就绪人工请求并维持纯等待；协调器停机后从已提交子完成时间和交互创建时间重建等待起点，迟到子完成不能借等待预算取得成功。恢复针对固定图节点，不恢复中断模型对话；native Runtime 的 interaction / checkpoint / handoff 声明保持不变。
+
+新增详情 / 回答 HTTP 接口，回答同时要求 `tasks:read` 与 `tasks:respond`，以及归属、当前执行授权、请求摘要、CAS、Schema 和期限校验。回答命令有独立幂等空间，已接受命令可由同应用新有效 Key 重放；取消、撤权和超时阻止续跑。父事件复用同一 seq / ACK 源并新增 `node.awaiting_input`，只带交互 ID、期限和链接，不广播标题、请求、回答或 Schema。后台只代理已登记的试运行，沿用 Cookie / Origin / CSRF，记录一次回答审计；输入草稿不写 localStorage。
+
+最终定向后端回归 **170 项，169 项通过、1 项 MySQL 专项按环境跳过，0 失败、0 错误**，日志 `/tmp/stream-agent-interactions-targeted-final.log`。包含 V51 → V52 迁移、旧 JSON / hash 兼容、嵌套等待预算、同命令 / 不同回答竞争、取消竞争、回答回滚、Key 轮换、跨应用 / scope 隔离、并行与串行等待恢复及迟到子完成拒绝。真实 HTTP → Worker → 模型 SSE fixture 验证回答传递、人工最终结果、后台代理和 SSE / WebSocket / ACK 隐私边界。首轮两处测试直接比较 Java 数字节点类型而失败，改为比较实际序列化 JSON 后重跑上述完整定向集；没有放宽生产序列化或幂等规则。
+
+前端类型检查通过；完整管理后台 Chromium 回归 **68/68** 通过，日志 `/tmp/stream-agent-interactions-admin.log`。新增 4 项覆盖详情按需加载、双 scope、回答大小、CAS 冲突、未知结果原命令重试及迟到响应隔离。224 个 Java 源文件包边界、两份 OpenAPI 的 155 处本地 / 跨文件引用检查通过。
+
+Java 21 完整 `mvn -B -Dgrpc.codegen.version=1.78.0 clean verify` 通过，包含前端依赖安装、类型检查、生产构建与干净打包：**1501 项测试，1462 项通过、39 项按环境跳过，0 失败、0 错误**，耗时 **7 分 39 秒**。日志 `/tmp/stream-agent-interactions-verify.log`。39 项跳过为 34 项 MySQL 专项和 5 项真实 Docker Sandbox 场景；隔离临时 Redis 的全部适用回归已执行，测试结束后实例已关闭。以上不代替真实业务审批人、供应商、MySQL / Docker 或目标集群容量验收。
+
+最终 JAR 为 `target/stream-agent-0.1.0-SNAPSHOT.jar`，SHA-256：`109bd7a8e185ea9d3360abdc66cc5d1fee537b238bedb22f96b4708deefdcb43`。662 个编译类 / 资源与包内逐字节一致（许可文件位于 JAR 根 META-INF），V52 已打包；6 个前端构建文件一致，4 个 assets 无遗漏或多余文件。9 份说明文档的 268 处本地文件链接通过（不含标题锚点）；最终 `git diff --check` 通过。
+
+本轮没有重启、迁移运行库、启用 v3 或提交远程，运行实例仍为下方记录的 V51 发布。部署前需先应用 V52 并统一升级相关角色，见[持久人工输入](executions.md#持久人工输入与等待恢复)与[升级要求](distributed-deployment.md#持久人工输入升级)。最终用户审批身份、连接凭据、外部业务写入和独立交互正文保留策略仍属后续能力；交互 `expires_at` 不代表正文删除。
+
+## 2026-10-28 本机条件与子流程版本部署
+
+统一实例已发布为 `20261028-071950-workflow-expressions` 并重启，启动时 PID 为 `80447`。运行 JAR SHA-256：`7f8f4034d32a3d59be5567345555f651bfe28c79dcbe1f99ba7d992cc4f90031`。该产物在下方工作流全量回归之后，另包含服务身份重复鉴权与纯文本输出重复预检优化；持久化事务内的授权、owner / epoch / lease 检查保留，音频前置检查不变。新增及相关定向回归为 **18 类、124 项全部通过，零失败、错误或跳过**，不能将此前全量结果等同于该最终包重新完成全量测试。659 个编译类 / 资源与最终包一致，包含 V51。
+
+正常停止旧 PID `29980` 后，离线备份数据库、音频、配置和旧发布元数据至 `/Users/aias/Library/Application Support/stream-agent/backups/pre-workflow-expressions-20261028-071950`，备份数据库摘要与停机源文件一致；旧发布包保留。新实例启动时成功完成 V50 → V51 迁移，仍为一个 `all` 实例，HTTP / gRPC 监听 `127.0.0.1:18080` / `127.0.0.1:19090`，旧 18081 / 19091 端口无监听。
+
+本机和 Tailscale HTTPS readiness / liveness 均为 `200 / UP`。原 Food Key 能力目录与重启前一致，全部 **33 个历史任务**可读取（API 状态为 31 个 `COMPLETED`、2 个 `FAILED`），抽查结果与重启前完全一致且为 `VALIDATED`。HTTPS SSE 重放 3 条事件并包含 `task.completed`；严格 TLS 校验的 WSS 握手返回 101，收到 4 条消息（包含控制消息），终态为 `task.completed`，关闭码 1000。证据保存在该备份目录的 `verification.json`。
+
+运行 `.env` 与备份逐字节一致，v2 / v3 及动态协作开关仍关闭，未重新签发 Key，也没有创建新的模型任务或重新验收网页登录。本轮部署没有提交或推送代码。入口与部署状态见[本机统一部署](application-api.md#2026-10-28-条件与子流程版本部署)。
+
+## 2026-10-28 条件节点与静态子流程
+
+v3 固定工作流新增受限 `when` 条件与经过结果 Schema 校验的 `skippedResult`。比较使用已组装的节点输入、JSON Pointer 与固定运算，不执行脚本。条件为假时持久保存 `SKIPPED / CONDITION_FALSE`、结果和完成时间，不创建叶 Task / Run；下游可以绑定该结果。父取消造成的跳过没有替代结果，不能作为成功依赖。派发入口复核依赖、完整输入与条件，完成事务复核所有节点的真实完成时间和最终 Schema。
+
+`subflow` 引用已发布的 `SINGLE_AGENT / WORKFLOW` 版本，发布时展开并冻结传递定义、叶能力及输入上下文，保持一个父任务、事件序列、预算和绝对期限。整对象 JSON Pointer 可组合静态值、上游结果与嵌套输入；最大嵌套 3 层、展开最多 8 个真实执行节点。根并发及期限不得放大子定义限制，当前仍最多 4 路并发、300 秒；不支持动态多 Agent 子流程、循环或子流程 slot 自身的条件，子流程内部叶节点可以配置条件。
+
+V51 新增节点结果、完成时间、跳过原因与来源路径列；旧节点不伪造结果或来源，活跃旧任务由协调器从已校验子结果回填执行事实。旧定义 hash、请求幂等指纹、原始 v2 工作流语义与原三种模式保持兼容。SSE / WebSocket 复用 `node.skipped`，按需公开 `source_path / skip_reason`，不广播输入或替代结果正文。独立审查补齐了静态输入预检，往返回归修复可选 JSON null 的重读兼容。
+
+定向后端回归 **134 项，133 项通过、1 项 MySQL 专项按环境跳过，0 失败、0 错误**，日志 `/tmp/stream-agent-workflow-expressions-targeted.log`。包含 V50 → V51 迁移、协调器重建、条件派发防绕过、取消 / 到期 / 事务回滚、旧完成事实恢复、冻结与传递授权；真实 HTTP → Worker → 本地模型 SSE fixture 验证两层子流程、整对象输入映射、条件两分支、SSE / WebSocket 回放与 consumer ACK。
+
+前端类型检查通过，完整管理后台 Chromium 回归 **64/64** 通过，日志 `/tmp/stream-agent-workflow-expressions-admin.log`；新增来源路径和条件跳过说明，保持旧节点及提交命令兼容。223 个 Java 源文件包边界、v3 OpenAPI 的 114 处本地引用，以及本轮 7 份说明文档的 186 处本地文件链接检查通过；链接检查不含标题锚点。
+
+Java 21 完整 `mvn -B -Dgrpc.codegen.version=1.78.0 clean verify` 通过，包含前端依赖安装、类型检查、生产构建和干净打包：**1466 项测试，1425 项通过、41 项跳过，0 失败、0 错误**，耗时 **7 分 43 秒**。日志 `/tmp/stream-agent-workflow-expressions-verify.log`。其中 34 项需要 MySQL、5 项需要真实 Docker，另 2 项 Redis 专项因未传 `REDIS_TEST_PORT` 跳过；随后启动隔离临时 Redis，补跑该测试类 **5/5** 通过（包含这 2 项），日志 `/tmp/stream-agent-workflow-expressions-redis.log`，临时实例已关闭。以上不代表真实供应商、MySQL 多进程、容器隔离或目标集群容量验收。
+
+最终 JAR 为 `target/stream-agent-0.1.0-SNAPSHOT.jar`，SHA-256：`5e8c621349ae53454875d06ffa82ca84d53cad1c3d9cce30f2ac554d87c05dcb`。659 个编译类 / 资源与包内逐字节一致（许可文件位于 JAR 根 META-INF），V51 已打包；6 个前端构建文件一致，4 个 assets 无遗漏或多余文件。最终 `git diff --check` 通过。
+
+上述代码回归阶段未重启服务、迁移运行数据库或提交远程；随后已按上方部署记录完成本机整体升级与 V51 迁移，v3 仍关闭。其他环境使用新定义前须完成 V51 迁移并统一升级相关角色。限制、配置示例与升级要求见[统一执行](executions.md#条件与子流程)和[分布式部署](distributed-deployment.md)。
+
+## 2026-10-28 本机定义治理版本部署
+
+完整回归后的 JAR 已发布为 `20261028-050001-definition-governance`，统一实例成功重启，启动时 PID 为 `29980`。实际发布 SHA-256：`52b1060791e26840ce9ccbd6960c1976959d5fa6b2e79e137413137302a32545`，与下方定义治理验收产物一致；运行 H2 数据库已由 V38 迁移至 V50。
+
+发布及离线备份位于 `/Users/aias/Library/Application Support/stream-agent` 下，备份标识为 `pre-governance-20261028-050001`。统一实例继续监听 `127.0.0.1:18080` / `127.0.0.1:19090`；本机和 Tailscale HTTPS readiness / liveness 均返回 `200 / UP`，原 Food API Key 能力目录返回 200。
+
+使用原 Food Key 读取全部 15 个历史任务成功，状态为 13 个 `COMPLETED`、2 个 `FAILED`；抽查历史结果为 `VALIDATED`。Tailscale HTTPS SSE 重放 3 条业务事件并包含 `task.completed`；本机 WebSocket 重放 3 条业务事件，正常关闭码为 1000。严格 TLS 校验的 Python 客户端直连 WSS，握手 101，收到 4 条 JSON 消息（含流控制消息），终态 `task.completed`，关闭码 1000。验证证据保存在本次备份目录的 `verification.json`。本轮没有重新验收网页登录，也没有创建新的模型生成任务。
+
+现有 `AGENT_API_AGENT_TASKS_ENABLED=false`、`AGENT_API_EXECUTIONS_ENABLED=false` 保持不变，v2 / v3 及依赖 v3 开关的定义治理入口未启用。原有各轮隔离回归和“当轮未部署”的历史边界保留，不代表当前实例仍运行旧包。运行方式见[统一部署记录](application-api.md#本机统一部署)。
+
+## 2026-10-28 统一执行定义治理
+
+v3 统一定义新增持久 JSON 草稿、CAS 保存、版本差异、无写入预检和原子发布。发布再次校验修订及冻结摘要，相同发布命令可安全核对 / 重放；旧版本不可覆盖。草稿允许分次完成，最多 256 个活动草稿；差异限制 128 项、单路径 4096 UTF-8 字节和完整响应 131072 字节。数值 Schema 在草稿保存、预检、发布及重读时保持既有冻结格式，不改变旧 Definition hash 算法。
+
+应用活动绑定支持显式切换、停用、历史回滚与 CAS，并复核当前顶层及基础能力授权。v3 新选择器 `capability_binding` 与显式 ID / 版本二选一：先查幂等，再解析新请求的绑定，已接受任务保持原冻结定义。V50 只新增草稿、绑定与历史表。HTTP 入口要求管理员会话、Origin / CSRF，已纳入统一 problem 响应；业务目录仅公开当前应用可调用的绑定。
+
+最终定向后端回归 **148 项，147 项通过、1 项 MySQL 专项按环境跳过，0 失败、0 错误**，日志 `/tmp/stream-agent-definition-governance-targeted-final.log`。覆盖草稿与绑定 CAS / 回滚 / 隔离、冻结摘要、旧指纹、发布重试、浮点 Schema、差异预算，以及真实 V49 → V50 迁移。真实管理 / 应用 HTTP → Worker → 本地模型 SSE fixture 完成草稿发布、绑定切换、历史回滚、原任务幂等重放和结果读取；不是实际供应商质量验收。
+
+前端类型检查通过，完整管理后台 Chromium 回归 **63/63** 通过，日志 `/tmp/stream-agent-definition-governance-admin.log`。新增用例覆盖不完整草稿、预检失败、修改后预检失效、未知结果按原 ID 核对、冲突保留编辑、迟到响应隔离、绑定创建 / 切换 / 停用 / 回滚和切换应用。原直接发布入口保留为折叠兼容表单。222 个 Java 源文件包边界、两份 OpenAPI 的 JSON / 134 处引用 / 安全方案，以及所核对 10 份说明文档的 296 处本地文件链接检查通过；链接检查不含标题锚点。
+
+Java 21 完整 `mvn -B -Dgrpc.codegen.version=1.78.0 clean verify` 通过，包含前端依赖安装、类型检查、生产构建和干净打包：**1445 项测试，1406 项通过、39 项按环境跳过，0 失败、0 错误**，耗时 **7 分 30 秒**。日志 `/tmp/stream-agent-definition-governance-verify.log`。39 项跳过为 34 个 MySQL 专项与 5 个真实 Docker Sandbox 场景；隔离临时 Redis 已在结束时清理。这不代表真实供应商、目标集群并发或容量验收。
+
+最终 JAR 为 `target/stream-agent-0.1.0-SNAPSHOT.jar`，SHA-256：`52b1060791e26840ce9ccbd6960c1976959d5fa6b2e79e137413137302a32545`。647 个编译类 / 资源与包内逐字节一致（许可文件位于 JAR 根 META-INF）；V50 已打包；6 个前端构建文件一致，4 个 assets 无遗漏或多余文件。最终 `git diff --check` 通过。
+
+使用及升级见[定义治理](execution-governance.md)与[分布式部署](distributed-deployment.md#定义治理升级)。本轮代码回归阶段没有迁移运行数据库、切换应用活动版本或重启现有服务；后续已按上方部署记录升级本机实例和运行库，v3 开关仍关闭。其他环境须先迁移 V50、升级相关 Gateway，再使用绑定选择器；其他角色继续遵循原 V49 与执行能力升级要求。当前没有自动灰度、发布审批、质量评估，也未实现持久人工交互或条件 / 循环 / 子流程。
+
+## 2026-10-28 统一执行父事件与应用 WebSocket
+
+v3 三种执行模式新增父级持久进度日志，父 / 节点状态与事件在同一事务提交，提交后通知订阅读取。每个父任务使用独立连续序号，重复协调不追加重复事件，同一事务的节点变化排在父终态前。事件白名单只含状态、节点摘要和链接，不复制输入、提示词、业务引用、规划器决策或结果正文。V49 保留旧父任务、节点、结果和幂等记录；历史活跃任务在后续协调时建立持久基线，旧终态只返回非持久快照，GET 不补写历史。
+
+v3 提供 SSE、可选 consumer ACK 和事件保留；v1/v2/v3 新增 Header API Key 鉴权的应用 WebSocket，复用同一持久源、游标、额度、续租、授权复验与写入预算。ACK 仍走 HTTP，断开订阅不取消任务。修复 WebSocket 握手完成时过早释放租约，以及 SSE 准入取消后的迟到租约清理；JDBC 不因 HTTP 取消被中断。仅启用 v1/v2 的部署无需启动编排器。
+
+定向后端回归 **150 项，149 项通过、1 项 MySQL 专项按环境跳过，0 失败、0 错误**，日志 `/tmp/stream-agent-execution-streams-targeted-final.log`。真实 HTTP → Worker → SSE / ACK / WebSocket 覆盖单 Agent、固定工作流、动态多 Agent 三种模式；模型使用本地确定性 HTTP fixture。额外覆盖握手前拒绝、跨应用与协议隔离、凭据轮换 / 撤销、共享订阅额度、慢写预算、租约取消竞争、保留与累计 ACK。Python SSE 示例回归 **11/11** 通过（含 v3 baseline、envelope 校验、事务提交后 ACK），日志 `/tmp/stream-agent-execution-streams-client-final.log`。
+
+Java 21 完整 `mvn -B -Dgrpc.codegen.version=1.78.0 clean verify` 通过，包含前端依赖安装、类型检查、生产构建和干净打包：**1418 项测试，1379 项通过、39 项按环境跳过，0 失败、0 错误**，耗时 **8 分 10 秒**。日志 `/tmp/stream-agent-execution-streams-verify.log`。真实 V48 → V49 Flyway 迁移回归验证旧记录完整保留、初始水位、无补造历史或提前过期、外键 / ACK 约束及重复迁移；三模式真实 HTTP 链路和新传输取消竞争也在全量回归中通过。
+
+最终 JAR 为 `target/stream-agent-0.1.0-SNAPSHOT.jar`，SHA-256：`385bce97fffa8171b4f22f6209a3241da24b3d921c8f3bad5b4cbd5f0fc613f2`。639 个编译类 / 资源文件与包内逐字节一致（许可文件位于 JAR 根 META-INF），V49 已打包；6 个前端构建文件一致，4 个 assets 无遗漏或多余文件。219 个 Java 源文件包边界及 `git diff --check` 通过；四份 OpenAPI 的 JSON、318 处内部引用及安全方案引用检查通过；14 份文档的 341 处本地文件链接检查通过，未校验标题锚点。现有 Nginx Upgrade / SSE 配置与 Gateway API 的 v1/v2/v3 路径已覆盖新增入口；此项为配置核对，不等于代理环境冒烟。
+
+39 项跳过为 34 个 MySQL 专项和 5 个真实 Docker Sandbox 场景；临时 Redis 已随全量验证结束清理。本轮没有执行真实供应商、Docker 隔离、代理 / 分角色集群或容量验收。正常断开订阅时，既有通知 Watch 仍可能记录 `onErrorDropped` 关闭噪声；本轮未修改该行为，已通过的生命周期回归未发现对应的消息丢失或租约泄漏。
+
+升级步骤见[分布式部署](distributed-deployment.md#统一执行事件升级)：备份后暂停受理并停止旧父任务写入者，应用 V49、统一升级各角色再恢复。旧版本不会追加父日志，混合版本不保证事件完整性。本轮没有修改运行配置、应用生产数据库迁移或重启现有服务。管理后台试运行仍采用轮询；人工交互、定义完整治理、条件 / 循环 / 子流程和其他协议适配仍为后续范围。
+
+## 2026-10-28 深度审查四项修复
+
+模型 SSE 与 TTS 正文读取改为按未满足的下游需求计算首响应 / 空闲超时。需求耗尽和同步处理帧期间暂停计时，追加需求不延长已经启动的计时，取消和终态释放计时器；不增加预取、数据队列、重试或订阅。Worker 的生成绝对期限保持生效。回归覆盖健康 SSE 暂停 20 秒后恢复、TTS 暂停 30 秒后恢复、真正空闲仍超时、重入 / 并发 request、取消竞争及池化 PCM 缓冲释放。
+
+Sandbox 分开维护执行准入和清理所需的健康状态。同一 daemon 身份已重新确认时，镜像 / runtime 故障不再阻断已有容器清理；失联、身份变化或缓存过期继续拒绝删除。使用 H2 持久 journal 和模拟 Docker 进程验证 `CLEANUP_PENDING → CLEANED`、下一次准入回收共享许可、工具 UNKNOWN 保持不变，以及物理 daemon 切换时拒绝删除和释放许可。
+
+v1 / v2 发布将内部输出协议与 Schema 从业务系统指令中分离，保留业务 8,000 字符上限，固定上下文不足返回 `422 PUBLICATION_CONTEXT_EXCEEDED`。实际模型 HTTP 请求、字符 / Token 预算、旧快照 JSON / 摘要和 v3 三种模式的快照复制均有回归。分角色 Nginx 为私有与委派共享知识上传共同配置 1 MiB 请求限制，保留其他接口默认 64 KiB 和管理接口隔离；共享上传的真实代理冒烟用例已补入脚本。
+
+定向后端回归 **189/189** 通过，日志 `/tmp/stream-agent-review-fixes-targeted.log`。前端类型检查、浏览器管理回归 **54/54**、部署配置回归 **12/12** 及冒烟脚本语法检查通过，对应日志为 `/tmp/stream-agent-review-fixes-typecheck.log`、`/tmp/stream-agent-review-fixes-admin.log`、`/tmp/stream-agent-review-fixes-deployment.log`。213 个 Java 源文件包边界及所核对六份文档的 172 处本地文件链接通过；链接检查不包含标题锚点。
+
+Java 21 完整 `mvn -B -Dgrpc.codegen.version=1.78.0 clean verify` 通过，包含前端依赖安装、类型检查、生产构建及干净打包：**1379 项测试，1340 项通过、39 项按环境跳过，0 失败、0 错误**，耗时 **7 分 28 秒**。日志 `/tmp/stream-agent-review-fixes-verify.log`。最终 JAR 为 `target/stream-agent-0.1.0-SNAPSHOT.jar`，SHA-256：`309d22183bbd4a4f98bab67224308a668c7aeee04dd3c90dc54d75071b1a2e91`。全部 622 个编译类 / 资源文件与包内内容逐字节一致；6 个前端构建文件一致，4 个 assets 无遗漏或旧文件残留。最终 `git diff --check` 通过。
+
+39 项跳过为 34 个 MySQL 专项和 5 个真实 Docker Sandbox 场景；隔离临时 Redis 已在验证结束后关闭。本轮没有执行完整 Compose 代理冒烟、真实供应商或容器隔离验收，也没有新增数据库迁移、修改运行环境、推送或重启现有服务。发布新能力前须先升级所有相关 Worker；旧定义仍保持兼容。实现与升级说明见[应用协议](application-api.md#schema-与执行限制)、[Sandbox](tools-mcp-sandbox.md#sandbox)和[分布式部署](distributed-deployment.md)。
+
+## 2026-10-28 处理器管理与发布预检
+
+管理后台新增处理器目录、四类内置规则表单、受控扩展 JSON 配置和顺序编辑。目录失败或版本缺失时保留草稿；仅停用且其他配置不变的 Agent 可在本机缺少插件或工具时完成撤销，仍受当前 revision 检查。保存前预检不写配置或审计，最终保存重新检查；并发冲突、未知写入结果和预检期间离开页面均不会自动重复写入。
+
+v1 / v2 能力新增无副作用发布预检，正式发布可携带 `expectedAgentRevision`，防止预检后 Agent 改动被意外冻结。对必需非空字段与结果 Schema 的明确矛盾、无法容纳 JSON 对象的输出限额返回 422；保留旧发布正文及不传前置条件的兼容性。自定义 Runtime 必须显式声明模型包装、工具策略支持；API Worker 还需满足 `native@1` 契约，原生会话不兼容时在 ASR / 模型调用前拒绝。处理器目录不代表在线 Worker 清单，预检也不是完整的 Schema 可满足性证明。
+
+定向后端回归 **63/63** 通过，日志 `/tmp/stream-agent-processor-management-targeted.log`。Java 21 完整 `mvn -B -Dgrpc.codegen.version=1.78.0 clean verify` 通过，包含前端依赖安装、类型检查、生产构建及干净打包：**1341 项测试，1302 项通过、39 项按环境跳过，0 失败、0 错误**，耗时 **7 分 42 秒**。日志 `/tmp/stream-agent-processor-management-verify.log`。新增回归覆盖目录元数据隔离、登录 / CSRF / Origin、预检无写入、纯停用例外、发布修订冲突、结果契约矛盾和执行器扩展点支持。
+
+浏览器管理回归 **54/54** 通过，日志 `/tmp/stream-agent-processor-management-admin.log`；覆盖规则添加 / 删除 / 排序、缺失版本保留、目录故障、预检失败、重复提交、离开页面的迟到响应，以及 v1 / v2 预检后的发布版本检查。212 个 Java 源文件包边界检查、134 个文档本地链接及 `git diff --check` 通过。README、管理控制台与架构扩展说明已同步。
+
+最终 JAR：`target/stream-agent-0.1.0-SNAPSHOT.jar`，SHA-256 为 `8a07a8518b345235d1d71f4cd5eb94b1b9a4e5922bd8176a2efc1efa159cb4b3`。全部 619 个编译类 / 资源文件与包内内容逐字节一致，4 个前端 assets 无多余或遗漏文件。
+
+39 项跳过为 34 个 MySQL 专项和 5 个真实 Docker Sandbox 场景；Redis 使用隔离临时实例，完成后已关闭。没有将 fixture 或 H2 验证等同于真实供应商、MySQL 多进程竞争、容器隔离或容量验收。本轮没有新增数据库迁移、修改运行环境、推送或重启现有服务。完整草稿 / 版本差异 / 活动绑定回滚、持久人机协同、handoff 及条件循环子流程仍属后续范围。使用方法见[处理器管理](admin-console.md#执行处理器与保存前检查)与[执行扩展](framework-architecture-direction.md#已落地的执行扩展与声明式装配)。
+
+## 2026-10-27 分布式执行修复与生命周期扩展
+
+已分离持久授权与节点可执行性：关闭本机协议、工具或 Sandbox 不再撤销已接受任务；Worker 按冻结契约、处理器版本及缓存后端健康筛选，候选分页可越过不兼容前缀，协调器仅因本机缺少能力而延后派发。真实撤权、取消及任务期限仍生效。
+
+V47 持久化 Sandbox 物理尝试、真实 daemon ID、owner / epoch、截止时间与清理状态；实际启动和删除前再次核对后端，清理使用 attempt 标签、完整 container ID 及独立 token / lease。无法确认清理时保留 PENDING 和共享许可，过期也继续计数；后台清理和带依据的人工确认不会将工具 UNKNOWN 改成成功。V48 将共享额度持久化，配置漂移的工具 Worker 拒绝准入并失去对应 readiness；纯模型 Worker 不初始化该策略。数据库快照恢复保留未清理资源的许可，恢复后的远端物理状态仍须核对。
+
+新增四类 `LifecycleProcessor` SPI、受 allowlist 控制的 `ExecutionProcessors` 与有序 `ProcessorPlan`：上下文贡献、模型流包装、工具前置否决和结果接受。内置四个有界规则，可通过管理 API 配置 Agent 后发布新版本；发布冻结 ID / 版本 / 顺序 / 配置，来源审计只新增哈希和引用。旧 Agent 没有 plan 时保留原序列化和行为。`AgentRuntime` 主入口使用不依赖 `DurableStore.Run` 的 `ExecutionContext`，native 适配层校验执行身份；能力描述明确流式、取消、结构化结果与工具支持，以及尚未支持的交互、checkpoint、handoff。当前不支持任意外部热加载，完整定义治理及持久人机协同仍属后续范围。
+
+Java 21 完整 `mvn -B -Dgrpc.codegen.version=1.78.0 clean verify` 通过，包含前端类型检查、生产构建及干净打包：**1320 项测试，1281 项通过、39 项按环境跳过，0 失败、0 错误**，耗时 **7 分 45 秒**。日志 `/tmp/stream-agent-distributed-processors-verify.log`。新增覆盖不兼容 Worker 与协调器、候选饥饿、健康及 daemon 切换、清理租约 fencing、未知资源额度保留、额度漂移、恢复隔离，以及处理器冻结 / 校验 / 来源审计 / 流式需求与取消 / 禁止重复模型订阅 / 工具缓存否决 / 结果拒绝不误完成。全量复验已同步“本机协议关闭应延后”的旧测试预期，保留父子记录不变检查。
+
+浏览器管理回归 **33/33** 通过，日志 `/tmp/stream-agent-processors-admin.log`；部署配置 **11/11** 通过，日志 `/tmp/stream-agent-distributed-deployment.log`，包含空 processor allowlist 的明确转发。211 个 Java 源文件包边界检查、`git diff --check`、175 个文档本地链接及 v2 OpenAPI 引用检查通过。
+
+最终 JAR：`target/stream-agent-0.1.0-SNAPSHOT.jar`，SHA-256 为 `69f17553dcf1bf010dbb0e8c154be5f4df8624e06dbb6e97a298bd027ced174f`。逐字节核对全部 614 个编译类 / 资源文件与包内容一致，V47 / V48 均已打包，4 个前端 assets 无旧文件残留。
+
+39 项跳过为 34 个 MySQL 专项和 5 个真实 Docker Sandbox 场景；本轮 Redis 使用隔离临时实例并已关闭。模型与进程边界由确定性 fixture 验证，不代表真实供应商、Docker runtime 或目标集群容量验收。本轮没有修改运行环境、应用数据库迁移或重启现有服务。升级需停止旧 Worker 后应用 V47 / V48；操作步骤与恢复边界见[分布式部署](distributed-deployment.md#共享工具额度变更)、[Sandbox](tools-mcp-sandbox.md#sandbox)，处理器配置见[架构说明](framework-architecture-direction.md#已落地的执行扩展与声明式装配)。
+
+## 2026-10-27 应用 Sandbox 接入
+
+新增部署预置的 `SandboxPolicy` / 策略目录，将精确 `sandbox_execute@1` 契约冻结到 v2 基础能力，供直接 v2 任务、单 Agent、固定工作流、多 Agent 成员和后台试运行复用。后台“应用接入 → 受控工具基础能力（v2）”可选择专用 Agent、策略、模型及执行配置并发布；没有新增执行模式或任务创建协议。应用按能力版本授权，服务身份只获得冻结沙箱工具的专用权限，没有通用 `tools:write`。旧只读契约的 JSON 和 fingerprint 保持兼容，新增策略保存在原有能力快照中，无新增数据库迁移。
+
+应用沙箱默认关闭，额外要求 `AGENT_SANDBOX_APPLICATION_ENABLED=true`、原工具 / Sandbox / 写开关、部署与 Agent 允许列表，以及固定 digest 的 Python 镜像。策略 ID、版本、镜像、runtime、执行 / 输出限额与固定隔离边界共同进入契约 hash；发布、受理、派发、Worker 目录、缓存读取、准入、执行及结果返回复验权限和策略。普通用户会话保留原工具权限要求。当前部署只接受一个策略快照，改变配置需排空并统一更新各角色、发布和授权新能力版本，旧任务不会静默切换策略。
+
+容器运行期间约每 100ms 检查取消、撤权与期限，保留固定无网络、非 root、只读根、无宿主挂载及资源限制。清理总预算为 2 秒，确认移除或不存在后才认定清理成功；无法确认时普通失败升级为不确定结果，工具台账 UNKNOWN 并停止自动续轮。取消 / fencing 保留原异常，清理失败作为附加原因和指标记录。所有退出路径释放本地许可并恢复中断标志。追踪新增策略 ID / 版本和有限维度清理指标，不采集代码或 stdout。
+
+补齐两项协议边界：v2 `required_features` 可要求 `sandbox_execution`，并按所选能力实际冻结特性验证；不满足时返回 `422 FEATURE_UNSUPPORTED`，幂等重放仍沿用原任务。SSE 工具投影只接受匹配冻结契约 hash 的 Sandbox 写型台账，继续过滤普通写工具、伪造和跨任务记录。可信 Sandbox 的 UNKNOWN 投影为 `tool.failed`，携带 `status=UNKNOWN`、`error=TOOL_OUTCOME_UNCERTAIN` 和 `outcome_uncertain=true`；原只读工具与普通 FAILED 形状不变，公开工具事件不携带源码、stdout、镜像或内部错误。
+
+Java 21 完整 `mvn -B -Dgrpc.codegen.version=1.78.0 clean verify` 通过，包含前端依赖安装、类型检查、生产构建和干净打包：**1250 项测试，1211 项通过、39 项按环境跳过，0 失败、0 错误**，耗时 **7 分 49 秒**。日志 `/tmp/stream-agent-sandbox-verify.log`。新增覆盖策略 / 旧 fingerprint、Worker 精确契约与撤权、容器进程生命周期、直接 v2 特性协商及 SSE、三模式与后台试运行、取消释放、UNKNOWN 和事件伪造过滤。HTTP 集成使用真实管理 / 应用接口、持久任务、Worker 和工具台账，模型及容器 invoker 为明确的测试替身；运行层使用受控 Process 检查 Docker 参数与清理，不在宿主执行 Python。
+
+跳过项为 **34 个 MySQL 专项和 5 个真实 Docker 场景**，本机只读检查确认没有可用 Docker daemon；没有将模拟进程验证或历史 CI 结果当作本轮容器隔离验收。Redis 使用隔离临时实例，完成后关闭。浏览器管理回归 **33/33** 通过，日志 `/tmp/stream-agent-sandbox-admin.log`；部署默认值及两套 Compose 的真实配置渲染回归 **11/11** 通过，日志 `/tmp/stream-agent-sandbox-deployment.log`。198 个 Java 源文件包边界、208 个文档本地文件链接、14 个 JSON 示例及 `git diff --check` 通过；v2 / workflow OpenAPI 的引用和新增失败分支已核对。
+
+最终 JAR SHA-256：`66dc4e10f3aaa89911f58aef8c10c66bc8a8709965ee037c6c2a3a6b3ce07b07`。44 个相关编译类、6 个前端构建文件和 application.properties 与包内内容一致，无旧前端 assets 残留。使用方法见[发布 Sandbox 能力](agent-tasks.md#发布-sandbox-能力)、[执行边界](tools-mcp-sandbox.md#sandbox)及[v2 OpenAPI](api/agent-tasks-openapi.json)。
+
+本轮未提交、推送、部署或重启现有服务，也未修改真实部署环境变量或开启 Sandbox。真实启用仍需配置隔离 Docker 运行环境、可用固定镜像和一致的各角色策略；本次结果不包含真实供应商效果、目标 MySQL、多进程容量或容器隔离验收。
+
+## 2026-10-27 后台三模式试运行
+
+管理后台“应用接入”新增试运行：选择已有应用、有效 Key ID 和已授权的统一能力版本，填写 JSON 后显式执行 `SINGLE_AGENT`、`WORKFLOW` 或 `MULTI_AGENT`，查看节点状态、最终结果和近期记录，并按任务 revision 取消。使用现有真实任务 / Worker / 模型链路，计入应用 RPM、活动任务、Token 与租户配额；不签发新凭证，也不要求输入原始 Key。V46 保存试运行归属，与父任务和创建审计在同一事务提交。后台创建使用独立幂等命名空间，查询 / 取消仅接受登记为当前应用后台试运行的任务。
+
+管理员 Cookie 负责登录，写操作校验 Origin 与 CSRF；`key_id` 仅选择应用当前权限，不能代替登录，并拒绝混用 `X-API-Key` / `Authorization`。当前有效 Key 和应用 scope 取交集，创建同时要求 `tasks:create` 与 `tasks:read`，并在事务内复验撤销竞态。共享 RPM 独立提交，失败受理不返还已消耗的请求额度。创建及后续派发沿用当前统一 / 基础能力授权；历史查询 / 结果和取消依当前 scope 与任务归属执行，能力撤权后仍可查看历史，Key 轮换后可换同应用有效 Key 操作。审计仅记录管理员、Key ID、任务及命令元数据，不记录原始密钥、输入或输出正文。
+
+浏览器保留结果未知的原创建 / 取消命令，显式重试沿用原幂等键、正文和 revision；成功轮询不会覆盖变更结果未知的提示。应用 / Key / 能力切换丢弃旧响应，历史记录支持刷新页面后重新打开。前台串行轮询 2 秒，失败逐步退避至 30 秒，隐藏页面暂停、终态停止。没有自动执行、自动取消、父 SSE 聚合或本地输入 / 结果持久缓存；本轮按选择只补后台试运行，未新增强制评审完成规则。
+
+完整 `mvn -B -Dgrpc.codegen.version=1.78.0 verify` 通过，包含前端锁定依赖安装、类型检查、生产构建和打包：**1208 项测试，1170 项通过、38 项按环境跳过，0 失败、0 错误**，耗时 **7 分 36 秒**。其中新增试运行控制器 6 项、领域 9 项、真实 HTTP / Worker / 模拟供应商 8 项，覆盖三种模式、CSRF / 身份混用、隔离、幂等并发、撤权、审计原子性、共享 RPM / 活动任务 / Token 配额及历史游标。跳过项为 34 个 MySQL 专项和 4 个容器 Sandbox 场景；Redis 使用隔离临时实例，完成后已关闭。日志 `/tmp/stream-agent-trials-verify.log`。
+
+浏览器管理回归 **29/29** 通过，日志 `/tmp/stream-agent-trials-admin.log`。196 个 Java 源文件包边界检查及 `git diff --check` 通过。试运行 OpenAPI 的 6 条路径、15 个不同的传递引用，以及两份使用文档的 27 个本地文件链接、4 个 JSON 示例校验通过。详见[后台试运行使用说明](executions.md#后台试运行)和[管理接口](api/execution-trials-openapi.json)。
+
+全量回归后，使用相同代码执行 `mvn -B -Dgrpc.codegen.version=1.78.0 -DskipTests clean package`，清除增量构建残留的旧前端资源并重新编译 / 打包；该步骤不重复运行测试，日志 `/tmp/stream-agent-trials-package.log`。最终 JAR SHA-256：`5373ca14a406695b1ad9b1949624c561f34d35d0a225c1352096ddf32c14de11`。核对 15 个相关编译类、V46 迁移和 6 个前端构建文件均与包内内容一致，包内没有残留的旧前端 assets。
+
+本轮未提交、推送、部署或重启现有服务，未开启统一执行 / 动态协作开关。上线需包含 V46 并满足原有管理控制台、应用 API 与统一执行开关条件；动态试运行还需动态协作开关。上述验证不代表真实供应商效果、目标 MySQL 部署或容量验收。
+
+## 2026-10-27 统一三种执行模式
+
+新增默认关闭的 `/api/v3/capabilities` 与 `/api/v3/tasks`：`SINGLE_AGENT` 引用一个 v1/v2 基础能力，`WORKFLOW` 发布版本化固定图及业务输入绑定，`MULTI_AGENT` 通过持久规划子任务在冻结成员范围内进行多轮委派。调用方仅指定能力 ID、版本、input 和可选业务引用；运行策略、Schema、限额及基础能力快照由已发布版本决定。V44 保存不可变定义和独立授权集合 / CAS revision，V45 扩展父任务模式、动态状态与节点类型。管理页已支持三模式发布、版本复制、启停及应用独立授权。
+
+顶层授权与全部基础能力授权取交集，内部继续执行不复验已轮换的原始 Key；每次派发和 Worker 会话授权仍检查当前权限。v2 原始图与 v3 父任务按入口隔离。动态规划器只能选择成员名和输入，不能自选能力版本、权限或图；每批同时预留下一规划器的 Token 和步骤，父任务等待不占 Worker Run。完整规划上下文包含业务 input、最终 `result_schema`、成员 Schema 和结果投影，共同受 4000 UTF-16 代码单元 / 16000 UTF-8 字节限制。关闭动态派发仍可投影持久失败、合法完成及处理超时 / 撤权。静态模板结果与外部输入绑定合计每节点最多 16 项。
+
+真实本地 HTTP → Worker → 模拟供应商 SSE 回归分别完成单 Agent 1 次调用、模板工作流 2 次调用、动态协作 3 轮规划加 2 次成员调用；验证第二轮确实使用第一轮结果、最终 Schema、幂等、子任务链接、单一 trace 及关闭正文采集时的隐私边界。原始 workflow 开关保持关闭时，三种 v3 模式均可执行；单模式还覆盖了 v2 只读工具能力及其冻结工具身份。动态领域回归覆盖重建协调器、并发决策去重、未知成员、输入 / 结果错误、步骤 / Token / 期限、上下文溢出、取消和撤权。
+
+完整 `mvn -B -Dgrpc.codegen.version=1.78.0 verify` 通过，包含重新安装前端锁定依赖、类型检查、生产构建和 JAR 打包：**1185 项测试，1147 项通过、38 项按环境跳过，0 失败、0 错误**，耗时 7 分 13 秒。跳过项为 34 个 MySQL 专项和 4 个容器 Sandbox 场景；Redis 测试使用隔离临时实例。日志 `/tmp/stream-agent-executions-verify.log`。
+
+最后调整动态父任务的刷新顺序，避免以较早的刷新时间覆盖终态更新时间。调整后重新编译、运行相关工作流 / 动态协作 / 三模式 HTTP / 并发回归并打包：**44 项，43 项通过、1 项 MySQL 专项跳过，0 失败、0 错误**，日志 `/tmp/stream-agent-executions-final.log`。此结果与前述全量运行分开记录，不声称最后改动后又完整运行全部 1185 项。
+
+浏览器管理回归 **24/24**、Node 回归 **17/17**（含部署配置 11 项）、Kubernetes 路由回归 **10/10** 通过；base / S3 / SCIM / S3+SCIM 四套 Kustomize 渲染的公共路由、TLS 和隔离检查通过。194 个 Java 源文件包边界及 `git diff --check` 通过。四份 OpenAPI 的 **232 个本地引用**、所核对文档的 **227 个文件链接**有效；规划器两份 Schema 与运行代码精确相等，三种发布示例及统一请求均经实际 DTO 校验。
+
+最终 JAR SHA-256：`53a41aeae94f6b60708266cd1a8315f2ca6847179158abbec1a50a25b598030e`。核对 12 个相关编译类、V44/V45 迁移和 6 个前端构建文件均与包内内容一致。详见[统一执行指南](executions.md)、[v3 OpenAPI](api/executions-openapi.json)及[三模式追踪](langfuse.md#三种执行模式的关联)。
+
+本轮未推送、部署或重启现有服务，也未自动开启两个新开关。没有声称验证真实供应商效果、目标 MySQL 多进程部署、容量或 Langfuse UI。父任务仅提供查询 / 结果 / CAS 取消；SSE 和可选业务 ACK 仍位于已派发的 v1/v2 子任务，未新增父级聚合流。人工交互、写工具、递归委派、定时任务和图形化流程编辑器不在本轮范围。
+
+
+## 2026-10-27 有界多 Agent 工作流
+
+新增默认关闭的 `/api/v2/workflows` 创建、查询、结果和 CAS 取消接口。固定图包含 1–8 个已发布能力节点，可混合 v1 无工具能力与已启用的 v2 只读能力；最多 4 个并发子任务，依赖结果经 Schema 校验后绑定到汇总节点。父工作流不建立占用 Worker 名额的 Run，V43 持久保存图、能力快照、节点到子任务的唯一映射和取消回执；原有子任务 SSE、可选业务 ACK、租约与 epoch 机制继续生效。
+
+每个节点的固定 token 分配采用已发布 Agent 的 `maxRunTokens`，总和不得超过父预算；重启/自动恢复沿用同一子 Run，不通过换 ID 释放预算。Key 轮换不撤回已受理工作，当前应用授权与能力启停仍控制派发。创建及子终态在外层事务提交后发送有界本地/Redis 唤醒，250ms 扫描兜底。已在截止时间内完成的节点事实优先于迟到的父状态投影或取消；`RECOVERY_REQUIRED` 会使工作流失败，而不是永久占据派发名额。输入绑定按前驱缓存，并逐字段检查大小，单节点最多 16 个绑定。
+
+首批针对性 Maven 回归 **111 项全部通过**，日志 `/tmp/stream-agent-workflows-targeted.log`；另 **4 项事务通知与取消竞争回归通过**，日志 `/tmp/stream-agent-workflows-races.log`。真实 HTTP/本地模拟 Provider 场景以两个 Worker 名额同时承载两个不同 Agent，再由第三个 Agent 接收已校验结果并汇总；验证幂等、权限隔离、失败后停止依赖派发、子任务 SSE 重放/ACK，以及共享 Trace 与 workflow/node metadata。H2 场景还覆盖独立协调实例恢复、并发扫描、外层回滚、队列饱和、Schema/绑定失败、期限和租约恢复。
+
+Java 21 完整 `mvn -B -Dfrontend.skip=true -Dgrpc.codegen.version=1.78.0 verify` 成功：**1,142 项，1,104 项通过、38 项跳过，0 失败、0 错误**，耗时 **6 分 43 秒**，日志 `/tmp/stream-agent-workflows-verify.log`。本轮使用隔离 H2 与独立临时 Redis，结束后 Redis 进程已关闭。跳过的 **34 项依赖 MySQL、4 项依赖 Docker Sandbox**；其中新增 MySQL 专项会先建立可重复读旧快照，再让另一连接完成子任务，验证父取消读取最新完成事实。本机未配置 MySQL，因此没有把 H2 并发验证等同于 MySQL 竞争验收。
+
+最后对等待子会话锁及派发期间跨越父截止时间的状态归类做了修正，随后重跑工作流领域、并发和真实 HTTP 的 `verify`：**20 项，19 项通过、1 项 MySQL 专项按环境跳过，0 失败、0 错误**，重新打包成功；日志 `/tmp/stream-agent-workflows-final.log`。上述全量运行与最后针对性运行分别保留归属，不把它们描述为一次覆盖最终代码的完整运行。
+
+部署开关的 Node 回归 **9 项通过**，包括 Compose 的实际配置渲染；187 个 Java 源文件的包边界与空白检查通过。三份 OpenAPI 的 **192 个本地引用**及文档链接/JSON 示例检查通过。最终 JAR SHA-256 为 `09a79bbe3092d39e478df1c6e9f1b5f87ce324cd6bb87e2109fa51d9376b80ea`，核对 8 个工作流/任务/观测类及 V43 迁移与编译输出一致。接入方式及限制见[工作流指南](workflows.md)。
+
+本轮未重建前端，未做真实供应商、多进程 MySQL、容量、业务质量或 Langfuse UI 验收，也未推送、部署、重启服务或开启工作流开关。当前实现是固定依赖图编排；动态规划、自主 Agent 转交、人工交互、写工具、循环、定时执行及父工作流聚合 SSE/ACK 仍不在本次范围。
+
+## 2026-10-27 工程内应用任务 Trace 补齐
+
+应用 API v1 / v2 在切换数据库线程前捕获 HTTP Observation，上下文随 Run 同事务持久化，串联受理、排队、Worker、模型 / 工具 / RAG、聚合输出落库、终态持久化、SSE 订阅与可选业务 ACK。幂等重试保留原 parent，重新领取按 execution epoch 区分；队列 span 使用数据库记录的实际区间，输出按执行尝试汇总，避免逐 token 增加 span。SSE 统计止于 Publisher 交付，ACK 成功以外层事务提交为准；fencing 拒绝与结果校验失败不会误报为成功落库。
+
+针对性回归 **71 项全部通过**，日志 `/tmp/stream-agent-task-tracing-targeted.log`。新增真实 HTTP 场景验证 v1 / v2 的入站 W3C parent、数据库 parent、模型及工具调用、未 ACK 重放、业务 ACK 使用同一 Trace，并检查关闭正文采集时无凭据、请求或结果原文泄漏。另覆盖事务回滚、幂等重试、异步模型 metadata 隔离、旧 epoch 拒绝、错误结果、订阅取消与新增观测边界故障隔离。测试显式启用 `@AutoConfigureObservability`，避免 Boot 默认禁用测试环境上下文传播；OTLP 网络导出仍关闭。
+
+Java 21 完整 `mvn -B -Dfrontend.skip=true -Dgrpc.codegen.version=1.78.0 verify` 成功：**1,082 项，1,045 项通过、37 项跳过，0 失败、0 错误**，耗时 **6 分 27 秒**，日志 `/tmp/stream-agent-task-tracing-verify.log`。使用隔离 H2 和本轮独立临时 Redis，Redis 相关条件测试已执行，结束后临时进程关闭；跳过项依赖未配置的 MySQL（33）或 Docker Sandbox（4）。182 个 Java 源文件的包边界检查、文档 102 个本地链接目标及空白检查通过。
+
+JAR SHA-256 为 `ec068eb3c2a672a8f11e345bb4c7d630c41064325836d8258b11494187916b82`；核对 TaskTelemetry、API parent 捕获、SSE 交付、Worker 和模型观测五个边界的打包类与编译输出一致。README、[Langfuse 追踪契约](langfuse.md#应用任务的工程内追踪契约)与观测说明已同步。本轮未重建前端、未做容量压测或真实 Langfuse UI / Collector 联调，未开启运行实例导出，也未推送、部署或重启服务；旧任务缺失的历史 parent 和 spans 无法追补。
+
+## 2026-10-27 模型协议适配与应用业务 ACK
+
+新增 connect 0.1.0 协议适配，默认 Chat Completions / Magpie 路由保持原行为。Responses、Anthropic、Gemini 的普通文本和函数工具流经过本工程的 HTTP/SSE、累计预算、超时、取消与工具终态校验。响应最终工具集合不一致、源流截断、未支持的 thinking 等均拒绝执行工具；失败终态中合法的用量仍会记录。
+
+应用 v1/v2 新增可选持久 consumer、状态查询与累计业务 ACK。V42 将确认与出库水位保存到数据库；重连不允许用 `Last-Event-ID` 跳过未确认事件，终态清理受所有已注册 consumer 的最小 ACK 约束。回归覆盖实例更换、密钥轮换、并发及重复 ACK、事务回滚、租户/协议隔离、固定预览投影、清理竞态及被阻塞任务不饿死其他清理任务。
+
+完整 Java 21 `mvn -B -Dfrontend.skip=true -Dgrpc.codegen.version=1.78.0 verify`：**1,050 项，1,011 项通过、39 项跳过，0 失败、0 错误**，耗时 7 分 33 秒，日志 `/tmp/stream-agent-connect-ack-verify.log`。随后用独立临时 Redis 补跑 `RedisOutputNotificationTest` **5 项全部通过**（包含先前跳过的 2 项），日志 `/tmp/stream-agent-connect-ack-redis.log`。合计该套件已有 **1,013 项通过，剩余 37 项依赖未配置的 MySQL（33）或 Docker Sandbox（4）**。模型转换 45 项、真实 HTTP 模型协议 40 项、新增 ACK 领域 10 项及两个真实 HTTP ACK 场景均通过。使用隔离 H2 与临时 Redis，没有对演示业务库执行迁移或创建真实模型任务。
+
+模型配置的 Node 回归 7 项、包边界检查及四套 Kubernetes 清单的路由/数据库预算检查通过。Python SSE 示例的 8 项回归验证事务后 ACK、丢失响应后的终态重放/快照、去重、残缺帧和本地 checkpoint 丢失拒绝恢复；已加入 CI。v1/v2 OpenAPI JSON 与本地引用检查通过。参考业务 HTTP 服务的监听队列增至 32，避免 8 路幂等并发测试在进入 HTTP 处理前因默认队列过小重置连接；相关 5 项回归通过。
+
+打包 JAR 包含 connect 0.1.0、Gson 2.13.2、MIT 许可文件及 V42 迁移，SHA-256 为 `c15b6cfc3f45ba7b9b107a1b5cd7907b2ea4615c78d68573e33e5682e5f724c2`。本轮未重新构建未变更的前端、未做真实供应商凭据联调、MySQL 迁移验收或容量压测，也未推送、部署或重启当前服务。ACK 保证至少一次交付，不能代替业务方的原子更新与幂等；未处理 consumer 不会自动失效。
+
 ## 2026-10-22 同步远端并合并企业化实现
 
 main 从 ee25385 快进到 origin/main 的 fe41ed0，纳入重连提示清理、服务端心跳探测及文字 / 工具选择共用流式请求。恢复全部本地企业化实现，处理 SessionRuntime、WebSocketConfig 和两份说明的四处冲突：保留批量 checkpoint / 续租和身份关闭 4401，同时接入服务端 heartbeat.ping，不重新引入每连接轮询的逐项数据库检查。184 个原有未跟踪文件与同步前备份逐字节一致；无未解决冲突，空白检查通过。

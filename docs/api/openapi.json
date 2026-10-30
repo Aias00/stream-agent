@@ -1,0 +1,2313 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Stream Agent Application API",
+    "version": "1.0.0",
+    "description": "Opt-in server-to-server API. HTTPS required; X-API-Key is a secret server credential. client_id remains stable across key rotation. API keys authenticate the application; optional business scope narrows task ownership. Caller-supplied user/family references are not independent user authentication. Task events support SSE and receive-only WebSocket subscriptions, sharing replay cursors, optional HTTP business ACK and stream admission. Native /ws remains a separate interactive session protocol. Optional X-Agent-Tenant and X-Agent-Subject headers must be supplied together when using administrator-enabled business tenancy. These are case-sensitive trusted-backend assertions, not user credentials. New tasks bind both values immutably; every read, cancel, replay, ACK and interaction must use the same pair. Missing headers select legacy scope only. Per-application, business-tenant and subject quotas apply together. An application policy may require the pair on new task creation. V58 context_refs accepts immutable text references uploaded through POST /api/v1/context-resources. Requires context:read in addition to task creation permission. Ordered references are frozen atomically; omitted and [] preserve legacy idempotency. Resources do not grant native Session, knowledge, Skill, Memory, tool or connection permissions. V62 optionally binds an application-owned immutable retrieval profile at capability publication. Tasks retain their existing request fields; automatic BM25 retrieval uses the persisted application/business-tenant/subject identity and current knowledge authorization. Profile snapshots propagate to every v1/v2 leaf in v3 executions. Native knowledge permissions are not granted. See ../application-rag.md for the administrator-managed knowledge API and rollout requirements."
+  },
+  "servers": [
+    {
+      "url": "https://agent.example.com"
+    }
+  ],
+  "paths": {
+    "/api/v1/capabilities": {
+      "get": {
+        "operationId": "listCapabilities",
+        "description": "Requires capabilities:read; returns all authorized enabled versions (at most 64 grants per application), independent of the size of the global catalog.",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Capability"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ]
+      }
+    },
+    "/api/v1/capabilities/{id}": {
+      "get": {
+        "operationId": "getCapability",
+        "description": "Requires capabilities:read.",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capability"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 32
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks": {
+      "post": {
+        "operationId": "submitTask",
+        "description": "Requires tasks:create. Same application and Idempotency-Key (independent of API Key rotation) with an identical canonical request returns the original task; a changed request conflicts. Replays require a currently enabled application and valid key with tasks:create, but remain available after capability grants are removed or the capability/model/profile is disabled. Replays do not create execution or reserve its budget again; request rate, input size and depth limits still apply. A 202 means persisted acceptance, not business success. Use the task events endpoint for SSE; webhooks are not implemented. V58 context_refs accepts immutable text references uploaded through POST /api/v1/context-resources. Requires context:read in addition to task creation permission. Ordered references are frozen atomically; omitted and [] preserve legacy idempotency. Resources do not grant native Session, knowledge, Skill, Memory, tool or connection permissions.",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Task resource path",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "CONTEXT_RESOURCE_DELETED: resource cannot be bound to a new task. Identical replay of an already accepted task still returns that task.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Submit"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "x-conditional-scopes": {
+          "context:read": "Required only when context_refs is nonempty on new admission."
+        }
+      }
+    },
+    "/api/v1/tasks/{id}": {
+      "get": {
+        "operationId": "getTask",
+        "description": "Requires tasks:read. Other applications receive 404. Queries are read-only.",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}/result": {
+      "get": {
+        "operationId": "getResult",
+        "description": "Requires tasks:read. Only persisted schema-validated results are available. Food must still validate business rules before saving.",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}/cancel": {
+      "post": {
+        "operationId": "cancelTask",
+        "description": "Requires tasks:cancel. Terminal tasks are not rewritten; cancellation does not undo provider charges.",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}/events": {
+      "get": {
+        "operationId": "subscribeTaskEvents",
+        "description": "Requires tasks:read. HTTPS and exactly one X-API-Key; do not combine Authorization. Replays a task-scoped durable journal after Last-Event-ID; no header starts at the beginning. Invalid, foreign-task or ahead cursors return 400; cross-application tasks return 404. Preview fragments are unvalidated and opt-in. Completed results match GET /result. Consumers deduplicate IDs; no-ID snapshots do not advance the cursor. Authentication is rechecked during the stream. Gateway default maximum 128 streams, application maximum 8 shared across gateways through 30-second leases; each connection lasts at most 300 seconds. Handshakes count toward application RPM. Public event retention remains disabled by default for v1. Explicit agent.api.events.v1-retention-ms enables terminal-journal cleanup only; tasks, results and idempotency records remain. A cursor older than the deleted floor receives HTTP 410 EVENT_HISTORY_EXPIRED at open. An already-open stream receives the same code through stream.error with retryable=false; retrieve task status/result instead of replaying that cursor. This SSE transport is not an A2A interface. Pages contain at most 64 events and 262144 UTF-8 JSON payload bytes by default; byte-limited pages continue immediately. Complete encoded SSE frames are limited to 131072 bytes. Pending Netty body writes are bounded to 524288 bytes. The 30000ms stall watchdog tracks incomplete headers/body/trailer write promises; a zero body-byte gauge can still have a pending header or trailer. Pure waiting for model content with no incomplete writes does not trigger this watchdog. These byte limits do not cover kernel/TLS buffers or total connection memory. Oversized stored payloads produce a post-handshake stream.error with EVENT_FRAME_TOO_LARGE and retryable=false. Encoded-frame overflow or stalled writes may close without an error frame, including an incomplete frame; never advance Last-Event-ID for an incomplete event. Closing a subscription does not cancel execution. Optional consumer mode adds explicit cumulative business acknowledgements and at-least-once replay. Register before retention removes needed history. Unacknowledged registered consumers pin cleanup at their minimum ACK; consumers have no automatic expiry, reset or delete API. Multiple connections sharing a consumer share one checkpoint, without exclusive delivery; coordinate business processing before acknowledging a higher event. Stream admission is shared with v2/v3 SSE and application WebSocket subscriptions.",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "description": "Exactly one task UUID followed by a colon and a positive committed sequence, e.g. 65e94f97-7d73-4057-bb2a-287ed1383695:3. Must belong to this task and must not exceed its current sequence. Omit for full replay. In consumer mode this header is validated for format/task/high watermark but cannot advance the business ACK or skip unacknowledged events.",
+            "schema": {
+              "type": "string",
+              "maxLength": 56,
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]{0,18}$"
+            }
+          },
+          {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "description": "Explicit opt-in to unvalidated generation fragments. Never save these fragments as a recipe. Fixed at consumer registration; changing it returns 409 CONSUMER_OPTIONS_MISMATCH. Filtered previews can leave sequence gaps.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "consumer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "description": "Opt into durable consumption. First subscription registers a stable consumer at sequence zero (maximum 16/task); preview is fixed on registration. Reconnect starts after the persisted business ACK, regardless of Last-Event-ID. Registration after required history was pruned fails with 410."
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream of committed task events. Terminal events close the stream. Comment heartbeats have no ID. A terminal snapshot or post-header stream.error has no ID. Disconnect does not cancel generation.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "X-Accel-Buffering": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no; reverse proxies should disable response buffering for this endpoint."
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "id: 65e94f97-7d73-4057-bb2a-287ed1383695:3\nevent: task.preview\ndata: {\"task_id\":\"65e94f97-7d73-4057-bb2a-287ed1383695\",\"delta\":\"{\\\"title\\\":\",\"validation\":\"UNVALIDATED\"}\n\n"
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "CONSUMER_OPTIONS_MISMATCH: preview differs from the registered consumer projection.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "CONSUMER_LIMITED (at most 16 consumers/task), STREAM_LIMITED, or request rate limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "EVENT_HISTORY_EXPIRED: the requested cursor is older than the retained journal floor. Fetch the task/result snapshot; do not resubmit execution. Only sent before SSE response headers; later expiry is stream.error with retryable=false.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-sse-event-data": {
+          "task.accepted": {
+            "$ref": "#/components/schemas/TaskEventStatus"
+          },
+          "task.running": {
+            "$ref": "#/components/schemas/TaskEventStatus"
+          },
+          "task.queued": {
+            "$ref": "#/components/schemas/TaskEventStatus"
+          },
+          "task.preview": {
+            "$ref": "#/components/schemas/TaskEventPreview"
+          },
+          "task.completed": {
+            "$ref": "#/components/schemas/TaskEventCompleted"
+          },
+          "task.failed": {
+            "$ref": "#/components/schemas/TaskEventStatus"
+          },
+          "task.cancelled": {
+            "$ref": "#/components/schemas/TaskEventStatus"
+          },
+          "task.expired": {
+            "$ref": "#/components/schemas/TaskEventStatus"
+          },
+          "task.snapshot": {
+            "$ref": "#/components/schemas/TaskEventSnapshot"
+          },
+          "stream.error": {
+            "$ref": "#/components/schemas/TaskStreamError"
+          }
+        },
+        "x-stream-default-limits": {
+          "page_bytes": 262144,
+          "max_frame_bytes": 131072,
+          "max_pending_write_bytes": 524288,
+          "write_stall_ms": 30000,
+          "page_events": 64
+        }
+      }
+    },
+    "/api/v1/tasks/{id}/consumers/{consumer}": {
+      "get": {
+        "operationId": "getEventConsumerV1",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "consumer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "description": "Requires tasks:read. Read an already registered consumer; this endpoint does not register it. HTTPS and application/protocol isolation are unchanged.",
+        "responses": {
+          "200": {
+            "description": "Durable consumer checkpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventConsumer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_CONSUMER_ID or INVALID_EVENT_ACK (foreign, zero, malformed or ahead of delivered/event sequence).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "CONSUMER_NOT_FOUND, unknown task, protocol mismatch or application ownership mismatch.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tasks/{id}/consumers/{consumer}/ack": {
+      "post": {
+        "operationId": "acknowledgeTaskEventsV1",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "consumer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "description": "Requires tasks:read. After committing business updates, event-ID deduplication and the local processing checkpoint in one business transaction, cumulatively acknowledge event_id. ACK is monotonic and idempotent; retry after a lost response. It cannot exceed the storage delivery watermark and cannot acknowledge another task. No Idempotency-Key is needed. Do not ACK merely because EventSource received an event or because one later event completed out of order.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventAcknowledgement"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable consumer checkpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventConsumer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_CONSUMER_ID or INVALID_EVENT_ACK (foreign, zero, malformed or ahead of delivered/event sequence).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "CONSUMER_NOT_FOUND, unknown task, protocol mismatch or application ownership mismatch.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "INPUT_TOO_LARGE: ACK JSON exceeds 1024 UTF-8 bytes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tasks/{id}/events/ws": {
+      "get": {
+        "operationId": "subscribeTaskEventsWebSocketV1",
+        "summary": "Subscribe to application task events over WebSocket",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scope": "tasks:read",
+        "description": "Receive-only application event WebSocket, not native /ws. Requires a standard WebSocket Upgrade plus exactly one X-API-Key handshake header. The server validates credentials, application/protocol ownership, Last-Event-ID, consumer and capacity before returning 101. No key in URL/query, no Authorization header, and no Sec-WebSocket-Protocol are accepted. Only single-valued preview/consumer query parameters are accepted. Browser WebSocket APIs cannot directly set X-API-Key; use a trusted backend connection. Each complete UTF-8 text frame contains JSON {event,id?,data?,comment?,retry_ms?}. data is unchanged from the equivalent SSE event; IDs have identical replay/ACK semantics. Connected/heartbeat comments use event=stream.comment and no id. Non-persistent snapshots and stream.error have no id; durable v3 task.snapshot baselines do have id. The client must not send application text/binary messages; these close with 1008. Commands and business ACK remain HTTP, including POST /consumers/{consumer}/ack. Closing the socket does not cancel a task. SSE and WebSocket share 8 subscriptions/application and 128/Gateway across v1/v2/v3, 300-second connections and 30-second renewable leases. Reconnect using Last-Event-ID or consumer ACK. Default encoded-frame limit is 131072 UTF-8 bytes, pending-write budget 524288 bytes and write-stall timeout 30000ms; these exclude kernel/TLS buffers. Encoded-frame overflow may close with 1009; stalled writes or transport failures may close without a final error message. Persist a cursor only after a complete message; on 410 replace local state from GET task/result. A WebSocket frame is not a business ACK. preview defaults false; enabling it selects the same unvalidated preview projection as SSE.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "description": "Exactly one task UUID followed by a colon and a positive committed sequence, e.g. 65e94f97-7d73-4057-bb2a-287ed1383695:3. Must belong to this task and must not exceed its current sequence. Omit for full replay. In consumer mode this header is validated for format/task/high watermark but cannot advance the business ACK or skip unacknowledged events.",
+            "schema": {
+              "type": "string",
+              "maxLength": 56,
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]{0,18}$"
+            }
+          },
+          {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "description": "Explicit opt-in to unvalidated generation fragments. Never save these fragments as a recipe. Fixed at consumer registration; changing it returns 409 CONSUMER_OPTIONS_MISMATCH. Filtered previews can leave sequence gaps.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "consumer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "description": "Opt into durable consumption. First subscription registers a stable consumer at sequence zero (maximum 16/task); preview is fixed on registration. Reconnect starts after the persisted business ACK, regardless of Last-Event-ID. Registration after required history was pruned fails with 410."
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "WebSocket Upgrade accepted. Subsequent server messages follow the x-websocket-message-schema; this response has no HTTP JSON body.",
+            "headers": {
+              "Upgrade": {
+                "schema": {
+                  "const": "websocket"
+                }
+              },
+              "Connection": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Upgrade"
+              },
+              "Sec-WebSocket-Accept": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST, INVALID_EVENT_CURSOR, INVALID_CONSUMER_ID, INVALID_WEBSOCKET_PROTOCOL or invalid Upgrade handshake; v3 also rejects preview=true with PREVIEW_UNSUPPORTED.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "INVALID_API_KEY. Exactly one X-API-Key header is required; URL/subprotocol/Authorization credentials are not supported.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "CONSUMER_OPTIONS_MISMATCH: preview differs from the registered consumer projection.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "CONSUMER_LIMITED (at most 16 consumers/task), STREAM_LIMITED, or request rate limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "EVENT_HISTORY_EXPIRED: the requested cursor is older than the retained journal floor. Fetch the task/result snapshot; do not resubmit execution. Only sent before SSE response headers; later expiry is stream.error with retryable=false.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-websocket-message-schema": {
+          "$ref": "#/components/schemas/WebSocketMessage"
+        },
+        "x-stream-default-limits": {
+          "page_bytes": 262144,
+          "max_frame_bytes": 131072,
+          "max_pending_write_bytes": 524288,
+          "write_stall_ms": 30000,
+          "page_events": 64,
+          "max_streams_per_application": 8,
+          "max_streams_per_gateway": 128,
+          "connection_seconds": 300,
+          "lease_seconds": 30
+        },
+        "externalDocs": {
+          "description": "Application event transport and replay protocol",
+          "url": "../application-api.md"
+        }
+      }
+    },
+    "/api/v1/context-resources": {
+      "post": {
+        "operationId": "uploadContextResource",
+        "summary": "Upload immutable application-owned text",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scope": "context:write",
+        "description": "Requires context:write on both application and key. Ownership is exact application + case-sensitive business tenant + subject, including the separate unscoped namespace. Same upload Idempotency-Key and exact field values replay metadata across key rotation; changed fields conflict. A replay of a deleted or expired resource returns its original tombstone and never resurrects it. Retained text quotas: application <=256 bodies /16 MiB, exact business scope <=64 bodies /4 MiB. All metadata including deleted or purged rows: application <=4096, scope <=1024. V59 adds deployment-controlled body retention, disabled by default: never-bound resources may expire from created_at; bound resources may expire only after every referenced Run is COMPLETED, FAILED or CANCELLED, every referenced workflow is COMPLETED, FAILED, CANCELLED or EXPIRED, each has a recorded finished_at, and every Run lease has expired. The terminal retention anchor is the maximum of resource creation and all completion times. RECOVERY_REQUIRED, active/waiting/unknown states, missing references or missing completion times retain the body. Policies apply to existing resources and can automatically soft-delete eligible resources even without DELETE. Dry-run previews eligibility without purging bodies; maintenance scan cursors may advance. Purging releases only body-count and byte quotas, preserving metadata, reference rows and upload idempotency tombstones; metadata limits do not replenish.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextResourceUpload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created or identical upload replay; both return 201.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResource"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Canonical /api/v1/context-resources/{resource_id} path."
+              }
+            }
+          },
+          "default": {
+            "description": "Problem details. 400 invalid resource/ref; 401/403 authentication/scope; 404 missing or other owner; 409 IDEMPOTENCY_CONFLICT; 413 CONTEXT_RESOURCE_TOO_LARGE; 429 CONTEXT_STORAGE_LIMITED. No private body or credentials.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/context-resources/{resource_id}": {
+      "parameters": [
+        {
+          "name": "resource_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/BusinessTenant"
+        },
+        {
+          "$ref": "#/components/parameters/BusinessSubject"
+        }
+      ],
+      "get": {
+        "operationId": "getContextResourceMetadata",
+        "summary": "Read metadata in the exact application/business scope",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scope": "context:read",
+        "description": "Returns metadata only, never original text. Deleted or expired resource tombstones remain readable by their original owner. V59 body_retained indicates whether text remains in the resource table; purged_at is the recorded clearing time, or null when unrecorded. Original revision, hash, character count and byte count remain unchanged after purge.",
+        "responses": {
+          "200": {
+            "description": "Current metadata, possibly deleted=true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResource"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Problem details. 400 invalid resource/ref; 401/403 authentication/scope; 404 missing or other owner; 409 IDEMPOTENCY_CONFLICT; 413 CONTEXT_RESOURCE_TOO_LARGE; 429 CONTEXT_STORAGE_LIMITED. No private body or credentials.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteContextResource",
+        "summary": "Stop new bindings without changing accepted tasks",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scope": "context:write",
+        "description": "Idempotent soft delete, returns metadata. Never-bound text is cleared immediately, independently of the scheduled dry-run setting. Previously bound text remains available to accepted active/recoverable tasks and future children of active v3 roots; repeated DELETE does not release it. Does not cancel tasks or erase completed task results or audit. Retained text quotas: application <=256 bodies /16 MiB, exact business scope <=64 bodies /4 MiB. All metadata including deleted or purged rows: application <=4096, scope <=1024. V59 adds deployment-controlled body retention, disabled by default: never-bound resources may expire from created_at; bound resources may expire only after every referenced Run is COMPLETED, FAILED or CANCELLED, every referenced workflow is COMPLETED, FAILED, CANCELLED or EXPIRED, each has a recorded finished_at, and every Run lease has expired. The terminal retention anchor is the maximum of resource creation and all completion times. RECOVERY_REQUIRED, active/waiting/unknown states, missing references or missing completion times retain the body. Policies apply to existing resources and can automatically soft-delete eligible resources even without DELETE. Dry-run previews eligibility without purging bodies; maintenance scan cursors may advance. Purging releases only body-count and byte quotas, preserving metadata, reference rows and upload idempotency tombstones; metadata limits do not replenish.",
+        "responses": {
+          "200": {
+            "description": "Metadata with deleted=true, including repeated deletion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResource"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Problem details. 400 invalid resource/ref; 401/403 authentication/scope; 404 missing or other owner; 409 IDEMPOTENCY_CONFLICT; 413 CONTEXT_RESOURCE_TOO_LARGE; 429 CONTEXT_STORAGE_LIMITED. No private body or credentials.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key"
+      }
+    },
+    "schemas": {
+      "Problem": {
+        "type": "object",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code",
+          "request_id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        }
+      },
+      "Capability": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "agentId",
+          "inputSchema",
+          "resultSchema",
+          "deadlineSeconds"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "agentId": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "inputSchema": {
+            "type": "object"
+          },
+          "resultSchema": {
+            "type": "object"
+          },
+          "deadlineSeconds": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 300
+          },
+          "modelBindingId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional published model binding reference. Deployment endpoints and credentials stay private."
+          },
+          "executionProfileId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional execution profile frozen at publication."
+          },
+          "retrievalProfile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApplicationRetrievalProfileRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional reference resolved and frozen at capability publication. Only the owning application may invoke this capability."
+          }
+        }
+      },
+      "Submit": {
+        "type": "object",
+        "properties": {
+          "capability_id": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "capability_version": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "input": {
+            "type": "object",
+            "description": "Must satisfy the registered schema. Serialized input is limited to 4000 Java UTF-16 code units and 16000 UTF-8 bytes."
+          },
+          "business_reference": {
+            "type": "object",
+            "maxProperties": 8,
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "description": "Application assertions for correlation only; never grants authorization."
+          },
+          "context_refs": {
+            "type": "array",
+            "maxItems": 4,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/ContextRef"
+            },
+            "description": "Distinct resource IDs, in frozen request order. Aggregate original text <=64000 Unicode code points and <=262144 UTF-8 bytes. Must match the exact application, business tenant and subject. Nonempty references require context:read. Deleted resources reject new binding with 410; accepted tasks retain their references. [] and omitted are equivalent; null is invalid. Full text plus wrapper counts toward execution/model budgets; input remains <=4000 UTF-16 code units and <=16000 UTF-8 bytes."
+          }
+        },
+        "required": [
+          "capability_id",
+          "capability_version",
+          "input"
+        ],
+        "additionalProperties": false
+      },
+      "Task": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "capability_id",
+          "capability_version",
+          "created_at",
+          "deadline",
+          "result_status",
+          "links"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "COMPLETED",
+              "FAILED",
+              "CANCELLED",
+              "EXPIRED"
+            ]
+          },
+          "capability_id": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "capability_version": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "deadline": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "business_reference": {
+            "type": "object"
+          },
+          "result_status": {
+            "enum": [
+              "PENDING",
+              "VALIDATED",
+              "INVALID"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "type": "object",
+            "properties": {
+              "self": {
+                "type": "string"
+              },
+              "result": {
+                "type": "string"
+              },
+              "events": {
+                "type": "string"
+              },
+              "websocket_events": {
+                "type": "string",
+                "description": "Application event WebSocket URL; authenticate with the X-API-Key handshake header."
+              }
+            },
+            "required": [
+              "self",
+              "result",
+              "events",
+              "websocket_events"
+            ]
+          }
+        }
+      },
+      "Result": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "validation",
+          "schema_hash",
+          "capability_version",
+          "data"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "validation": {
+            "const": "VALIDATED"
+          },
+          "schema_hash": {
+            "type": "string"
+          },
+          "capability_version": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object"
+          }
+        }
+      },
+      "TaskEventStatus": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "status"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "FAILED",
+              "CANCELLED",
+              "EXPIRED"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Fixed public error code when present; never native exception text."
+          }
+        }
+      },
+      "TaskEventPreview": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "delta",
+          "validation"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "delta": {
+            "type": "string"
+          },
+          "validation": {
+            "const": "UNVALIDATED"
+          }
+        }
+      },
+      "TaskEventCompleted": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "status",
+          "result"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "const": "COMPLETED"
+          },
+          "result": {
+            "$ref": "#/components/schemas/Result"
+          }
+        }
+      },
+      "TaskEventSnapshot": {
+        "type": "object",
+        "required": [
+          "task"
+        ],
+        "properties": {
+          "task": {
+            "$ref": "#/components/schemas/Task"
+          },
+          "result": {
+            "$ref": "#/components/schemas/Result"
+          }
+        },
+        "description": "Current task view without an SSE event ID. Validated result is present when available. Does not advance the reconnect cursor."
+      },
+      "TaskStreamError": {
+        "type": "object",
+        "required": [
+          "code",
+          "retryable"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          }
+        },
+        "description": "No SSE event ID; connection closes afterward. EVENT_HISTORY_EXPIRED and EVENT_FRAME_TOO_LARGE are not retryable with the same cursor. Retrieve task status/result; retry transient errors only when retryable is true. Transport/encoded-frame failures may close without this notification."
+      },
+      "EventConsumer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "consumer_id",
+          "preview",
+          "last_ack_seq",
+          "last_ack_event_id",
+          "delivered_seq",
+          "event_sequence",
+          "min_retained_sequence"
+        ],
+        "properties": {
+          "consumer_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+          },
+          "preview": {
+            "type": "boolean"
+          },
+          "last_ack_seq": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Decimal journal sequence; use a 64-bit integer or arbitrary-precision representation, never a JavaScript Number."
+          },
+          "last_ack_event_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delivered_seq": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Highest journal sequence read from storage for delivery, including filtered positions; not proof of socket receipt or business completion."
+          },
+          "event_sequence": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Decimal journal sequence; use a 64-bit integer or arbitrary-precision representation, never a JavaScript Number."
+          },
+          "min_retained_sequence": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Decimal journal sequence; use a 64-bit integer or arbitrary-precision representation, never a JavaScript Number."
+          }
+        },
+        "description": "Task-scoped durable cumulative business checkpoint, shared across keys of the same application. ACK does not prove external transaction completion; the caller declares that all visible events up to it were durably processed."
+      },
+      "EventAcknowledgement": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "event_id"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "maxLength": 56,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]{0,18}$"
+          }
+        },
+        "description": "Only event_id is accepted. Duplicate JSON keys, trailing JSON, unknown fields and non-string values are rejected. Body is at most 1024 UTF-8 bytes."
+      },
+      "WebSocketMessage": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f-]{36}:[1-9][0-9]{0,18}$"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskEventStatus"
+              },
+              {
+                "$ref": "#/components/schemas/TaskEventPreview"
+              },
+              {
+                "$ref": "#/components/schemas/TaskEventCompleted"
+              },
+              {
+                "$ref": "#/components/schemas/TaskEventSnapshot"
+              },
+              {
+                "$ref": "#/components/schemas/TaskStreamError"
+              }
+            ]
+          },
+          "comment": {
+            "type": "string"
+          },
+          "retry_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "event"
+        ],
+        "additionalProperties": false,
+        "description": "One complete UTF-8 JSON text frame. event is always present; other fields follow the original SSE frame. Comment frames use stream.comment. No id means no cursor advancement. data keeps the original protocol-version-specific SSE payload."
+      },
+      "ContextRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource_id",
+          "revision",
+          "sha256"
+        ],
+        "properties": {
+          "resource_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Copy the upload receipt; current immutable resources use revision 1. A mismatch returns 409 CONTEXT_RESOURCE_CHANGED."
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "SHA-256 of the exact original UTF-8 text bytes; no normalization."
+          }
+        }
+      },
+      "ContextResourceUpload": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "media_type",
+          "text"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Nonblank name, <=200 Java UTF-16 code units, no control characters."
+          },
+          "media_type": {
+            "type": "string",
+            "enum": [
+              "text/plain",
+              "text/markdown"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64000,
+            "description": "Nonblank Unicode text, <=64000 code points and <=262144 UTF-8 bytes. Rejects NUL, unpaired surrogates and malformed UTF-8. No Unicode or newline normalization."
+          }
+        },
+        "description": "Strict UTF-8 JSON body <=1048576 bytes including escaping. Unknown/duplicate fields and trailing JSON rejected. No URL, file or multipart import. Use a new upload and idempotency key to change content."
+      },
+      "ContextResource": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource_id",
+          "revision",
+          "sha256",
+          "name",
+          "media_type",
+          "characters",
+          "bytes",
+          "created_at",
+          "deleted",
+          "body_retained",
+          "purged_at"
+        ],
+        "properties": {
+          "resource_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "revision": {
+            "type": "integer",
+            "const": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "SHA-256 of the exact original UTF-8 text bytes; no normalization."
+          },
+          "name": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": "string",
+            "enum": [
+              "text/plain",
+              "text/markdown"
+            ]
+          },
+          "characters": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64000,
+            "description": "Unicode code point count of original text."
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 262144,
+            "description": "UTF-8 byte count of original text."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix epoch milliseconds."
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "New bindings are forbidden after explicit DELETE or automatic retention expiry; existing task/result replay remains valid."
+          },
+          "body_retained": {
+            "type": "boolean",
+            "description": "Whether the resource table still stores original text. A deleted resource can retain its body while referenced execution remains protected."
+          },
+          "purged_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 1,
+            "description": "Recorded body-clearing time in Unix epoch milliseconds; null means no recorded time. V59 backfills the original deleted_at for previously cleared rows when available."
+          }
+        },
+        "description": "Metadata only, never includes original text. POST, GET and DELETE use this shape. GET and idempotent POST may return a deleted/expired tombstone. Original revision/hash/counts stay frozen after body purge. V59 adds deployment-controlled body retention, disabled by default: never-bound resources may expire from created_at; bound resources may expire only after every referenced Run is COMPLETED, FAILED or CANCELLED, every referenced workflow is COMPLETED, FAILED, CANCELLED or EXPIRED, each has a recorded finished_at, and every Run lease has expired. The terminal retention anchor is the maximum of resource creation and all completion times. RECOVERY_REQUIRED, active/waiting/unknown states, missing references or missing completion times retain the body. Policies apply to existing resources and can automatically soft-delete eligible resources even without DELETE. Dry-run previews eligibility without purging bodies; maintenance scan cursors may advance. Purging releases only body-count and byte quotas, preserving metadata, reference rows and upload idempotency tombstones; metadata limits do not replenish."
+      },
+      "ApplicationRetrievalProfileRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "clientId",
+          "id",
+          "revision"
+        ],
+        "properties": {
+          "clientId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "description": "Administrator-published application retrieval policy version; the caller cannot supply this field on task creation."
+      }
+    },
+    "parameters": {
+      "BusinessTenant": {
+        "name": "X-Agent-Tenant",
+        "in": "header",
+        "required": false,
+        "description": "Opaque identity asserted by the trusted application backend. Must accompany the other business scope header; IDs are case-sensitive. Replay and task operations must retain the original pair. Not an authorization value from business_reference.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$"
+        }
+      },
+      "BusinessSubject": {
+        "name": "X-Agent-Subject",
+        "in": "header",
+        "required": false,
+        "description": "Opaque identity asserted by the trusted application backend. Must accompany the other business scope header; IDs are case-sensitive. Replay and task operations must retain the original pair. Not an authorization value from business_reference.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$"
+        }
+      }
+    }
+  }
+}

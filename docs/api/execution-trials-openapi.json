@@ -1,0 +1,920 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Stream Agent administrator execution trials",
+    "version": "1.0.0",
+    "description": "Management Cookie authenticates the administrator. key_id selects an existing application credential policy; it is not the raw API Key and does not authenticate by itself. Reject X-API-Key and Authorization on trial endpoints. Mutations require Origin and CSRF. Default off with administrator console + agent.api.enabled + agent.api.executions-enabled; dynamic trials additionally require agent.api.multi-agent-enabled. No parent SSE and no automatic execution/cancellation. Trial reads, polling and commands count toward application RPM. Same-application replacement Keys may inspect recorded trials if currently valid and authorized."
+  },
+  "servers": [
+    {
+      "url": "https://management.example.com"
+    }
+  ],
+  "security": [
+    {
+      "AdminSession": []
+    }
+  ],
+  "paths": {
+    "/api/admin/console/integrations/clients/{client}/keys": {
+      "get": {
+        "summary": "List existing credential metadata, never raw API Key material",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            },
+            "required": false
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "required": false
+          }
+        ],
+        "x-selected-key-scopes": [],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "application/problem+json with stable code. Key/client unavailability is 403; only admin-session failure is 401.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/execution-trials/capabilities": {
+      "get": {
+        "summary": "List enabled execution versions authorized to the selected client and Key ID",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "key_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            },
+            "required": false
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "required": false
+          }
+        ],
+        "x-selected-key-scopes": [
+          "capabilities:read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/CapabilityPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "application/problem+json with stable code. Key/client unavailability is 403; only admin-session failure is 401.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/execution-trials": {
+      "get": {
+        "summary": "List only this application’s recorded console trials, with metadata only",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "key_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "required": false
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "required": false
+          }
+        ],
+        "x-selected-key-scopes": [
+          "tasks:read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecentPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "application/problem+json with stable code. Key/client unavailability is 403; only admin-session failure is 401.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Explicitly submit a real trial using application quota",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "key_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "required": true
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+            },
+            "required": true
+          }
+        ],
+        "x-selected-key-scopes": [
+          "tasks:create",
+          "tasks:read"
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Task"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Management trial snapshot URL including the selected key_id query parameter."
+              }
+            }
+          },
+          "default": {
+            "description": "application/problem+json with stable code. Key/client unavailability is 403; only admin-session failure is 401.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./executions-openapi.json#/components/schemas/Submit"
+              }
+            }
+          }
+        },
+        "description": "Real execution, not a mock or dry-run. Strict v3 snake_case body, depth <= 24, <= 65536 UTF-8 bytes, no duplicate/unknown/trailing fields. Admission also checks current client, selected Key validity, scopes, all top-level/leaf grants and quotas. Trial create idempotency has a separate application-scoped namespace from production v3 creates. Network outcome unknown: retry the identical body and Idempotency-Key."
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/execution-trials/{id}": {
+      "get": {
+        "summary": "Read a recorded console trial snapshot",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "key_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          }
+        ],
+        "x-selected-key-scopes": [
+          "tasks:read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "application/problem+json with stable code. Key/client unavailability is 403; only admin-session failure is 401.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/execution-trials/{id}/result": {
+      "get": {
+        "summary": "Read a completed trial’s validated result",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "key_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          }
+        ],
+        "x-selected-key-scopes": [
+          "tasks:read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "application/problem+json with stable code. Key/client unavailability is 403; only admin-session failure is 401.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/execution-trials/{id}/cancel": {
+      "post": {
+        "summary": "Explicit CAS cancellation of a recorded console trial",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "key_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "required": true
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+            },
+            "required": true
+          }
+        ],
+        "x-selected-key-scopes": [
+          "tasks:cancel"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/CancelReceipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "application/problem+json with stable code. Key/client unavailability is 403; only admin-session failure is 401.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./executions-openapi.json#/components/schemas/Cancel"
+              }
+            }
+          }
+        },
+        "description": "Only a task recorded as an administrator trial for this application may be cancelled here. If response is lost, reuse the exact original expected_revision and Idempotency-Key; a newer snapshot revision does not rewrite the original command."
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/execution-trials/{id}/interactions": {
+      "get": {
+        "summary": "Read recorded console trial interactions",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "key_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          }
+        ],
+        "x-selected-key-scopes": [
+          "tasks:read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/InteractionPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "application/problem+json with stable code. Key/client unavailability is 403; only admin-session failure is 401.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Requires administrator Cookie and a current selected Key belonging to this application. Only administrator-recorded trials may be accessed. No original API key is supplied. Private request/answer bodies never enter audit records."
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/execution-trials/{id}/interactions/{interaction}": {
+      "get": {
+        "summary": "Read recorded console trial interactions",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "interaction",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "key_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          }
+        ],
+        "x-selected-key-scopes": [
+          "tasks:read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Interaction"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "application/problem+json with stable code. Key/client unavailability is 403; only admin-session failure is 401.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Requires administrator Cookie and a current selected Key belonging to this application. Only administrator-recorded trials may be accessed. No original API key is supplied. Private request/answer bodies never enter audit records."
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/execution-trials/{id}/interactions/{interaction}/responses": {
+      "post": {
+        "summary": "Answer a recorded console trial interaction",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "interaction",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "key_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "required": true
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+            },
+            "required": true
+          }
+        ],
+        "x-selected-key-scopes": [
+          "tasks:respond",
+          "tasks:read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/InteractionReceipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "application/problem+json with stable code. Key/client unavailability is 403; only admin-session failure is 401.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./executions-openapi.json#/components/schemas/InteractionResponse"
+              }
+            }
+          }
+        },
+        "description": "Requires administrator Cookie and a current selected Key belonging to this application. Only administrator-recorded trials may be accessed. No original API key is supplied. Private request/answer bodies never enter audit records. Origin and CSRF checks are mandatory. Reuse the original body and Idempotency-Key for an unknown response; never derive a replacement command from a newer readback revision."
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "AdminSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "stream_agent_admin"
+      }
+    },
+    "schemas": {
+      "RecentTrial": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "./executions-openapi.json#/components/schemas/Mode"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "COMPLETED",
+              "FAILED",
+              "CANCELLED",
+              "EXPIRED"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "created_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deadline": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "finished_at": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "client_id",
+          "actor_id",
+          "mode",
+          "status",
+          "revision",
+          "created_at",
+          "deadline",
+          "finished_at"
+        ],
+        "additionalProperties": false
+      },
+      "RecentPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecentTrial"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "additionalProperties": false
+      },
+      "KeyInfo": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+          },
+          "clientId": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "revoked": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "clientId",
+          "scopes",
+          "expiresAt",
+          "revoked",
+          "createdAt"
+        ],
+        "additionalProperties": false
+      },
+      "KeyPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyInfo"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

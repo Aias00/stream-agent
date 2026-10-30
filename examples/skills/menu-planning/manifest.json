@@ -1,0 +1,14 @@
+{
+  "id": "menu_planning",
+  "revision": 1,
+  "name": "菜单规划指引",
+  "enabled": true,
+  "allowedAgents": ["default"],
+  "requiredTools": [],
+  "requiredPermissions": [],
+  "maxReferences": 2,
+  "references": [
+    {"id": "dietary_constraints", "path": "references/dietary-constraints.md", "keywords": ["忌口", "过敏", "diet", "allergy"]},
+    {"id": "budget", "path": "references/budget.md", "keywords": ["预算", "价格", "budget", "price"]}
+  ]
+}

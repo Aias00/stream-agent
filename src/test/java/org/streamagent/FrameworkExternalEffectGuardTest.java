@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Tag("framework-policy")
@@ -19,12 +20,12 @@ class FrameworkExternalEffectGuardTest {
         return new ToolRegistry.Invocation(run,UUID.randomUUID().toString(),System.nanoTime()+TimeUnit.SECONDS.toNanos(10),"","tenant-a","alice",guard);
     }
     @Test void mcpRevalidatesAfterHandshakeBeforeSendingToolCall()throws Exception {
-        var json=new ObjectMapper();var calls=new AtomicInteger();var checks=new AtomicInteger();var initialized=new AtomicInteger();
+        var json=new ObjectMapper();var calls=new AtomicInteger();var revoked=new AtomicBoolean();var initialized=new AtomicInteger();
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         try(var threads=Executors.newVirtualThreadPerTaskExecutor()) {
             server.setExecutor(threads);server.createContext("/mcp",exchange->{try {
                 var request=json.readTree(exchange.getRequestBody());String method=request.path("method").asText();
-                if(method.equals("notifications/initialized")){exchange.sendResponseHeaders(202,-1);return;}
+                if(method.equals("notifications/initialized")){revoked.set(true);exchange.sendResponseHeaders(202,-1);return;}
                 Object result;
                 if(method.equals("initialize")){initialized.incrementAndGet();result=Map.of("protocolVersion",McpClient.VERSION,"capabilities",Map.of("tools",Map.of()));}
                 else {calls.incrementAndGet();result=Map.of("content",List.of(Map.of("type","text","text","fixture")));}
@@ -32,7 +33,7 @@ class FrameworkExternalEffectGuardTest {
                 exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,body.length);exchange.getResponseBody().write(body);
             }finally{exchange.close();}});server.start();
             try(var client=new McpClient("http://127.0.0.1:"+server.getAddress().getPort()+"/mcp","",json)) {
-                var context=context(()->{if(checks.incrementAndGet()>1)throw new CancellationException("revoked during handshake");});
+                var context=context(()->{if(revoked.get())throw new CancellationException("revoked during handshake");});
                 assertThrows(CancellationException.class,()->client.call("fixture",json.createObjectNode(),context));
                 assertEquals(1,initialized.get());assertEquals(0,calls.get());
             }finally{server.stop(0);}

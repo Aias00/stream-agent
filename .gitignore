@@ -10,3 +10,9 @@
 /node_modules/
 /test-results/
 /playwright-report/
+
+# Independent backend SDK build outputs
+/sdk/java/target/
+/sdk/typescript/node_modules/
+/sdk/typescript/dist/
+/sdk/typescript/*.tgz

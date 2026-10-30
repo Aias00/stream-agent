@@ -103,7 +103,7 @@ V19 新增 `agent_tenant_admin`，按精确大小写的租户 / 用户主键隔�
 
 浏览器只在控制器内存中使用身份凭据，使用 `credentials: omit`，禁止重定向，并限定请求到同源委派路径。请求完成及解码后再次核对账户 epoch；旧账号的延迟响应不能进入新账号界面。退出、切换账号或关闭页面会卸载管理面板。401 / 403 会清空已加载管理内容；未触发请求时不承诺即时推送撤权，使用“重新验证管理权限”获取新委派，所有后续服务端操作都会重新鉴权。
 
-根及分布式 Compose 的普通 API 转发可访问此入口，Kubernetes Ingress 也已补 `/api/tenant-admin`。全局 `/api/admin` 的公共路由策略不因此改变。没有在目标容器或集群上部署验收。
+根及分布式 Compose 的普通 API 转发可访问此入口，Kubernetes Gateway API 的公共 `HTTPRoute` 包含 `/api/tenant-admin` 前缀。全局 `/api/admin` 的公共路由策略不因此改变。入口配置见[分布式部署](distributed-deployment.md)；没有在目标容器或集群上部署验收。
 
 ## 验证范围
 

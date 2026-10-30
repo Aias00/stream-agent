@@ -1,5 +1,7 @@
 # 实时语音文字 Agent 架构方案
 
+V53 增加[应用后端委派与连接登记](application-delegations.md)：按应用固定用户声明及授权范围，执行 / 人工回复复核失效；连接仅引用部署目录，尚未增加业务 HTTP / 写入适配器。V54 增加[应用内业务租户](application-business-tenants.md)，后续源码增加 V55 [模型共享容量](model-capacity.md)、V56 [会话摘要](conversation-summaries.md)与 V57 [知识索引版本](knowledge-indexing.md)。最近确认运行实例仍为 V54，本轮未重启或迁移服务。能力实现和部署启用分别记录；当前部署及开关以[README 的部署状态](../README.md#标准应用-api-接入)和[最近部署验收](validation.md#2026-10-28-v54-与-food-业务租户接入部署)为准。
+
 ## 1. 目标与设计依据
 
 面向浏览器实现文字聊天、实时语音输入、实时转写、流式文字回复、语音播放、多轮对话与用户随时打断。Agent 能按需检索知识及调用业务工具。第 2 节描述当前工作区的实际架构；第 3–9 节保留后续交互、协议与运维设计，其中未实现能力不得作为部署契约。当前实现已包含模型兼容适配、持久任务、命令顺序和事件恢复。具体一致性协议见 [消息顺序与重启恢复](reliability.md)，逐片可靠交付与 Redis 设计见 [输出重放](output-replay.md)。性能目标仍需真实模型压测验证。
@@ -21,17 +23,23 @@
 
 当前采用同一 Java 21 / Spring Boot 工程、同一构建产物，通过 `agent.deployment.role=all|gateway|runtime|worker` 启用角色。Gateway 提供 HTTP / WebSocket 入口，Runtime 维护会话连接和重放，Worker 独立领取持久任务。三个角色可分别扩容；内置账号和企业 OIDC 可同时启用，绑定规则见[用户登录](user-login.md)与[OIDC 登录](oidc-login.md)。
 
+Gateway 同时提供 API Key 认证的[应用 v1](application-api.md)与默认关闭的[P1 / v2 受控工具任务](agent-tasks.md)：业务后端通过 REST 提交，通过 SSE 或应用 WebSocket 订阅持久事件，v2 支持已授权的服务作用域只读工具，以及额外显式启用的固定策略 Sandbox，并提供工具进度和 CAS 取消。两者复用持久 Run、Worker 和 native AgentRuntime，不要求原生 Session WebSocket。创建/安全重新排队事务提交后唤醒 Worker 扫描，SQL 领取与租约继续决定执行权。Sandbox 是基础能力中的受控工具，可复用于三种执行模式，不是第四种模式；镜像、资源和权限由部署策略及发布快照约束，见[沙箱接入](agent-tasks.md#发布-sandbox-能力)。v3 静态图已补[持久人工输入](executions.md#持久人工输入与等待恢复)：由业务后端代理回答、按节点恢复，不恢复中断模型对话。独立终端用户审批证明、外部业务写入和其他运行引擎仍见[中台后续计划](agent-platform-plan.md)。
+
+v1/v2/v3 应用事件订阅可用固定 `consumer` 标识启用业务确认：事件与任务状态同事务写入数据库，序号在单任务内递增；业务后端提交自己的处理事务后，通过 REST 累计 ACK。Gateway 按持久化 `last_ack_seq` 重放，`Last-Event-ID` 不能替代 ACK。已注册消费组的未确认后缀不被保留期清理；注册前已经裁剪的历史仍返回 410。不同消费组独立确认，同一消费组的多实例需要自行协调顺序。该交付语义为至少一次，业务去重仍由接入方负责。
+
 ```mermaid
 flowchart LR
     UI[浏览器 React / IndexedDB / AudioWorklet] <-->|WebSocket 控制与音频| GW[Gateway]
     UI -->|HTTP /api/sessions| GW
+    B[业务后端] -->|API Key 和 REST /api/v1、v2、v3| GW
+    GW -->|SSE / WebSocket 持久任务事件| B
     GW <-->|gRPC 双向流| RT[Session Runtime]
     GW --> DB[(MySQL 权威状态)]
     RT <--> DB
     WK[Worker] <-->|领取任务 / 租约 / 持久输出| DB
     WK -->|HTTP 模型适配| MODEL[ASR / LLM / TTS]
     WK --> TOOLS[工具 / MCP / Sandbox]
-    WK --> CONTEXT[RAG / Memory]
+    WK --> CONTEXT[RAG / Memory / 可选摘要与 Skill]
     CONTEXT --> DB
     WK -->|输出异步投影| REDIS[(Redis Streams 缓存)]
     RT -->|输出重放读取| REDIS
@@ -44,37 +52,62 @@ flowchart LR
 | 层 | 当前实现 | 职责与边界 |
 |---|---|---|
 | 客户端 | React、TypeScript、AudioWorklet、IndexedDB | 音频采集与播放，持久发件箱、正文及连续输出游标；静态资源随 JAR 分发 |
-| 接入 | Spring WebFlux / Reactor Netty、grpc-java | `/ws` 与 `/api/sessions`，协议桥接；内部 RPC 支持服务密钥和 mTLS |
+| 接入 | Spring WebFlux / Reactor Netty、grpc-java | 原生 `/ws` 与 `/api/sessions`，应用 v1/v2/v3 REST / SSE / WebSocket，v3 统一三种执行模式；内部 RPC 支持服务密钥和 mTLS |
 | 会话 | SessionRuntime、有界串行队列与共享维护调度 | 命令准入、连接 epoch、批量检查与续租、输出 ACK 与重放 |
 | 执行 | RunWorker、虚拟线程、SQL 任务领取 | 持久任务独立于连接，执行 lease / epoch fencing；每 Worker 活动数有界 |
-| 推理 | Models 接口、fake 与 CompatibleModels | HTTP Chat Completions SSE（文字与工具选择共用流）、WAV multipart 转写、PCM 语音合成；尚无独立 ASR / TTS gRPC 服务 |
+| 扩展 | LifecycleProcessor、ProcessorPlan、ExecutionContext | 上下文贡献、模型流包装、工具否决和结果接受；Agent 声明式配置、发布冻结及执行控制共用原内核 |
+| 上下文 | ContextService、KnowledgeService、ApplicationKnowledge、ConversationHistory、Skills | Session 私有版本化 BM25、租户 ACL 共享检索及按外部能力冻结的应用检索策略；资料按应用 / 业务租户 / 用户隔离。另有显式 Memory、可选持久摘要与只读 Skill 内容快照，共用预算及来源审计 |
+| 推理 | Models 接口、fake、CompatibleModels 与 RoutingModels | 应用能力可冻结独立模型绑定与执行配置；默认 Chat Completions，connect 可选适配 Responses / Anthropic / Gemini 的文本和函数工具流；WAV multipart 转写、PCM 语音合成仍走原兼容接口 |
 | 数据 | MySQL / Flyway、Redis Streams、可选 Kafka | MySQL 保存事实、租约、配额、权限与 Outbox；Redis 保存可重建输出缓存 |
 | 音频 | AudioStorage / AudioBlobs / S3AudioStorage | 内容寻址音频保存于共享卷或私有 S3；已补条件写入、校验和离线引用清理；在线 GC 与 S3 自动联合恢复待补 |
 | 观测 | OpenTelemetry、Prometheus、Grafana | 连接、执行、数据库、缓存与异步事件的指标和追踪 |
 
-H2 文件库仅供单实例；分布式角色共享 MySQL 与音频存储。默认可选模式在 Redis 停机时通过有界数据库回源保持输出读取；启用 AGENT_REDIS_REQUIRED 时故障暂停实时准入、恢复后继续补发。Redis 投影原子发布输出通知，Runtime 合并唤醒、按序读取，并保留低频权限 / 输出对账；重启后由活跃投影与历史修复补齐；缓存 TTL 不删除数据库事实。Kafka 不参与任务领取或逐片输出交付，关闭它会保留待发 Outbox。输出音频已有[私有 S3 后端](audio-storage.md)；已提供[离线引用清理与隔离副本](audio-gc.md)；归档、摘要、分析消费者、在线 GC 及 S3 自动联合恢复仍需后续实现。
+H2 文件库仅供单实例；分布式角色共享 MySQL 与音频存储。默认可选模式在 Redis 停机时通过有界数据库回源保持输出读取；启用 AGENT_REDIS_REQUIRED 时故障暂停实时准入、恢复后继续补发。Redis 投影原子发布输出通知，Runtime 合并唤醒、按序读取，并保留低频权限 / 输出对账；重启后由活跃投影与历史修复补齐；缓存 TTL 不删除数据库事实。Kafka 不参与任务领取或逐片输出交付，关闭它会保留待发 Outbox。输出音频已有[私有 S3 后端](audio-storage.md)；已提供[离线引用清理与隔离副本](audio-gc.md)；Kafka 归档 / 摘要 / 分析消费者、在线 GC 及 S3 自动联合恢复仍需后续实现。可选会话摘要在 Worker 上下文阶段执行，不依赖 Kafka 消费者。
 
 ### 模型与工具执行链路
 
-Worker 为每个 Run 建立独立 AgentTools.Conversation 与 ModelPipeline。启用工具时，首个 Chat Completions SSE 请求同时承载文字回答或工具选择；无需工具的回答直接增量交付，不再额外先发一个规划请求。工具调用参数分片由适配器完整组装并校验后，交给 ToolEngine 执行，将 assistant 调用与 tool 结果按 tool_call_id 写回有界上下文，再发下一轮流式请求。
+Worker 为每个 Run 建立独立 AgentTools.Conversation 与 ModelPipeline。启用工具时，首个模型 SSE 请求同时承载文字回答或工具选择；无需工具的回答直接增量交付，不再额外先发一个规划请求。`ChatHttpTransport` 持有 HTTP、背压、帧与累计流预算、超时和取消；`ChatProtocol` 负责原生协议与内部消息的转换，每次订阅独立持有解码状态。connect 不拥有任务调度或额外网络生命周期。工具调用参数分片由适配器完整组装、校验且确认上游正常终止后，交给 ToolEngine 执行，将 assistant 调用与 tool 结果按 tool_call_id 写回有界上下文，再发下一轮流式请求。未支持的 thinking、签名历史和托管工具会明确失败；协议适配不代表这些能力可以无损互转。
 
 模型只能选择当前用户 / Agent 已获授权的工具。每次执行仍经过服务端权限复核、共享数据库并发许可、调用台账、超时和执行 epoch fencing；工具结果不扩大权限。模型轮数、调用总数、上下文、token 和整轮期限共同约束循环。取消信号贯穿模型流和任务执行；不确定的外部写副作用保留 UNKNOWN，不自动重复。多轮共享同一个输出流水线，文字及音频片段序号和总量限制跨工具轮次累计。
+
+### 上下文资产、质量评测与批量接入
+
+私有知识以 Session 为边界，租户共享知识继续先检查 ACL。[版本化知识索引](knowledge-indexing.md)支持有界 UTF-8 纯文本 / Markdown 导入，保存原文、文档 revision 和 BM25 分块参数版本；替换及重建在 Session 事务内使用期望 revision 检查，并原子切换元数据与分块。引用保留实际命中的文档 / 索引版本和正文哈希。旧分块仅在可验证还原原文时重建；共享知识暂未增加同样的版本 API。当前没有 PDF / Office / OCR、Embedding 或向量库实现。
+
+默认历史仍为成功对话的有界窗口。[滚动摘要](conversation-summaries.md)须显式启用，在同一 Session 内压缩较早的成功轮次并持久保存覆盖游标、来源哈希和版本，与最近完整对话共同受上下文预算限制。每个 Run 最多处理一批，模型调用受取消、期限、Token 预算及禁止工具调用约束，摘要写入复核执行 epoch。摘要属于不可信派生内容，不写入用户 Memory；普通摘要生成失败可保留窗口，取消或失去执行权不能被降级吞掉。`historyTurns=0` 时不读取、生成或注入摘要，应用 API 的零历史契约继续生效。
+
+[Skill 内容包](skill-packages.md)兼容旧 JSON catalog，将 manifest、主指引和参考资料保存为 Worker 启动时加载的有界只读快照。原生 Session 仍需 Agent 绑定、`skill:<id>`、额外权限及工具可用性共同通过；ASR 后的有效问题按确定性关键词选择参考资料，首次曝光后冻结，内容及包装全部计入预算。内容包不执行脚本或扩展工具权限，当前外部应用 API 没有 `skill:*` 授权及发布绑定；新增文件不会自动让 Food 的应用任务取得 Skill。
+
+[质量评测工具](quality-evaluation.md)提供固定语料、dev / holdout JSONL 样本和按数据 / 配置 / Git 版本绑定的 JSON / Markdown 报告。显式在线模式调用现有 Session 检索 API；离线模式读取导入观测或明确标记的合成样本。证据覆盖、拒答、失败及延迟分别统计，版本对比拒绝不兼容的数据和统计口径；合成命中不构成真实模型质量结论，在线 query-only 检索也不证明多轮生成能力。报告不自动改变发布、回滚或权限决策。
+
+[批量执行工具](batch-execution.md)是现有应用任务 API 的客户端，逐项提交和查询已发布能力，复用 API Key、任务幂等与应用 / 业务租户配额。它不增加服务端 batch 协议、全批原子事务或新调度层；任务仍由原 Worker 领取，当前客户端只实现 v1，客户端中断后服务端任务继续按既有期限执行。v2 / v3 本身是否可用取决于部署开关和应用授权，本客户端尚未适配。
+
+### 生命周期扩展、声明式 plan 与执行上下文
+
+当前 `LifecycleProcessor` 已在原执行链路接入四类 SPI：`ContextContributor` 向 `ContextService` 提供受预算限制的参考资料；`ModelWrapper` 包装 native 每次模型流；`ToolPolicy` 在真实调用及缓存访问时追加否决检查；`ResultAcceptance` 在最终 Schema 校验与 fenced 完成事务之前决定是否接受候选结果。处理器不取得租户授权、工具效果账本或 Run 状态的控制权。
+
+Agent 配置可保存有序的 `processors.bindings`（类型、ID、版本、配置），管理创建/更新和能力发布时均校验实现与配置。v1/v2 能力冻结完整 plan；v3 使用其冻结的叶子能力。旧配置不包含 plan 时维持原序列化与执行语义。执行来源审计记录 plan hash、版本、顺序、配置 hash；上下文贡献仅记内容 hash 和是否纳入，不复制正文。现有检索、Memory 与 Skill 仍由 `ContextService` 原路径组织，尚未全部改造成独立贡献器。
+
+`RunWorker` 创建一次 `ExecutionContext`，包含 run/session、epoch、trace parent、取消、绝对期限和执行权复核回调；native runtime 接收它并保持同一预算及取消边界。该对象不提供持久状态写入接口。处理器实现来自可信 Spring Bean，部署白名单使用 `agent.execution.processors.allowed`；没有运行时任意 Java、URL 或脚本装载机制。可用配置、四种内置规则和管理 API 示例见[执行扩展与声明式装配](framework-architecture-direction.md#已落地的执行扩展与声明式装配)。
+
+这三项是可配置扩展的基础。v3 统一定义另有[持久草稿、差异、预检发布与活动绑定回滚](execution-governance.md)，版本选择在新任务受理时冻结，不改写旧任务。v3 工作流已补条件与发布期静态子流程展开：最多 8 个展开节点、3 层引用，仍使用一个父任务、一套预算和事件序列；条件 false 持久记录已校验兜底结果，不调用模型或工具。V52 另补显式人工输入节点：持久请求与回答、独立等待预算、CAS / 幂等恢复及后台代理，见[持久人工输入](executions.md#持久人工输入与等待恢复)。独立用户审批证明、模型会话检查点、handoff、循环、运行时递归子流程和其他执行引擎仍待实现。具体定义、授权及最低迁移版本要求见[条件与子流程](executions.md#条件与子流程)。已有固定图与有界动态协作继续使用原父子任务状态机。
 
 ### 单区域企业部署约束
 
 - 在线连接数、活动任务数及外部模型 / 工具并发分别限额。所有副本的 JDBC 池、回源额度和投影预算合计后，仍须为迁移、管理与故障处理留余量；进程级额度不会自动成为集群总额度。
-- 租户连接与运行上限由数据库事务协调；候选任务每租户取最早一个，过滤已满额租户，再按最近派发时间排序。现有机制尚未证明热点积压下的严格公平性或等待时间上界。
-- 内置密码与 OIDC 均归入当前权限检查；组织角色、用户上限与身份授权取交集，撤权推进连接 fencing。生产 IdP、TLS / Ingress、撤权压力及长期稳定性仍需目标环境验收。
+- 租户连接与运行上限由数据库事务协调；候选按最近派发时间与创建顺序分页，过滤本节点不支持的工作后每租户选一个，并跳过已满额租户。现有机制尚未证明热点积压下的严格公平性或等待时间上界。
+- 内置密码与 OIDC 均归入当前权限检查；组织角色、用户上限与身份授权取交集，撤权推进连接 fencing。Kubernetes 外部入口采用 Gateway API 的 `Gateway` / `HTTPRoute`，配置见[分布式部署](distributed-deployment.md)。生产 IdP、TLS / Gateway API 数据面、撤权压力及长期稳定性仍需目标环境验收。
 - [万连接短时记录](capacity.md)包含双 Gateway / Runtime / Worker、fake 模型和 Redis 故障阶段；它不证明万路模型推理、跨主机高可用或生产延迟 SLA。
 - [加密备份与隔离恢复](database-recovery.md)已提供校验和隔离闸门；生产恢复启用、PITR 及数据库 / 音频联合恢复仍需补齐。
 
 当前架构的实现入口为 `DeploymentSettings`、`SessionController`、`SessionRuntime`、`RunWorker`、`DurableStore`、`OutputLog` 与 `TenantGovernance`。具体运行参数以 `application.properties`、部署清单和对应专项文档为准，以下设计预算不替代实际参数。
 
-### 三种协议的职责
+### 对外与内部协议的职责
 
-- **WebSocket**：浏览器双向音频、文字与控制消息统一通道。音频用 Binary，避免 Base64。常见 gRPC-Web 不提供浏览器原生双向流能力，不能直接替代此通道。文字首期共用 WS；若后续需要纯文本轻量接口，可加 HTTP 上行 + SSE 下行。
+- **REST 与 SSE**：应用任务使用 HTTPS + JSON 命令和 SSE 事件，API Key 留在业务后端；公开事件使用任务序号续传，结果经冻结 Schema 校验。v1 保持无工具、零历史生成；v2 支持服务作用域只读工具和固定 digest 策略的受控 Sandbox；v3 提供单 Agent、固定模板和有界动态协作，父日志与编排状态同事务提交，通过 SSE 发布生命周期和节点进度，节点文本 / 工具详情沿用 v1/v2 事件。各版本均可使用持久业务消费者 ACK。
+- **WebSocket**：原生 `/ws` 提供浏览器双向音频、文字与控制消息，音频用 Binary。应用订阅位于 `/api/v{1,2,3}/tasks/{id}/events/ws`，升级前验证 API Key，复用 SSE 的持久源、游标、额度与背压约束；任务命令和 ACK 仍通过 HTTP。常见 gRPC-Web 不提供浏览器原生双向流能力，不能直接替代原生通道。详见[应用 WebSocket](application-api.md#应用-websocket-事件订阅)。
 - **gRPC**：当前用于 Gateway 与 Runtime 的强类型双向流契约；Worker 经 HTTP 调用模型。未来独立 ASR / TTS 服务可另行引入 gRPC，需补充 IDL、实现与验收。内部流使用取消、状态码及流控。一个逻辑会话一条 Gateway–Runtime RPC；复用少量 ManagedChannel，通过实测调整 HTTP/2 stream 上限。
-- **Kafka**：最终转写、轮次完成 / 取消、工具审计、摘要和归档任务。逐帧音频和逐 token 回复通过直接链路传递，避免持久日志、消费 Lag 和 rebalance 增加实时延迟。
+- **Kafka**：可选 Outbox Relay 投递已实现的业务事件；摘要、归档和分析消费者仍属后续设计。逐帧输入不经过 Kafka，逐片输出先写持久输出日志，再通过 Runtime / Gateway 交付；当前滚动会话摘要由 Worker 直接执行。
 
 WS 在 TCP 丢包时存在队头阻塞。后续若面向移动弱网、需要抖动控制和媒体自适应，可将媒体迁到 WebRTC，保持会话及 Agent 协议语义稳定。
 
@@ -287,6 +320,6 @@ JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户�
 
 租户治理在 Session 之上增加 tenant policy 锁、跨 Session 活跃任务上限和 UTC 日 / 月 token 预留；身份源可使用 HTTPS JWKS 的 RS256，Session 内只保存验证后的身份快照。管理员撤权会 fencing 连接和任务，并将未知副作用保留为 UNKNOWN。
 
-已实现的[管理后台](admin-console.md)可配置多个 Agent，共用部署模型供应商、分别设置提示词、上下文 / token 预算与工具范围。Session 在创建时固定绑定 Agent，执行开始固定读取一次配置；用户服务端策略仍逐次与原始 JWT scope 取交集，Agent 访问撤权会即时取消并 fence 对应会话。后台使用独立 Cookie、Origin 与 CSRF 校验，默认关闭；另有[租户管理员委派](tenant-administration.md)，通过当前用户身份维护受限的组织成员和角色。内置密码与 OIDC 登录已接入，跨 Agent 编排仍未实现。
+已实现的[管理后台](admin-console.md)可配置多个 Agent，共用部署模型供应商、分别设置提示词、上下文 / token 预算与工具范围。Session 在创建时固定绑定 Agent，执行开始固定读取一次配置；用户服务端策略仍逐次与原始 JWT scope 取交集，Agent 访问撤权会即时取消并 fence 对应会话。后台使用独立 Cookie、Origin 与 CSRF 校验，默认关闭；另有[租户管理员委派](tenant-administration.md)，通过当前用户身份维护受限的组织成员和角色。内置密码与 OIDC 登录已接入；独立的[有界工作流 API](workflows.md)保留固定图调用；新增 [v3 统一执行](executions.md)以不可变版本发布单 Agent、固定工作流模板和限定成员 / 轮次 / 步骤 / 预算的动态协作。三者共用持久子任务及 Worker，父协调不占执行槽，独立顶层、全部传递子定义与基础授权取交集；可引用已授权的固定策略 Sandbox 基础能力，静态 WORKFLOW 已有持久人工输入，V53 支持可选的受信应用委派；应用外部业务写入仍未实现。
 
 认证会话还要求当前登录 JWT 与 Session 所有者一致：HTTP 使用额外身份请求头，WebSocket / gRPC resume 携带身份凭证；仅恢复 token 不再放行。V12 保存 Run 提交者权限上限，Worker 对 Session / 用户策略与该上限取交集。浏览器在验证身份前不读取聊天分区，按账号保存历史与发件箱，退出清理内存并保留同账号可恢复数据，详见[多用户隔离](user-isolation.md)。

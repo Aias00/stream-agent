@@ -6,5 +6,6 @@ resources:
   - gateway.yml
   - runtime.yml
   - worker.yml
-  - ingress.yml
+  - edge-gateway.yml
+  - http-route.yml
   - network-policy.yml

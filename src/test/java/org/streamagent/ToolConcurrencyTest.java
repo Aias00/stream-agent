@@ -26,10 +26,16 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class ToolConcurrencyTest {
     static Stream<String> databases(){return DurableStoreTest.databases();}
     static long deadline(){return System.nanoTime()+TimeUnit.SECONDS.toNanos(20);}
+    static ExecutionTelemetry unavailableTelemetry() {
+        var telemetry=mock(ExecutionTelemetry.class);
+        doThrow(new IllegalStateException("fixture registry unavailable")).when(telemetry).event(anyString(),anyString());
+        return telemetry;
+    }
     record Call(DurableStore.Run run,String id){}
     static final class Nodes implements AutoCloseable {
         final DurableStoreTest.Fixture f;
@@ -58,6 +64,61 @@ class ToolConcurrencyTest {
             assertEquals("tool_capacity_exceeded",error.code());assertFalse(error.uncertain());
         }
         public void close(){meters.close();f.close();}
+    }
+
+    @ParameterizedTest @MethodSource("databases")
+    void uncertainSandboxCleanupRetainsExpiredPermitUntilConfirmed(String backend) {
+        try(var n=new Nodes(backend,1,1,1)) {
+            var held=n.call("a","sandbox_execute");var waiting=n.call("b","sandbox_execute");
+            var permit=n.first.acquire(held.run(),held.id(),"sandbox_execute",deadline());
+            var journal=new org.streamagent.domain.tools.SandboxExecutions(n.f.db,n.f.store);
+            var attempt=journal.begin(held.run(),held.id(),"fixture-daemon",System.nanoTime()+TimeUnit.SECONDS.toNanos(5));
+            journal.pending(attempt.id(),"cleanup_failed");permit.close();
+            assertEquals(1,n.size());assertEquals(1,n.f.db.queryForObject("SELECT release_requested FROM agent_tool_permit WHERE call_id=?",Integer.class,held.id()));
+            n.f.db.update("UPDATE agent_tool_permit SET lease_until=1 WHERE call_id=?",held.id());
+            n.busy(n.other,waiting,"sandbox_execute");
+            var metrics=new org.streamagent.infrastructure.observability.TaskMetrics(n.f.db,n.meters);metrics.collect();
+            assertEquals(1,n.meters.get("agent.tools.permits").gauge().value(),"uncertain cleanup remains charged after owner expiry");
+            journal.cleanupConfirmed(attempt.id());
+            try(var replacement=n.other.acquire(waiting.run(),waiting.id(),"sandbox_execute",deadline())) {
+                permit.close();assertEquals(1,n.size());
+            }
+            assertEquals(0,n.size());
+        }
+    }
+
+    @ParameterizedTest @MethodSource("databases")
+    void inconsistentWorkerSettingsCannotOverwriteClusterCapacity(String backend) {
+        try(var n=new Nodes(backend,1,1,1)) {
+            n.first.checkConfiguration();
+            var drifted=new ToolConcurrency(n.f.db,n.second,new ToolConcurrencySettings(10,10,10,5000),n.telemetry);
+            var call=n.call("a","read_fixture");
+            assertEquals("tool_capacity_policy_mismatch",assertThrows(ToolFailure.class,()->drifted.acquire(call.run(),call.id(),"read_fixture",deadline())).code());
+            assertThrows(ToolFailure.class,drifted::checkConfiguration);
+            assertEquals(1,n.f.db.queryForObject("SELECT max_concurrent FROM agent_tool_capacity_policy WHERE policy_id=1",Integer.class));
+            assertEquals(0,n.size());
+            try(var permit=n.first.acquire(call.run(),call.id(),"read_fixture",deadline())){assertEquals(1,n.size());}
+            // An operator changes the shared policy while holding the same admission lock.
+            n.f.store.transaction(()-> {
+                n.f.db.queryForList("SELECT lock_id FROM agent_tool_capacity_lock WHERE lock_id=1 FOR UPDATE");
+                n.f.db.update("UPDATE agent_tool_capacity_policy SET revision=revision+1,max_concurrent=10,max_tenant_concurrent=10,max_tool_concurrent=10 WHERE policy_id=1");
+                return null;
+            });
+            assertThrows(ToolFailure.class,n.first::checkConfiguration);drifted.checkConfiguration();
+            try(var permit=drifted.acquire(call.run(),call.id(),"read_fixture",deadline())){assertEquals(1,n.size());}
+        }
+    }
+
+    @ParameterizedTest @MethodSource("databases")
+    void sandboxCapacityIsSharedAcrossWorkersAndTenants(String backend) {
+        try(var n=new Nodes(backend,10,10,10)) {
+            var a=n.call("a","sandbox_execute");var b=n.call("b","sandbox_execute");var c=n.call("c","sandbox_execute");
+            try(var first=n.first.acquire(a.run(),a.id(),"sandbox_execute",deadline());var second=n.other.acquire(b.run(),b.id(),"sandbox_execute",deadline())) {
+                n.busy(n.other,c,"sandbox_execute");assertEquals(2,n.size());
+                assertEquals(1,n.meters.get("agent.operations").tags("operation","agent.tool.admission","outcome","sandbox_limited").counter().count());
+            }
+            try(var permit=n.other.acquire(c.run(),c.id(),"sandbox_execute",deadline())){assertEquals(1,n.size());}
+        }
     }
 
     @ParameterizedTest @MethodSource("databases")
@@ -232,6 +293,66 @@ class ToolConcurrencyTest {
                 permit.close();assertEquals(1,n.size());
             }
             assertEquals(0,n.size());
+        }
+    }
+
+    @ParameterizedTest @MethodSource("databases")
+    void observationFailureCannotLoseAnAlreadyCommittedPermitOrFailItsRelease(String backend) {
+        try(var n=new Nodes(backend,1,1,1)) {
+            var broken=unavailableTelemetry();
+            var node=new ToolConcurrency(n.f.db,n.f.store,new ToolConcurrencySettings(1,1,1,5000),broken);
+            var call=n.call("a","read_fixture");
+            var permit=assertDoesNotThrow(()->node.acquire(call.run(),call.id(),"read_fixture",deadline()));
+            assertNotNull(permit);assertEquals(1,n.size());
+            verify(broken).event("agent.tool.admission","accepted");
+            assertDoesNotThrow(permit::close);assertEquals(0,n.size());
+            try(var replacement=n.other.acquire(call.run(),call.id(),"read_fixture",deadline())) {
+                assertDoesNotThrow(permit::close);assertEquals(1,n.size());
+            }
+            assertEquals(0,n.size());verify(broken,times(1)).event("agent.tool.release","released");
+        }
+    }
+
+    @ParameterizedTest @MethodSource("databases")
+    void observationFailureCannotReplaceCapacityRejection(String backend) {
+        try(var n=new Nodes(backend,1,1,1)) {
+            var broken=unavailableTelemetry();
+            var node=new ToolConcurrency(n.f.db,n.f.store,new ToolConcurrencySettings(1,1,1,5000),broken);
+            var held=n.call("a","read_fixture");var waiting=n.call("b","read_fixture");
+            try(var permit=n.first.acquire(held.run(),held.id(),"read_fixture",deadline())) {
+                n.busy(node,waiting,"read_fixture");assertEquals(1,n.size());
+                verify(broken).event("agent.tool.admission","global_limited");
+            }
+            assertEquals(0,n.size());
+        }
+    }
+
+    @ParameterizedTest @MethodSource("databases")
+    void observationFailureCannotReplacePolicyMismatch(String backend) {
+        try(var n=new Nodes(backend,1,1,1)) {
+            n.first.checkConfiguration();
+            var broken=unavailableTelemetry();
+            var drifted=new ToolConcurrency(n.f.db,n.f.store,new ToolConcurrencySettings(2,1,1,5000),broken);
+            var failure=assertThrows(ToolFailure.class,drifted::checkConfiguration);
+            assertEquals("tool_capacity_policy_mismatch",failure.code());assertFalse(failure.uncertain());
+            assertEquals(0,n.size());verify(broken).event("agent.tool.admission","policy_mismatch");
+            assertDoesNotThrow(n.first::checkConfiguration);
+        }
+    }
+
+    @ParameterizedTest @MethodSource("databases")
+    void observationFailureCannotMaskDatabaseReleaseFailureOrPreventRetry(String backend) {
+        try(var n=new Nodes(backend,1,1,1)) {
+            var db=spy(n.f.db);var broken=unavailableTelemetry();
+            var node=new ToolConcurrency(db,n.f.store,new ToolConcurrencySettings(1,1,1,5000),broken);
+            var call=n.call("a","read_fixture");var permit=node.acquire(call.run(),call.id(),"read_fixture",deadline());
+            var databaseFailure=new org.springframework.dao.DataAccessResourceFailureException("fixture unavailable");
+            doThrow(databaseFailure).doCallRealMethod().when(db)
+                .update(eq("DELETE FROM agent_tool_permit WHERE call_id=? AND permit_token=?"),any(Object[].class));
+            assertSame(databaseFailure,assertThrows(org.springframework.dao.DataAccessResourceFailureException.class,permit::close));
+            assertEquals(1,n.size());verify(broken).event("agent.tool.release","error");
+            assertDoesNotThrow(permit::close);assertEquals(0,n.size());
+            verify(broken).event("agent.tool.release","released");
         }
     }
 

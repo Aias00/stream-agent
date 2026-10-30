@@ -1,0 +1,766 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Stream Agent bounded workflows",
+    "version": "2.0.0-workflows",
+    "description": "Opt-in static multi-agent DAG orchestration. Requires agent.api.enabled and agent.api.workflows-enabled, with authenticated application access. v1 no-tool capability nodes do not require agent.api.agent-tasks-enabled; v2 read-only tool or fixed-policy sandbox nodes do. Sandbox additionally requires explicit deployment enablement and frozen published policy; the DAG cannot override container privileges. HTTPS with one X-API-Key; no simultaneous Authorization header. Graph, capability snapshots, dispatch and cancellation are durable. Child tasks retain their versioned REST, SSE, receive-only WebSocket and optional HTTP consumer ACK contracts. This legacy /api/v2/workflows surface has no dynamic planner, loops, human waits, external writes, timer schedules, parent event stream or parent consumer ACK. Published /api/v3/tasks executions provide parent streams through executions-openapi.json. Optional X-Agent-Tenant and X-Agent-Subject headers must be supplied together when using administrator-enabled business tenancy. These are case-sensitive trusted-backend assertions, not user credentials. New tasks bind both values immutably; every read, cancel, replay, ACK and interaction must use the same pair. Missing headers select legacy scope only. Per-application, business-tenant and subject quotas apply together. An application policy may require the pair on new task creation."
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "security": [
+    {
+      "ApplicationApiKey": []
+    }
+  ],
+  "paths": {
+    "/api/v2/workflows": {
+      "post": {
+        "operationId": "createWorkflow",
+        "summary": "Accept a bounded workflow over published capabilities",
+        "x-required-scope": "tasks:create",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workflow"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Relative /api/v2/workflows/{id} location."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "description": "Requires exactly one current application key and Idempotency-Key. Body is a strict JSON object: at most 65536 UTF-8 bytes, depth 24, no duplicate fields or trailing JSON. Same application/key/canonical request replays the accepted workflow; a changed request returns 409. Workflow create idempotency is separate from standalone v1/v2 task create. Creation is durable; no provider generation runs on the HTTP thread. At most min(64, application maxPending) active workflows per application; child tasks also share application queue and execution quotas.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkflow"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/workflows/{id}": {
+      "get": {
+        "operationId": "getWorkflow",
+        "summary": "Read workflow and child task links",
+        "x-required-scope": "tasks:read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workflow"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "description": "Read-only snapshot; does not drive scheduling. Foreign applications receive 404. Undispatched nodes have task_id=null and links={}. Child protocol_version is integer 1 or 2. No parent SSE, consumer or ACK is exposed."
+      }
+    },
+    "/api/v2/workflows/{id}/result": {
+      "get": {
+        "operationId": "getWorkflowResult",
+        "summary": "Read the validated result node data",
+        "x-required-scope": "tasks:read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "description": "Only successful workflow completion exposes data. Pending or unsuccessful workflows return a problem response. This is the result node output, not an extra implicit model summary."
+      }
+    },
+    "/api/v2/workflows/{id}/cancel": {
+      "post": {
+        "operationId": "cancelWorkflow",
+        "summary": "Cancel with revision compare-and-set and a durable command receipt",
+        "x-required-scope": "tasks:cancel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "description": "Strict JSON object with only a nonnegative safe-integer expected_revision. An existing key returns its stored receipt before rechecking current revision; different command content under that key returns 409. A new key with stale revision returns 409. A terminal workflow remains terminal. Cancellation fences new dispatch and propagates to unfinished children; it does not roll back business data. If all children durably completed before the parent deadline, delayed coordination or a late cancellation still projects COMPLETED; finished_at is the latest child completion time.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelWorkflow"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ApplicationApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key"
+      }
+    },
+    "responses": {
+      "Problem": {
+        "description": "Application problem; 429/503 may include Retry-After. No request body, provider error or credentials are returned.",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Binding": {
+        "type": "object",
+        "properties": {
+          "input_key": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+          },
+          "from_node": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+          },
+          "result_pointer": {
+            "type": "string",
+            "default": "",
+            "description": "JSON Pointer into the validated child result data; empty selects all data. No expressions or templates.",
+            "maxLength": 256,
+            "pattern": "^(?:|/(?:[^~]|~[01])*)$"
+          }
+        },
+        "required": [
+          "input_key",
+          "from_node"
+        ],
+        "additionalProperties": false
+      },
+      "Node": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+          },
+          "capability_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,100}$"
+          },
+          "capability_version": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,32}$"
+          },
+          "input": {
+            "type": "object",
+            "description": "Object serialized to at most 4000 UTF-16 characters and 16000 UTF-8 bytes. Bound values are checked against the same budget and frozen input schema before dispatch."
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+            },
+            "uniqueItems": true,
+            "maxItems": 8
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Binding"
+            },
+            "maxItems": 16
+          }
+        },
+        "required": [
+          "id",
+          "capability_id",
+          "capability_version",
+          "input"
+        ],
+        "additionalProperties": false
+      },
+      "CreateWorkflow": {
+        "type": "object",
+        "properties": {
+          "nodes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/Node"
+            }
+          },
+          "result_node": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+          },
+          "max_parallel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 2
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000000,
+            "description": "Conservative reservation ceiling covering every frozen agent maxRunTokens. Allocations do not reset on retries; this is not a provider actual-usage or billing guarantee."
+          },
+          "deadline_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300,
+            "default": 120,
+            "description": "Also bounded by application maxTaskSeconds; child deadlines cannot exceed the parent."
+          },
+          "business_reference": {
+            "type": "object",
+            "maxProperties": 8,
+            "propertyNames": {
+              "pattern": "^[a-zA-Z0-9_.-]{1,64}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "description": "At most 1024 UTF-8 bytes in total; correlation only, never authorization."
+          }
+        },
+        "required": [
+          "nodes",
+          "result_node",
+          "max_tokens"
+        ],
+        "additionalProperties": false,
+        "description": "Static DAG. Node IDs must be unique; binding sources add dependencies. Reject cycles, self/unknown dependencies, duplicate binding targets or overwrites of static input. Every node must be the result node or its ancestor. Freeze all published capability definitions at first acceptance. Child result bindings must pass the target frozen input schema and child input size limits."
+      },
+      "TaskLinks": {
+        "type": "object",
+        "properties": {
+          "self": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          },
+          "events": {
+            "type": "string"
+          },
+          "websocket_events": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "NodeView": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "WAITING",
+              "DISPATCHED",
+              "COMPLETED",
+              "FAILED",
+              "CANCELLED",
+              "EXPIRED",
+              "SKIPPED"
+            ]
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "protocol_version": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          },
+          "links": {
+            "$ref": "#/components/schemas/TaskLinks"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "task_id",
+          "protocol_version",
+          "links"
+        ],
+        "additionalProperties": false
+      },
+      "WorkflowLinks": {
+        "type": "object",
+        "properties": {
+          "self": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "self",
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "Workflow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "COMPLETED",
+              "FAILED",
+              "CANCELLED",
+              "EXPIRED"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "result_node": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+          },
+          "max_parallel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000000
+          },
+          "allocated_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000000,
+            "description": "Sum of frozen node maxRunTokens recorded at admission; fixed allocations are not released on retries and are not measured provider usage."
+          },
+          "deadline": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updated_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Time the workflow projection was updated; may be later than successful finished_at."
+          },
+          "finished_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "On successful completion: maximum durable child finished_at, even when coordination projects completion later. Zero before a terminal projection."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "business_reference": {
+            "type": "object",
+            "maxProperties": 8,
+            "propertyNames": {
+              "pattern": "^[a-zA-Z0-9_.-]{1,64}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "description": "At most 1024 UTF-8 bytes in total; correlation only, never authorization."
+          },
+          "nodes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/NodeView"
+            }
+          },
+          "links": {
+            "$ref": "#/components/schemas/WorkflowLinks"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "revision",
+          "result_node",
+          "max_parallel",
+          "max_tokens",
+          "allocated_tokens",
+          "deadline",
+          "created_at",
+          "updated_at",
+          "finished_at",
+          "error",
+          "business_reference",
+          "nodes",
+          "links"
+        ],
+        "additionalProperties": false
+      },
+      "WorkflowResult": {
+        "type": "object",
+        "properties": {
+          "workflow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "result_node": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+          },
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "data": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "workflow_id",
+          "result_node",
+          "task_id",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "CancelWorkflow": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "additionalProperties": false
+      },
+      "CancelReceipt": {
+        "type": "object",
+        "properties": {
+          "command_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "accepted_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/Workflow"
+          }
+        },
+        "required": [
+          "command_id",
+          "accepted_revision",
+          "workflow"
+        ],
+        "additionalProperties": false
+      },
+      "Problem": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599
+          },
+          "code": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code",
+          "request_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "parameters": {
+      "BusinessTenant": {
+        "name": "X-Agent-Tenant",
+        "in": "header",
+        "required": false,
+        "description": "Opaque identity asserted by the trusted application backend. Must accompany the other business scope header; IDs are case-sensitive. Replay and task operations must retain the original pair. Not an authorization value from business_reference.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$"
+        }
+      },
+      "BusinessSubject": {
+        "name": "X-Agent-Subject",
+        "in": "header",
+        "required": false,
+        "description": "Opaque identity asserted by the trusted application backend. Must accompany the other business scope header; IDs are case-sensitive. Replay and task operations must retain the original pair. Not an authorization value from business_reference.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$"
+        }
+      }
+    }
+  }
+}

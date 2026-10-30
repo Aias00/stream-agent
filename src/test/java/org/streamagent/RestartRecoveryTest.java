@@ -18,10 +18,13 @@ class RestartRecoveryTest {
     // File database fsync and child JVM scheduling can pause for seconds on shared CI hosts.
     void start()throws Exception {start(100);}
     void start(long pollMs,String... extra)throws Exception {
+        start(pollMs,false,extra);
+    }
+    void start(long pollMs,boolean pauseWorker,String... extra)throws Exception {
         int port;try(var socket=new java.net.ServerSocket(0)){port=socket.getLocalPort();}base="http://127.0.0.1:"+port;
         String javaBinary=Path.of(System.getProperty("java.home"),"bin","java").toString();
         String cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
-        var arguments=new ArrayList<>(List.of(javaBinary,"-cp",cp,"org.streamagent.Application","--server.port="+port,"--agent.grpc.port=0","--agent.models.mode=fake",
+        var arguments=new ArrayList<>(List.of(javaBinary,"-cp",cp,pauseWorker?QueuedApplication.class.getName():"org.streamagent.Application","--server.port="+port,"--agent.grpc.port=0","--agent.models.mode=fake",
             "--spring.datasource.url=jdbc:h2:file:"+directory.resolve("state")+";MODE=MySQL;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0",
             "--agent.worker.poll-ms="+pollMs,"--agent.worker.lease-ms=5000","--agent.worker.renew-ms=300","--agent.kafka.enabled=false"));
         // Replace defaults rather than supplying duplicate Spring command-line properties.
@@ -31,42 +34,58 @@ class RestartRecoveryTest {
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(25);
         while(System.nanoTime()<end){
             if(!process.isAlive())throw new AssertionError("child failed: "+Files.readString(processLog(port)));
+            if(pauseWorker && !Files.readString(processLog(port)).contains("RESTART_FIXTURE_WORKER_STOPPED")){Thread.sleep(50);continue;}
             try {if(HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(base+"/api/config")).timeout(java.time.Duration.ofSeconds(1)).build(),HttpResponse.BodyHandlers.discarding()).statusCode()==200)return;}catch(Exception ignored){}
             Thread.sleep(50);
         }
         throw new AssertionError("child startup timeout");
     }
+    /** Test-only launcher: keep Gateway/Runtime alive while no Worker can claim the queue. */
+    public static final class QueuedApplication {
+        public static void main(String[] arguments) {
+            var application=org.springframework.boot.SpringApplication.run(org.streamagent.Application.class,arguments);
+            application.getBean(org.streamagent.worker.execution.RunWorker.class).stop();
+            System.out.println("RESTART_FIXTURE_WORKER_STOPPED");
+        }
+    }
     Path processLog(int port)throws Exception {
         Path logs=Path.of("target","restart-process-logs");Files.createDirectories(logs);return logs.resolve("process-"+port+".log");
     }
     void kill()throws Exception {if(process!=null&&process.isAlive()){process.destroyForcibly();assertTrue(process.waitFor(10,TimeUnit.SECONDS));}}
-    @Test void inFlightModelWithoutOutputRecoversAutomaticallyAfterHardCrash()throws Exception {
+    @Test void admittedModelWithoutOutputRequiresExplicitRetryAfterHardCrash()throws Exception {
         var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+        var requests=new java.util.concurrent.atomic.AtomicInteger();
         var provider=com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         provider.createContext("/v1/chat/completions",exchange->{
-            entered.countDown();try{release.await(30,TimeUnit.SECONDS);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}finally{exchange.close();}
+            requests.incrementAndGet();entered.countDown();try{release.await(30,TimeUnit.SECONDS);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}finally{exchange.close();}
         });provider.start();
+        String[] modelArguments={"--agent.models.mode=compatible","--agent.models.chat-model=fixture","--agent.models.base-url=http://127.0.0.1:"+provider.getAddress().getPort()+"/v1"};
         try {
-            start(100,"--agent.models.mode=compatible","--agent.models.chat-model=fixture","--agent.models.base-url=http://127.0.0.1:"+provider.getAddress().getPort()+"/v1");
+            start(100,modelArguments);
             JsonNode credentials;String id;
             try(var first=new WirePeer(base,null,0)) {
-                credentials=first.credentials;first.text("automatic restart");
+                credentials=first.credentials;first.text("inspect admitted request after restart");
                 id=first.await("generation.started").path("run_id").asText();
                 assertTrue(entered.await(10,TimeUnit.SECONDS));kill();release.countDown();
             }
-            start();
+            // Keep the same provider on restart: a second request must not be hidden
+            // by switching to the fake adapter after the crash.
+            start(100,modelArguments);
             try(var resumed=new WirePeer(base,credentials,0)) {
-                if(resumed.durable.stream().noneMatch(e->e.path("type").asText().equals("generation.completed")))resumed.await("generation.completed",30);
-                assertTrue(resumed.durable.stream().anyMatch(e->e.path("type").asText().equals("run.requeued")));
-                assertTrue(resumed.durable.stream().anyMatch(e->e.path("type").asText().equals("run.context_archived")));
+                if(resumed.durable.stream().noneMatch(e->e.path("type").asText().equals("run.recovery_required")))resumed.await("run.recovery_required",30);
+                assertFalse(resumed.durable.stream().anyMatch(e->Set.of("run.requeued","generation.completed","text.delta").contains(e.path("type").asText())));
                 var runs=resumed.snapshot().path("runs");assertEquals(1,runs.size());
-                assertEquals(id,runs.get(0).path("run_id").asText());assertEquals("COMPLETED",runs.get(0).path("status").asText());
+                assertEquals(id,runs.get(0).path("run_id").asText());assertEquals("RECOVERY_REQUIRED",runs.get(0).path("status").asText());
+                assertEquals("",runs.get(0).path("output_text").asText());assertEquals(0,runs.get(0).path("output_seq").asLong());
+                assertEquals(1,requests.get(),"crash recovery must not repeat an admitted model request");
             }
         }finally{release.countDown();provider.stop(0);kill();}
     }
     @Test void acceptedQueuedAudioSurvivesRestartAndExecutesAutomatically()throws Exception {
         try {
-            start(60000);JsonNode credentials;long cursor;
+            // Poll delays no longer suspend execution: commit notifications wake the
+            // Worker immediately. Explicitly stop only the first process's Worker.
+            start(100,true);JsonNode credentials;long cursor;
             try(var first=new WirePeer(base,null,0)){
                 credentials=first.credentials;first.audio(new byte[640]);assertNotNull(first.acks.poll(3,TimeUnit.SECONDS));
                 assertEquals("CREATED",first.snapshot().path("runs").get(0).path("status").asText());cursor=first.cursor;kill();

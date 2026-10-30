@@ -5,6 +5,9 @@ import json
 import os
 import urllib.request
 import urllib.parse
+import runpy
+import sys
+from pathlib import Path
 
 
 def evaluate(hits, relevant, k):
@@ -44,4 +47,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Existing labels/--url/--k calls keep their original output contract.
+    # The explicit suite prefix opts into versioned fixtures and comparison reports.
+    if sys.argv[1:2] == ["--suite"]:
+        sys.argv = [str(Path(__file__).with_name("quality-evaluate.py")), *sys.argv[2:]]
+        runpy.run_path(sys.argv[0], run_name="__main__")
+    else:
+        main()

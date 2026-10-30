@@ -1,0 +1,8 @@
+{
+  "id": "magpie-free",
+  "revision": 0,
+  "name": "Magpie free route",
+  "enabled": true,
+  "route": "default",
+  "model": "group/free-models"
+}

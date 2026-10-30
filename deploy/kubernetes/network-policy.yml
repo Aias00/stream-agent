@@ -29,7 +29,16 @@ spec:
   ingress:
     - from:
         - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
+            matchLabels: {kubernetes.io/metadata.name: envoy-gateway-system}
+          # Same peer: namespace AND pod labels, not two independent allow rules.
+          # Matches Envoy Gateway's default (non-merged) deployment mode.
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: envoy
+              app.kubernetes.io/component: proxy
+              app.kubernetes.io/managed-by: envoy-gateway
+              gateway.envoyproxy.io/owning-gateway-namespace: stream-agent
+              gateway.envoyproxy.io/owning-gateway-name: agent-edge
       ports: [{protocol: TCP, port: 8080}]
 ---
 apiVersion: networking.k8s.io/v1

@@ -25,10 +25,11 @@ public class AccountInvitations {
     UserLogins.PreparedCreation prepare(Draft draft){available();return logins.prepareCreation(new UserLogins.Created(draft.loginName(),draft.displayName(),null,false,draft.roleIds()));}
     public Issued create(String tenant,Draft draft,String actor){var prepared=prepare(draft);return createPrepared(tenant,prepared,actor,null,0);}
     Issued createPrepared(String tenant,UserLogins.PreparedCreation prepared,String actor,String issuer,long grantRevision) {
-        available();return governance.tenant(tenant,()->{capacity(tenant,"");var account=logins.createPrepared(tenant,prepared,actor);return issue(tenant,account.userId(),account.revision(),actor,issuer,grantRevision,true);});
+        TenantNamespaces.requireUserTenant(tenant);available();return governance.tenant(tenant,()->{capacity(tenant,"");var account=logins.createPrepared(tenant,prepared,actor);return issue(tenant,account.userId(),account.revision(),actor,issuer,grantRevision,true);});
     }
     public Issued reissue(String tenant,String user,long revision,String actor,String issuer,long grantRevision){available();return governance.tenant(tenant,()->issue(tenant,user,revision,actor,issuer,grantRevision,false));}
     private Issued issue(String tenant,String user,long revision,String actor,String issuer,long grantRevision,boolean initial) {
+        TenantNamespaces.requireUserTenant(tenant);
         var account=logins.account(tenant,user);var row=row(tenant,user);
         if(account.revision()!=revision)throw new UserLogins.Conflict();
         if(!eligible(tenant,user,account,row,initial))throw new UserLogins.Rejected(409,"invitation_unavailable");
@@ -53,7 +54,7 @@ public class AccountInvitations {
         });
     }
     private void admit(String token,String address){if(token==null||!token.matches("[A-Za-z0-9_-]{43}"))throw invalid();logins.invitationAdmission(UserLogins.hash(token),address);}
-    private String[] owner(String token){var rows=db.query("SELECT tenant_id,user_id FROM agent_user_account WHERE invitation_hash=?",(r,i)->new String[]{r.getString(1),r.getString(2)},UserLogins.hash(token));if(rows.isEmpty())throw invalid();return rows.getFirst();}
+    private String[] owner(String token){var rows=db.query("SELECT tenant_id,user_id FROM agent_user_account WHERE invitation_hash=?",(r,i)->new String[]{r.getString(1),r.getString(2)},UserLogins.hash(token));if(rows.isEmpty() || TenantNamespaces.reserved(rows.getFirst()[0]))throw invalid();return rows.getFirst();}
     private void requireValid(String token,String[] owner,UserLogins.Account account,Map<String,Object> row){if(!Objects.equals(row.get("invitation_hash"),UserLogins.hash(token))||!valid(owner[0],owner[1],account,row))throw invalid();}
     private boolean valid(String tenant,String user,UserLogins.Account account,Map<String,Object> row) {
         if(row.get("invitation_hash")==null||number(row,"invitation_expires")<=store.now()||number(row,"invitation_revision")!=account.revision()||!eligible(tenant,user,account,row,false))return false;

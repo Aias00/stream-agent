@@ -8,6 +8,9 @@ import org.streamagent.infrastructure.observability.ExecutionTelemetry;
 import org.streamagent.worker.model.ModelObservations;
 import reactor.core.publisher.SignalType;
 import java.util.Map;
+import java.util.HashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -23,6 +26,47 @@ class ModelObservationsTest {
     }
     ModelObservations.Generation start(ModelObservations observations) {
         return observations.start(new ModelObservations.Context("run","session",3,""),"chat","fixture","fixture-provider","PRIVATE_INPUT",Map.of("max_completion_tokens",100));
+    }
+    @Test void asynchronousRequestsRetainTheirOwnImmutableTaskMetadata()throws Exception {
+        var observations=observations("off",null);
+        ModelObservations.Context first,second;
+        var tags=new HashMap<>(Map.of("api.task_id","task-one","api.client_id","client-one"));
+        try(var ignored=ExecutionTelemetry.withCorrelation(tags)) {
+            first=new ModelObservations.Context("run-one","session-one",3,"");
+            tags.put("api.task_id","mutated");
+        }
+        try(var ignored=ExecutionTelemetry.withCorrelation(Map.of("api.task_id","task-two","api.client_id","client-two"))) {
+            second=new ModelObservations.Context("run-two","session-two",4,"");
+        }
+        assertTrue(ExecutionTelemetry.correlation().isEmpty());
+        assertThrows(UnsupportedOperationException.class,()->first.correlation().put("api.task_id","wrong"));
+        try(var executor=Executors.newSingleThreadExecutor()) {
+            executor.submit(()->{
+                try(var ignored=ExecutionTelemetry.withCorrelation(Map.of("api.task_id","other-thread"))) {
+                    observations.start(first,"chat","fixture","provider",null,Map.of()).end(SignalType.ON_COMPLETE);
+                    observations.start(second,"chat","fixture","provider",null,Map.of()).end(SignalType.ON_COMPLETE);
+                }
+            }).get(5,TimeUnit.SECONDS);
+        }
+        verify(telemetry).detached(eq("agent.model.request"),eq(""),argThat(attributes->"task-one".equals(attributes.get("api.task_id")) && "client-one".equals(attributes.get("api.client_id")) && "run-one".equals(attributes.get("run.id"))));
+        verify(telemetry).detached(eq("agent.model.request"),eq(""),argThat(attributes->"task-two".equals(attributes.get("api.task_id")) && "client-two".equals(attributes.get("api.client_id")) && "run-two".equals(attributes.get("run.id"))));
+        assertTrue(ExecutionTelemetry.correlation().isEmpty());
+    }
+    @Test void onlyNonemptyChatTextCountsTowardTtftAndTrackerSurvivesContextPropagation() {
+        var registry=new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var timing=new org.streamagent.infrastructure.observability.FirstOutputTelemetry(registry).track("run","session",3,"");
+        var context=new ModelObservations.Context("run","session",3,"","agent",2,timing);
+        var observations=observations("off",null);
+        var toolOnly=observations.start(context,"chat","fixture","provider",null,Map.of());
+        toolOnly.first();toolOnly.chunk("");toolOnly.end(SignalType.ON_COMPLETE);
+        var asr=observations.start(context,"asr","fixture","provider",null,Map.of());asr.chunk("transcript");asr.end(SignalType.ON_COMPLETE);
+        assertEquals(0,registry.get("agent.first.output.latency").tag("stage","model_first_text").timer().count());
+        var chat=observations.start(context,"chat","fixture","provider",null,Map.of());
+        chat.chunk("text");chat.chunk("more");chat.end(SignalType.ON_COMPLETE);chat.chunk("late");
+        assertEquals(1,registry.get("agent.first.output.latency").tag("stage","model_first_text").timer().count());
+        assertEquals(0,registry.get("agent.first.output.latency").tag("stage","first_text_to_commit").timer().count());
+        timing.committed();timing.committed();
+        assertEquals(1,registry.get("agent.first.output.latency").tag("stage","first_text_to_commit").timer().count());
     }
     @Test void offNeverCapturesContentButRecordsActualUsageAndFirstOutput()throws Exception {
         var sanitizer=mock(AiContentSanitizer.class);var generation=start(observations("off",sanitizer));

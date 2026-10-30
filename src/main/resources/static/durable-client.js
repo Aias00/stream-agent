@@ -13,6 +13,12 @@ const conversationKey = id => `conversation:${id}`;
 const sessionChanged = () => new DOMException('会话已切换，操作已取消；原会话数据仍保留','AbortError');
 const compact = (value,limit) => Array.from(String(value || '').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim()).slice(0,limit).join('');
 const emptyState = () => ({next_seq:1,cursor:0,pending:[],runs:[],audio_pending:[],played:{},discarded:{},rejected_history:[]});
+const discardGenerationAudio = (state,tx,generation) => {
+  if(!generation)return;
+  for(const audio of state.audio_pending.filter(audio=>audio.generation===generation))tx.objectStore('audio').delete([state.credentials.session_id,audio.seq]);
+  state.audio_pending=state.audio_pending.filter(audio=>audio.generation!==generation);
+  state.discarded[generation]=true;
+};
 const normalizeState = state => {
   state.pending ||= [];state.runs ||= [];state.next_seq ??= 1;state.cursor ??= 0;
   state.audio_pending ||= [];state.played ||= {};state.discarded ||= {};state.rejected_history ||= [];
@@ -481,19 +487,20 @@ export class DurableClient {
           this.onState(this.state);this.onError(new Error(`命令被拒绝：${event.text}；原命令已保留，可重试或处理明确拒绝的命令`));return;
         }
         if (event.type === 'recovery.gap') {
-          await this.change(s => {
+          await this.change((s,tx) => {
             if (s.cursor > event.state.server_seq) return s;
             s.cursor = event.state.server_seq;
             const snapshot = event.state.runs.map(r => ({id:r.run_id,status:r.status,input:r.input_text,text:r.output_text,last_output_seq:r.output_seq || 0}));
+            for(const run of snapshot)if(run.status==='CANCELLED')discardGenerationAudio(s,tx,run.id);
             s.runs = [...s.runs.filter(r => !snapshot.some(n => n.id === r.id) && s.audio_pending.some(a => a.generation === r.id)),...snapshot.reverse()];return s;
           });
           if(ws!==this.ws)return;
-          this.ack();this.onState(this.state);this.onError(new Error('历史逐片输出已超出保留期，已恢复任务快照'));return;
+          this.ack();for(const id of Object.keys(this.state.discarded))this.discardAck(id);this.onState(this.state);this.onError(new Error('历史逐片输出已超出保留期，已恢复任务快照'));return;
         }
         if (event.server_seq > 0) {
           if (event.server_seq <= this.state.cursor) { this.ack(); return; }
           if (event.server_seq !== this.state.cursor + 1) throw new Error('事件有缺口，重新连接补发');
-          await this.change(s => {
+          await this.change((s,tx) => {
             if (event.server_seq <= s.cursor) return s;
             if (event.server_seq !== s.cursor + 1) throw new Error('事件事务游标有缺口');
             s.cursor = event.server_seq;
@@ -503,6 +510,7 @@ export class DurableClient {
               if (event.output_seq > 0) { if (event.output_seq !== (run.last_output_seq || 0) + 1) throw new Error('输出序号缺口'); run.last_output_seq = event.output_seq; }
               if (event.type === 'text.delta') run.partial_text = (run.partial_text || '') + event.text;
               if (event.type === 'run.created') { run.input = event.text || s.pending.find(c => c.command_id === event.command_id)?.text || ''; }
+              if (event.type === 'run.requeued') run.status = 'CREATED';
               if (event.type === 'generation.started') run.status = 'RUNNING';
               if (event.type === 'transcript.final') run.input = event.text;
               if (event.type === 'text.final') { run.text = event.text; run.partial_text = ''; }
@@ -511,10 +519,14 @@ export class DurableClient {
               if (event.type === 'generation.failed') { run.status = 'FAILED'; run.error = event.text; }
               if (event.type === 'run.recovery_required') run.status = 'RECOVERY_REQUIRED';
             }
+            // Cancellation, the replay cursor and PCM removal must commit together.
+            // A disconnect after this commit can skip the UI callback permanently.
+            if(event.type==='generation.cancelled')discardGenerationAudio(s,tx,event.generation_id || event.run_id);
             s.runs = s.runs.filter((r,i) => i >= s.runs.length - 50 || s.audio_pending.some(a => a.generation === r.id)); return s;
           });
           if(ws!==this.ws)return;
           this.ack();this.onState(this.state);
+          if(event.type==='generation.cancelled')this.discardAck(event.generation_id || event.run_id);
         }
         await this.onEvent(event);
       }).catch(error => { if(ws===this.ws && !this.stopped){this.onError(error);this.reconnect(ws);} }).finally(() => { queuedEvents--;queuedBytes -= bytes;this.eventChains.delete(queued); });
@@ -577,7 +589,7 @@ export class DurableClient {
   }
   async discardAudio(generation) {
     const sessionId=this.state?.credentials?.session_id;
-    await this.change((s,tx) => { for (const a of s.audio_pending.filter(a => a.generation === generation)) tx.objectStore('audio').delete([sessionId,a.seq]);s.audio_pending = s.audio_pending.filter(a => a.generation !== generation);s.discarded[generation] = true;return s; },{sessionId});
+    await this.change((s,tx) => { discardGenerationAudio(s,tx,generation);return s; },{sessionId});
     if(sessionId!==this.state?.credentials?.session_id)return;
     this.discardAck(generation);this.onState(this.state);
   }

@@ -1,0 +1,1353 @@
+{
+  "format_version": 1,
+  "protocol_version": "1",
+  "binding": {
+    "capability_id": "synthetic.answer",
+    "capability_version": "1",
+    "schema_hash": "247be4d7e13c79222bd86631ec1526de7c555083378192632c9915a423820e4f",
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "answer": {
+          "type": "string",
+          "enum": [
+            "合成结果"
+          ]
+        }
+      },
+      "required": [
+        "answer"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema_json": "{\"additionalProperties\":false,\"properties\":{\"answer\":{\"enum\":[\"合成结果\"],\"type\":\"string\"}},\"required\":[\"answer\"],\"type\":\"object\"}"
+  },
+  "task_id": "11111111-1111-4111-8111-111111111111",
+  "other_task_id": "22222222-2222-4222-8222-222222222222",
+  "cases": [
+    {
+      "id": "task-running-bound",
+      "kind": "task_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "status": "RUNNING",
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "result_status": "PENDING",
+          "error": null
+        }
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "id": "task-first-submission-bound",
+      "kind": "task_receipt",
+      "input": {
+        "expected_task_id": null,
+        "body": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "status": "RUNNING",
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "result_status": "PENDING",
+          "error": null
+        }
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "id": "task-completed-bound",
+      "kind": "task_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "status": "COMPLETED",
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "result_status": "VALIDATED",
+          "error": null
+        }
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "id": "task-foreign-id",
+      "kind": "task_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "status": "RUNNING",
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "result_status": "PENDING",
+          "error": null
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "task-capability-mismatch",
+      "kind": "task_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "status": "RUNNING",
+          "capability_id": "other.answer",
+          "capability_version": "1",
+          "result_status": "PENDING",
+          "error": null
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "task-version-mismatch",
+      "kind": "task_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "status": "RUNNING",
+          "capability_id": "synthetic.answer",
+          "capability_version": "2",
+          "result_status": "PENDING",
+          "error": null
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "task-numeric-version",
+      "kind": "task_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "status": "RUNNING",
+          "capability_id": "synthetic.answer",
+          "capability_version": 1,
+          "result_status": "PENDING",
+          "error": null
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "task-unknown-state",
+      "kind": "task_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "status": "FUTURE_STATE",
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "result_status": "PENDING",
+          "error": null
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "task-unknown-validation",
+      "kind": "task_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "status": "RUNNING",
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "result_status": "FUTURE_VALIDATION",
+          "error": null
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "task-lowercase-uuid-first-submission",
+      "kind": "task_receipt",
+      "input": {
+        "expected_task_id": null,
+        "body": {
+          "id": "abcdef12-abcd-4abc-8abc-abcdef123456",
+          "status": "RUNNING",
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "result_status": "PENDING",
+          "error": null
+        }
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "id": "task-non-uuid-first-submission",
+      "kind": "task_receipt",
+      "input": {
+        "expected_task_id": null,
+        "body": {
+          "id": "synthetic-task",
+          "status": "RUNNING",
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "result_status": "PENDING",
+          "error": null
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "task-uppercase-uuid-first-submission",
+      "kind": "task_receipt",
+      "input": {
+        "expected_task_id": null,
+        "body": {
+          "id": "ABCDEF12-ABCD-4ABC-8ABC-ABCDEF123456",
+          "status": "RUNNING",
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "result_status": "PENDING",
+          "error": null
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "result-bound",
+      "kind": "result_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "task_id": "11111111-1111-4111-8111-111111111111",
+          "validation": "VALIDATED",
+          "schema_hash": "247be4d7e13c79222bd86631ec1526de7c555083378192632c9915a423820e4f",
+          "capability_version": "1",
+          "data": {
+            "answer": "合成结果"
+          }
+        }
+      },
+      "expect": {
+        "accepted": true
+      }
+    },
+    {
+      "id": "result-foreign-task",
+      "kind": "result_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "task_id": "22222222-2222-4222-8222-222222222222",
+          "validation": "VALIDATED",
+          "schema_hash": "247be4d7e13c79222bd86631ec1526de7c555083378192632c9915a423820e4f",
+          "capability_version": "1",
+          "data": {
+            "answer": "合成结果"
+          }
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "result-version-mismatch",
+      "kind": "result_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "task_id": "11111111-1111-4111-8111-111111111111",
+          "validation": "VALIDATED",
+          "schema_hash": "247be4d7e13c79222bd86631ec1526de7c555083378192632c9915a423820e4f",
+          "capability_version": "2",
+          "data": {
+            "answer": "合成结果"
+          }
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "result-schema-mismatch",
+      "kind": "result_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "task_id": "11111111-1111-4111-8111-111111111111",
+          "validation": "VALIDATED",
+          "schema_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "capability_version": "1",
+          "data": {
+            "answer": "合成结果"
+          }
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "result-unvalidated",
+      "kind": "result_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "task_id": "11111111-1111-4111-8111-111111111111",
+          "validation": "UNVALIDATED",
+          "schema_hash": "247be4d7e13c79222bd86631ec1526de7c555083378192632c9915a423820e4f",
+          "capability_version": "1",
+          "data": {
+            "answer": "合成结果"
+          }
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "result-future-validation",
+      "kind": "result_receipt",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "body": {
+          "task_id": "11111111-1111-4111-8111-111111111111",
+          "validation": "FUTURE_VALIDATION",
+          "schema_hash": "247be4d7e13c79222bd86631ec1526de7c555083378192632c9915a423820e4f",
+          "capability_version": "1",
+          "data": {
+            "answer": "合成结果"
+          }
+        }
+      },
+      "expect": {
+        "accepted": false,
+        "error": "CONTRACT_MISMATCH"
+      }
+    },
+    {
+      "id": "unknown-submission-retains-key",
+      "kind": "recovery",
+      "input": {
+        "task_id": null,
+        "status": "UNKNOWN",
+        "result_validation": "PENDING",
+        "has_result": false,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "SUBMIT_SAME_KEY",
+        "reuse_key": true,
+        "post_count": 1
+      }
+    },
+    {
+      "id": "known-queued-never-submits",
+      "kind": "recovery",
+      "input": {
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "status": "QUEUED",
+        "result_validation": "PENDING",
+        "has_result": false,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "RESUME_TASK",
+        "reuse_key": true,
+        "post_count": 0
+      }
+    },
+    {
+      "id": "known-running-never-submits",
+      "kind": "recovery",
+      "input": {
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "status": "RUNNING",
+        "result_validation": "PENDING",
+        "has_result": false,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "RESUME_TASK",
+        "reuse_key": true,
+        "post_count": 0
+      }
+    },
+    {
+      "id": "completed-fetches-formal-result",
+      "kind": "recovery",
+      "input": {
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "status": "COMPLETED",
+        "result_validation": "PENDING",
+        "has_result": false,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "READ_RESULT",
+        "reuse_key": true,
+        "post_count": 0
+      }
+    },
+    {
+      "id": "validated-local-result-reused",
+      "kind": "recovery",
+      "input": {
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "status": "COMPLETED",
+        "result_validation": "VALIDATED",
+        "has_result": true,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "RETURN_RESULT",
+        "reuse_key": true,
+        "post_count": 0
+      }
+    },
+    {
+      "id": "invalid-local-result-not-recreated",
+      "kind": "recovery",
+      "input": {
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "status": "COMPLETED",
+        "result_validation": "INVALID",
+        "has_result": false,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "REJECT_VALIDATION",
+        "reuse_key": true,
+        "post_count": 0
+      }
+    },
+    {
+      "id": "future-state-fails-closed",
+      "kind": "recovery",
+      "input": {
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "status": "FUTURE_STATE",
+        "result_validation": "PENDING",
+        "has_result": false,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "REJECT_STATE",
+        "reuse_key": true,
+        "post_count": 0
+      }
+    },
+    {
+      "id": "unknown-known-task-state-fails-closed",
+      "kind": "recovery",
+      "input": {
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "status": "UNKNOWN",
+        "result_validation": "PENDING",
+        "has_result": false,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "REJECT_STATE",
+        "reuse_key": true,
+        "post_count": 0
+      }
+    },
+    {
+      "id": "terminal-failed-not-recreated",
+      "kind": "recovery",
+      "input": {
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "status": "FAILED",
+        "result_validation": "PENDING",
+        "has_result": false,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "REJECT_TERMINAL",
+        "post_count": 0,
+        "reuse_key": true
+      }
+    },
+    {
+      "id": "terminal-cancelled-not-recreated",
+      "kind": "recovery",
+      "input": {
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "status": "CANCELLED",
+        "result_validation": "PENDING",
+        "has_result": false,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "REJECT_TERMINAL",
+        "post_count": 0,
+        "reuse_key": true
+      }
+    },
+    {
+      "id": "terminal-expired-not-recreated",
+      "kind": "recovery",
+      "input": {
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "status": "EXPIRED",
+        "result_validation": "PENDING",
+        "has_result": false,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "REJECT_TERMINAL",
+        "post_count": 0,
+        "reuse_key": true
+      }
+    },
+    {
+      "id": "running-result-cannot-be-reused",
+      "kind": "recovery",
+      "input": {
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "status": "RUNNING",
+        "result_validation": "VALIDATED",
+        "has_result": true,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "REJECT_STATE",
+        "post_count": 0,
+        "reuse_key": true
+      }
+    },
+    {
+      "id": "future-local-validation-fails-closed",
+      "kind": "recovery",
+      "input": {
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "status": "RUNNING",
+        "result_validation": "FUTURE_VALIDATION",
+        "has_result": false,
+        "idempotency_key": "synthetic-operation:submit:1",
+        "request": {
+          "capability_id": "synthetic.answer",
+          "capability_version": "1",
+          "input": {
+            "text": "合成输入"
+          },
+          "business_reference": {
+            "operation": "synthetic-operation"
+          }
+        }
+      },
+      "expect": {
+        "action": "REJECT_STATE",
+        "post_count": 0,
+        "reuse_key": true
+      }
+    },
+    {
+      "id": "sse-split-utf8",
+      "kind": "sse",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "chunks_hex": [
+          "69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a310a6576656e743a207461736b2e707265766965770a646174613a207b227461736b5f6964223a2231313131313131312d313131312d343131312d383131312d313131313131313131313131222c2264656c7461223a22e4",
+          "bd",
+          "a0e5a5bdf09f",
+          "a595222c2276616c69646174696f6e223a22554e56414c494441544544227d0a0a"
+        ],
+        "max_frame_bytes": 262144,
+        "initial_cursor": null
+      },
+      "expect": {
+        "accepted": true,
+        "frames": [
+          {
+            "event": "task.preview",
+            "id": "11111111-1111-4111-8111-111111111111:1",
+            "data": "{\"task_id\":\"11111111-1111-4111-8111-111111111111\",\"delta\":\"你好🥕\",\"validation\":\"UNVALIDATED\"}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sse-incomplete-frame-eof",
+      "kind": "sse",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "chunks_hex": [
+          "69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a310a6576656e743a207461736b2e707265766965770a646174613a207b227461736b5f6964223a2231313131313131312d313131312d343131312d383131312d313131313131313131313131222c2264656c7461223a22e4bda0e5a5bdf09fa595222c2276616c69646174696f6e223a22554e56414c494441544544227d0a"
+        ],
+        "max_frame_bytes": 262144,
+        "initial_cursor": null
+      },
+      "expect": {
+        "accepted": true,
+        "frames": [],
+        "committed_cursor": null
+      }
+    },
+    {
+      "id": "sse-invalid-utf8",
+      "kind": "sse",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "chunks_hex": [
+          "69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a310a6576656e743a207461736b2e707265766965770a646174613a20ff0a0a"
+        ],
+        "max_frame_bytes": 262144,
+        "initial_cursor": null
+      },
+      "expect": {
+        "accepted": false,
+        "frames": [],
+        "error": "INVALID_UTF8"
+      }
+    },
+    {
+      "id": "sse-truncated-utf8-eof",
+      "kind": "sse",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "chunks_hex": [
+          "646174613a20e4bd"
+        ],
+        "max_frame_bytes": 262144,
+        "initial_cursor": null
+      },
+      "expect": {
+        "accepted": false,
+        "frames": [],
+        "error": "INVALID_UTF8"
+      }
+    },
+    {
+      "id": "sse-frame-read-budget",
+      "kind": "sse",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "chunks_hex": [
+          "646174613a2061616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610a0a"
+        ],
+        "max_frame_bytes": 64,
+        "initial_cursor": null
+      },
+      "expect": {
+        "accepted": false,
+        "frames": [],
+        "error": "READ_BUDGET"
+      }
+    },
+    {
+      "id": "sse-bom-crlf-multiline",
+      "kind": "sse",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "chunks_hex": [
+          "ef",
+          "bb",
+          "bf3a206865617274626561740d0a69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a310d0a6576656e743a207461736b2e707265766965770d0a646174613a2066697273740d0a646174613a207365636f6e640d0a0d0a"
+        ],
+        "max_frame_bytes": 262144,
+        "initial_cursor": null
+      },
+      "expect": {
+        "accepted": true,
+        "frames": [
+          {
+            "event": "task.preview",
+            "id": "11111111-1111-4111-8111-111111111111:1",
+            "data": "first\nsecond"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sse-commit-before-cursor",
+      "kind": "sse",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "chunks_hex": [
+          "69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a310a6576656e743a207461736b2e707265766965770a646174613a207b227461736b5f6964223a2231313131313131312d313131312d343131312d383131312d313131313131313131313131222c2264656c7461223a22e4bda0e5a5bdf09fa595222c2276616c69646174696f6e223a22554e56414c494441544544227d0a0a",
+          "69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a320a6576656e743a207461736b2e707265766965770a646174613a207b227461736b5f6964223a2231313131313131312d313131312d343131312d383131312d313131313131313131313131222c2264656c7461223a22e5908ee7bbad222c2276616c69646174696f6e223a22554e56414c494441544544227d0a0a"
+        ],
+        "max_frame_bytes": 262144,
+        "initial_cursor": null,
+        "delivery": true,
+        "commit_outcomes": [
+          true,
+          false
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "frames": [
+          {
+            "event": "task.preview",
+            "id": "11111111-1111-4111-8111-111111111111:1",
+            "data": "{\"task_id\":\"11111111-1111-4111-8111-111111111111\",\"delta\":\"你好🥕\",\"validation\":\"UNVALIDATED\"}"
+          },
+          {
+            "event": "task.preview",
+            "id": "11111111-1111-4111-8111-111111111111:2",
+            "data": "{\"task_id\":\"11111111-1111-4111-8111-111111111111\",\"delta\":\"后续\",\"validation\":\"UNVALIDATED\"}"
+          }
+        ],
+        "error": "COMMIT_FAILED",
+        "committed_cursor": "11111111-1111-4111-8111-111111111111:1",
+        "delivered_count": 2
+      }
+    },
+    {
+      "id": "sse-commit-failure-first-frame",
+      "kind": "sse",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "chunks_hex": [
+          "69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a310a6576656e743a207461736b2e707265766965770a646174613a207b227461736b5f6964223a2231313131313131312d313131312d343131312d383131312d313131313131313131313131222c2264656c7461223a22e4bda0e5a5bdf09fa595222c2276616c69646174696f6e223a22554e56414c494441544544227d0a0a"
+        ],
+        "max_frame_bytes": 262144,
+        "initial_cursor": null,
+        "delivery": true,
+        "commit_outcomes": [
+          false
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "frames": [
+          {
+            "event": "task.preview",
+            "id": "11111111-1111-4111-8111-111111111111:1",
+            "data": "{\"task_id\":\"11111111-1111-4111-8111-111111111111\",\"delta\":\"你好🥕\",\"validation\":\"UNVALIDATED\"}"
+          }
+        ],
+        "error": "COMMIT_FAILED",
+        "committed_cursor": null,
+        "delivered_count": 1
+      }
+    },
+    {
+      "id": "sse-local-cancel-stops-delivery",
+      "kind": "sse",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "chunks_hex": [
+          "69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a310a6576656e743a207461736b2e707265766965770a646174613a207b227461736b5f6964223a2231313131313131312d313131312d343131312d383131312d313131313131313131313131222c2264656c7461223a22e4bda0e5a5bdf09fa595222c2276616c69646174696f6e223a22554e56414c494441544544227d0a0a",
+          "69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a320a6576656e743a207461736b2e707265766965770a646174613a207b227461736b5f6964223a2231313131313131312d313131312d343131312d383131312d313131313131313131313131222c2264656c7461223a22e5908ee7bbad222c2276616c69646174696f6e223a22554e56414c494441544544227d0a0a"
+        ],
+        "max_frame_bytes": 262144,
+        "initial_cursor": null,
+        "delivery": true,
+        "commit_outcomes": [
+          true
+        ],
+        "cancel_after_frames": 1
+      },
+      "expect": {
+        "accepted": true,
+        "frames": [
+          {
+            "event": "task.preview",
+            "id": "11111111-1111-4111-8111-111111111111:1",
+            "data": "{\"task_id\":\"11111111-1111-4111-8111-111111111111\",\"delta\":\"你好🥕\",\"validation\":\"UNVALIDATED\"}"
+          }
+        ],
+        "committed_cursor": "11111111-1111-4111-8111-111111111111:1",
+        "delivered_count": 1,
+        "remote_cancel_count": 0
+      }
+    },
+    {
+      "id": "sse-reconnect-deduplicates-committed-frame",
+      "kind": "sse",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "chunks_hex": [
+          "69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a310a6576656e743a207461736b2e707265766965770a646174613a207b227461736b5f6964223a2231313131313131312d313131312d343131312d383131312d313131313131313131313131222c2264656c7461223a22e4bda0e5a5bdf09fa595222c2276616c69646174696f6e223a22554e56414c494441544544227d0a0a69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a320a6576656e743a207461736b2e707265766965770a646174613a207b227461736b5f6964223a2231313131313131312d313131312d343131312d383131312d313131313131313131313131222c2264656c7461223a22e5908ee7bbad222c2276616c69646174696f6e223a22554e56414c494441544544227d0a0a"
+        ],
+        "max_frame_bytes": 262144,
+        "initial_cursor": "11111111-1111-4111-8111-111111111111:1",
+        "delivery": true,
+        "commit_outcomes": [
+          true
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "frames": [
+          {
+            "event": "task.preview",
+            "id": "11111111-1111-4111-8111-111111111111:1",
+            "data": "{\"task_id\":\"11111111-1111-4111-8111-111111111111\",\"delta\":\"你好🥕\",\"validation\":\"UNVALIDATED\"}"
+          },
+          {
+            "event": "task.preview",
+            "id": "11111111-1111-4111-8111-111111111111:2",
+            "data": "{\"task_id\":\"11111111-1111-4111-8111-111111111111\",\"delta\":\"后续\",\"validation\":\"UNVALIDATED\"}"
+          }
+        ],
+        "committed_cursor": "11111111-1111-4111-8111-111111111111:2",
+        "delivered_count": 1
+      }
+    },
+    {
+      "id": "sse-foreign-cursor-rejected",
+      "kind": "sse",
+      "input": {
+        "expected_task_id": "11111111-1111-4111-8111-111111111111",
+        "chunks_hex": [
+          "69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a310a6576656e743a207461736b2e707265766965770a646174613a207b227461736b5f6964223a2231313131313131312d313131312d343131312d383131312d313131313131313131313131222c2264656c7461223a22e4bda0e5a5bdf09fa595222c2276616c69646174696f6e223a22554e56414c494441544544227d0a0a"
+        ],
+        "max_frame_bytes": 262144,
+        "initial_cursor": "22222222-2222-4222-8222-222222222222:1",
+        "delivery": true
+      },
+      "expect": {
+        "accepted": false,
+        "frames": [],
+        "error": "INVALID_CURSOR",
+        "committed_cursor": "22222222-2222-4222-8222-222222222222:1",
+        "delivered_count": 0
+      }
+    },
+    {
+      "id": "transport-unknown-submit-retries-original",
+      "kind": "transport",
+      "input": {
+        "operation": {
+          "task_id": null,
+          "status": "UNKNOWN",
+          "result_validation": "PENDING",
+          "has_result": false,
+          "idempotency_key": "synthetic-operation:submit:1",
+          "request": {
+            "capability_id": "synthetic.answer",
+            "capability_version": "1",
+            "input": {
+              "text": "合成输入"
+            },
+            "business_reference": {
+              "operation": "synthetic-operation"
+            }
+          }
+        },
+        "identity": {
+          "tenant": "synthetic-space",
+          "subject": "synthetic-user"
+        },
+        "wire": [
+          {
+            "method": "POST",
+            "path": "/api/v1/tasks",
+            "headers": {
+              "Idempotency-Key": "synthetic-operation:submit:1"
+            },
+            "body": {
+              "capability_id": "synthetic.answer",
+              "capability_version": "1",
+              "input": {
+                "text": "合成输入"
+              },
+              "business_reference": {
+                "operation": "synthetic-operation"
+              }
+            },
+            "response": {
+              "network_error": "CONNECTION_RESET"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/tasks",
+            "headers": {
+              "Idempotency-Key": "synthetic-operation:submit:1"
+            },
+            "body": {
+              "capability_id": "synthetic.answer",
+              "capability_version": "1",
+              "input": {
+                "text": "合成输入"
+              },
+              "business_reference": {
+                "operation": "synthetic-operation"
+              }
+            },
+            "response": {
+              "status": 200,
+              "body": {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "status": "RUNNING",
+                "capability_id": "synthetic.answer",
+                "capability_version": "1",
+                "result_status": "PENDING",
+                "error": null
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "action": "RESUME_TASK",
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "post_count": 2,
+        "distinct_idempotency_keys": 1,
+        "distinct_request_bodies": 1
+      }
+    },
+    {
+      "id": "transport-known-task-observes-no-create",
+      "kind": "transport",
+      "input": {
+        "operation": {
+          "task_id": "11111111-1111-4111-8111-111111111111",
+          "status": "RUNNING",
+          "result_validation": "PENDING",
+          "has_result": false,
+          "idempotency_key": "synthetic-operation:submit:1",
+          "request": {
+            "capability_id": "synthetic.answer",
+            "capability_version": "1",
+            "input": {
+              "text": "合成输入"
+            },
+            "business_reference": {
+              "operation": "synthetic-operation"
+            }
+          }
+        },
+        "identity": {
+          "tenant": "synthetic-space",
+          "subject": "synthetic-user"
+        },
+        "wire": [
+          {
+            "method": "GET",
+            "path": "/api/v1/tasks/11111111-1111-4111-8111-111111111111",
+            "response": {
+              "status": 200,
+              "body": {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "status": "RUNNING",
+                "capability_id": "synthetic.answer",
+                "capability_version": "1",
+                "result_status": "PENDING",
+                "error": null
+              }
+            }
+          },
+          {
+            "method": "GET",
+            "path": "/api/v1/tasks/11111111-1111-4111-8111-111111111111/events?preview=true",
+            "response": {
+              "status": 200,
+              "headers": {
+                "Content-Type": "text/event-stream"
+              },
+              "chunks_hex": [
+                "69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a310a6576656e743a207461736b2e707265766965770a646174613a207b227461736b5f6964223a2231313131313131312d313131312d343131312d383131312d313131313131313131313131222c2264656c7461223a22e4bda0e5a5bdf09fa595222c2276616c69646174696f6e223a22554e56414c494441544544227d0a0a"
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "action": "RESUME_TASK",
+        "post_count": 0,
+        "task_id": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    {
+      "id": "transport-expired-history-fetches-bound-result",
+      "kind": "transport",
+      "input": {
+        "operation": {
+          "task_id": "11111111-1111-4111-8111-111111111111",
+          "status": "RUNNING",
+          "result_validation": "PENDING",
+          "has_result": false,
+          "idempotency_key": "synthetic-operation:submit:1",
+          "request": {
+            "capability_id": "synthetic.answer",
+            "capability_version": "1",
+            "input": {
+              "text": "合成输入"
+            },
+            "business_reference": {
+              "operation": "synthetic-operation"
+            }
+          }
+        },
+        "identity": {
+          "tenant": "synthetic-space",
+          "subject": "synthetic-user"
+        },
+        "wire": [
+          {
+            "method": "GET",
+            "path": "/api/v1/tasks/11111111-1111-4111-8111-111111111111/events?preview=true",
+            "headers": {
+              "Last-Event-ID": "11111111-1111-4111-8111-111111111111:1"
+            },
+            "response": {
+              "status": 410,
+              "body": {
+                "code": "EVENT_HISTORY_EXPIRED"
+              }
+            }
+          },
+          {
+            "method": "GET",
+            "path": "/api/v1/tasks/11111111-1111-4111-8111-111111111111",
+            "response": {
+              "status": 200,
+              "body": {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "status": "COMPLETED",
+                "capability_id": "synthetic.answer",
+                "capability_version": "1",
+                "result_status": "VALIDATED",
+                "error": null
+              }
+            }
+          },
+          {
+            "method": "GET",
+            "path": "/api/v1/tasks/11111111-1111-4111-8111-111111111111/result",
+            "response": {
+              "status": 200,
+              "body": {
+                "task_id": "11111111-1111-4111-8111-111111111111",
+                "validation": "VALIDATED",
+                "schema_hash": "247be4d7e13c79222bd86631ec1526de7c555083378192632c9915a423820e4f",
+                "capability_version": "1",
+                "data": {
+                  "answer": "合成结果"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "action": "RETURN_RESULT",
+        "data": {
+          "answer": "合成结果"
+        },
+        "post_count": 0,
+        "task_id": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    {
+      "id": "transport-local-abort-does-not-cancel-task",
+      "kind": "transport",
+      "input": {
+        "operation": {
+          "task_id": "11111111-1111-4111-8111-111111111111",
+          "status": "RUNNING",
+          "result_validation": "PENDING",
+          "has_result": false,
+          "idempotency_key": "synthetic-operation:submit:1",
+          "request": {
+            "capability_id": "synthetic.answer",
+            "capability_version": "1",
+            "input": {
+              "text": "合成输入"
+            },
+            "business_reference": {
+              "operation": "synthetic-operation"
+            }
+          }
+        },
+        "identity": {
+          "tenant": "synthetic-space",
+          "subject": "synthetic-user"
+        },
+        "wire": [
+          {
+            "method": "GET",
+            "path": "/api/v1/tasks/11111111-1111-4111-8111-111111111111/events?preview=true",
+            "response": {
+              "status": 200,
+              "headers": {
+                "Content-Type": "text/event-stream"
+              },
+              "chunks_hex": [
+                "69643a2031313131313131312d313131312d343131312d383131312d3131313131313131313131313a310a6576656e743a207461736b2e707265766965770a646174613a207b227461736b5f6964223a2231313131313131312d313131312d343131312d383131312d313131313131313131313131222c2264656c7461223a22e4bda0e5a5bdf09fa595222c2276616c69646174696f6e223a22554e56414c494441544544227d0a0a"
+              ],
+              "local_abort_after_frames": 1
+            }
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "action": "PAUSED",
+        "post_count": 0,
+        "remote_cancel_count": 0,
+        "task_id": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    {
+      "id": "transport-explicit-remote-cancel",
+      "kind": "transport",
+      "input": {
+        "operation": {
+          "task_id": "11111111-1111-4111-8111-111111111111",
+          "status": "RUNNING",
+          "result_validation": "PENDING",
+          "has_result": false,
+          "idempotency_key": "synthetic-operation:submit:1",
+          "request": {
+            "capability_id": "synthetic.answer",
+            "capability_version": "1",
+            "input": {
+              "text": "合成输入"
+            },
+            "business_reference": {
+              "operation": "synthetic-operation"
+            }
+          }
+        },
+        "identity": {
+          "tenant": "synthetic-space",
+          "subject": "synthetic-user"
+        },
+        "command": "cancel",
+        "wire": [
+          {
+            "method": "POST",
+            "path": "/api/v1/tasks/11111111-1111-4111-8111-111111111111/cancel",
+            "response": {
+              "status": 200,
+              "body": {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "status": "CANCELLED",
+                "capability_id": "synthetic.answer",
+                "capability_version": "1",
+                "result_status": "PENDING",
+                "error": null
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "action": "REJECT_TERMINAL",
+        "post_count": 1,
+        "remote_cancel_count": 1,
+        "task_id": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    {
+      "id": "transport-authorization-denied-never-recreates",
+      "kind": "transport",
+      "input": {
+        "operation": {
+          "task_id": "11111111-1111-4111-8111-111111111111",
+          "status": "RUNNING",
+          "result_validation": "PENDING",
+          "has_result": false,
+          "idempotency_key": "synthetic-operation:submit:1",
+          "request": {
+            "capability_id": "synthetic.answer",
+            "capability_version": "1",
+            "input": {
+              "text": "合成输入"
+            },
+            "business_reference": {
+              "operation": "synthetic-operation"
+            }
+          }
+        },
+        "identity": {
+          "tenant": "synthetic-space",
+          "subject": "synthetic-user"
+        },
+        "wire": [
+          {
+            "method": "GET",
+            "path": "/api/v1/tasks/11111111-1111-4111-8111-111111111111",
+            "response": {
+              "status": 403,
+              "body": {
+                "code": "ACCESS_DENIED"
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "error": "AUTHORIZATION",
+        "post_count": 0,
+        "remote_cancel_count": 0
+      }
+    }
+  ]
+}

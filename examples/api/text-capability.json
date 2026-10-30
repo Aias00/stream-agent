@@ -1,0 +1,34 @@
+{
+  "id": "text.generate",
+  "version": "1",
+  "agentId": "text-generator",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string",
+        "maxLength": 2000,
+        "minLength": 1
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "additionalProperties": false
+  },
+  "resultSchema": {
+    "type": "object",
+    "properties": {
+      "answer": {
+        "type": "string",
+        "maxLength": 4000,
+        "minLength": 1
+      }
+    },
+    "required": [
+      "answer"
+    ],
+    "additionalProperties": false
+  },
+  "deadlineSeconds": 120
+}

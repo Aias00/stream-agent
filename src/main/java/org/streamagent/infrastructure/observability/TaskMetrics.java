@@ -12,13 +12,14 @@ public class TaskMetrics {
     public static final Set<String> STATUSES=Set.of("CREATED","RUNNING","COMPLETED","FAILED","CANCELLED","RECOVERY_REQUIRED");
     private final JdbcTemplate db;
     @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
-    public record Snapshot(Map<String,Long> counts,Map<String,Long> toolCounts,long pendingOutbox,long unreceived,long toolPermits,long collectedAt) {
+    public record Snapshot(Map<String,Long> counts,Map<String,Long> toolCounts,long pendingOutbox,long unreceived,long toolPermits,long modelPermits,long collectedAt) {
+        public Snapshot(Map<String,Long> counts,Map<String,Long> toolCounts,long pendingOutbox,long unreceived,long toolPermits,long collectedAt){this(counts,toolCounts,pendingOutbox,unreceived,toolPermits,0,collectedAt);}
         public Snapshot {
-            if(counts==null || toolCounts==null || collectedAt<0 || pendingOutbox<0 || unreceived<0 || toolPermits<0)throw new IllegalArgumentException("invalid metric snapshot fields");
+            if(counts==null || toolCounts==null || collectedAt<0 || pendingOutbox<0 || unreceived<0 || toolPermits<0 || modelPermits<0)throw new IllegalArgumentException("invalid metric snapshot fields");
             counts=Map.copyOf(counts);toolCounts=Map.copyOf(toolCounts);
         }
     }
-    private volatile Snapshot snapshot=new Snapshot(Map.of(),Map.of(),0,0,0,0);
+    private volatile Snapshot snapshot=new Snapshot(Map.of(),Map.of(),0,0,0,0,0);
     private final JdbcTemplate aggregates;
     private final org.springframework.transaction.support.TransactionTemplate transactions;
     private final com.fasterxml.jackson.databind.ObjectMapper json=new com.fasterxml.jackson.databind.ObjectMapper();
@@ -37,6 +38,7 @@ public class TaskMetrics {
         for(String status:STATUSES)Gauge.builder("agent.tasks.persisted",this,v->snapshot.counts().getOrDefault(status,0L)).tag("status",status).register(meters);
         for(String status:Set.of("STARTED","COMPLETED","FAILED","UNKNOWN"))Gauge.builder("agent.tools.persisted",this,v->snapshot.toolCounts().getOrDefault(status,0L)).tag("status",status).register(meters);
         Gauge.builder("agent.tools.permits",this,v->snapshot.toolPermits()).register(meters);
+        Gauge.builder("agent.models.permits",this,v->snapshot.modelPermits()).register(meters);
         Gauge.builder("agent.tasks.aggregate.timestamp",this,v->snapshot.collectedAt()/1000.0).register(meters);
         Gauge.builder("agent.outbox.pending",this,v->snapshot.pendingOutbox()).register(meters);
         Gauge.builder("agent.delivery.unreceived",this,v->snapshot.unreceived()).register(meters);
@@ -121,7 +123,7 @@ public class TaskMetrics {
             return token;
         });
     }
-    private long databaseTime(){return db.queryForObject("SELECT CURRENT_TIMESTAMP(3)",java.sql.Timestamp.class).getTime();}
+    private long databaseTime(){return org.streamagent.infrastructure.persistence.DatabaseClock.now(db);}
     private Snapshot aggregate() {
         var next=new HashMap<String,Long>();
         aggregates.query("SELECT status,COUNT(*) FROM agent_run GROUP BY status",r->{if(STATUSES.contains(r.getString(1)))next.put(r.getString(1),r.getLong(2));});
@@ -130,7 +132,8 @@ public class TaskMetrics {
         var tools=new HashMap<String,Long>();
         aggregates.query("SELECT status,COUNT(*) FROM agent_tool_call GROUP BY status",r->{if(Set.of("STARTED","COMPLETED","FAILED","UNKNOWN").contains(r.getString(1)))tools.put(r.getString(1),r.getLong(2));});
         long databaseAt=databaseTime();
-        long toolPermits=aggregates.queryForObject("SELECT COUNT(*) FROM agent_tool_permit WHERE lease_until>?",Long.class,databaseAt);
-        return new Snapshot(next,tools,pendingOutbox,unreceived,toolPermits,databaseTime());
+        long toolPermits=aggregates.queryForObject("SELECT COUNT(*) FROM agent_tool_permit p WHERE p.lease_until>? OR EXISTS (SELECT 1 FROM agent_sandbox_execution e WHERE e.call_id=p.call_id AND e.status<>'CLEANED')",Long.class,databaseAt);
+        long modelPermits=aggregates.queryForObject("SELECT COUNT(*) FROM agent_model_permit WHERE lease_until>?",Long.class,databaseAt);
+        return new Snapshot(next,tools,pendingOutbox,unreceived,toolPermits,modelPermits,databaseTime());
     }
 }

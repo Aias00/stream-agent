@@ -67,6 +67,7 @@ public class UserAccessPolicy {
         return updateInternal(tenant,user,permissions,allowedAgents,false,expectedRevision,actor);
     }
     private Policy updateInternal(String tenant,String user,Set<String> permissions,Set<String> allowedAgents,boolean preserveAgents,long expectedRevision,String actor) {
+        TenantNamespaces.requireUserTenant(tenant);
         validateIdentity(tenant,user);
         var validated=validatePermissions(permissions);
         var validatedAgents=validateAgents(allowedAgents);

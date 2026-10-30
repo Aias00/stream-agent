@@ -113,7 +113,7 @@ final class MysqlSnapshot {
     static Map<String,Integer> quarantine(Connection connection,String backupId,String recoveryId)throws Exception {
         connection.setAutoCommit(false);
         try(var sql=connection.createStatement()) {
-            long at;try(var rows=sql.executeQuery("SELECT UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000")){rows.next();at=rows.getLong(1);}
+            long at;try(var rows=sql.executeQuery("SELECT CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) AS DECIMAL(20,3))*1000")){rows.next();at=rows.getLong(1);}
             var counts=new LinkedHashMap<String,Integer>();
             counts.put("runs",sql.executeUpdate("UPDATE agent_run SET status='RECOVERY_REQUIRED',execution_epoch=execution_epoch+1,owner_id=NULL,lease_until=0,finished_at="+at+",updated_at="+at+" WHERE status IN ('CREATED','RUNNING')"));
             counts.put("tools",sql.executeUpdate("UPDATE agent_tool_call SET status='UNKNOWN',error_code='database_restored',finished_at="+at+" WHERE status='STARTED'"));
@@ -121,7 +121,11 @@ final class MysqlSnapshot {
             counts.put("connections",sql.executeUpdate("UPDATE agent_session SET connection_epoch=connection_epoch+1,connection_lease_until=0,identity_expires_at=-1,token_hash=''"));
             counts.put("logins",sql.executeUpdate("UPDATE agent_login_session SET revoked=1"));
             counts.put("invitations",sql.executeUpdate("UPDATE agent_user_account SET invitation_hash=NULL,invitation_expires=0 WHERE invitation_hash IS NOT NULL"));
-            for(String table:List.of("agent_login_token","agent_oidc_flow","agent_tool_permit","agent_output_maintenance","agent_output_active","agent_output_projection_scope"))sql.executeUpdate("DELETE FROM "+table);
+            // Database ownership loss does not prove that a remote physical container stopped.
+            // Keep its original fenced permit charged until the independent journal confirms cleanup.
+            sql.executeUpdate("DELETE FROM agent_tool_permit WHERE NOT EXISTS (SELECT 1 FROM agent_sandbox_execution e WHERE e.call_id=agent_tool_permit.call_id AND e.status<>'CLEANED')");
+            sql.executeUpdate("UPDATE agent_tool_permit SET release_requested=1");
+            for(String table:List.of("agent_login_token","agent_oidc_flow","agent_output_maintenance","agent_output_active","agent_output_projection_scope"))sql.executeUpdate("DELETE FROM "+table);
             try(var update=connection.prepareStatement("UPDATE "+RecoveryState.TABLE+" SET quarantined=1,backup_id=?,recovery_id=?,restored_at=? WHERE state_id=1")){update.setString(1,backupId);update.setString(2,recoveryId);update.setLong(3,at);update.executeUpdate();}
             connection.commit();return Map.copyOf(counts);
         }catch(Exception ex){connection.rollback();throw ex;}finally{connection.setAutoCommit(true);}

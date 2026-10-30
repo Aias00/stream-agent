@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "id": "platform-rag-v1",
+  "documents": [
+    {
+      "id": "tasks",
+      "path": "fixtures/tasks.md",
+      "title": "任务执行约定"
+    },
+    {
+      "id": "knowledge",
+      "path": "fixtures/knowledge.md",
+      "title": "知识资料维护约定"
+    },
+    {
+      "id": "memory",
+      "path": "fixtures/memory.md",
+      "title": "用户偏好保存约定"
+    },
+    {
+      "id": "transport",
+      "path": "fixtures/transport.md",
+      "title": "推送协议约定"
+    },
+    {
+      "id": "deployment",
+      "path": "fixtures/deployment.md",
+      "title": "发布维护约定"
+    },
+    {
+      "id": "distractors",
+      "path": "fixtures/distractors.md",
+      "title": "无关测试资料"
+    }
+  ]
+}

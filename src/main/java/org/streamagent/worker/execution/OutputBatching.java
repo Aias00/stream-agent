@@ -2,6 +2,7 @@ package org.streamagent.worker.execution;
 
 import org.streamagent.proto.ServerEvent;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import java.time.Duration;
 import java.util.*;
 import java.util.function.Consumer;
@@ -11,8 +12,15 @@ public final class OutputBatching {
     private OutputBatching() {}
     public static Flux<ServerEvent> apply(Flux<ServerEvent> source,Consumer<String> metric) {
         return source.doOnNext(event->{if(event.getType().equals("text.delta"))metric.accept("input");})
-            .bufferTimeout(16,Duration.ofMillis(25),true)
-            .concatMapIterable(OutputBatching::merge,1);
+            .switchOnFirst((first,replay)-> {
+                if(!first.hasValue())return replay;
+                // The first event follows downstream demand immediately. switchOnFirst
+                // retains one upstream subscription; replay includes that same event,
+                // so only the remainder enters the existing bounded batching path.
+                return Flux.concat(Mono.just(first.get()),replay.skip(1)
+                    .bufferTimeout(16,Duration.ofMillis(25),true)
+                    .concatMapIterable(OutputBatching::merge,1));
+            });
     }
     static List<ServerEvent> merge(List<ServerEvent> events) {
         var result=new ArrayList<ServerEvent>();ServerEvent.Builder pending=null;

@@ -14,7 +14,10 @@ import java.util.*;
 @Component
 @org.streamagent.bootstrap.deployment.EnabledRole("worker")
 public class ModelObservations {
-    public record Context(String runId,String sessionId,long epoch,String parent,String agentId,long agentRevision) {
+    public record Context(String runId,String sessionId,long epoch,String parent,String agentId,long agentRevision,org.streamagent.infrastructure.observability.FirstOutputTelemetry.Tracker firstOutput,Map<String,String> correlation) {
+        public Context { correlation=correlation==null?Map.of():Map.copyOf(correlation); }
+        public Context(String runId,String sessionId,long epoch,String parent,String agentId,long agentRevision,org.streamagent.infrastructure.observability.FirstOutputTelemetry.Tracker firstOutput){this(runId,sessionId,epoch,parent,agentId,agentRevision,firstOutput,ExecutionTelemetry.correlation());}
+        public Context(String runId,String sessionId,long epoch,String parent,String agentId,long agentRevision){this(runId,sessionId,epoch,parent,agentId,agentRevision,null);}
         public Context(String runId,String sessionId,long epoch,String parent){this(runId,sessionId,epoch,parent,"",0);}
     }
     private final ExecutionTelemetry telemetry;
@@ -32,14 +35,19 @@ public class ModelObservations {
         if(contentMode.equals("redacted") && sanitizer==null)throw new IllegalArgumentException("redacted AI telemetry requires an AiContentSanitizer bean");
     }
     public static Context context(DurableStore.Run run,String parent){
+        return context(run,parent,null);
+    }
+    public static Context context(DurableStore.Run run,String parent,org.streamagent.infrastructure.observability.FirstOutputTelemetry.Tracker firstOutput){
         var policy=org.streamagent.domain.admin.AgentConfiguration.current();
-        return new Context(run.id(),run.sessionId(),run.epoch(),parent,policy==null?"":policy.id(),policy==null?0:policy.revision());
+        return new Context(run.id(),run.sessionId(),run.epoch(),parent,policy==null?"":policy.id(),policy==null?0:policy.revision(),firstOutput);
     }
     Context capture(){var run=ModelBudget.currentRun();return run==null?new Context("","",0,telemetry.context()):context(run,telemetry.context());}
     public Generation start(Context context,String operation,String model,String provider,Object input,Map<String,Object> parameters) {
         ExecutionTelemetry.Scope span=null;
         try {
-            var attributes=new HashMap<String,String>();
+            // Reactive model callbacks do not inherit the worker ThreadLocal. The context owns
+            // an immutable snapshot so concurrent runs cannot overwrite each other's identity.
+            var attributes=new HashMap<String,String>(context.correlation());
             attributes.put("langfuse.observation.type","generation");attributes.put("gen_ai.operation.name",operation);
             attributes.put("gen_ai.request.model",model);attributes.put("langfuse.observation.model.name",model);attributes.put("gen_ai.provider.name",provider);
             if(!context.runId().isEmpty())attributes.put("run.id",context.runId());
@@ -54,15 +62,16 @@ public class ModelObservations {
             attributes.put("langfuse.observation.model.parameters",json.writeValueAsString(parameters));
             span=telemetry.detached("agent.model.request",context.parent(),attributes);
         }catch(Exception ignored){/* Export failures must not prevent a model request. */}
-        var generation=new Generation(span);
+        var generation=new Generation(span,"chat".equals(operation) && context.firstOutput()!=null?context.firstOutput().request():null);
         generation.content("input",input);
         return generation;
     }
     public final class Generation {
         private final ExecutionTelemetry.Scope span;
+        private final org.streamagent.infrastructure.observability.FirstOutputTelemetry.Request firstOutput;
         private final StringBuilder output=new StringBuilder();
         private boolean first,ended,failed;
-        Generation(ExecutionTelemetry.Scope span){this.span=span;}
+        Generation(ExecutionTelemetry.Scope span,org.streamagent.infrastructure.observability.FirstOutputTelemetry.Request firstOutput){this.span=span;this.firstOutput=firstOutput;}
         private void tag(String key,String value){try{if(span!=null)span.tag(key,value);}catch(RuntimeException ignored){}}
         void content(String direction,Object value) {
             if(!contentMode.equals("redacted") || span==null || value==null)return;
@@ -79,6 +88,7 @@ public class ModelObservations {
         }
         public synchronized void chunk(String text) {
             if(ended || text.isEmpty())return;
+            if(firstOutput!=null)firstOutput.text();
             first();
             // Bound raw accumulation; discard the whole content if it overflows, rather than redact a partial secret.
             if(contentMode.equals("redacted") && !overflow) {

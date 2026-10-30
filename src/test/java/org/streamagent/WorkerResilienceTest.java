@@ -40,7 +40,7 @@ class WorkerResilienceTest {
             var budget=mock(ModelBudget.class);
             when(telemetry.open(anyString(),any(),anyMap())).thenReturn(mock(ExecutionTelemetry.Scope.class));
             when(store.candidates()).thenReturn(runs.stream().map(DurableStore.Run::id).toList());
-            for(var run:runs){when(store.claim(run.id(),"worker",10000)).thenReturn(run);when(store.active(run)).thenReturn(true);}
+            for(var run:runs){when(store.claim(run.id(),"worker",10000)).thenReturn(run,null);when(store.active(run)).thenReturn(true);when(store.beginExecution(run)).thenReturn(true);}
             when(budget.open(any())).thenAnswer(call->{entered.countDown();release.await(10,TimeUnit.SECONDS);throw new CancellationException();});
             worker=new RunWorker(store,mock(Models.class),mock(AudioStorage.class),10000,telemetry,"worker",drainMs,3,mock(ContextService.class),mock(AgentTools.class),budget);
             ReflectionTestUtils.setField(worker,"renewMs",9000L);
@@ -92,14 +92,15 @@ class WorkerResilienceTest {
                 assertFalse(worker.isRunning());
                 worker.poll();verify(store,times(1)).candidates();
             }finally{release.countDown();poll.get(5,TimeUnit.SECONDS);worker.close();}
-            verifyNoInteractions(models,budget);verify(store,never()).traceParent(anyString());
-            verify(telemetry).event("worker.claim","abandoned");
+            verify(budget).requireModelConfiguration();verifyNoMoreInteractions(budget);
+            verifyNoInteractions(models);verify(store,never()).traceParent(anyString());
+            verify(telemetry,timeout(2000)).event("worker.claim","abandoned");
         }
     }
     @Test void failurePersistenceUnavailableStillReleasesLocalExecutionSlot() {
         var store=mock(DurableStore.class);var telemetry=mock(ExecutionTelemetry.class);
         var run=Running.run("failed-start");when(store.candidates()).thenReturn(List.of(run.id()));
-        when(store.claim(run.id(),"worker",10000)).thenReturn(run);
+        when(store.claim(run.id(),"worker",10000)).thenReturn(run,null);
         when(store.traceParent(run.id())).thenThrow(new IllegalStateException("trace lookup failed"));
         doThrow(new IllegalStateException("failure update failed")).when(store).fail(eq(run),anyString());
         var worker=new RunWorker(store,mock(Models.class),mock(AudioStorage.class),10000,telemetry,"worker",0,1,mock(ContextService.class),mock(AgentTools.class),mock(ModelBudget.class));

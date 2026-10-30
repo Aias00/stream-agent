@@ -1,5 +1,7 @@
 # 后端目录与角色边界
 
+V53 源码新增[应用后端委派与连接登记](application-delegations.md)：按应用固定用户声明及授权范围，执行 / 人工回复复核失效；连接仅引用部署目录，尚未增加业务 HTTP / 写入适配器。当前运行服务仍是 V51。
+
 后端仍是一个 Maven 工程、一个 Spring Boot JAR。运行时使用 `agent.deployment.role=all|gateway|runtime|worker` 选择角色；包名表达代码归属，`@EnabledRole` 和启动装配决定实际启用的组件。共享业务与基础设施组件可以被多个角色加载，不能仅根据包名推断 Bean 已被隔离。
 
 ```text
@@ -15,26 +17,30 @@ src/main/java/
     │   ├── websocket/                  WebSocket 协议适配
     │   ├── http/                       会话、配置、业务指标、HTTP 数据库准入与异常响应
     │   ├── security/                   登录、SCIM、身份、配额及租户 HTTP 接口与过滤器
+    │   ├── api/                        标准应用 API、接入管理与传输/错误协议
     │   ├── admin/                      管理后台 HTTP 入口
     │   └── context/                    知识、记忆和上下文 HTTP 入口
     ├── runtime/                        gRPC 会话服务、连接维护、检查点与租约释放
     ├── worker/
-    │   ├── execution/                  RunWorker、输出批处理、Outbox 投递
+    │   ├── execution/                  RunWorker、NativeAgentRuntime、输出批处理、Outbox 投递
     │   ├── model/                      模型适配、模型装配、生成流水线与执行预算
     │   └── tools/                      工具执行、并发准入、MCP 与 Sandbox
     ├── domain/
     │   ├── security/                   身份、权限、组织、租户与账号业务规则
+    │   ├── access/                     应用、API Key、能力版本及持久任务门面
     │   ├── admin/                      Agent 配置、审计与目录服务
     │   ├── context/                    上下文准备、检索、知识、记忆与预算
-    │   ├── model/                      共享 Models 接口、消息类型与模型配置
+    │   ├── model/                      共享 Models 接口、消息、模型路由与发布执行快照
     │   ├── tools/                      共享工具配置
-    │   └── execution/                  执行取消信号
+    │   └── execution/                  AgentRuntime、ExecutionContext、ProcessorPlan、生命周期 SPI 与装配
     └── infrastructure/
         ├── persistence/               DurableStore、工具调用账本 ToolLedger
+        ├── execution/                 WorkerNotifications 提交后唤醒与跨角色 Redis 提示
         ├── output/                    输出日志、Redis、音频与对象存储
         ├── recovery/                  数据库恢复、音频迁移与回收工具
         ├── observability/             指标、追踪和脱敏诊断
         ├── rpc/                       GatewayRpcConnection、身份拒绝协议标记
+        ├── validation/                本地有界 JSON Schema 校验
         ├── http/                      有界 HTTP 客户端
         └── transport/                 共享传输参数
 ```
@@ -44,6 +50,16 @@ src/main/java/
 `bootstrap` 组合不同角色。Gateway、Runtime、Worker 分别依赖共享业务与基础设施，彼此不直接引用实现。Gateway 通过 `GatewayRpcConnection` 获取 gRPC 通道，装配类负责通道生命周期；Gateway 不再直接依赖 `GrpcTransport`。Runtime 与 Worker 仍通过共享持久状态协作，不新增角色间直接调用。
 
 模型消息与接口同时用于上下文准备和 Worker 执行，因此 `Models` 放在 `domain.model`；实际供应商实现和流水线属于 `worker.model`。OIDC 与工具调用共用的有界 HTTP 实现放在 `infrastructure.http`，避免登录业务依赖 Worker。工具历史既由 Worker 写入，也由 Gateway 查询，因此 `ToolLedger` 属于持久化基础设施；不确定写入结果的 `UncertainOutcome` 类型随账本维护，执行器与错误分类保持使用同一类型。
+
+模型连接继续由 Worker 持有。`domain.model.ModelSettings` 保存部署默认及命名路由的 `protocol` / `providerProfile` 和全局流预算；`ExecutionSelection` 只冻结路由别名、模型名称及执行配置。`worker.model.ChatHttpTransport` 统一管理 HTTP、原始 SSE 帧与累计字节/事件预算、首响应/空闲超时和取消；`ChatProtocol` 只转换请求和事件，不创建第二套订阅或重试生命周期。默认 Chat Completions 保留直接适配，connect 用于其他明确选择的文本协议和 DeepSeek profile，不能绕过工具授权、Worker 期限或最终结果校验。ASR/TTS 仍走原兼容媒体接口。配置与限制见[模型绑定与执行配置](application-api.md#模型绑定与执行配置)。
+
+`domain.execution.LifecycleProcessor` 提供四类扩展，`ProcessorPlan` 保存有序的类型 / ID / 版本 / 配置，`ExecutionProcessors` 校验部署白名单并建立执行 scope。`ContextContributor` 在 `domain.context.ContextService` 接入；`ModelWrapper` 在 `worker.tools.AgentTools` 包装每次模型流；`ToolPolicy` 在 `ToolEngine` 的调用和缓存检查中接入；`ResultAcceptance` 在 `RunWorker` 完成事务前执行。工具和结果扩展只增加限制，不能替代原授权、账本或 Schema 校验。
+
+`AgentConfiguration.Configuration.processors` 是可空管理字段；创建、CAS 更新和 `ApiAccess` 发布均检查 plan，新 v1/v2 能力快照保留它。缺省字段的旧 JSON 与构造方式保持兼容。运行来源审计保存 plan/config hash、版本、顺序和贡献内容 hash；Agent 定义本身仍持久保存配置正文。示例见[声明式装配](framework-architecture-direction.md#agent-配置与发布示例)。
+
+`ExecutionContext` 是执行器共用的 run/session、epoch、追踪、取消、期限与执行权复核契约，Worker 保持事务及状态所有权。新增处理器通过可信 Spring Bean 随服务构建，再由 `agent.execution.processors.allowed` 选择，不支持远程 URL、脚本或任意 Java 的运行时热装载。`domain.execution.ExecutionCapabilities` 只表达本节点可执行性；Worker 适配器负责安装情况及缓存健康判断，不能将本机不兼容解释为持久授权撤销。
+
+v3 持久草稿、版本差异、预检发布和活动绑定回滚已实现，见[定义治理](execution-governance.md)。工作流条件与发布期静态子流程展开也已补入源码：`WorkflowPlan` 承载有界谓词，`CompiledWorkflow` 静态展开输入上下文与叶节点，`ExecutionDefinitions` 冻结展开图及传递定义，`ApiWorkflows` 持久记录条件跳过结果；`ExecutionEventJournal` / `ExecutionTaskEvents` 仅投影来源与跳过原因，不发布结果正文。持久交互 / handoff、循环、运行时递归子流程以及将 Skill / 检索 / Memory 全部拆成贡献器仍未实现；源码变化不代表本机部署或 v3 开关已开启。
 
 `domain` 当前表示共享业务归属，不代表已完成纯领域模型或数据库端口抽取：其中仍有直接 JDBC、Spring 和基础设施依赖。`DurableStore` 也仍聚合会话、任务与输出操作；这一轮没有拆分其事务与锁边界。后续可按连接、任务、输出逐步引入接口，再评估 Maven 多模块。
 
@@ -93,4 +109,14 @@ Worker 领取任务使用单轮准入标记，生命周期锁只保护短暂的�
 
 执行 `python3 scripts/check-backend-packages.py` 检查目录与 package 一致、旧包引用、根包边界、角色间直接引用，业务 HTTP Controller 的位置和角色声明，以及 Worker 托管组件的角色声明。CI 已增加同一检查。它是源码静态约束，不替代 Java 编译、依赖分析或运行时角色验收。
 
-本轮按用户要求不在当前机器运行测试或压测，只执行源码约束、编译与脚本语法检查。目标环境应继续执行现有 CI 回归及 Gateway / Runtime / Worker 分角色启动验证；原五万连接长时间验收仍待执行。
+包重构阶段仅执行源码约束、编译与脚本语法检查；后续应用 API 与 SSE 已按授权执行隔离回归，结果见[接入文档](application-api.md)。分角色部署和容量验收仍需按对应部署文档验证。
+
+应用 SSE 由 `gateway.api.ApiEventStreams` 管理订阅生命周期，所有 JDBC 通过有界 `DatabaseTasks` 执行。`domain.access.ApiTaskEvents` 只投影白名单事件：公共日志与原生输出处于同一事务，执行状态仍由原 Run 引擎维护。观察连接不调用原生 attach，不改变连接 epoch；取消观察不会取消任务。公共日志、连接租约和最终结果均由数据库保存，预览不会替代最终结果校验。
+
+V42 增加 `agent_api_event_consumer` 保存任务内消费组及累计业务 ACK。`ApiTaskEvents` 在任务行锁内协调注册、取页水位、确认与清理；清理最多推进到所有消费组的最小 ACK，避免重连和清理竞态。`delivered_seq` 仅表示已取出供发送的水位，不证明网络送达；`last_ack_seq` 才是业务后端明确确认的处理位置。Gateway 的 v1/v2 Controller 提供查询与 ACK，严格正文解析由 `ApiEventAcknowledgement` 共用。Redis 通知和短期 SSE 租约均不保存消费进度。
+
+有界工作流由 `gateway.api.WorkflowApiController` 提供独立 HTTP 契约，`domain.access.ApiWorkflows` 负责固定图、能力快照、父状态、子任务派发关系与取消回执。子任务仍通过现有应用任务和 `DurableStore` 执行，父等待不占模型执行槽；HTTP 查询不驱动调度。图限制、结果绑定及原子派发属于领域层，角色调度和提交后提示只负责及时扫描，不能绕过当前授权、数据库事务或子任务预算。接口及配置见[工作流指南](workflows.md)。
+
+统一执行由 `gateway.api.ExecutionApiController` 承载 v3，`ExecutionAdminController` 承载独立管理发布 / 授权；HTTP 层只做安全入口、严格有界 JSON 和协议转换。`domain.access.ExecutionDefinitions` 冻结三模式定义与全部基础能力，维护独立 CAS 授权并取当前授权交集；`ExecutionTasks` 统一受理、幂等、结果及取消，静态模式委托 `ApiWorkflows`，动态由 `DynamicWorkflowEngine` 与 `DynamicProtocol` 推进受限规划器 / 成员决策。TASK 节点通过现有子任务与 Run 执行；HUMAN_INPUT 节点由 `ExecutionInteractions` 保存请求、回答与独立命令回执，不创建 Run。协调器保存总期限、活动期限和等待起点，回答与节点恢复遵循同一父事务；`ExecutionEventJournal` 与父/节点状态同事务追加白名单进度，`ExecutionTaskEvents` 提供 v3 父级读取、ACK 与保留清理。`TaskEventSource` 统一父/叶子读取接口，`ApiEventStreams` 和 `ApplicationTaskWebSockets` 分别适配 SSE / WebSocket，`ApiStreamLeases` 统一各版本、传输的订阅额度；TASK 节点详情继续沿用 v1/v2，人工输入使用 v3 交互详情和回答端点。详见[统一执行指南](executions.md)。
+
+`ExecutionGovernanceController` 提供管理员草稿与活动绑定 API，统一使用管理身份、Origin / CSRF 和 `ApiProblems` 错误映射。`ExecutionDefinitionDrafts` 管理草稿 CAS、无写入预检、差异及原子发布，复用 `ExecutionDefinitions.prepare` 的冻结校验；`ExecutionBindings` 在应用事务中维护版本选择与历史。`ExecutionTasks` 先检查幂等，再解析新请求的绑定，之后继续使用原不可变定义与执行路径。详见[定义治理](execution-governance.md)。

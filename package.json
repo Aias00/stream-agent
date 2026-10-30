@@ -6,6 +6,8 @@
     "dev:web": "vite --config frontend/vite.config.ts",
     "typecheck:web": "tsc --noEmit -p frontend/tsconfig.json",
     "build:web": "npm run typecheck:web && vite build --config frontend/vite.config.ts && node scripts/collect-web-licenses.mjs",
+    "test:node": "node --test scripts/*.test.mjs",
+    "test:admin": "node --test --test-concurrency=1 frontend/tests/*.test.mjs",
     "test:browser": "playwright test"
   },
   "dependencies": {

@@ -4,13 +4,21 @@
 
 框架沿用 Micrometer / OpenTelemetry，经 OTLP HTTP 向 Collector 导出，再由可选 Collector 配置转发 Langfuse。应用不依赖 Langfuse SDK，也不持有 Langfuse API 密钥。未选择 Langfuse 的 Compose override 时，原观测栈仍仅导出到本地 Tempo。
 
+应用任务已补齐本工程内的受理、排队、Worker 执行、输出落库、SSE 交付与可选业务 ACK 关联。该关联不依赖 HTTP 连接一直在线；本轮没有为运行实例开启真实导出、重启应用或启动 Collector，真实 Langfuse 展示仍需目标环境联调。
+
 | 观测 | Langfuse 类型与字段 |
 |---|---|
+| agent.api.submit / agent.api.submit.replay | span；应用任务受理与幂等重放，关联 task / client / Run |
+| agent.task.queue | span；数据库最近一次进入 CREATED 至本次 Worker 领取的排队区间 |
 | agent.run | agent；Run、Session、execution epoch、Agent ID / revision |
 | agent.model.request | generation；每次实际聊天、ASR、TTS 请求各自一个 span |
 | agent.model.turn | chain；工具决策/回答轮次，不重复计为 generation |
 | agent.tool.call | tool；工具名、调用 ID、状态与耗时，默认不导出参数或结果正文 |
 | agent.stage.rag | retriever；检索命中数，正文仍默认关闭 |
+| agent.task.output | span；一次执行尝试的输出写入汇总，不按 token / 分块创建 span |
+| agent.task.complete / agent.task.fail | span；完成或失败的持久化调用及其结果 |
+| agent.api.events | span；一次 SSE / WebSocket 订阅的 Publisher 交付区间与重放计数 |
+| agent.api.ack | span；显式 consumer 的累计 ACK 请求及事务提交结果 |
 
 Generation 字段使用 langfuse.observation.type、langfuse.observation.model.name、langfuse.observation.model.parameters、langfuse.observation.usage_details 和 completion_start_time。session.id 用于 Session 关联；Run ID、epoch、Agent ID / revision 同时放入 generation 的 langfuse.observation.metadata.*，便于按执行尝试查看。不会自动上传真实用户身份或租户名称。
 
@@ -19,6 +27,62 @@ Chat 的实际 token 来自 Provider 返回的合法整数 prompt_tokens / compl
 Langfuse 成本展示依赖其模型/价格配置和实际用量，框架不直接计算费用。使用自定义模型别名需要在 Langfuse 配置价格映射；缓存 token、推理 token、音频用量和自定义价格尚未完整适配。不把 Agent revision 映射成 Langfuse 托管 Prompt version，也未接入评分、评测集或 Prompt 管理 API。
 
 目前 fake 模型没有实际 Provider 请求，仍有 Agent / chain / 阶段观测，不伪造 generation 的供应商用量。独立实例化 CompatibleModels 的原两参数构造器保留兼容，默认不启用本次观测；框架 Spring 配置使用带 ModelObservations 的构造器。自定义 Models 实现需要在自身调用边界接入相同观测契约。
+
+## 应用任务的工程内追踪契约
+
+v1 / v2 创建任务时，在切换到数据库虚拟线程之前捕获 HTTP 的 Micrometer Observation parent；没有可用的服务端观察上下文时，才接受单个合法 W3C `traceparent` 作为观测父级。它不参与身份、scope、租户或任务归属判断。`agent.api.submit` 覆盖请求业务解析与校验，生成的 parent 随创建 Run 的 Command 同事务持久化；只有事务提交完成才记录 `api.committed=true`，回滚不计成功受理。
+
+正常创建的关联关系如下。各阶段并非必须全部出现，例如不使用工具的任务没有 tool span，不订阅事件的任务没有 SSE span。
+
+```mermaid
+flowchart TD
+    http[HTTP 服务端观察] --> submit[agent.api.submit]
+    submit --> queue[agent.task.queue]
+    submit --> run[agent.run · execution epoch]
+    submit --> events[agent.api.events · 每次订阅]
+    submit --> ack[agent.api.ack · 可选]
+    run --> model[agent.model.turn / request]
+    run --> tools[tool / retriever / 其他执行阶段]
+    run --> output[agent.task.output · 聚合]
+    run --> terminal[agent.task.complete / fail]
+```
+
+幂等重试可以产生新的入口 span，但不会重写原 Run 的持久 parent，也不会增加 Run。入口使用 `api.idempotent_replay=true` 和 `api.original_trace_id` 指向原任务，并在原 parent 下增加短时 `agent.api.submit.replay`，通过 `api.request_trace_id` 关联此次请求。失败的鉴权或未知任务不会读取、关联其他应用的任务 metadata。
+
+Worker 从持久 parent 建立 `agent.run`，每次领取使用独立 `execution.epoch`。`agent.task.queue` 使用数据库时间记录最近一次进入 CREATED 到领取的区间，因此自动重新排队可与初次排队区分。它是领取后补记的耗时观测，不是排队中的实时计数；尚未领取或领取前就取消的任务不会因此出现 queue span。任务数量和恢复结果仍以 SQL 台账为准。
+
+输出与交付分层记录：
+
+| 观测边界 | 可据此判断的事实与限制 |
+|---|---|
+| `agent.task.output` | 同一执行尝试最多一个聚合 span，从首个输出写入尝试持续到执行结束。`output.write_attempts`、`output.committed_writes`、`output.failed_writes` 记录写入次数，首末 sequence 标记观察到的持久水位。span 墙钟耗时包含写入之间的等待；`output.database_duration_ms` 才是 Store 输出调用的累计耗时，不包含 Blob 外部存储时间。 |
+| `agent.task.complete / fail` | 观察终态持久化调用。`task.persistence.applied` 依据写入后的 epoch 与状态核对，区分生效、被 fencing 拒绝和无法核实；`task.run_status`、`execution.epoch_matches`、`result.validation` 标明读取到的结果。结果校验 INVALID 会标记 ERROR。不能只凭 span 名称或方法正常返回推断业务成功，SQL 审计仍是最终依据。 |
+| `agent.api.events` | 每次订阅一个 span，`delivery_boundary=publisher`；汇总已向响应 Publisher 交接的持久事件数量、首末 sequence、首次事件耗时和关闭原因。`events.replayed` 以订阅建立时水位区分历史事件；心跳、无序号快照与传输错误帧不计持久事件数。它不证明 Netty 写完成、浏览器收到或业务处理完成。 |
+| `agent.api.ack` | 只在应用调用显式 consumer 的 ACK 接口时出现。`ack.sequence` 为请求的累计确认水位，`ack.advanced` 表示是否推进；`ack.outcome=committed` 以最外层事务完成为准，重复 ACK 可提交但不推进。客户端断开、SSE 交付或 `Last-Event-ID` 均不自动生成业务 ACK。 |
+
+SSE 取消或慢连接关闭只结束该订阅观测，不取消持久任务。ACK 是应用对固定 preview 投影中累计业务处理完成的声明；平台不会验证 Food 菜单是否已经更新。`delivered_seq` 仍是数据库读取供发送的水位，也不是网络收妥证明。可靠消费、同 consumer 多实例协调与保留保护见[持久业务消费与 ACK](application-api.md#持久业务消费与-ack)。
+
+### 三种执行模式的关联
+
+统一 v3 的入口为 `agent.execution.submit`，固定图 v2 为 `agent.workflow.submit`；父状态投影使用 `agent.workflow.finish`。父任务持久保存 trace parent，各规划器和成员经 `agent.workflow.dispatch` 创建普通子任务，再进入上述 Run、模型、工具与输出链路。协调器等待期间没有占用 Worker 的父 Run。
+
+按父任务 ID 查询 `workflow.id` 或 Langfuse metadata `workflow_id`，再按 `workflow.node_id` 查看各节点。子 Run 的观测同时包含 `execution.mode`、`workflow.node_kind` 和 `workflow.round`；动态规划节点为 `PLANNER`，成员为 `DELEGATE`，静态节点为 `TASK`。这些关联属性不包含业务输入、结果、规划决策或系统提示词。父任务 ID 与子任务 `api.task_id` 不同；v3 父级事件与可选 ACK 已关联持久 parent，使用 `agent.api.events` / `agent.api.ack`；`delivery.transport=sse|websocket` 区分传输，`delivery_boundary=publisher` 不表示网络或业务完成。子任务仍保留各自订阅与 ACK 观测。
+
+三模式的本地 HTTP → Worker → 模拟供应商 SSE 回归验证了共同 trace、节点数量与内容关闭时的属性隐私；这不表示已验收真实 Langfuse UI 或真实供应商质量。执行契约及限额见[统一执行能力](executions.md)。
+
+### 按 task_id 查询
+
+已关联且通过授权的应用任务 span 带有 `api.task_id`、`api.client_id`、`api.protocol_version`、`run.id`、`session.id`；Worker 阶段还带有执行 epoch。公共关联信息通过 `ExecutionTelemetry` 的受控 metadata scope，以及异步模型请求显式保存的上下文传入子 span，覆盖模型 generation、工具、RAG 等工程内阶段，而不只标注顶层 `agent.run`。
+
+Langfuse 侧可按 trace metadata 的 `task_id` 查找任务，再按 observation metadata 的 `task_id`、`run_id`、`execution_epoch` 检查执行尝试；对应 OTLP 属性为 `langfuse.trace.metadata.task_id` 与 `langfuse.observation.metadata.*`。原始属性 `api.task_id` 也可在支持属性搜索的追踪后端使用。没有解析出任务、鉴权拒绝或仅通用 HTTP 的 span 不保证带有这些 metadata。界面查询入口与最终字段展示应在所用 Langfuse 版本联调确认。
+
+[有界工作流](workflows.md)的多个子任务共享一条 workflow trace；应以 `workflow_id` 查询整图，用 `workflow.node_id` 或 observation metadata 的 `workflow_node_id` 区分节点。工程属性包括 `workflow.id`、`workflow.node_id`，Langfuse 对应 `langfuse.observation.metadata.workflow_id`、`langfuse.observation.metadata.workflow_node_id`。同一 trace 的 `task_id` 不唯一，顶层单值 task metadata 不能代表全部子任务，应结合各 observation 的 `task_id` 与持久节点表核对。
+
+任务、Run 和应用 ID 只作为 span / 日志关联字段，不增加 Prometheus 指标标签；API Key、幂等键、`business_reference`、consumer 名称和正文不进入这些任务观测。正文仍受下文独立的采集与脱敏配置约束。
+
+旧任务若没有持久 `trace_parent`，无法自动还原受理时不存在的 trace；升级后的观察可以记录 task metadata，但不能补回旧父子链和历史 spans。本次新增的 `TaskTelemetry` 边界捕获观测查询和埋点异常，避免干扰业务流程；这不代表既有全部埋点已具备同样的异常隔离。抽样、进程退出、Collector 队列满与网络故障都可能造成缺失：span 不是可靠审计、业务队列、事件日志或 ACK 账本。
+
+这里覆盖的是本工程内部的执行与调用边界，没有修改 Food，也没有把 trace 自动贯穿到 Magpie、上游供应商或 MCP 服务内部。本工程已有的 MCP / Sandbox 调用 span 只说明本地调用过程，不表示远端内部处理已被追踪。
 
 ## 配置与部署
 
@@ -74,14 +138,15 @@ Provider 错误只导出固定状态说明和既有结构化诊断，错误响�
 ## 接入验收与限制
 
 1. 检查应用和 Collector 的网络、鉴权与项目地域；确认 Collector 无持续导出错误。
-2. 用无敏感内容的测试 Run 验证 agent → generation / tool / retriever，以及 Session 和执行 epoch 的关联。
+2. 用无敏感内容的应用任务验证 submit → queue / run → generation / tool / retriever，以及 output、SSE 和可选 ACK；按 task_id 检查 Run、Session 和执行 epoch 的关联。
 3. 对照 MySQL 用量记录与 Langfuse generation usage，区分缺失用量和零用量；核对自定义模型价格。
-4. 验证取消、Provider 失败、多轮工具、自动重做和采样，确认没有重复 generation 计费观测或原文泄漏。
+4. 验证幂等重试、事务回滚、取消、Provider 失败、多轮工具、自动重做和采样，确认原任务 parent 不被替换，没有重复 generation 计费观测或原文泄漏。
+5. 分别核对 SSE Publisher 交付、应用业务事务和 ACK 提交；断线重连应产生新订阅 span，不能把交付数量直接视为已处理数量。
 
 本地测试使用隔离 H2、HTTP/WS、本地模拟 Provider 和 OpenTelemetry SpanProcessor：验证 ASR/Chat/异步 TTS 关联、实际 token、正文关闭/脱敏/超限/失败、Provider 错误、取消及现有权限/预算行为。Collector YAML 和 Compose 合并配置通过静态校验；没有把数据发送到真实 Langfuse，也未运行新的 Collector 容器或验收 Langfuse UI。跨产品最终展示、价格、生产导出可靠性仍需在目标环境联调。
 
-测试分类：ModelObservationsTest 为内容/用量/生命周期单元测试；LangfuseObservabilityIntegrationTest 为本地真实链路语义验证；CompatibleTransportIntegrationTest、CompatibleToolPlanningTest、ModelUsagePublicationTest 覆盖传输、工具轮次和用量兼容；其他 Agent / Skill / 预算回归验证既有约束。
+测试分类：ModelObservationsTest 为内容/用量/生命周期单元测试；LangfuseObservabilityIntegrationTest 为本地真实链路语义验证；ApiTaskSubmissionTracingTest、ApiTaskTracingTest 覆盖 API 受理、幂等、事务与跨线程 parent；事件、ACK 与 Worker 观测测试覆盖其各自生命周期。CompatibleTransportIntegrationTest、CompatibleToolPlanningTest、ModelUsagePublicationTest 继续验证传输、工具轮次和用量兼容；其他 Agent / Skill / 预算回归验证既有约束。
 
-本次共 76 个不同用例通过，无失败、错误或跳过；140 个生产 Java 源文件的包边界检查、git diff --check 和 Collector Compose 合并配置校验通过。该结果不代表真实 Langfuse 服务已联通或新版本容量已验收。
+最新构建与回归结果统一记录在[验证记录](validation.md)。本地测试和配置静态校验不代表真实 Langfuse 服务已联通、运行实例已升级或新版本容量已验收。
 
 基础指标和恢复审计继续由 [可观测性](observability.md) 与[任务状态审计](task-state-audit.md)承担。

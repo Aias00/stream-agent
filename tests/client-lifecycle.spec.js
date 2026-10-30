@@ -30,6 +30,40 @@ async function subject(page){
   });
 }
 
+test('a requeued run persists its waiting status and resumes with the same cursor and identity',async({page})=>{
+  let socket;const commands=[];
+  await page.routeWebSocket('**/ws',route=>{
+    socket=route;route.onMessage(message=>{
+      const event=JSON.parse(message);commands.push(event);
+      if(event.type==='session.resume')route.send(JSON.stringify({type:'session.ready',expected_client_seq:1,connection_epoch:1}));
+    });
+  });
+  await subject(page);
+  await page.evaluate(async()=>{
+    const {openChatDatabase}=await import('/account-storage.js');const {WriterLease}=await import('/client-ownership.js');
+    subject.db=await openChatDatabase('stream-agent-capacity-wait-fixture');subject.writer=new WriterLease(subject.db);await subject.writer.acquire();
+    const initial=subject.state;await subject.change(state=>Object.assign(state,initial),{sessionId:null});
+    delete subject.openSocket;subject.authRequired=false;subject.onEvent=()=>{};subject.transport.connect_timeout_ms=3000;subject.flush=()=>{};subject.connect();
+  });
+  await expect.poll(()=>page.evaluate(()=>subject.ready)).toBe(true);
+  for(const event of [
+    {type:'run.created',server_seq:1,text:'original input'},
+    {type:'generation.started',server_seq:2},
+    {type:'run.requeued',server_seq:3,text:'capacity waiting'}
+  ])socket.send(JSON.stringify({...event,run_id:'same-run'}));
+  await expect.poll(()=>page.evaluate(()=>subject.state.cursor)).toBe(3);
+  expect(await page.evaluate(()=>subject.state.runs)).toEqual([{id:'same-run',input:'original input',text:'',status:'CREATED'}]);
+  const saved=await page.evaluate(()=>new Promise((resolve,reject)=>{
+    const tx=subject.db.transaction('state','readonly'),request=tx.objectStore('state').get('session');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+  }));
+  expect(saved.cursor).toBe(3);expect(saved.runs).toEqual([{id:'same-run',input:'original input',text:'',status:'CREATED'}]);expect(saved.pending).toEqual([{command_id:'keep-this-id',client_seq:1,text:'queued'}]);
+  socket.send(JSON.stringify({type:'run.requeued',server_seq:3,run_id:'same-run'}));
+  socket.send(JSON.stringify({type:'generation.started',server_seq:4,run_id:'same-run'}));
+  await expect.poll(()=>page.evaluate(()=>({cursor:subject.state.cursor,status:subject.state.runs[0].status,count:subject.state.runs.length}))).toEqual({cursor:4,status:'RUNNING',count:1});
+  expect(commands.some(event=>event.type==='text.submit'||event.type==='run.retry')).toBe(false);expect(await page.evaluate(()=>errors)).toEqual([]);
+  await page.evaluate(()=>subject.stop());
+});
+
 test('server heartbeat is answered with timers paused and the business queue blocked',async({page})=>{
   let socket;const heartbeats=[];
   await page.routeWebSocket('**/ws',route=>{

@@ -12,6 +12,9 @@ import org.streamagent.infrastructure.persistence.DurableStore;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named="SANDBOX_TEST_ENABLED",matches="true")
@@ -43,22 +46,49 @@ class SandboxIsolationTest {
         var timeout=assertThrows(ToolFailure.class,()->sandbox.execute("while True: pass",invocation(UUID.randomUUID().toString())));assertEquals("sandbox_timeout",timeout.code());assertTrue(System.nanoTime()-started<TimeUnit.SECONDS.toNanos(8));
         var overflow=assertThrows(ToolFailure.class,()->sandbox.execute("print('x' * 100000)",invocation(UUID.randomUUID().toString())));assertEquals("sandbox_output_limit",overflow.code());
     }
+    @Test void cancellingAnActiveInvocationStopsItsContainer()throws Exception {
+        String id=UUID.randomUUID().toString();String container="";
+        var cancelled=new AtomicBoolean();var failure=new AtomicReference<Throwable>();var original=invocation(id);
+        var guarded=new ToolRegistry.Invocation(original.run(),id,System.nanoTime()+TimeUnit.SECONDS.toNanos(20),"","","",()->{if(cancelled.get())throw new CancellationException("fixture cancellation");});
+        var sandbox=new DockerSandbox(new SandboxSettings(true,"docker","python:3.12-alpine","",10000,4096,1));
+        var worker=Thread.ofVirtual().start(()->{try{sandbox.execute("while True: pass",guarded);}catch(Throwable ex){failure.set(ex);}});
+        try {
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);boolean started=false;
+            while(worker.isAlive() && System.nanoTime()<deadline){var containers=containersForCall(id);if(!containers.isEmpty() && running(containers.getFirst())){container=containers.getFirst();started=true;break;}Thread.sleep(25);}
+            assertTrue(started,"fixture container did not start");cancelled.set(true);worker.join(java.time.Duration.ofSeconds(5));
+            assertFalse(worker.isAlive(),"cancelled invocation did not complete cleanup");assertInstanceOf(CancellationException.class,failure.get());assertFalse(running(container));
+        }finally {
+            cancelled.set(true);worker.interrupt();worker.join(java.time.Duration.ofSeconds(5));
+            cleanupCall(id);
+        }
+    }
     public static class Worker {
         public static void main(String[] args)throws Exception {new DockerSandbox(new SandboxSettings(true,"docker","python:3.12-alpine","",5000,4096,1)).execute("while True: pass",invocation(args[0]));}
     }
     static boolean running(String name)throws Exception {
         var process=new ProcessBuilder("docker","inspect","--format","{{.State.Running}}",name).redirectErrorStream(true).start();assertTrue(process.waitFor(3,TimeUnit.SECONDS));return process.exitValue()==0 && new String(process.getInputStream().readAllBytes()).trim().equals("true");
     }
+    static List<String> containersForCall(String call)throws Exception {
+        var process=new ProcessBuilder("docker","container","ls","--all","--no-trunc","--filter","label=stream-agent.sandbox=1","--filter","label=stream-agent.call="+call,"--format","{{.ID}}").redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        assertTrue(process.waitFor(3,TimeUnit.SECONDS));assertEquals(0,process.exitValue());
+        return new String(process.getInputStream().readAllBytes()).lines().filter(line->line.matches("[a-f0-9]{64}")).toList();
+    }
+    static void cleanupCall(String call)throws Exception {
+        for(String container:containersForCall(call)) {
+            var cleanup=new ProcessBuilder("docker","rm","-f",container).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            if(!cleanup.waitFor(3,TimeUnit.SECONDS))cleanup.destroyForcibly();
+        }
+    }
     @Test void containerWatchdogSurvivesWorkerSigkill()throws Exception {
-        String id=UUID.randomUUID().toString(),name="stream-agent-"+id.replace("-","");
+        String id=UUID.randomUUID().toString();String container="";
         var process=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-Djava.io.tmpdir="+temporary,"-cp",System.getProperty("surefire.test.class.path",System.getProperty("java.class.path")),Worker.class.getName(),id).redirectErrorStream(true).redirectOutput(temporary.resolve("worker.log").toFile()).start();
         try {
             long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);boolean found=false;
-            while(System.nanoTime()<end && process.isAlive()){if(running(name)){found=true;break;}Thread.sleep(25);}assertTrue(found,Files.readString(temporary.resolve("worker.log")));
+            while(System.nanoTime()<end && process.isAlive()){var containers=containersForCall(id);if(!containers.isEmpty() && running(containers.getFirst())){container=containers.getFirst();found=true;break;}Thread.sleep(25);}assertTrue(found,Files.readString(temporary.resolve("worker.log")));
             process.destroyForcibly();assertTrue(process.waitFor(3,TimeUnit.SECONDS));
-            end=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);while(running(name) && System.nanoTime()<end)Thread.sleep(100);assertFalse(running(name));
+            end=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);while(running(container) && System.nanoTime()<end)Thread.sleep(100);assertFalse(running(container));
         }finally {
-            if(process.isAlive())process.destroyForcibly();var cleanup=new ProcessBuilder("docker","rm","-f",name).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();cleanup.waitFor(3,TimeUnit.SECONDS);
+            if(process.isAlive())process.destroyForcibly();cleanupCall(id);
             try(var paths=Files.walk(temporary)){paths.filter(Files::isDirectory).forEach(path->{try{Files.setPosixFilePermissions(path,java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));}catch(Exception ignored){}});}
         }
     }

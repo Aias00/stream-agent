@@ -21,6 +21,7 @@ public class DurableStore {
         public Command(String id,long seq,String type,String text,String target,byte[] audio){this(id,seq,type,text,target,audio,"");}
     }
     public record Accepted(String runId, long expected, boolean duplicate) { }
+    public enum CapacityWaitResult { DEFERRED, UNSAFE, FENCED, EXPIRED }
     public record Run(String id, String sessionId, String commandId, String status, String text, byte[] audio, String output,
                       long epoch, String owner, long lease,long createdAt,long startedAt) {
         public Run(String id,String sessionId,String commandId,String status,String text,byte[] audio,String output,long epoch,String owner,long lease){this(id,sessionId,commandId,status,text,audio,output,epoch,owner,lease,0,0);}
@@ -34,6 +35,10 @@ public class DurableStore {
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.admin.AgentConfiguration agents;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.infrastructure.observability.ExecutionTelemetry telemetry;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.infrastructure.observability.WorkerObservations observations;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.access.ApiTasks> apiTasks;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.access.ApiTaskEvents> apiEvents;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.infrastructure.execution.WorkerNotifications workerNotifications;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.infrastructure.execution.WorkflowNotifications workflowNotifications;
     private final class TransactionSequences implements org.springframework.transaction.support.TransactionSynchronization {
         final Map<String,long[]> sessions=new HashMap<>();
         DurableStore owner(){return DurableStore.this;}
@@ -62,7 +67,7 @@ public class DurableStore {
         }));
     }
     public <T> T sessionTransaction(String session,Supplier<T> work){return transaction(()->{lock(session);return work.get();});}
-    public long now() { return db.queryForObject("SELECT CURRENT_TIMESTAMP(3)", java.sql.Timestamp.class).getTime(); }
+    public long now() { return org.streamagent.infrastructure.persistence.DatabaseClock.now(db); }
     public Credentials create(String stream,org.streamagent.domain.security.SessionSecurity.Identity identity) {
         return create(stream,identity,null);
     }
@@ -100,7 +105,7 @@ public class DurableStore {
         if (rows.isEmpty()) throw new ProtocolException("session_not_found", 0);
         var row=rows.getFirst();
         var values=sequences();
-        if(values!=null)values.sessions.put(session,new long[]{number(row,"server_seq"),number(row,"business_seq")});
+        if(values!=null)values.sessions.put(session,new long[]{number(row,"server_seq"),number(row,"business_seq"),"API".equals(row.get("execution_kind"))?1:0});
         return row;
     }
     private long number(Map<String,Object> row, String key) { return ((Number) row.get(key)).longValue(); }
@@ -266,11 +271,37 @@ public class DurableStore {
             return expected;
         });
     }
+    public void cancelApiTask(String session,String id){sessionTransaction(session,()->{cancelRun(session,id,"api_cancelled");return null;});}
+    /**
+     * Authorization services already hold the tenant gate and may have revoked
+     * the identity. Join that transaction without authenticating it again;
+     * retain the session lock and the ordinary terminal-state projections.
+     */
+    public void cancelForAuthorization(String session,String reason) {
+        if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("authorization cancellation requires its policy transaction");
+        sessionTransaction(session,()->{
+            for(String id:db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING') ORDER BY run_id",String.class,session))
+                cancelRun(session,id,reason,reason);
+            return null;
+        });
+    }
+    /** Expiry and lease recovery use the same terminal transition under the session lock. */
+    public boolean expireApiTask(String session,String id){return sessionTransaction(session,()->expireApiTaskLocked(session,id));}
+    private boolean expireApiTaskLocked(String session,String id) {
+        var expired=db.queryForList("SELECT t.task_id FROM agent_api_task t JOIN agent_run r ON r.run_id=t.run_id WHERE t.session_id=? AND t.run_id=? AND t.deadline<=? AND r.status IN ('CREATED','RUNNING')",String.class,session,id,now());
+        if(expired.isEmpty())return false;
+        db.update("UPDATE agent_api_task SET error_code='TASK_DEADLINE_EXCEEDED' WHERE task_id=?",expired.getFirst());
+        cancelRun(session,id,"api_deadline_exceeded");
+        return true;
+    }
     private void cancelRun(String session, String id, String reason) {
+        cancelRun(session,id,reason,"run_cancelled");
+    }
+    private void cancelRun(String session,String id,String reason,String toolError) {
         Run previous=run(id);
         int changed = db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND session_id=? AND status IN ('CREATED','RUNNING')", now(),now(),id,session);
         if (changed > 0) {
-            db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='run_cancelled',finished_at=? WHERE run_id=? AND status='STARTED'",now(),id);
+            db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code=?,finished_at=? WHERE run_id=? AND status='STARTED'",toolError,now(),id);
             finishStages(previous,"CANCELLED",reason);
             transition(id,previous.status(),"CANCELLED",reason);
             append(session,ServerEvent.newBuilder().setType("generation.cancelled").setGenerationId(id).setText(reason));
@@ -299,6 +330,12 @@ public class DurableStore {
         db.update("INSERT INTO agent_output_active(scope_key,session_id,target_seq,next_at) SELECT scope_key,?,?,? FROM agent_output_projection_scope ON DUPLICATE KEY UPDATE target_seq=GREATEST(target_seq,VALUES(target_seq))",session,seq,emittedAt);
         if (!Set.of("text.delta","audio.chunk").contains(built.getType()))
             db.update("INSERT INTO agent_outbox(event_id,session_id,server_seq) VALUES(?,?,?)",id,session,seq);
+        var publicEvents=apiEvents==null?null:apiEvents.getIfAvailable();
+        if(publicEvents!=null && (counters!=null?counters[2]==1:"API".equals(db.queryForObject("SELECT execution_kind FROM agent_session WHERE session_id=?",String.class,session))))publicEvents.append(session,built,emittedAt);
+        if(workerNotifications!=null && Set.of("run.created","run.requeued").contains(built.getType()))
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){
+                @Override public void afterCommit(){try{workerNotifications.committed();}catch(RuntimeException ignored){/* SQL is authoritative; periodic scans recover lost hints. */}}
+            });
         return built;
     }
     public List<ServerEvent> events(String session, long after, int limit) {
@@ -393,18 +430,82 @@ public class DurableStore {
         return result.isEmpty()?null:result.getFirst();
     }
     public String traceParent(String id){return db.queryForObject("SELECT trace_parent FROM agent_run WHERE run_id=?",String.class,id);}
-    public List<String> candidates() {
-        if(governance!=null && governance.enabled())return governance.candidates(now());
-        return db.queryForList("SELECT run_id FROM agent_run WHERE status='CREATED' ORDER BY created_at,run_id LIMIT 32",String.class);
+    private record CandidateCursor(long dispatched,long created,String run) {}
+    private record Candidate(String run,String session,String tenant,String kind,String definition,long dispatched,long created) {
+        CandidateCursor cursor(){return new CandidateCursor(dispatched,created,run);}
+    }
+    private static final CandidateCursor CANDIDATE_START=new CandidateCursor(-1,-1,"");
+    private CandidateCursor candidateCursor=CANDIDATE_START;
+    /**
+     * Filter local capability before tenant selection, and page beyond an incompatible prefix.
+     * The bounded cursor survives polls so a large incompatible queue cannot hide later work.
+     */
+    public synchronized List<String> candidates() {
+        var api=apiTasks==null?null:apiTasks.getIfAvailable();
+        boolean governed=governance!=null && governance.enabled(),wrapped=candidateCursor.equals(CANDIDATE_START);
+        var selected=new ArrayList<String>();var tenants=new HashSet<String>();
+        for(int page=0;page<8;page++) {
+            var rows=candidatePage(api,governed,candidateCursor);
+            var executable=governed?governance.executableBusinessSessions(rows.stream().filter(row->"API".equals(row.kind())).map(Candidate::session).toList(),now()):Set.<String>of();
+            for(var row:rows) {
+                candidateCursor=row.cursor();
+                if(governed && tenants.contains(row.tenant()))continue;
+                if("API".equals(row.kind()) && (api==null || !api.supports(candidateDefinition(row.definition()))))continue;
+                // A full household/user must not hide another eligible scope in the same app.
+                if(governed && "API".equals(row.kind()) && !executable.contains(row.session()))continue;
+                selected.add(row.run());tenants.add(row.tenant());
+                if(selected.size()==32)return List.copyOf(selected);
+            }
+            if(rows.size()<64) {
+                candidateCursor=CANDIDATE_START;
+                if(wrapped || !selected.isEmpty())break;
+                wrapped=true;
+            }
+        }
+        return List.copyOf(selected);
+    }
+    private org.streamagent.domain.access.ApiAccess.Definition candidateDefinition(String body) {
+        try{return json.readValue(body,org.streamagent.domain.access.ApiAccess.Definition.class);}
+        catch(com.fasterxml.jackson.core.JsonProcessingException invalid){throw new IllegalStateException("invalid stored task definition",invalid);}
+    }
+    private List<Candidate> candidatePage(org.streamagent.domain.access.ApiTasks api,boolean governed,CandidateCursor cursor) {
+        String dispatch=governed?"p.last_dispatch_at":"0";
+        String joins=governed?" JOIN agent_tenant_policy p ON p.tenant_id=s.tenant_id LEFT JOIN (SELECT s2.tenant_id,COUNT(*) AS running FROM agent_run r2 JOIN agent_session s2 ON s2.session_id=r2.session_id WHERE r2.status='RUNNING' AND r2.lease_until>? GROUP BY s2.tenant_id) e ON e.tenant_id=s.tenant_id":"";
+        String protocols=api==null?"s.execution_kind<>'API'":"(s.execution_kind<>'API' OR t.protocol_version IN (1,"+(api.supportsProtocol(2)?2:1)+"))";
+        var parameters=new ArrayList<Object>();if(governed)parameters.add(now());
+        parameters.add(now());
+        parameters.add(cursor.dispatched());parameters.add(cursor.dispatched());parameters.add(cursor.created());parameters.add(cursor.created());parameters.add(cursor.run());
+        return db.query("SELECT r.run_id,r.session_id,r.created_at,s.tenant_id,s.execution_kind,t.definition_json,"+dispatch+" AS dispatched FROM agent_run r JOIN agent_session s ON s.session_id=r.session_id LEFT JOIN agent_api_task t ON t.run_id=r.run_id"+joins+
+            " WHERE r.status='CREATED' AND r.model_not_before<=? AND "+protocols+(governed?" AND COALESCE(e.running,0)<p.max_running_runs":"")+
+            " AND ("+dispatch+">? OR ("+dispatch+"=? AND (r.created_at>? OR (r.created_at=? AND r.run_id>?)))) ORDER BY dispatched,r.created_at,r.run_id LIMIT 64",
+            (r,n)->new Candidate(r.getString("run_id"),r.getString("session_id"),r.getString("tenant_id"),r.getString("execution_kind"),r.getString("definition_json"),r.getLong("dispatched"),r.getLong("created_at")),parameters.toArray());
     }
     public Run claim(String id, String owner, long lease) {
         Run initial = run(id); if (initial == null) return null;
         java.util.function.Supplier<Run> claim=()->transaction(() -> {
-            lock(initial.sessionId()); Run current = run(id);
-            if (!current.status().equals("CREATED")) return null;
+            var sessionRow=lock(initial.sessionId()); Run current = run(id);
+            if (current==null || !current.status().equals("CREATED")) return null;
+            boolean application="API".equals(sessionRow.get("execution_kind"));
+            // A node without the API projector cannot publish the corresponding terminal.
+            if(application && !apiMaintenanceAvailable())return null;
+            if(application && expireApiTaskLocked(current.sessionId(),id))return null;
+            // Expiry is independent of this worker's model/runtime availability.
+            if(expireModelCapacityWaitLocked(current,now()))return null;
+            String mode=db.queryForObject("SELECT recovery_mode FROM agent_run WHERE run_id=?",String.class,id);
+            if(!Set.of("UNSTARTED","REPLAYABLE").contains(mode) || "REPLAYABLE".equals(mode) && current.audio()!=null && current.audio().length>0) {
+                long at=now();
+                db.update("UPDATE agent_run SET status='RECOVERY_REQUIRED',execution_epoch=execution_epoch+1,owner_id=NULL,lease_until=0,finished_at=?,updated_at=? WHERE run_id=?",at,at,id);
+                finishStages(current,"RECOVERY_REQUIRED","preparation_unknown");
+                transition(id,"CREATED","RECOVERY_REQUIRED","preparation_unknown");
+                append(current.sessionId(),ServerEvent.newBuilder().setType("run.recovery_required").setGenerationId(id).setText("Previous execution preparation is unknown; inspect task history before explicitly retrying."));
+                return null;
+            }
+            if(db.queryForObject("SELECT model_not_before FROM agent_run WHERE run_id=?",Long.class,id)>now())return null;
+            if(application && !apiTasks.getIfAvailable().executable(current.sessionId()))return null;
+            if(security!=null && !security.serviceClaimAllowed(current.sessionId())){cancelRun(current.sessionId(),id,"api_authorization_revoked");return null;}
             long at=now();if(governance!=null && !governance.canExecute(current.sessionId(),at))return null;
             at=now(); // Sample the execution lease after potentially slow quota checks.
-            db.update("UPDATE agent_run SET status='RUNNING',owner_id=?,execution_epoch=execution_epoch+1,lease_until=?,started_at=?,updated_at=? WHERE run_id=?",owner,at+lease,at,at,id);
+            db.update("UPDATE agent_run SET status='RUNNING',owner_id=?,execution_epoch=execution_epoch+1,lease_until=?,started_at=?,updated_at=?,model_not_before=0,recovery_mode='UNSTARTED' WHERE run_id=?",owner,at+lease,at,at,id);
             transition(id,"CREATED","RUNNING","worker_claimed");
             if(governance!=null)governance.dispatched(current.sessionId(),at);
             append(current.sessionId(),ServerEvent.newBuilder().setType("generation.started").setGenerationId(id).setRequestId(current.commandId()));
@@ -413,6 +514,115 @@ public class DurableStore {
         var claimed=governance==null?claim.get():governance.session(initial.sessionId(),claim);
         if(claimed!=null && observations!=null)observations.record(org.streamagent.infrastructure.observability.WorkerObservations.Stage.QUEUE,java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(Math.max(0,claimed.startedAt()-claimed.createdAt())));
         return claimed;
+    }
+    private boolean apiMaintenanceAvailable() {
+        return apiTasks!=null && apiTasks.getIfAvailable()!=null && apiEvents!=null && apiEvents.getIfAvailable()!=null;
+    }
+    /** Fence recovery before invoking policy, skills, runtime or other extensible preparation. */
+    public boolean beginExecution(Run run) {
+        Objects.requireNonNull(run);
+        return sessionTransaction(run.sessionId(),()->active(run) && db.update(
+            "UPDATE agent_run SET recovery_mode='PREPARING' WHERE run_id=? AND status='RUNNING' AND execution_epoch=? AND owner_id=? AND lease_until>? AND recovery_mode='UNSTARTED'",
+            run.id(),run.epoch(),run.owner(),now())==1);
+    }
+    /** The worker must prove the actual preparation chain has no effects before model admission. */
+    public boolean allowAutomaticReplay(Run run) {
+        Objects.requireNonNull(run);
+        return sessionTransaction(run.sessionId(),()->{
+            if(!active(run))return false;
+            var current=run(run.id());
+            if(current==null || current.text()==null || current.text().isBlank() || current.audio()!=null && current.audio().length>0)return false;
+            return db.update("UPDATE agent_run SET recovery_mode='REPLAYABLE' WHERE run_id=? AND status='RUNNING' AND execution_epoch=? AND owner_id=? AND lease_until>? AND recovery_mode='PREPARING'",
+                run.id(),run.epoch(),run.owner(),now())==1;
+        });
+    }
+    /** Zero means this run has never entered persistent model-capacity waiting. */
+    public long modelCapacityDeadline(String runId) {
+        var values=db.queryForList("SELECT model_wait_deadline FROM agent_run WHERE run_id=?",Long.class,runId);
+        return values.isEmpty()?0:values.getFirst();
+    }
+    /**
+     * Requeue only a live, effect-free attempt. The caller must additionally prove that
+     * its runtime and extensions can safely prepare context again. No model is invoked here.
+     */
+    public CapacityWaitResult deferModelCapacity(Run run,long retryAt,long generationDeadlineAt) {
+        if(run==null || retryAt<=0 || generationDeadlineAt<=0)throw new IllegalArgumentException("invalid model capacity wait");
+        Supplier<CapacityWaitResult> defer=()->sessionTransaction(run.sessionId(),()->{
+            Run current=run(run.id());long at=now();
+            if("API".equals(db.queryForObject("SELECT execution_kind FROM agent_session WHERE session_id=?",String.class,run.sessionId())) && !apiMaintenanceAvailable())return CapacityWaitResult.FENCED;
+            if(current==null || !current.sessionId().equals(run.sessionId()) || !current.status().equals("RUNNING")
+                || current.epoch()!=run.epoch() || !Objects.equals(current.owner(),run.owner()) || current.lease()<=at)
+                return CapacityWaitResult.FENCED;
+            // Service identities expire with the task deadline. Persist that terminal
+            // before the ordinary authorization check can reject the old identity.
+            if(expireApiTaskLocked(current.sessionId(),current.id()))return CapacityWaitResult.EXPIRED;
+            if(!active(run))return CapacityWaitResult.FENCED;
+            var state=db.queryForMap("SELECT output_seq,model_wait_deadline,recovery_mode FROM agent_run WHERE run_id=?",run.id());
+            if(!Set.of("UNSTARTED","REPLAYABLE").contains(state.get("recovery_mode"))
+                || current.text()==null || current.text().isBlank() || current.audio()!=null && current.audio().length>0
+                || number(state,"output_seq")!=0
+                || db.queryForObject("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?",Integer.class,run.id())>0
+                || db.queryForObject("SELECT COUNT(*) FROM agent_tool_call WHERE run_id=?",Integer.class,run.id())>0)
+                return CapacityWaitResult.UNSAFE;
+            long deadline=Math.min(at+60000L,generationDeadlineAt),previous=number(state,"model_wait_deadline");
+            if(previous>0)deadline=Math.min(deadline,previous);
+            var taskDeadline=db.queryForList("SELECT deadline FROM agent_api_task WHERE run_id=?",Long.class,run.id());
+            if(!taskDeadline.isEmpty())deadline=Math.min(deadline,taskDeadline.getFirst());
+            at=now();
+            if(expireApiTaskLocked(current.sessionId(),current.id()))return CapacityWaitResult.EXPIRED;
+            // A heartbeat can renew without taking the session lock. Recheck the
+            // live row in the UPDATE rather than rejecting from an older lease snapshot.
+            if(db.update("UPDATE agent_run SET model_wait_deadline=? WHERE run_id=? AND status='RUNNING' AND execution_epoch=? AND owner_id=? AND lease_until>?",deadline,run.id(),run.epoch(),run.owner(),at)!=1)
+                return CapacityWaitResult.FENCED;
+            if(at>=deadline){expireModelCapacityWaitLocked(current,at);return CapacityWaitResult.EXPIRED;}
+            long ready=Math.min(Math.max(at+1000L,retryAt),deadline);
+            db.update("UPDATE agent_run SET status='CREATED',execution_epoch=execution_epoch+1,owner_id=NULL,lease_until=0,finished_at=0,updated_at=?,model_not_before=?,model_wait_attempts=model_wait_attempts+1,recovery_mode='UNSTARTED' WHERE run_id=?",at,ready,run.id());
+            finishStages(current,"CREATED","model_capacity_wait");
+            transition(run.id(),"RUNNING","CREATED","model_capacity_wait");
+            append(run.sessionId(),ServerEvent.newBuilder().setType("run.requeued").setGenerationId(run.id()).setText("Shared model capacity is temporarily unavailable; queued until capacity can be retried."));
+            return CapacityWaitResult.DEFERRED;
+        });
+        return governance==null?defer.get():governance.session(run.sessionId(),defer);
+    }
+    private record CapacityWaitCursor(long deadline,String run) {}
+    private static final CapacityWaitCursor CAPACITY_WAIT_START=new CapacityWaitCursor(0,"");
+    private CapacityWaitCursor capacityWaitCursor=CAPACITY_WAIT_START;
+    /** Bounded maintenance, including when no local worker can execute the saved model policy. */
+    public synchronized int expireModelCapacityWaits(int limit) {
+        if(limit<1 || limit>256)throw new IllegalArgumentException("invalid model capacity expiry batch");
+        long at=now();var rows=capacityWaitExpiryPage(capacityWaitCursor,at,limit);
+        if(rows.isEmpty() && !capacityWaitCursor.equals(CAPACITY_WAIT_START)){
+            capacityWaitCursor=CAPACITY_WAIT_START;rows=capacityWaitExpiryPage(capacityWaitCursor,at,limit);
+        }
+        int expired=0;
+        for(var row:rows) {
+            String session=(String)row.get("session_id"),id=(String)row.get("run_id");
+            capacityWaitCursor=new CapacityWaitCursor(number(row,"model_wait_deadline"),id);
+            Supplier<Integer> expire=()->transaction(()->{
+                var kinds=db.queryForList("SELECT execution_kind FROM agent_session WHERE session_id=? FOR UPDATE SKIP LOCKED",String.class,session);
+                if(kinds.isEmpty() || "API".equals(kinds.getFirst()) && !apiMaintenanceAvailable())return 0;
+                lock(session);Run current=run(id);
+                return current!=null && current.status().equals("CREATED") && expireModelCapacityWaitLocked(current,now())?1:0;
+            });
+            expired+=governance==null?expire.get():governance.trySession(session,expire,0);
+        }
+        return expired;
+    }
+    private List<Map<String,Object>> capacityWaitExpiryPage(CapacityWaitCursor cursor,long at,int limit) {
+        return db.queryForList("SELECT run_id,session_id,model_wait_deadline FROM agent_run WHERE status='CREATED' AND model_wait_deadline>0 AND model_wait_deadline<=? AND (model_wait_deadline>? OR (model_wait_deadline=? AND run_id>?)) ORDER BY model_wait_deadline,run_id LIMIT ?",at,cursor.deadline(),cursor.deadline(),cursor.run(),limit);
+    }
+    /** Caller owns the session lock; authorization expiry must not prevent terminal maintenance. */
+    private boolean expireModelCapacityWaitLocked(Run current,long at) {
+        if("API".equals(db.queryForObject("SELECT execution_kind FROM agent_session WHERE session_id=?",String.class,current.sessionId())) && !apiMaintenanceAvailable())return false;
+        long deadline=modelCapacityDeadline(current.id());
+        if(deadline<=0 || deadline>at || !Set.of("CREATED","RUNNING").contains(current.status()))return false;
+        if(expireApiTaskLocked(current.sessionId(),current.id()))return true;
+        db.update("UPDATE agent_api_task SET error_code='MODEL_CAPACITY_WAIT_EXPIRED' WHERE run_id=? AND error_code IS NULL",current.id());
+        db.update("UPDATE agent_run SET status='FAILED',execution_epoch=execution_epoch+1,owner_id=NULL,lease_until=0,finished_at=?,updated_at=? WHERE run_id=?",at,at,current.id());
+        finishStages(current,"FAILED","model_capacity_wait_expired");
+        transition(current.id(),current.status(),"FAILED","model_capacity_wait_expired");
+        append(current.sessionId(),ServerEvent.newBuilder().setType("generation.failed").setGenerationId(current.id()).setText("Model capacity waiting exceeded the execution deadline."));
+        return true;
     }
     public boolean active(Run run) {
         if(security!=null && security.enabled()){try{security.identity(run.sessionId());}catch(ProtocolException ex){return false;}}
@@ -442,6 +652,7 @@ public class DurableStore {
     }
     public void complete(Run run, String text) {
         fenced(run,()-> {
+            var api=apiTasks==null?null:apiTasks.getIfAvailable();if(api!=null)api.complete(run,text);
             db.update("UPDATE agent_run SET status='COMPLETED',output_text=?,finished_at=?,updated_at=? WHERE run_id=?",text,now(),now(),run.id());
             finishStages(run,"COMPLETED","run_completed");
             transition(run.id(),"RUNNING","COMPLETED","execution_completed");
@@ -450,7 +661,13 @@ public class DurableStore {
         });
     }
     public void fail(Run run, String reason) {
+        fail(run,null,reason);
+    }
+    /** Persist the public error code before projecting the failure event, under the same live owner fence. */
+    public void fail(Run run, String code, String reason) {
+        if(code!=null && !code.isEmpty() && !code.matches("[A-Z][A-Z0-9_]{0,63}"))throw new IllegalArgumentException("invalid public task error code");
         fenced(run,()-> {
+            if(code!=null && !code.isEmpty())db.update("UPDATE agent_api_task SET error_code=? WHERE run_id=? AND error_code IS NULL",code,run.id());
             db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='execution_failed',finished_at=? WHERE run_id=? AND status='STARTED'",now(),run.id());
             db.update("UPDATE agent_run SET status='FAILED',finished_at=?,updated_at=? WHERE run_id=?",now(),now(),run.id());
             finishStages(run,"FAILED","execution_failed");
@@ -475,6 +692,11 @@ public class DurableStore {
         committedObservation("task.transition",to.toLowerCase(java.util.Locale.ROOT));
         if(to.equals("RUNNING"))db.update("INSERT INTO agent_run_attempt(run_id,execution_epoch,owner_id,status,reason_code,started_at) VALUES(?,?,?,'RUNNING',?,?)",id,current.epoch(),current.owner(),reason,at);
         else if("RUNNING".equals(from))db.update("UPDATE agent_run_attempt SET status=?,reason_code=?,finished_at=? WHERE run_id=? AND status='RUNNING'",to,reason,at,id);
+        // A hint only: never lock/update parent workflows while holding a child session lock.
+        if(workflowNotifications!=null && Set.of("COMPLETED","FAILED","CANCELLED","RECOVERY_REQUIRED").contains(to))
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){
+                @Override public void afterCommit(){try{workflowNotifications.committed();}catch(RuntimeException ignored){}}
+            });
     }
     private void finishStages(Run run,String status,String reason) {
         long at=now();
@@ -491,6 +713,7 @@ public class DurableStore {
             if(more)entries=new ArrayList<>(entries.subList(0,limit));
             var result=new LinkedHashMap<String,Object>();
             result.put("run_id",id);result.put("status",current.status());
+            result.put("recovery_mode",db.queryForObject("SELECT recovery_mode FROM agent_run WHERE run_id=?",String.class,id));
             result.put("recovery_attempts",db.queryForObject("SELECT recovery_attempts FROM agent_run WHERE run_id=?",Integer.class,id));
             result.put("retry_of_run",db.queryForObject("SELECT retry_of_run FROM agent_run WHERE run_id=?",String.class,id));
             result.put("entries",entries);result.put("has_more",more);
@@ -552,15 +775,24 @@ public class DurableStore {
             recovered+=transaction(()-> {
                 String session=(String)row.get("session_id"),id=(String)row.get("run_id");
                 // Keep session -> run lock order. Another worker's recovery must not wait on this session.
-                if(db.queryForList("SELECT session_id FROM agent_session WHERE session_id=? FOR UPDATE SKIP LOCKED",String.class,session).isEmpty())return 0;
+                var kinds=db.queryForList("SELECT execution_kind FROM agent_session WHERE session_id=? FOR UPDATE SKIP LOCKED",String.class,session);
+                if(kinds.isEmpty())return 0;
+                boolean application="API".equals(kinds.getFirst());
+                if(application && !apiMaintenanceAvailable())return 0;
+                // A task whose deadline has passed must expire before recovery can publish a terminal failure.
+                if(application && expireApiTaskLocked(session,id))return 1;
+                if(application && !apiTasks.getIfAvailable().executable(session))return 0;
                 long checkedAt=now();
-                var state=db.queryForList("SELECT recovery_attempts,output_seq FROM agent_run WHERE run_id=?",id);
+                var state=db.queryForList("SELECT recovery_attempts,output_seq,recovery_mode FROM agent_run WHERE run_id=?",id);
                 if(state.isEmpty())return 0;
                 Run previous=run(id);
+                boolean model=db.queryForObject("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?",Integer.class,id)>0;
+                boolean tools=db.queryForObject("SELECT COUNT(*) FROM agent_tool_call WHERE run_id=?",Integer.class,id)>0;
+                Object mode=state.getFirst().get("recovery_mode");
+                boolean preparation="UNSTARTED".equals(mode) || "REPLAYABLE".equals(mode) && (previous.audio()==null || previous.audio().length==0);
                 boolean restart=number(state.getFirst(),"recovery_attempts")<maxRestarts
-                    && number(state.getFirst(),"output_seq")==0
-                    && db.queryForObject("SELECT COUNT(*) FROM agent_tool_call WHERE run_id=?",Integer.class,id)==0;
-                String decision=restart?"requeued":maxRestarts==0?"disabled":number(state.getFirst(),"recovery_attempts")>=maxRestarts?"limit_reached":number(state.getFirst(),"output_seq")>0?"blocked_output":"blocked_tools";
+                    && number(state.getFirst(),"output_seq")==0 && !tools && !model && preparation;
+                String decision=restart?"requeued":maxRestarts==0?"disabled":number(state.getFirst(),"recovery_attempts")>=maxRestarts?"limit_reached":number(state.getFirst(),"output_seq")>0?"blocked_output":tools?"blocked_tools":model?"blocked_model":"blocked_preparation";
                 int n=db.update("UPDATE agent_run SET status='RECOVERY_REQUIRED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE run_id=? AND status='RUNNING' AND lease_until<=?",checkedAt,checkedAt,id,checkedAt);
                 if(n>0) {
                     db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='execution_lost',finished_at=? WHERE run_id=? AND status='STARTED'",checkedAt,id);
@@ -570,12 +802,12 @@ public class DurableStore {
                         committedObservation("worker.recovery.decision","requeued");
                         var priorContext=db.queryForList("SELECT provenance,context_characters,created_at FROM agent_run_context WHERE run_id=?",id);
                         if(!priorContext.isEmpty())append(session,ServerEvent.newBuilder().setType("run.context_archived").setGenerationId(id).setText(json(priorContext.getFirst())));
-                        db.update("UPDATE agent_run SET status='CREATED',owner_id=NULL,lease_until=0,finished_at=0,recovery_attempts=recovery_attempts+1 WHERE run_id=?",id);
+                        db.update("UPDATE agent_run SET status='CREATED',owner_id=NULL,lease_until=0,finished_at=0,recovery_attempts=recovery_attempts+1,recovery_mode='UNSTARTED' WHERE run_id=?",id);
                         transition(id,"RECOVERY_REQUIRED","CREATED","automatic_restart");
-                        append(session,ServerEvent.newBuilder().setType("run.requeued").setGenerationId(id).setText("Execution lease expired before committed output or tool calls; queued for automatic restart."));
+                        append(session,ServerEvent.newBuilder().setType("run.requeued").setGenerationId(id).setText("Execution lease expired before model admission, output or tool calls, with replay-safe preparation; queued for automatic restart."));
                     }else {
                         committedObservation("worker.recovery.decision",decision);
-                        append(session,ServerEvent.newBuilder().setType("run.recovery_required").setGenerationId(id).setText("Execution lease expired; automatic restart blocked by committed output, tool history, or restart limit. Inspect history before retrying."));
+                        append(session,ServerEvent.newBuilder().setType("run.recovery_required").setGenerationId(id).setText("Execution lease expired; automatic restart blocked by model admission, preparation safety, output, tool history or restart limit. Inspect history before retrying."));
                     }
                 }
                 return n;

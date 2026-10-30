@@ -24,6 +24,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TenantAdministrationTest {
     static Stream<String> databases(){return DurableStoreTest.databases();}
+
+    @ParameterizedTest @MethodSource("databases")
+    void platformCannotGrantHumanAdministrationToLegacyReservedTenants(String backend) {
+        try(var f=new DurableStoreTest.Fixture(backend)) {
+            var s=new Setup(f,true);
+            for(String tenant:List.of("api:alpha","API:ALPHA","api-control:catalog","Api-Control:catalog")) {
+                // A valid old organization/member must not bypass the boundary.
+                f.db.update("INSERT INTO agent_organization(tenant_id,revision,name,managed,enabled,updated_at) VALUES(?,1,'Legacy',1,1,0)",tenant);
+                f.db.update("INSERT INTO agent_org_member(tenant_id,user_id,revision,display_name,enabled,updated_at) VALUES(?,'alice',1,'Alice',1,0)",tenant);
+                var requested=new TenantAdministration.Grant("alice",0,true,Set.of("members"),ENVELOPE,Set.of("default"),0);
+                assertThrows(IllegalArgumentException.class,()->s.service.updateGrant(tenant,requested,"platform"));
+                assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM agent_tenant_admin WHERE tenant_id=?",Integer.class,tenant));
+                assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM agent_tenant_policy WHERE tenant_id=?",Integer.class,tenant));
+                assertTrue(s.org.organization(tenant).enabled());assertTrue(s.org.member(tenant,"alice").enabled());
+            }
+            assertTrue(s.service.grant("a","admin").enabled());
+        }
+    }
+
     static final Set<String> ENVELOPE=Set.of("runs:read","runs:execute");
     static OrganizationAccess.Role role(String id,long revision,Set<String> scopes,Set<String> agents){return new OrganizationAccess.Role(id,revision,id,true,scopes,agents,0);}
     static OrganizationAccess.Member member(String id,long revision,boolean enabled,String...roles){return new OrganizationAccess.Member(id,revision,id,enabled,Set.of(roles),0);}
@@ -168,14 +187,41 @@ class TenantAdministrationTest {
     }
 
     @ParameterizedTest @MethodSource("databases")
-    void v18UpgradePreservesExistingDataAndDoesNotAutomaticallyDelegate(String backend) {
+    void v18UpgradePreservesExistingDataAndDoesNotAutomaticallyDelegate(String backend)throws Exception {
         try(var f=new DurableStoreTest.Fixture(backend)) {
             org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).cleanDisabled(false).load().clean();org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).target("18").load().migrate();
-            f.legacyOutput(true);
-            var s=new Setup(f,false);var c=s.s.create("a","alice");var binding=s.s.attach(c);var queued=f.store.accept(binding,DurableStoreTest.command(1,"preserve"));var run=f.store.claim(queued.runId(),"worker",30000);var before=s.org.member("a","admin");
-            org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).load().migrate();assertEquals(before,s.org.member("a","admin"));assertEquals(run,f.store.run(run.id()));assertTrue(f.store.owns(binding));
-            f.legacyOutput(false);
-            assertEquals(0,s.service.grant("a","admin").revision());assertThrows(TenantAdministration.Denied.class,()->s.service.overview(s.jwt()));s.update(true,TenantAdministration.CAPABILITIES);assertNotNull(s.service.overview(s.jwt()));
+            // Seed the V18 contract directly. The current writer also journals
+            // transitions and attempts, whose tables do not exist until V34.
+            String tenant="legacy",session=UUID.randomUUID().toString(),runId=UUID.randomUUID().toString(),command=UUID.randomUUID().toString();
+            String token=UUID.randomUUID()+"-"+UUID.randomUUID(),stream="legacy_stream";long expires=System.currentTimeMillis()+300000;
+            var identity=new org.streamagent.domain.security.SessionSecurity.Identity(tenant,"alice",ENVELOPE,Map.of("display_name","Alice"),expires);
+            String identityJson=new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(identity);
+            f.db.update("INSERT INTO agent_tenant_policy(tenant_id,max_active_runs,daily_tokens,monthly_tokens,updated_at) VALUES(?,16,100000,200000,42)",tenant);
+            f.db.update("INSERT INTO agent_organization(tenant_id,revision,name,managed,enabled,updated_at) VALUES(?,1,'Legacy',1,1,42)",tenant);
+            for(String role:List.of("administrator","writer"))f.db.update("INSERT INTO agent_org_role(tenant_id,role_id,revision,name,enabled,permissions_json,allowed_agents_json,updated_at) VALUES(?,?,1,?,1,'[\"runs:read\",\"runs:execute\"]','[\"default\"]',42)",tenant,role,role);
+            for(String user:List.of("admin","alice")) {
+                f.db.update("INSERT INTO agent_org_member(tenant_id,user_id,revision,display_name,enabled,updated_at) VALUES(?,?,1,?,1,42)",tenant,user,user);
+                f.db.update("INSERT INTO agent_org_member_role(tenant_id,user_id,role_id) VALUES(?,?,?)",tenant,user,user.equals("admin")?"administrator":"writer");
+            }
+            f.db.update("INSERT INTO agent_session(session_id,token_hash,client_stream_id,client_seq,connection_epoch,created_at,tenant_id,user_id,identity_json,identity_expires_at,agent_id,connection_lease_until) VALUES(?,?,?,1,7,42,?,'alice',?,?,'default',?)",session,org.streamagent.domain.access.ApiAccess.hash(token),stream,tenant,identityJson,expires,expires);
+            f.db.update("INSERT INTO agent_command(command_id,session_id,client_seq,fingerprint,run_id) VALUES(?,?,1,?,?)",command,session,"a".repeat(64),runId);
+            f.db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,output_text,execution_epoch,owner_id,lease_until,created_at,updated_at,started_at,caller_permissions_json) VALUES(?,?,?,'RUNNING','preserve','partial output',3,'legacy-worker',?,42,43,43,'[\"runs:read\",\"runs:execute\"]')",runId,session,command,expires);
+            var run=f.store.run(runId);var before=new LinkedHashMap<String,List<Map<String,Object>>>();
+            for(String table:List.of("agent_tenant_policy","agent_organization","agent_org_role","agent_org_member","agent_org_member_role","agent_session","agent_command","agent_run"))before.put(table,f.db.queryForList("SELECT * FROM "+table+" ORDER BY 1,2"));
+            var upgrade=org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).load();int pending=upgrade.info().pending().length;
+            assertTrue(pending>0);assertEquals(pending,upgrade.migrate().migrationsExecuted);
+            before.forEach((table,rows)->{
+                var migrated=f.db.queryForList("SELECT * FROM "+table+" ORDER BY 1,2");assertEquals(rows.size(),migrated.size(),table);
+                for(int i=0;i<rows.size();i++) {var current=migrated.get(i);rows.get(i).forEach((column,value)->assertEquals(value,current.get(column),table+"."+column));}
+            });
+            var s=new Setup(f,false);
+            assertEquals(new OrganizationAccess.Member("admin",1,"admin",true,Set.of("administrator"),42),s.org.member(tenant,"admin"));
+            assertEquals(run,f.store.run(runId));f.store.authenticate(session,token,stream);
+            assertTrue(f.store.owns(new org.streamagent.infrastructure.persistence.DurableStore.Binding(session,7,2,0,0)));
+            assertEquals(0,s.service.grant(tenant,"admin").revision());String jwt=s.jwt(tenant,"admin");
+            assertThrows(TenantAdministration.Denied.class,()->s.service.overview(jwt));
+            s.service.updateGrant(tenant,new TenantAdministration.Grant("admin",0,true,TenantAdministration.CAPABILITIES,ENVELOPE,Set.of("default"),0),"platform");
+            assertNotNull(s.service.overview(jwt));
         }
     }
 

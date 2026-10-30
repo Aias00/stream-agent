@@ -28,7 +28,9 @@ V34 增加流转表、执行记录和 retry_of_run，不把旧任务的当前状
 | owner_id / execution_epoch | 记录发生时的任务执行归属和 fencing 版本 |
 | occurred_at | 数据库时间，毫秒 |
 
-恢复受阻原因细分为 lease_expired_disabled、lease_expired_limit_reached、lease_expired_blocked_output、lease_expired_blocked_tools。多个条件同时成立时按关闭自动恢复、次数、输出、工具的优先级记录一个主原因；其他事实通过输出和工具台账查看。
+恢复受阻原因细分为 lease_expired_disabled、lease_expired_limit_reached、lease_expired_blocked_output、lease_expired_blocked_tools、lease_expired_blocked_model、lease_expired_blocked_preparation。多个条件同时成立时按关闭自动恢复、次数、输出、工具、模型预留、准备模式的优先级记录一个主原因；其他事实通过输出、context / model_usage 和工具台账查看。
+
+V61 的 `agent_run.recovery_mode` 区分尚未进入准备的 `UNSTARTED`、已进入但未证明可重复的 `PREPARING`、经内置执行链检查的 `REPLAYABLE` 与历史缺少证明的 `UNKNOWN`。`blocked_preparation` 包括 PREPARING、UNKNOWN、未知模式，以及 REPLAYABLE 仍带原始音频的情况；UNSTARTED 音频允许首次执行。模式不是检查点，也不能覆盖模型、工具或输出的阻断事实。模型预留包含获准但未订阅的请求，不能用其数量推断供应商已处理次数或实际费用。
 
 创建、领取、失败、完成、取消、租约失效和自动重排均写 Run 流转。阶段状态每次更新追加 STEP 记录；失败、取消、租约失效会记录正在运行阶段的结束状态。Run 完成时尚未收到独立结束回调的阶段按 run_completed 原因收尾，这是 Run 级结束推断，不能当作独立阶段成功回执。
 
@@ -48,7 +50,9 @@ task.transition 和 worker.recovery.decision 指标在事务提交后才增加�
 
 沿用会话凭据、身份和 runs:read 校验；Run 必须属于已认证会话。默认 100 条、最多 200 条流转，使用 next_after 继续；has_more 表示当前还有记录。attempts 返回最多 200 条 execution_epoch 顺序的领取记录，与流转分页独立。每次分页读取是当前时点快照，不锁定整个跨页查询期间的状态。
 
-响应包含 run_id、status、recovery_attempts、retry_of_run、entries、attempts、next_after、has_more。attempt 包含 owner_id、execution_epoch、status、reason_code、started_at、finished_at；finished_at=0 表示未结束。当前自动恢复上限为 10 次，正常自动恢复不会接近 200 条 attempt 上限。
+响应包含 run_id、status、recovery_attempts、retry_of_run、entries、attempts、next_after、has_more；V61 另提供当前 `recovery_mode` 只读字段。attempt 包含 owner_id、execution_epoch、status、reason_code、started_at、finished_at；finished_at=0 表示未结束。当前自动恢复上限为 10 次，正常自动恢复不会接近 200 条 attempt 上限。
+
+`recovery_mode` 是当前恢复门禁，不是逐次执行日志或模型调用计数。迁移前已终态的历史任务保留新增列的默认值，不能据此推断它从未执行；核对历史调用仍需模型用量、工具台账和原有 attempt / transition。
 
 该接口只查询；Worker 恢复不依赖它。无效会话认证返回 401；已认证会话中的未知/外部 Run 或非法分页参数返回 400，与现有恢复接口一致。
 
@@ -69,4 +73,4 @@ task.transition 和 worker.recovery.decision 指标在事务提交后才增加�
 
 可观测性入口、指标语义和排障顺序见[执行可观测性](observability.md)，恢复条件见[任务恢复](task-recovery.md)。
 
-本次定向与兼容回归共 59 个不同用例通过（无跳过），包含真实子进程强杀、本地 HTTP/WS、内存及文件 H2。生产源码包边界检查和 git diff --check 通过。没有配置生产 MySQL 恢复测试，也没有重跑高并发容量或真实告警通知验收。
+早期审计实现的定向与兼容回归曾有 59 个不同用例通过（无跳过），包含真实子进程强杀、本地 HTTP/WS、内存及文件 H2；该轮没有生产 MySQL 恢复、高并发容量或真实告警通知验收。V61 的新增安全门禁与当前部署证据另见 [validation.md](validation.md)。

@@ -12,6 +12,8 @@ import java.util.*;
 @org.streamagent.bootstrap.deployment.EnabledRole("worker")
 public class ModelBudget {
     public static class Exceeded extends IllegalStateException {public Exceeded(String message){super(message);}}
+    /** Optional model work was skipped before admission so the main answer keeps its budget. */
+    public static class AuxiliarySkipped extends IllegalStateException {public AuxiliarySkipped(String message){super(message);}}
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.infrastructure.persistence.ModelUsageRetries usageRetries;
     private static final ThreadLocal<Scope> CURRENT=new ThreadLocal<>();
     static DurableStore.Run currentRun(){var scope=CURRENT.get();return scope==null?null:scope.run;}
@@ -20,10 +22,24 @@ public class ModelBudget {
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.admin.AgentConfiguration configuration;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.SessionSecurity security;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.context.Skills skills;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private ModelCapacity capacity;
     private final JdbcTemplate db;
     private final DurableStore store;
     private final ModelSettings settings;
     public ModelBudget(JdbcTemplate db,DurableStore store,ModelSettings settings){this.db=db;this.store=store;this.settings=settings;}
+    /** Worker eligibility check, before claiming a run; disabled routes still verify the shared switch. */
+    public void requireModelConfiguration(){if(capacity!=null)capacity.checkConfiguration();}
+    /** Skills.open executes before model reservation, so it must also explicitly permit replay. */
+    public final boolean replaySafeBeforeModelAdmission() {
+        return getClass()==ModelBudget.class && (skills==null || skills.replaySafeBeforeModelAdmission());
+    }
+    /** Auxiliary model work shares the current run's admission and closes its upstream before release. */
+    public Scope.Turn auxiliaryTurn(DurableStore.Run run) {
+        var scope=CURRENT.get();
+        if(scope==null || !scope.run.id().equals(run.id()) || !scope.run.sessionId().equals(run.sessionId()) || scope.run.epoch()!=run.epoch())
+            throw new IllegalStateException("auxiliary model call requires the owning run budget");
+        return scope.auxiliaryTurn();
+    }
     public Scope open(DurableStore.Run run){
         if(CURRENT.get()!=null)throw new IllegalStateException("nested model budget scope");
         var permissions=security==null?null:security.openRunPermissions(run);
@@ -33,16 +49,40 @@ public class ModelBudget {
         catch(RuntimeException ex){if(skillScope!=null)skillScope.close();if(policy!=null)policy.close();if(permissions!=null)permissions.close();throw ex;}
     }
     public static Ticket reserve(int input,int output,String kind) {
+        return reserve(input,output,kind,"default","default");
+    }
+    public static Ticket reserve(int input,int output,String kind,String route,String bucket) {
         if(input<0 || output<0 || (long)input+output>Integer.MAX_VALUE)throw new IllegalArgumentException("invalid model token reservation");
-        var scope=CURRENT.get();return scope==null?new Ticket(null):scope.reserve(input,output,kind);
+        var scope=CURRENT.get();return scope==null?new Ticket(null):scope.reserve(input,output,kind,route,bucket);
     }
     public record Usage(long input,long output){}
     public static final class Ticket {
         final String id;
         private volatile Usage reported;
         private Usage persisted;
-        private boolean sealed;
+        private boolean sealed,subscribed,terminated,retired;
+        private ModelCapacity.Permit permit;
+        private org.reactivestreams.Subscription upstream;
         Ticket(String id){this.id=id;}
+        /** The owning worker reserves once; reactive callbacks only touch this in-memory lifecycle. */
+        synchronized java.time.Duration start() {
+            // Standalone protocol adapters have no admission to reuse. Budgeted requests do.
+            if(retired || sealed || id!=null && subscribed)throw new IllegalStateException("model_request_unavailable_or_resubscribed");
+            subscribed=true;return permit==null?null:permit.remaining();
+        }
+        java.time.Duration remaining(){return permit==null?null:permit.remaining();}
+        void attached(org.reactivestreams.Subscription source) {
+            synchronized(this){if(!retired && !sealed){upstream=source;return;}}
+            source.cancel();throw new IllegalStateException("model_request_already_released");
+        }
+        synchronized void terminated(){terminated=true;upstream=null;}
+        private synchronized boolean isTerminated(){return terminated;}
+        private void release() {
+            org.reactivestreams.Subscription source;
+            synchronized(this){retired=true;sealed=true;source=upstream;upstream=null;}
+            // Never hold this monitor while JDBC runs: a Netty terminal may arrive concurrently.
+            try{if(source!=null)source.cancel();}finally{if(permit!=null)permit.close();}
+        }
         public synchronized void usage(JsonNode usage) {
             if(sealed)return;
             if(usage.path("prompt_tokens").isIntegralNumber() && usage.path("completion_tokens").isIntegralNumber() && usage.path("prompt_tokens").canConvertToLong() && usage.path("completion_tokens").canConvertToLong()) {
@@ -58,24 +98,63 @@ public class ModelBudget {
         final org.streamagent.domain.security.SessionSecurity.PermissionScope permissions;
         final org.streamagent.domain.context.Skills.Scope skillScope;
         final int maxRunTokens;
+        final long mainTurnHeadroom;
+        boolean auxiliary;
         boolean closed,finished;
         final List<Ticket> tickets=new ArrayList<>();
-        Scope(DurableStore.Run run,org.streamagent.domain.admin.AgentConfiguration.Scope policy,org.streamagent.domain.security.SessionSecurity.PermissionScope permissions,org.streamagent.domain.context.Skills.Scope skillScope){this.skillScope=skillScope;this.run=run;this.policy=policy;this.permissions=permissions;var current=org.streamagent.domain.admin.AgentConfiguration.current();maxRunTokens=current==null?settings.getMaxRunTokens():Math.min(settings.getMaxRunTokens(),current.maxRunTokens());}
-        Ticket reserve(int input,int output,String kind) {
+        Scope(DurableStore.Run run,org.streamagent.domain.admin.AgentConfiguration.Scope policy,org.streamagent.domain.security.SessionSecurity.PermissionScope permissions,org.streamagent.domain.context.Skills.Scope skillScope){
+            this.skillScope=skillScope;this.run=run;this.policy=policy;this.permissions=permissions;
+            var current=org.streamagent.domain.admin.AgentConfiguration.current();
+            maxRunTokens=current==null?settings.getMaxRunTokens():Math.min(settings.getMaxRunTokens(),current.maxRunTokens());
+            // Named routes inherit these deployment ceilings. Match CompatibleModels' effective limits.
+            int input=current==null?settings.getMaxInputTokens():Math.min(settings.getMaxInputTokens(),current.maxInputTokens());
+            int output=current==null?settings.getMaxOutputTokens():Math.min(settings.getMaxOutputTokens(),current.maxOutputTokens());
+            mainTurnHeadroom=(long)input+output;
+        }
+        Ticket reserve(int input,int output,String kind,String route,String bucket) {
             if(closed || finished)throw new IllegalStateException("model budget already finalized");
+            if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+                throw new IllegalStateException("model invocation cannot hold an outer database transaction");
+            releaseTerminated();
             var ticket=new Ticket(UUID.randomUUID().toString());
             java.util.function.Supplier<Boolean> reservation=()->store.fenced(run,()-> {
                 Long used=db.queryForObject("SELECT COALESCE(SUM(reserved_tokens),0) FROM agent_model_usage WHERE run_id=?",Long.class,run.id());
+                // Keep the check inside the fenced reservation, before tenant/model admission or usage writes.
+                if(auxiliary && used+input+output+mainTurnHeadroom>maxRunTokens)
+                    throw new AuxiliarySkipped("auxiliary model call would consume main generation budget");
                 if(used+input+output>maxRunTokens)throw new Exceeded("run token reservation budget exceeded");
                 if(governance!=null)governance.reserve(run.sessionId(),(long)input+output,store.now());
+                if(capacity!=null)ticket.permit=capacity.admit(run,ticket.id,route,bucket,(long)input+output);
                 db.update("INSERT INTO agent_model_usage(call_id,run_id,session_id,execution_epoch,kind,estimated_input_tokens,reserved_tokens,created_at) VALUES(?,?,?,?,?,?,?,?)",ticket.id,run.id(),run.sessionId(),run.epoch(),kind,input,input+output,store.now());
             });
             boolean active=governance==null?reservation.get():governance.session(run.sessionId(),reservation);
             if(!active)throw new java.util.concurrent.CancellationException("model budget fenced");
+            tickets.add(ticket);
             if(meters!=null)meters.counter("agent.model.tokens","type","reserved","kind",kind).increment(input+output);
-            tickets.add(ticket);return ticket;
+            return ticket;
         }
-        public void finish() {finished=true;for(var ticket:tickets)ticket.seal();flush();}
+        private void releaseTerminated(){releaseTickets(true);}
+        /** Called only by the worker, after its turn stream has been closed, before executing tools. */
+        public void releaseTurn(){releaseTickets(false);}
+        /** Declared before the stream resource so its cleanup follows stream cancellation. */
+        public Turn turn(){return new Turn(false);}
+        private Turn auxiliaryTurn(){
+            if(closed || finished || auxiliary)throw new IllegalStateException("auxiliary model turn unavailable");
+            auxiliary=true;return new Turn(true);
+        }
+        public final class Turn implements AutoCloseable {
+            private final boolean auxiliaryTurn;
+            private boolean released;
+            private Turn(boolean auxiliaryTurn){this.auxiliaryTurn=auxiliaryTurn;}
+            @Override public void close(){if(!released)try{releaseTurn();}finally{if(auxiliaryTurn)auxiliary=false;released=true;}}
+        }
+        private void releaseTickets(boolean terminatedOnly) {
+            RuntimeException failure=null;
+            for(var ticket:tickets)if(!terminatedOnly || ticket.isTerminated())try{ticket.release();}
+                catch(RuntimeException ex){if(failure==null)failure=ex;else failure.addSuppressed(ex);}
+            if(failure!=null)throw failure;
+        }
+        public void finish() {finished=true;for(var ticket:tickets)ticket.seal();releaseTurn();flush();}
         public void flush() {
             if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("usage flush requires committed standalone writes");
             for(var ticket:tickets) {
@@ -91,7 +170,8 @@ public class ModelBudget {
             for(var ticket:tickets)ticket.seal();
             CURRENT.remove();
             RuntimeException failure=null;
-            try{if(skillScope!=null)skillScope.close();}catch(RuntimeException ex){failure=ex;}
+            try{releaseTurn();}catch(RuntimeException ex){failure=ex;}
+            try{if(skillScope!=null)skillScope.close();}catch(RuntimeException ex){if(failure==null)failure=ex;else failure.addSuppressed(ex);}
             try{if(policy!=null)policy.close();}catch(RuntimeException ex){if(failure==null)failure=ex;else failure.addSuppressed(ex);}
             try{if(permissions!=null)permissions.close();}catch(RuntimeException ex){if(failure==null)failure=ex;else failure.addSuppressed(ex);}
             try{flush();}catch(RuntimeException ex){

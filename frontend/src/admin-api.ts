@@ -21,6 +21,33 @@ export interface AgentConfiguration {
   maxToolCalls: number;
   maxToolRetries: number;
   updatedAt: number;
+  processors?: ProcessorPlan | null;
+}
+
+export type ProcessorKind = "CONTEXT" | "MODEL" | "TOOL_POLICY" | "RESULT";
+export interface ProcessorBinding {
+  kind: ProcessorKind;
+  id: string;
+  version: string;
+  config: Record<string, unknown>;
+}
+export interface ProcessorPlan { bindings: ProcessorBinding[] }
+export interface ExecutionProcessor {
+  id: string;
+  version: string;
+  kind: ProcessorKind;
+  description: string;
+  configSchema: Record<string, unknown> | null;
+}
+export interface ProcessorCatalog {
+  items: ExecutionProcessor[];
+  nextCursor: string | null;
+}
+export interface AgentValidation {
+  agentId: string;
+  revision: number;
+  processorPlanSha256: string | null;
+  processorCount: number;
 }
 
 export interface Overview {

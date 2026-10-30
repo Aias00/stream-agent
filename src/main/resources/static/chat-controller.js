@@ -47,9 +47,8 @@ export class ChatController {
       onEvent:async event => {
         if(this._stopped || this._client.authRequired && !this._account)return;
         if (event.type === 'generation.cancelled') {
-          this._cancelled.add(event.generation_id);
+          this._cancelled.add(event.generation_id || event.run_id);
           this._clearPlayback();
-          await this._client.discardAudio(event.generation_id);
         }
         if (event.type === 'error') this._report(new Error(event.text));
         this._pumpPlayback();
@@ -494,6 +493,11 @@ export class ChatController {
     this._playAt = 0;
   }
 
+  _audioCancelled(generation) {
+    const state=this._client.state;
+    return this._cancelled.has(generation) || state?.discarded?.[generation] || state?.runs?.some(run=>run.id===generation && run.status==='CANCELLED');
+  }
+
   async _pumpPlayback() {
     const client = this._client, context = this._playbackContext;
     if (this._stopped || client.stopped || this._switching || client.transitioning || client.authRequired && !this._account || this._pumping || context?.state !== 'running' || !client.state) return;
@@ -501,14 +505,14 @@ export class ChatController {
     const epoch = this._playbackEpoch;
     try {
       for (const meta of client.state.audio_pending) {
-        if (this._playing.has(meta.seq) || this._cancelled.has(meta.generation)) continue;
+        if (this._playing.has(meta.seq) || this._audioCancelled(meta.generation)) continue;
         if (this._playAt - context.currentTime > 1) break;
         const record = await client.audio(meta.seq);
         if (epoch !== this._playbackEpoch || this._stopped) return;
+        if (this._audioCancelled(meta.generation) || !client.state.audio_pending.some(audio => audio.seq === meta.seq)) continue;
         if (!record) throw new Error('本机音频缓存缺失，不能跳过播放游标');
         const view = new DataView(record.bytes), buffer = context.createBuffer(1,record.length/2,24000), samples = buffer.getChannelData(0);
         for (let i = 0; i < samples.length; i++) samples[i] = view.getInt16(i*2,true)/32768;
-        if (this._cancelled.has(meta.generation) || !client.state.audio_pending.some(audio => audio.seq === meta.seq)) continue;
         const source = context.createBufferSource();
         source.buffer = buffer;
         source.connect(context.destination);

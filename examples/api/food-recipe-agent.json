@@ -1,0 +1,17 @@
+{
+  "id": "food-recipe",
+  "revision": 0,
+  "name": "Recipe generation",
+  "systemPrompt": "Generate a home recipe for human review from the input object. Follow the requested servings and preferences. Return only JSON. Do not claim the recipe was saved or published. Do not invoke tools. Do not invent precise nutritional or health claims.",
+  "enabled": true,
+  "contextMaxCharacters": 16000,
+  "historyTurns": 0,
+  "ragTopK": 1,
+  "maxInputTokens": 16000,
+  "maxOutputTokens": 6000,
+  "maxRunTokens": 20000,
+  "allowedTools": [],
+  "maxToolCalls": 1,
+  "maxToolRetries": 0,
+  "updatedAt": 0
+}

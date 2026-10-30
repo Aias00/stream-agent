@@ -1,6 +1,88 @@
 # 执行链路可观测性与任务指标
 
-AI 专用观测已增加逐次 Provider 请求的 generation、Agent / tool / retriever 类型和可选正文脱敏，通过 OTLP 接入 Langfuse；配置和验收边界见 [Langfuse 接入](langfuse.md)。
+AI 专用观测包括逐次 Provider 请求的 generation、Agent / tool / retriever 类型和可选正文脱敏；应用 API 另已关联受理、排队、输出持久化、SSE 订阅与可选业务 ACK，通过 OTLP 接入 Langfuse。完整任务 metadata、各交付边界、配置和验收限制见 [Langfuse 接入](langfuse.md#应用任务的工程内追踪契约)。
+
+## Worker 领取唤醒
+
+`agent_worker_wakeup_total{source="local|redis",outcome="..."}` 来自 `WorkerNotifications` 的 `agent.worker.wakeup` counter。`local/received` 表示本进程提交或名额释放产生提示，不保证本机有 Worker、已领取或已经开始执行；`local/signal_error` 表示本地通知回调失败。Redis 的 `published/received/subscribed` 分别表示发布完成、收到合法 ready 提示和订阅建立；`publish_error/subscription_error/dropped` 记录故障或有界发布器拒绝。它们都不是业务任务计数，不应相加当作吞吐量。
+
+唤醒只促使 Worker 扫描 SQL 队列，不含 task/用户/正文，也不替代租约、权限或公平准入。启动与周期扫描保留，Redis 故障不等于队列丢失；执行进度仍结合 `agent_worker_active`、持久任务状态、排队时延和数据库等待判断。当前没有新增 Worker 通知可用性 gauge，不能把原生 Redis 输出链路的 available 指标解释为此通知通道状态。
+
+V60 的模型容量等待沿用 `CREATED` / 应用 `QUEUED`，因此总排队数同时包含首次排队与等待重试。`agent_run.model_not_before` 表示最早可再次领取时间，`model_wait_deadline` 表示不可延长的绝对期限，`model_wait_attempts` 是已提交的等待次数；历史任务默认为 0。逐 Run 的 attempt / transition 以 `model_capacity_wait` 记录退回队列，以 `model_capacity_wait_expired` 记录等待失败；这些写入与公开事件在同一事务提交。
+
+`agent.model.wait` 的固定 outcome 为 `deferred` / `unsafe` / `fenced` / `expired`，只记录 Worker 尝试持久等待的结果；安全声明检查前拒绝的请求和后台过期扫描不计入此 counter。`agent.task.capacity_wait` span 对应这次持久转换，重排成功的执行 attempt 不标为模型执行错误；恢复扫描另带 `capacity_wait.expired` 数量。指标不包含租户、Run 或容量组标签，完整状态仍以数据库与任务事件为准。
+
+排查时先看上述持久字段与原 API deadline，再对照 `agent.model.admission` 的 concurrency_limited / rpm_limited / tpm_limited 计数和 `agent_models_permits` 快照。容量拒绝次数可以多于任务数，也不代表供应商收到请求；业务端收到 `task.queued` 后继续追踪原 task。等待终态错误码为 `MODEL_CAPACITY_WAIT_EXPIRED`，原 API deadline 到期优先 `TASK_DEADLINE_EXCEEDED`。即使本机模型策略漂移暂停领取，独立超时维护仍须推进；唤醒提示不保证任务已经到时或获准。当前未增加等待专用仪表盘与分位数，不能从 attempt 次数推导实际模型首 Token 延迟。
+
+## 首文本与 SSE 交付延迟
+
+首个 SSE 心跳或角色帧不等于首个可展示文本。Worker 对每次实际 chat 请求记录第一个非空文本，对每个执行 epoch 记录第一个成功提交的文本输出；工具调用但没有文本、失败且没有文本的请求不产生零耗时样本。
+
+| Prometheus 直方图 | 计时范围 |
+|---|---|
+| `agent_first_output_latency_seconds{stage="model_first_text"}` | 每次模型请求开始到首个非空文本到达，包含本机到模型端的请求和传输等待 |
+| `agent_first_output_latency_seconds{stage="first_text_to_commit"}` | 当前执行 attempt 收到首个文本，到首个通过 fencing 的文本输出事务成功返回 |
+| `agent_api_events_first_preview_delivery_seconds{mode="live"}` | 订阅打开后新增的首条预览，从数据库事件创建到 Gateway 向响应流水线交付该事件 |
+| `agent_api_events_first_preview_delivery_seconds{mode="replay"}` | 订阅打开时已存在的首条预览，单独统计历史重放的年龄 |
+
+直方图导出 `_bucket`、`_count`、`_sum`。前两段采用本机单调时钟；SSE 段使用共享数据库时钟计算事件年龄，再用 Gateway 单调时钟累计本机等待，避免直接相减不同主机的系统时钟。事件创建时间早于事务提交，因此 SSE 段包含该事务剩余时间，不能与首文本持久化耗时简单相加。SSE 交付点是服务端 `onNext`，包含本地背压等待，但不包含代理缓冲、网络传输或浏览器渲染。要测用户实际首屏，业务端仍需记录自身收到和展示时间。
+
+例如，按 stage 查看五分钟 P95（将 `0.95` 改为 `0.50` 查看 P50）：
+
+```promql
+histogram_quantile(0.95, sum by (le, stage) (rate(agent_first_output_latency_seconds_bucket[5m])))
+histogram_quantile(0.95, sum by (le) (rate(agent_api_events_first_preview_delivery_seconds_bucket{mode="live"}[5m])))
+```
+
+多个独立环境应先用 job / cluster 筛选；无样本不代表耗时为零。上述直方图是本进程观测，重启归零，不替代数据库任务历史。Worker 使用 `operation=first_output` 日志记录 model_request、model_first_text、first_text_received、first_text_committed；通过 trace_id、run_id、session_id、execution_epoch、model_request 关联单次任务。Gateway 使用同一 operation 和 `stage=sse_first_preview`，记录 task_id、event_seq、mode 与交付时间，可通过任务记录关联 Run。日志不含正文或凭据，也不把这些 ID 放入指标标签。原有 `agent_run.first_output_at` 和任务汇总接口语义保持不变。
+
+API 通知使用以下逐进程指标：
+
+| 指标 | 含义 |
+|---|---|
+| `agent_api_events_wakeup_total{source,outcome}` | 本地 / Redis 通知接收、发布、丢弃及订阅 / 发布错误；一次提交可能在本地和 Redis 各计一次，不能视作任务数 |
+| `agent_api_events_read_total{trigger}` | initial / page / wakeup / fallback 触发的日志读取尝试 |
+| `agent_api_events_subscribers` | 本机活动通知观察者，最多 128 |
+| `agent_api_events_publish_pending`、`agent_api_events_publish_active` | 合并后的待发布任务数与正在发布数；等待最多 256，发布最多 1 |
+| `agent_api_events_redis_subscribed` | 本机 Gateway 是否已订阅 Redis 通知；Worker 或未启用 Redis 时为 0 |
+| `agent_api_stream_frame_rejected_total` | 编码后完整 SSE 帧超过字节预算的拒绝次数，跨 DataBuffer 仍累积 |
+| `agent_api_stream_transport_pending_bytes` | 本机所有受保护 SSE 响应中，已交给 Netty 而 promise 尚未完成的正文总字节数 |
+| `agent_api_stream_transport_closed_total{reason}` | 因 `pending_bytes/write_stall/write_failure` 关闭响应的次数，不表示 Worker 任务失败 |
+
+通知故障不改变已提交任务状态；Gateway 继续从同一 SQL 游标每 250ms 回退读取。排查延迟时，先比较模型首文本与持久化，再看 live 预览交付、fallback 比例和数据库等待；不要把历史 replay 年龄当作实时生成延迟。完整配置及冻结版本语义见[执行配置](application-api.md#模型绑定与执行配置)。
+
+出现 pending_bytes 或 write_stall 关闭时，检查业务后端是否持续读取、代理缓冲及网络写入是否停滞；这些指标不测浏览器消费速度。pending gauge 只计尚未完成的正文，不包含内核/TLS 缓冲和上游预取，也不是总连接内存。write_stall 检查所有尚未完成的 headers/body/trailer promise，因此正文 pending 为 0 仍可能因头部或尾部写入停滞关闭；无未完成写入、仅等待模型内容时不触发此超时。帧拒绝可能发生在响应头提交后，因此客户端可能只看到断流；保留最后已处理的完整事件游标重连，同帧持续失败时改查任务和结果并核对字节预算。
+
+V40 的终态公共事件保留默认对 v2 开启 7 天，对 v1 默认关闭。`event_floor` 是已删除最高序号，`events_expires_at` 是持久化的最早清理时间；分页删除会让实际清空稍晚于截止。`410 EVENT_HISTORY_EXPIRED` 表示请求游标落入已删除范围，不是执行失败；应取任务/结果快照，不重提任务。清理不删原生审计、任务或幂等，慢订阅也不延长期限；本轮尚未新增保留清理专用指标，诊断以持久水位和固定错误码为准。默认值、历史升级宽限和暂停规则见[事件保留配置](application-api.md#sse-字节预算与事件保留)。
+
+V59 的[上下文正文保留策略](context-resources.md#可配置的正文回收)使用独立指标，不能与公共事件裁剪混用。仅 Worker / all 角色执行维护，默认两种 TTL 均为 0，不扫描；启用后先通过 `mode="dry_run"` 观察资格，再允许实际回收。
+
+| Prometheus 指标 | 含义 |
+|---|---|
+| `agent_api_context_cleanup_scanned_total{mode}` | 本轮检查资源数的累计值，包含被跳过或失败的候选 |
+| `agent_api_context_cleanup_eligible_total{mode}` | 满足当前保留条件的累计观察数；dry-run 重扫同一资源会重复计数 |
+| `agent_api_context_cleanup_purged_total{mode}` | 已提交正文清空的资源数，dry-run 不增加 |
+| `agent_api_context_cleanup_purged_bytes_total{mode}` | 已提交回收正文的原始 UTF-8 字节数，不等同于数据库文件缩小量 |
+| `agent_api_context_cleanup_skipped_total{mode}` | 锁忙、资源已变化等跳过次数，由后续扫描重新检查 |
+| `agent_api_context_cleanup_failed_total{mode}` | 扫描或单资源事务失败次数，不包含未提交的回收量 |
+
+这些计数只按 `mode=dry_run|apply` 分类，属于进程累计观测，重启归零；没有资源、应用或租户标签。`scanned` / `eligible` 不是去重库存，跨轮或跨副本累加不能推算资源总数。实际资源状态以 GET 的 `deleted`、`body_retained`、`purged_at` 为准；墓碑、引用和元数据配额仍保留。失败计数持续上升时结合数据库健康和锁竞争检查，当前未新增专用告警规则或自动启用清理。
+
+## 原生 WebSocket / gRPC 背压
+
+原生 Session 链路独立于应用 SSE。新增指标使用固定类别，不将用户、Session、Run 或连接 ID 作为标签：
+
+| 指标 | 含义 |
+|---|---|
+| `agent_operations_total{operation="runtime.grpc_backpressure",outcome="ready_timeout"}` | Runtime 的响应方向持续 `isReady=false` 超时，关闭该 RPC |
+| `agent_operations_total{operation="runtime.grpc_backpressure",outcome="event_too_large"}` | 单个持久 protobuf 事件超过未确认字节窗口，关闭该 RPC并保留日志 |
+| `agent_gateway_ws_frame_rejected_total` | Gateway 在有界 UTF-8 / 二进制编码阶段拒绝过大 payload |
+| `agent_gateway_ws_transport_pending_bytes` | 本进程受保护 WS 中，已进入网络写入处理器且 write promise 未完成的 payload 总字节数 |
+| `agent_gateway_ws_transport_closed_total{reason}` | WS 网络层以 `frame_bytes/pending_bytes/write_stall/write_failure` 分类的关闭次数 |
+
+gRPC `isReady` 只证明当前 API 可继续提交消息，不证明网络或浏览器已消费；业务 ACK 字节窗口按实际 `onNext` 后尚未确认的持久 protobuf 计数，保留原 32 条上限。WebSocket pending 指标则按实际编码 payload 统计，音频的 72 字节应用协议头计入，不含 WebSocket framing、内核、socket、TLS 缓冲，以及 Netty sender 有限预取中尚未进入写入处理器的已编码帧。旧 protobuf 队列在编码交接时扣减；这些独立预算没有共享预留，不能当作总连接内存硬上限。零字节控制帧仍可有未完成写入，所以 pending bytes 为 0 时也可能触发 write_stall。
+
+这些关闭不等于 Run 失败或取消。排查时先区分 Runtime readiness、业务 ACK、WS 编码帧和网络写入哪个限制触发，再看该连接的恢复和任务终态；不要通过更换 command_id 或重建任务恢复传输。断线客户端重放已提交事件，已有鉴权、连接 epoch 与快照恢复仍生效。连接名额可能等在途串行工作结束后才归还，相关 `agent_runtime_connection_slots_inuse` 与 release 指标沿用原语义。配置与确认层级见[连接治理](connection-governance.md#双向流控)；本轮没有据此宣称通过目标环境连接容量验收。
 
 ## 任务流转与恢复观测
 
@@ -9,7 +91,7 @@ AI 专用观测已增加逐次 Provider 请求的 generation、Agent / tool / re
 | 指标 / 追踪 | 含义 |
 |---|---|
 | agent_operations_total{operation="task.transition",outcome} | 当前进程成功提交的 Run 状态变化次数，outcome 为小写状态；包含自动重排的中间 RECOVERY_REQUIRED，不等于待处理积压 |
-| agent_operations_total{operation="worker.recovery.decision",outcome} | 成功提交的恢复决策次数，outcome 只取 requeued / disabled / limit_reached / blocked_output / blocked_tools |
+| agent_operations_total{operation="worker.recovery.decision",outcome} | 成功提交的恢复决策次数，outcome 只取 requeued / disabled / limit_reached / blocked_output / blocked_tools / blocked_model / blocked_preparation |
 | agent_operations_total{operation="worker.recovery.scan",outcome} | 扫描结束次数，success 包含空扫描，error 表示扫描异常；扫描中已提交部分任务后发生异常时，已提交决策仍保留 |
 | agent_operation_duration_seconds{operation="worker.recovery.scan",outcome} | 扫描耗时直方图；Trace 的 recovery.processed 属性记录本次成功扫描处理数，不增加指标标签 |
 | agent_tasks_persisted{status="RECOVERY_REQUIRED"} | 当前仍需核对的任务数，来自持久汇总；不要用状态变化速率推导当前积压 |
@@ -18,6 +100,8 @@ AI 专用观测已增加逐次 Provider 请求的 generation、Agent / tool / re
 扫描 span 没有具体 Run 父级，是 Worker 的周期运维操作；任务实际重新执行仍沿用持久 traceparent，并使用新的 execution.epoch 属性区分 attempt。扫描失败日志使用既有脱敏异常诊断。无客户端在线也会恢复；查询接口不会启动扫描。
 
 恢复决策和状态计数在事务提交后增加，重启会归零且存在提交后计数前的故障窗口；准确历史以数据库为准。标签不使用 Run、会话、租户、owner、异常正文或动态阶段名。
+
+`blocked_model` 表示整个 Run 已有持久模型预留，即使没有输出也禁止自动从头执行；它不能证明供应商收到请求或已经计费。`blocked_preparation` 表示执行准备缺少可重放证明，包含 PREPARING、UNKNOWN、未知模式和带原始音频的 REPLAYABLE。`UNSTARTED` 表示尚未进入预算与扩展执行，包括未执行的音频；`REPLAYABLE` 也必须同时通过模型、工具、输出和次数检查。多个条件同时存在时按关闭、次数、输出、工具、模型、准备顺序只记录一个主原因。
 
 排障可依次查看：
 
@@ -81,6 +165,10 @@ AgentLoginCleanupFailures 按 job / instance / table 的五分钟失败速率大
 
 当前链路为 `agent.gateway.command → agent.runtime.command → agent.run → agent.stage.asr / llm / tts`。命令在 Gateway 创建 span，W3C traceparent 通过 protobuf ClientEvent 传递，Runtime 的接受命令 span context 与 Run 同事务保存。Worker 即使晚于连接关闭才领取任务，也从持久 context 创建子 span；异步线程、任务排队和输出重放不会丢掉关联关系。
 
+应用 API v1 / v2 使用 `agent.api.submit` 持久 parent，关联 `agent.task.queue`、`agent.run`、聚合 `agent.task.output`、`agent.task.complete / fail`，以及每次订阅的 `agent.api.events` 和可选 `agent.api.ack`。幂等重试额外关联 `agent.api.submit.replay`，不覆盖原 parent。任务 metadata 随工程内执行阶段与异步模型上下文传递；SSE 统计止于响应 Publisher 交付，ACK 结果以事务提交为准，均不推断外部业务实际完成。具体字段和旧任务缺少 parent 的限制见[工程内任务追踪契约](langfuse.md#应用任务的工程内追踪契约)。
+
+v3 三模式使用 `agent.execution.submit` 作为父级，节点经 `agent.workflow.dispatch` 进入同一子任务链路；用 `workflow.id` 关联整次执行，`workflow.node_id / node_kind / round` 区分静态节点、规划和委派。`execution.mode` 标明执行模式。父级没有独立模型调用；父级进度订阅与 ACK 复用 `agent.api.events` / `agent.api.ack`，`delivery.transport=sse|websocket` 区分传输；详见[三模式追踪](langfuse.md#三种执行模式的关联)。
+
 采样关闭只影响导出，合法 trace context 仍可关联。无效 context 被忽略，不采信全零 trace / span ID。重复命令可以产生新的接入 span，但不重写原任务的持久 context，也不重复创建任务。显式 run.retry 创建新 Run 与新执行 span；此前中断的 Run 保持其状态及追踪记录。Worker 的有条件自动重排沿用原 Run，下一次领取使用新 execution_epoch 和新执行 span，逐次历史见状态审计。
 
 阶段回调只入有界生产链路的信号队列，由协作式 Worker 记录阶段状态与 span，避免 Reactor 取消中断 JDBC。阶段 span 起点取实际回调时间，包含等待第一段模型输出的时间。传输 ACK / heartbeat 不创建逐包业务 span，避免按 token 生成追踪数据。当前 trace 覆盖任务和模型阶段；RAG、工具、MCP、Sandbox 已接入同一追踪框架。
@@ -114,7 +202,7 @@ Worker 执行失败时额外记录异常类型、根因类型、SQLState / 数�
 
 `GET /api/admin/tasks/summary?since=<epoch_ms>&until=<epoch_ms>` 需要 `X-Admin-Key`。只有配置 AGENT_ADMIN_KEY 才启用；未配置返回 404，错误密钥返回 401。时间范围按 Run.created_at 过滤，since 包含、until 不包含，状态为查询时当前状态。接口不返回 prompt、音频或凭证。
 
-Actuator 仅暴露 health 与 prometheus。`/actuator/health/liveness` 检查存活；`/actuator/health/readiness` 检查应用就绪、数据库与 gRPC。Gateway 检查到 Runtime 的通道状态，Runtime 检查本地 gRPC 服务，Worker 无通道时该项正常；readiness 不替代内部 RPC 鉴权或业务调用验收。Redis 是可丢失的缓存，故障回源，因此不作为 readiness 失败条件。health 不暴露详细连接信息。数据库检查失败时 readiness 返回 503，liveness 独立保持进程存活，避免数据库故障引发全体应用重启；数据库恢复后健康检查可再次通过。`ReadinessFailureTest` 通过可控 DataSource 连接失败验证这一转换，未模拟连接池耗尽、慢查询或网络黑洞；探针周期、超时及 JDBC 等待上限仍须按目标环境联合验收。
+Actuator 仅暴露 health 与 prometheus。`/actuator/health/liveness` 检查存活；`/actuator/health/readiness` 检查应用就绪、数据库与 gRPC。Gateway 通过标准 gRPC Health/Check 验证 Runtime 的 SessionService，复用内部鉴权与 mTLS，500ms 总期限内允许冷连接/IDLE 恢复；READY 通道若密钥错误或服务不可用仍判为 DOWN。Runtime 检查本地 gRPC 服务，Worker 无通道时该项正常；readiness 不替代业务调用验收。分角色升级需先升级 Runtime 的 Health 服务，再升级 Gateway。默认 `AGENT_REDIS_REQUIRED=false` 时，Redis 故障回源，不影响 readiness；显式启用原生实时交付的 required 模式时，`redisDelivery` 检查失败会影响就绪。新增 API SSE 通知自身始终保留 SQL 回退，不增加就绪失败条件。health 不暴露详细连接信息。数据库检查失败时 readiness 返回 503，liveness 独立保持进程存活，避免数据库故障引发全体应用重启；数据库恢复后健康检查可再次通过。`ReadinessFailureTest` 通过可控 DataSource 连接失败验证这一转换，未模拟连接池耗尽、慢查询或网络黑洞；探针周期、超时及 JDBC 等待上限仍须按目标环境联合验收。
 
 默认 HTTP 仍只监听 loopback，管理端点与应用共用端口。部署时设置独立 MANAGEMENT_SERVER_PORT / MANAGEMENT_SERVER_ADDRESS，管理端口仅允许内部采集网络访问；不要把 Prometheus 与健康之外的 Actuator 管理 API 放到公网。全局汇总密钥通过环境 / Secret 注入，不写入镜像和仓库。
 
@@ -219,3 +307,40 @@ Kubernetes Pod 发现示例已配置 `rule_files: [/etc/prometheus/alerts.yml]`�
 `AgentDatabasePoolWaiting` 在单实例、单 Hikari 池的 `hikaricp_connections_pending > 0` 持续五分钟时告警。保留 job / instance / pool 标签，健康副本或另一个空闲池不会掩盖持续排队；短暂等待或中途清空会重置等待时间。它不要求已经出现连接超时，因此能补充 `AgentDatabaseUnavailableResponses` 的失败响应信号。
 
 告警表示每次观测都有请求等待连接，不表示同一个请求等了五分钟，也不等同于 SQL 错误或租户额度耗尽。结合 active / max、获取耗时、慢 SQL、锁等待、数据库 CPU / IO 和发布副本数检查原因，再核对连接预算；直接扩大池可能加重数据库压力。指标缺失不由本规则判断，抓取失败另由 AgentScrapeUnavailable 覆盖。默认五分钟只作为初始运行阈值，目标环境需结合请求期限与负载调整；时间序列回归不证明真实通知已投递。
+
+## macOS 外置卷访问观测
+
+`scripts/observe-volume-access.py` 用于排查“`cd` / `stat` 成功，但 `ls` 或文件打开返回 `EPERM`”的系统访问问题。它独立于 Java 服务，不会自动修复权限、重启服务或改变 TCC 配置。
+
+通过控制脚本启动：
+
+```sh
+python3 scripts/volume-access-observerctl.py start
+```
+
+控制脚本将运行代码复制到系统盘的 `~/Library/Application Support/stream-agent/volume-access-observer/runtime/`，随后每 60 秒采样。默认检查 `/Volumes/data/stream-agent/README.md` 和 `/Volumes/data/interview/README.md`；可以重复传入 `--target /absolute/path/to/file` 指定其他已知文件。后台进程只持续到被停止或系统重启，不安装开机启动项。重启后需要再次执行 `start`。
+
+每次采样分别记录目录遍历、目录列举、属性读取和文件只读打开的结果及 errno，并收集 UTC / monotonic 时间、启动时间、探针 PID、祖先进程名称、磁盘可用空间、文件描述符使用量和自身限制。文件探针只读取一个字节来验证访问，不保存正文或目录条目名称，也不主动采集环境变量、完整命令行或应用凭据。探针与外部诊断命令有超时和输出上限，避免访问卡住时拖死整个观察器。
+
+首次失败立即保存事件；持续失败最多每 15 分钟再次取证，恢复则记录 `recovered`。失败事件尝试附带最近两分钟的相关内核 / TCC 日志，记录命令失败、超时和截断情况。日志可能被系统脱敏或拒绝读取，缺少授权日志不等于没有策略拒绝。系统盘可用空间不足 1 GiB 时跳过较大的日志采集。
+
+默认样本日志最多保留三个 5 MiB 文件，事件最多保留十份；输出目录权限为 `0700`、文件为 `0600`，拒绝输出路径中的符号链接，并限制状态保存在系统 Data 卷。这里只做本机取证，不发送外部通知；系统日志中的应用名和路径仍属于本地诊断资料。
+
+外置盘不可读时，仍可从系统盘查看状态、现场取证和停止观察器：
+
+```sh
+observer_ctl="$HOME/Library/Application Support/stream-agent/volume-access-observer/runtime/volume-access-observerctl.py"
+python3 "$observer_ctl" status
+python3 "$observer_ctl" snapshot
+python3 "$observer_ctl" stop
+```
+
+**后台观察器成功，只能证明观察器自身的访问上下文正常。** 它不能证明另一个 Codex、SSH 或应用进程也有相同授权。故障发生时，应在出现问题的那个终端执行 `snapshot`，让探针继承该终端的执行上下文；输出保存到独立的 `manual/snapshot-*` 目录，最多保留五次，不覆盖后台状态。子进程的责任归属仍可能由 macOS 的规则决定，应以同一时间、PID、boot 信息和授权日志关联，而不是仅凭父进程名称归因。
+
+如果整个系统盘也无法写入，或者观察器自身被终止，本机文件采样不能保证留下证据。`status` 中的最近采样时间和进程状态应一起检查，旧的 `ok` 不代表此刻仍然正常。
+
+回归测试：
+
+```sh
+python3 scripts/volume-access-observer.test.py
+```

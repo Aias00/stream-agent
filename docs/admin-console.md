@@ -1,5 +1,7 @@
 # 管理后台与多个 Agent
 
+V53 源码新增[应用后端委派与连接登记](application-delegations.md)：按应用固定用户声明及授权范围，执行 / 人工回复复核失效；连接仅引用部署目录，尚未增加业务 HTTP / 写入适配器。当前运行服务仍是 V51。
+
 管理页面位于 `/admin/`，聊天页面提供“管理后台”入口。后台可以管理多个 Agent、组织成员与角色、查看租户与用户目录、设置权限上限与租户配额、阻断身份，以及查看操作审计。后台默认关闭，没有内置管理员密码、公开测试密码或自动创建的生产账号。
 
 ![管理后台实际页面，模拟模型与匿名聊天部署](images/admin-console.png)
@@ -36,7 +38,7 @@ docker compose up -d --build --wait --wait-timeout 300
 | `AGENT_ADMIN_COOKIE_SECURE` | `true` | 管理会话 Cookie 标记 Secure；HTTP 开发须显式关闭 |
 | `AGENT_ADMIN_PUBLIC_ORIGIN` | 空 | 未设置时匹配请求自身 Origin；设置后只接受该准确外部 Origin |
 
-多 Gateway 部署共享数据库和相同管理配置。示例分布式 Nginx 与 Kubernetes Ingress 默认不开放 `/api/admin`；启用后台后仍需通过受控管理入口配置准确路由、TLS 与 Origin，不要把所有运维接口一起放开。管理域名必须同时提供页面资源与 `/api/admin/console`，保证 Cookie 与 CSRF 同源。
+多应用 Gateway 部署共享数据库和相同管理配置。示例分布式 Nginx 默认阻断 `/api/admin` 和 `/actuator`；Kubernetes Gateway API 公共 `HTTPRoute` 也不发布这两类接口及 `/admin/` 页面。启用后台后仍需通过受控管理入口配置准确路由、TLS 与 Origin，不要把所有运维接口一起放开。管理域名必须同时提供页面资源与 `/api/admin/console`，保证 Cookie 与 CSRF 同源。Kubernetes 入口与转发头信任边界见[分布式部署](distributed-deployment.md)。
 
 ## 管理会话与浏览器安全
 
@@ -55,8 +57,17 @@ docker compose up -d --build --wait --wait-timeout 300
 | 路径 | 方法与用途 |
 |---|---|
 | `/login`、`/session`、`/logout` | POST 登录、GET 恢复管理会话与内存 CSRF、POST 退出 |
+| `/integrations/execution-definitions`、`/integrations/execution-definitions/{id}/versions/{version}` | GET 版本目录、POST 不可变三模式发布、PUT 启停；要求统一执行开关 |
+| `/integrations/execution-drafts`、`/execution-drafts/{id}` 及其 `/preflight`、`/publish`、`/archive`、`/diff` | 草稿摘要 / 明细、CAS 保存、预检、原子发布、归档及版本差异；子路径同属 integrations 前缀 |
+| `/integrations/clients/{id}/execution-bindings`、`/{name}`、`/{name}/history` | 应用活动版本、CAS 切换 / 停用 / 回滚、不可变变更历史 |
+| `/integrations/agent-capabilities`、`/integrations/sandbox-policies` | GET v2 工具能力与部署沙箱策略目录；POST agent-capabilities 发布冻结工具契约，后台可选择预置 Sandbox 策略 |
+| `/integrations/clients/{id}/execution-grants` | GET / PUT 独立统一能力授权，使用 expectedRevision；基础能力授权仍须满足 |
+| `/integrations/clients/{client}/execution-trials` 及其能力目录、任务、结果和取消子路径 | 使用管理 Cookie 和所选有效 Key ID 进行真实试运行、分页查询及明确 CAS 取消；详见[试运行契约](api/execution-trials-openapi.json) |
 | `/overview` | GET 供应商公开概况、部署工具上限、身份开关、计数与权限目录 |
 | `/agents`、`/agents/{id}` | GET 目录 / 配置，POST 新建，PUT 更新指定 Agent |
+| `/execution-processors` | GET 当前管理节点已部署且获白名单允许的处理器目录，含类型、版本、说明及可选配置 Schema |
+| `/agents/validate` | POST 完整 Agent 配置进行保存前预检；不保存配置 |
+| `/integrations/capabilities/validate`、`/integrations/agent-capabilities/validate` | POST v1 / v2 发布正文进行组合预检；与对应发布接口一样接受可选查询参数 `expectedAgentRevision` |
 | `/tenants`、`/tenants/{tenant}/users` | GET 分页目录 |
 | `/tenants/{tenant}/users/{user}/permissions` | GET 策略；PUT 提交 revision、permissions、allowedAgents |
 | `/tenants/{tenant}/quota` | GET / PUT 租户配额 |
@@ -81,9 +92,35 @@ Agent 的工具集还受部署注册目录、`AGENT_TOOLS_ENABLED`、`AGENT_TOOL
 
 创建会话时按已验证 JWT 主体检查 Agent 权限；已有会话可通过 `GET /api/sessions/{id}/agents` 读取按权限裁剪的可用列表，只返回 ID 与名称，需要该会话的恢复凭据和 `X-Client-Stream`，启用用户认证时还需要当前同一所有者的 JWT `X-Identity-Token`。当前没有单独的 JWT Agent 目录接口。后台目录中的完整配置不下发到普通聊天端。普通聊天的[账号隔离](user-isolation.md)独立于管理 Cookie，退出或切换用户不会改变管理员权限。会话历史在当前浏览器按原有规则保存，切换 Agent 不会把已有对话历史、知识或记忆自动复制给新对话。
 
-执行开始时读取该会话绑定的 Agent 配置，在该次执行内固定使用同一份配置。修改提示词、工具或预算影响后续执行；已开始执行的任务继续按自己的配置处理。快照是当前执行内的一致配置，不提供模型输出中间的跨重启续跑；显式重试产生新 Run，并读取当时配置。停用 Agent 阻止新会话和新任务，不自动取消此前已接受的任务，旧会话的历史仍可读取；若要立即撤销某个用户对 Agent 的访问，应调整用户的允许 Agent 范围或阻断身份。每个 Run 仍由一个 Agent 执行，没有自动多 Agent 协作、调度或跨 Agent 工具委派。
+执行开始时读取该会话绑定的 Agent 配置，在该次执行内固定使用同一份配置。修改提示词、工具或预算影响后续执行；已开始执行的任务继续按自己的配置处理。快照是当前执行内的一致配置，不提供模型输出中间的跨重启续跑；显式重试产生新 Run，并读取当时配置。停用 Agent 阻止新会话和新任务，不自动取消此前已接受的任务，旧会话的历史仍可读取；若要立即撤销某个用户对 Agent 的访问，应调整用户的允许 Agent 范围或阻断身份。每个 Run 仍由一个 Agent 执行；[v3 统一执行](executions.md)可通过已发布的单 Agent、固定模板或有界动态协作协调持久子任务。“应用接入 → 统一执行能力”提供模式、Schema、预算和模式 JSON 的版本编辑、发布、复制及启停；应用另有独立统一能力授权。没有图形流程编辑器或定时调度。
+
+“统一执行能力”默认使用持久 JSON 草稿：保存后预检，再发布当前修订；原直接发布表单位于折叠的兼容入口。支持从已发布定义复制、比较版本、归档草稿；应用授权旁提供活动绑定和历史回滚。网络结果未知时锁定重复提交，读取同一记录核对，保留本地编辑。完整行为见[定义治理](execution-governance.md)。
 
 Agent 和用户策略都使用 `revision` 检查并发修改。已有配置更新必须提交刚读取的版本；版本不一致返回 409，页面保留未提交内容，由管理员选择重新加载后再编辑，避免覆盖另一个管理员的新配置。
+
+## 执行处理器与保存前检查
+
+Agent 编辑页可添加、删除和上下移动已部署的执行处理器，保存为有序的 `processors.bindings`，最多 16 项，同一个 `id@version` 不能重复。列表顺序决定同类处理器的装配顺序，执行阶段仍由内核固定；移动列表不能把结果验收改成模型调用前执行。模型处理器按列表顺序嵌套包装，靠前者在外层。未配置处理器的 Agent 继续使用原执行流程。
+
+四个内置处理器提供专用表单：补充上下文 `context.static@1`、模型输出字符上限 `model.output-limit@1`、禁止调用的工具 `tool.deny@1`、结果必需字段 `result.required-fields@1`。结果字段指顶层字面名称，字段值不能为 `null`；例如 `recipe.name` 表示一个带点号的字段名，不会解析为嵌套路径。其他已部署处理器使用 JSON 配置编辑，可查看实现方提供的 `configSchema`；该 Schema 可以为空，服务端校验才是最终依据。
+
+目录来自 `GET /api/admin/console/execution-processors`，返回当前管理节点可用的实现，不是插件安装入口或所有 Worker 的在线清单。目录读取失败或已有版本缺失时，页面保留原配置，不自动删除或替换。可显式移除缺失项后重新校验；也可在其他配置保持不变时，仅关闭“接收新任务”。这种纯停用操作仍检查当前 `revision`，但不会因本节点失去处理器或工具实现而阻止停用；同时修改其他字段或重新启用仍需完整校验。
+
+保存涉及处理器的 Agent 时，页面先调用 `POST /api/admin/console/agents/validate`，再提交创建或更新。预检正文与保存使用同一份完整 Agent 配置，返回 `agentId`、`revision`、`processorPlanSha256` 和 `processorCount`。预检不保存配置、不执行模型或工具、不创建任务，也不写操作审计；最终保存仍重新校验并执行 revision 检查。修改 Agent 不会自动发布新能力版本，已发布能力继续使用冻结的处理器计划。
+
+## 能力发布前检查与 Agent 版本
+
+应用接入的 v1 能力和 v2 Sandbox 能力表单会先做发布预检，再发送真正的发布请求。接口分别是 `POST /api/admin/console/integrations/capabilities/validate` 与 `POST /api/admin/console/integrations/agent-capabilities/validate`，正文沿用各自发布格式：v1 是能力对象，v2 是包含 `capability` 和 `agentTaskPolicy` 的对象。检查使用服务端已保存的 Agent，不接受浏览器未保存草稿作为发布快照。
+
+发布预检检查 Schema、模型绑定、执行配置、Agent / 工具约束、处理器版本与配置，并检查能够明确判定的组合冲突。例如结果 Schema 禁止某个字段或只允许其值为 `null`，而处理器要求该字段非空时，会拒绝发布。组合不兼容返回 `422 PROCESSOR_PUBLICATION_INCOMPATIBLE`。这不是通用 Schema 可满足性证明，也不能保证自定义插件全部语义正确、模型一定产生合格结果或存在在线兼容 Worker。
+
+Agent 系统指令仍允许最多 8,000 字符。能力发布生成的格式约束和结果 Schema 单独冻结，不占用这个编辑上限；二者合计仍受 Agent 与部署上下文上限的较小值约束，并至少保留 1,000 字符余量。确定超出时预检与发布返回 `422 PUBLICATION_CONTEXT_EXCEEDED`，页面提示缩减内容或调整上下文配置。实际请求的输入、身份、技能和模型 Token 预算仍在执行时检查。
+
+预检响应包含 `capabilityId`、`version`、`agentId`、`agentRevision`、`protocolVersion`、`processorPlanSha256` 和 `processorCount`。页面用该 Agent 版本作为后续发布的前置条件，例如 `POST /api/admin/console/integrations/capabilities?expectedAgentRevision=3`；v2 表单同时将所选 Agent 的 revision 用于预检与发布。预检与发布读取到的版本不符时返回 `409 AGENT_REVISION_CONFLICT`，应核对最新配置后重新检查。参数可选，旧客户端不传时仍按发布当时读取的 Agent 配置生成快照；它不是能力版本号，也不会进入冻结定义 JSON。
+
+预检不执行模型、工具或 Sandbox，不创建任务、不发布能力、不写操作审计，也不会预留能力版本。正式发布会重新检查并写入不可变定义与发布审计；其他管理员仍可能先发布相同 `id@version`，此时返回 `409 CAPABILITY_VERSION_EXISTS`。发布结果未知时先核对目录，不自动重复发布或另换版本。
+
+处理器已注册不代表每个执行器都能执行它。`CONTEXT`、`RESULT` 由 Worker 负责；`MODEL`、`TOOL_POLICY` 需要实际 runtime 明确声明并实现支持，native runtime 支持四类。公开 v1/v2 仍使用 `native@1` 契约，API 任务等待兼容 Worker；原生会话若绑定不受其 runtime 支持的处理器计划，会在 ASR / 模型启动前拒绝执行。处理器规则只能收紧行为，不能扩大工具或业务权限。实现边界见[执行扩展](framework-architecture-direction.md#已落地的执行扩展与声明式装配)。
 
 ## 用户权限与允许的 Agent
 
@@ -133,7 +170,7 @@ Agent 配置、权限、配额和身份阻断的修改与操作审计在同一�
 
 `UserAccessPolicyTest` 覆盖原始 JWT 保留、旧 JWT 无法绕过、权限 / Agent 收紧的任务与输出 fencing、恢复原会话、审计回滚、并发准入与版本冲突、大小写隔离及损坏策略拒绝。`AdminDirectoryTest` 覆盖目录分页、计数、身份白名单、旧审计与大小写隔离。管理登录、CSRF、Agent 配置快照及浏览器功能另有本次实现的回归测试；实际执行结果以 [验收记录](validation.md) 为准，文档不将待运行测试视为通过。
 
-当前已有内置账号密码管理、OIDC 授权码登录及成员 / 角色管理委派，尚未接入具体生产 IdP、身份源生命周期同步、本地 MFA、自助找回密码、跨设备聊天同步、每个 Agent 单独的模型供应商 / 凭据、Agent 删除或多 Agent 编排。部署密钥轮换、HTTPS、管理入口访问控制与数据库备份仍由部署环境负责。
+当前已有内置账号密码管理、OIDC 授权码登录及成员 / 角色管理委派，尚未接入具体生产 IdP、身份源生命周期同步、本地 MFA、自助找回密码、跨设备聊天同步、每个 Agent 单独的模型供应商 / 凭据、Agent 删除或工作流可视化管理。部署密钥轮换、HTTPS、管理入口访问控制与数据库备份仍由部署环境负责。
 
 ## 登录账号管理
 
@@ -165,3 +202,19 @@ V24 为 `agent_admin_audit` 增加 `(tenant_id, created_at, audit_id)` 复合索
 页面保留已访问页的游标供返回，切换租户筛选或刷新重置到首页。真实 MySQL / H2 回归覆盖 10005 条记录、101 页无重复遗漏；这是功能边界验证，不是大规模查询延迟承诺。全局无租户筛选使用原时间索引，按租户筛选可使用 V24 复合索引。
 
 深游标计划回归在单租户 10005 条历史中选取接近末尾的边界，MySQL 8.4.11 `EXPLAIN ANALYZE` 显示全局时间索引范围扫描、无排序，各节点实际处理 20 行。另在 100 租户交错数据中，租户筛选加游标条件选用 V24 租户时间索引的 range 访问且无 filesort。优化器可依据数据分布选择不同索引，不强制固定索引。此处仅证明测试分布下的执行边界；当委派动作白名单选择性较低时，返回条数仍不等于扫描行数上限。
+
+## 发布 Sandbox 基础能力
+
+在“应用接入 → 受控工具基础能力（v2）”查看已发布工具能力，点击“发布 Sandbox 基础能力”进入专用表单。选择启用、零历史且允许 `sandbox_execute` 的 Agent，以及部署方预置的沙箱策略版本；填写能力 ID、不可变版本、输入 / 结果 Schema，并按需选择已有模型绑定与执行配置。镜像、运行时、权限和资源上限不能在此表单编辑。
+
+发布时冻结管理目录返回的工具契约和策略快照，不执行 Python、不签发 API Key。发布结果未知时页面保留并冻结草稿，先刷新工具能力记录核对，再显式继续编辑；不会自动重试或换版本。修改沙箱策略后需发布新的基础能力版本，已有快照不能通过后台覆盖。
+
+将基础能力 `id@version` 授予应用后，可用于单 Agent、固定工作流节点或多 Agent 成员；使用统一执行还需发布并授权相应 v3 能力。Sandbox 是这些模式中的受控工具，不是第四种执行模式，也不授予应用任意外部业务写权限。部署开关、固定镜像摘要及 Docker 运行环境要求见[Sandbox 接入](agent-tasks.md#发布-sandbox-能力)。
+
+## 统一能力后台试运行
+
+选择接入应用后，在“后台试运行”显式选择有效 Key ID 与已授权能力，检查输入 / 结果 Schema，填写 JSON 并点击提交。这个操作真实执行并使用应用请求、任务、Token 配额；若能力包含 Sandbox，同样使用已冻结策略及当前部署权限。无需粘贴原始 API Key，也不会自动签发凭证、执行或取消。应用与所选 Key 的 scope 必须同时满足：目录 capabilities:read、创建 tasks:create + tasks:read、取消 tasks:cancel、人工回答 tasks:respond。服务端复核当前权限，管理 Cookie 不扩大应用执行范围。
+
+人工节点先显示等待状态和期限；点击“查看人工输入”后读取冻结请求与回答 Schema，填写 JSON 后明确提交。未知回答结果保留原修订、摘要、正文及幂等键；明确 CAS 冲突要求刷新后重新确认，输入草稿保留。只读凭证不会显示为可回答，切换应用 / Key / 任务丢弃迟到交互响应；正文不写 localStorage。交互接口仅允许已登记试运行，不能代理普通业务任务。平台只验证所选应用权限，不宣称已验证最终用户审批身份。
+
+页面可查看节点状态、最终结果及近期试运行；同一应用换 Key 后仍可按当前授权查看。切换选择丢弃旧响应；网络结果未知时只通过显式按钮重试原请求及原幂等键。后台专用归属记录防止通过此入口查询或取消普通生产任务。轮询在隐藏标签页暂停、终态停止，错误时退避；具体接口、V46 升级与恢复边界见[统一执行指南](executions.md#后台试运行)。

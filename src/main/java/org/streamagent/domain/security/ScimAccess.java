@@ -25,6 +25,7 @@ public final class ScimAccess {
     /** Call before parsing bodies or accessing persistence; the path is never an authority. */
     public Grant authorize(String tenant,List<String> authorization){
         if(!settings.enabled())throw new Rejected(404);
+        if(TenantNamespaces.reserved(tenant))throw new Rejected(401);
         if(authorization==null || authorization.size()!=1)throw new Rejected(401);
         String header=authorization.getFirst();
         if(header==null || !header.matches("(?i:Bearer) [A-Za-z0-9_-]{43}"))throw new Rejected(401);

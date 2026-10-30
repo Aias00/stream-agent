@@ -1,0 +1,197 @@
+import { BusinessIdentity, CreateTaskRequest, cursorSequence, identityHeaders, JsonObject, object, sameJson, parseJson, StreamAgentError,
+  TaskBinding, TaskReceipt, taskIdentifier, validateBinding, validateResult, validateTask } from './protocol.js';
+
+export interface ClientOptions {
+  origin: string;
+  apiKey: string;
+  allowInsecureLoopback?: boolean;
+  requestTimeoutMs?: number;
+  totalRequestTimeoutMs?: number;
+  maxResponseBytes?: number;
+  maxRequestBytes?: number;
+  maxAttempts?: number;
+  maxStreamDurationMs?: number;
+  /** Injection for isolated tests; never sourced from a task/model. */
+  fetch?: typeof fetch;
+}
+export interface RequestOptions { body?: unknown; idempotencyKey?: string; signal?: AbortSignal }
+export function bounded(value: number | undefined, fallback: number, ceiling: number): number {
+  const result = value ?? fallback;
+  if (!Number.isSafeInteger(result) || result < 1 || result > ceiling) throw new StreamAgentError('INVALID_CONFIGURATION');
+  return result;
+}
+export function requireActive(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new StreamAgentError('OBSERVATION_CANCELLED');
+}
+export async function pause(ms: number, signal: AbortSignal): Promise<void> {
+  requireActive(signal);
+  await new Promise<void>((resolve, reject) => {
+    const aborted = () => { clearTimeout(timer); signal.removeEventListener('abort', aborted); reject(new StreamAgentError('OBSERVATION_CANCELLED')); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', aborted); resolve(); }, ms);
+    signal.addEventListener('abort', aborted, { once: true });
+  });
+}
+export function normalizeOrigin(value: string, allowInsecureLoopback = false): string {
+  if (typeof value !== 'string' || /[\x00-\x20\x7f]/.test(value) || !/^https?:\/\/[^/?#\\]+\/?$/i.test(value)) throw new StreamAgentError('INVALID_CONFIGURATION');
+  let url: URL;
+  try { url = new URL(value); } catch { throw new StreamAgentError('INVALID_CONFIGURATION'); }
+  if (url.username || url.password || url.search || url.hash || url.pathname !== '/'
+    || !(url.protocol === 'https:' || (allowInsecureLoopback && url.protocol === 'http:'
+      && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) throw new StreamAgentError('INVALID_CONFIGURATION');
+  return url.origin;
+}
+export class StreamAgentClient {
+  readonly origin: string;
+  readonly #key: string;
+  readonly #fetch: typeof fetch;
+  readonly #requestTimeout: number;
+  readonly #totalTimeout: number;
+  readonly #maxResponseBytes: number;
+  readonly #maxRequestBytes: number;
+  readonly #attempts: number;
+  readonly #streamDuration: number;
+  constructor(options: ClientOptions) {
+    const origin = normalizeOrigin(options.origin, options.allowInsecureLoopback);
+    if (typeof options.apiKey !== 'string' || !options.apiKey || options.apiKey.length > 8192 || /[^\x21-\x7e]/.test(options.apiKey)) throw new StreamAgentError('INVALID_CONFIGURATION');
+    this.origin = origin;
+    this.#key = options.apiKey;
+    this.#fetch = options.fetch ?? globalThis.fetch;
+    this.#requestTimeout = bounded(options.requestTimeoutMs, 15000, 300000);
+    this.#totalTimeout = bounded(options.totalRequestTimeoutMs, 60000, 600000);
+    this.#maxResponseBytes = bounded(options.maxResponseBytes, 131072, 8 * 1024 * 1024);
+    this.#maxRequestBytes = bounded(options.maxRequestBytes, 65536, 131072);
+    this.#attempts = bounded(options.maxAttempts, 3, 5);
+    this.#streamDuration = bounded(options.maxStreamDurationMs, 180000, 600000);
+  }
+  #headers(identity: BusinessIdentity, accept: string): Record<string, string> {
+    return { 'X-API-Key': this.#key, ...identityHeaders(identity), Accept: accept };
+  }
+  /** V1 locally constructed paths only; not a general authenticated HTTP proxy. */
+  async requestJson(path: string, identity: BusinessIdentity, options: RequestOptions = {}): Promise<unknown> {
+    return this.#json(path, identity, options, false);
+  }
+  async #json(path: string, identity: BusinessIdentity, options: RequestOptions, cancel: boolean): Promise<unknown> {
+    const parts = path.split('/');
+    const valid = cancel ? parts.length === 6 && parts[5] === 'cancel'
+      : path === '/api/v1/tasks' || (parts.length === 5 || (parts.length === 6 && parts[5] === 'result'));
+    if (!valid || parts.slice(0, 4).join('/') !== '/api/v1/tasks'
+      || (parts.length > 4 && !taskIdentifier(parts[4]))
+      || (options.body !== undefined && path !== '/api/v1/tasks')) throw new StreamAgentError('INVALID_REQUEST');
+    const headers = this.#headers(identity, 'application/json');
+    let payload: string | undefined;
+    if (options.body !== undefined) {
+      if (!options.idempotencyKey || !/^[A-Za-z0-9_.:-]{1,128}$/.test(options.idempotencyKey)) throw new StreamAgentError('INVALID_REQUEST');
+      try { payload = JSON.stringify(options.body); } catch { throw new StreamAgentError('INVALID_REQUEST'); }
+      if (payload === undefined || Buffer.byteLength(payload) > this.#maxRequestBytes) throw new StreamAgentError('INVALID_REQUEST');
+      headers['Content-Type'] = 'application/json';
+      headers['Idempotency-Key'] = options.idempotencyKey;
+    } else if (options.idempotencyKey !== undefined) throw new StreamAgentError('INVALID_REQUEST');
+    requireActive(options.signal);
+    const total = AbortSignal.timeout(this.#totalTimeout);
+    const cancellation = options.signal ? AbortSignal.any([options.signal, total]) : total;
+    const wait = async (ms: number) => {
+      try { await pause(ms, cancellation); }
+      catch { requireActive(options.signal); throw new StreamAgentError('TIMEOUT', true); }
+    };
+    for (let attempt = 0; attempt < this.#attempts; attempt++) {
+      requireActive(options.signal);
+      if (total.aborted) throw new StreamAgentError('TIMEOUT', true);
+      const signal = AbortSignal.any([cancellation, AbortSignal.timeout(this.#requestTimeout)]);
+      let response: Response | undefined;
+      try {
+        response = await this.#fetch(this.origin + path, { method: payload === undefined && !cancel ? 'GET' : 'POST',
+          headers, body: payload, signal, redirect: 'error' });
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          if ([429, 502, 503, 504].includes(response.status) && attempt + 1 < this.#attempts) {
+            const retry = response.headers.get('retry-after');
+            const seconds = retry == null ? 1 : /^\d+$/.test(retry) ? Number(retry) : (Date.parse(retry) - Date.now()) / 1000;
+            if (!Number.isFinite(seconds) || seconds > 5) throw new StreamAgentError('HTTP_ERROR', true, response.status);
+            await wait(Math.max(0, seconds) * 1000);
+            continue;
+          }
+          throw new StreamAgentError('HTTP_ERROR', [429, 502, 503, 504].includes(response.status), response.status);
+        }
+        if (response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') throw new StreamAgentError('INVALID_JSON');
+        const reader = response.body?.getReader();
+        if (!reader) throw new StreamAgentError('INVALID_JSON');
+        const chunks: Uint8Array[] = [];
+        let count = 0;
+        try {
+          for (;;) {
+            const item = await reader.read();
+            if (item.done) break;
+            count += item.value.byteLength;
+            if (count > this.#maxResponseBytes) throw new StreamAgentError('RESPONSE_TOO_LARGE');
+            chunks.push(item.value);
+          }
+        } finally { await reader.cancel().catch(() => {}); }
+        requireActive(options.signal);
+        let text: string;
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)); }
+        catch { throw new StreamAgentError('INVALID_UTF8'); }
+        return parseJson(text);
+      } catch (error) {
+        if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {});
+        requireActive(options.signal);
+        if (total.aborted) throw new StreamAgentError('TIMEOUT', true);
+        if (error instanceof StreamAgentError) throw error;
+        if (attempt + 1 === this.#attempts) throw new StreamAgentError('TRANSPORT_INTERRUPTED', true);
+        // Unknown POST outcomes always replay the exact captured bytes and original key.
+        await wait(500 * (attempt + 1));
+      }
+    }
+    throw new StreamAgentError('TRANSPORT_INTERRUPTED', true);
+  }
+  async createTask(request: CreateTaskRequest, binding: TaskBinding, identity: BusinessIdentity,
+    idempotencyKey: string, signal?: AbortSignal): Promise<TaskReceipt> {
+    validateBinding(binding);
+    if (!object(request) || !object(request.input) || request.capability_id !== binding.capabilityId || request.capability_version !== binding.capabilityVersion
+      || (binding.businessReference !== undefined && !sameJson(request.business_reference, binding.businessReference))) throw new StreamAgentError('INVALID_REQUEST');
+    return validateTask(await this.requestJson('/api/v1/tasks', identity, { body: request, idempotencyKey, signal }), binding);
+  }
+  async getTask(binding: TaskBinding, identity: BusinessIdentity, signal?: AbortSignal): Promise<TaskReceipt> {
+    if (!taskIdentifier(binding.taskId)) throw new StreamAgentError('INVALID_STATE');
+    return validateTask(await this.requestJson('/api/v1/tasks/' + binding.taskId, identity, { signal }), binding);
+  }
+  async getResult<T = JsonObject>(binding: TaskBinding, identity: BusinessIdentity,
+    decode?: (data: JsonObject) => T, signal?: AbortSignal) {
+    if (!taskIdentifier(binding.taskId)) throw new StreamAgentError('INVALID_STATE');
+    return validateResult(await this.requestJson('/api/v1/tasks/' + binding.taskId + '/result', identity, { signal }), binding, decode);
+  }
+  /** Explicit remote cancellation. Local abort/close never invokes this method. */
+  async cancelTask(binding: TaskBinding, identity: BusinessIdentity, signal?: AbortSignal): Promise<TaskReceipt> {
+    validateBinding(binding);
+    if (!taskIdentifier(binding.taskId)) throw new StreamAgentError('INVALID_STATE');
+    return validateTask(await this.#json('/api/v1/tasks/' + binding.taskId + '/cancel', identity, { signal }, true), binding);
+  }
+  /** Observation only. Closing this response never sends a task cancellation. */
+  async openEvents(taskId: string, identity: BusinessIdentity, cursor: string | null | undefined,
+    signal: AbortSignal): Promise<Response> {
+    if (!taskIdentifier(taskId)) throw new StreamAgentError('INVALID_STATE');
+    cursorSequence(taskId, cursor);
+    requireActive(signal);
+    const headers = this.#headers(identity, 'text/event-stream');
+    if (cursor) headers['Last-Event-ID'] = cursor;
+    let response: Response;
+    const handshake = new AbortController();
+    const deadline = setTimeout(() => handshake.abort(), this.#requestTimeout);
+    deadline.unref();
+    const lifetime = AbortSignal.timeout(this.#streamDuration);
+    const boundedSignal = AbortSignal.any([signal, handshake.signal, lifetime]);
+    try { response = await this.#fetch(this.origin + '/api/v1/tasks/' + taskId + '/events?preview=true',
+      { headers, signal: boundedSignal, redirect: 'error' }); }
+    catch { requireActive(signal); throw new StreamAgentError(handshake.signal.aborted || lifetime.aborted ? 'TIMEOUT' : 'TRANSPORT_INTERRUPTED', true); }
+    finally { clearTimeout(deadline); }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      if (response.status === 410) throw new StreamAgentError('HISTORY_UNAVAILABLE', true, 410);
+      throw new StreamAgentError('HTTP_ERROR', [429, 502, 503, 504].includes(response.status), response.status);
+    }
+    if (response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'text/event-stream' || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      throw new StreamAgentError('INVALID_EVENT');
+    }
+    return response;
+  }
+}

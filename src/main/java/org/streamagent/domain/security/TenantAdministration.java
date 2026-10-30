@@ -62,6 +62,7 @@ public class TenantAdministration {
     }
     /** Called only by the independently authenticated global console. All mutations serialize on the tenant row. */
     public Grant updateGrant(String tenant,Grant requested,String actor) {
+        TenantNamespaces.requireUserTenant(tenant);
         if(!security.enabled() || !governance.enabled())throw new Denied();
         return governance.tenant(tenant,()->{
             var old=grant(tenant,requested.userId());if(old.revision()!=requested.revision())throw new OrganizationAccess.Conflict();

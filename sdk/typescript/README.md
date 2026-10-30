@@ -1,0 +1,31 @@
+# @stream-agent/client 0.1.0
+
+Server-only TypeScript/JavaScript client for Stream Agent v1, Node.js 22+. The package ships compiled ESM JavaScript and declarations, has no runtime dependencies, and must never be bundled into a browser with an API key.
+
+```ts
+import { StreamAgentClient, DurableOperations, type OperationStore } from '@stream-agent/client';
+const client = new StreamAgentClient({ origin: 'https://agent.example.test', apiKey });
+const operations = new DurableOperations(client);
+await operations.ensureTask(store, signal);
+await operations.observe(store, { signal });
+```
+
+`OperationStore` is implemented by the business application. `load()` returns the frozen origin, explicit identity (`{tenant, subject}` or explicit `null` for legacy application scope), capability/version, trusted schema hash, original request, input fingerprint, original idempotency key, known task ID, and committed cursor. API keys are credentials, not part of the operation identity: same-application rotation keeps the operation intact. Unknown submission outcomes replay identical bytes with the same key. Known and terminal tasks are never recreated.
+
+`commitTask()` must commit the receipt before resolving. `commitEvents()` must atomically persist business changes and the event cursor, check owner authorization, and fence worker ownership/lease; only its resolved committed record advances the resume cursor. The SDK validates task and result envelopes and deduplicates sequence numbers. Application result DTO/schema and business invariants still require validation in the transaction; previews remain unvalidated. A rejected commit leaves the prior cursor available for replay.
+
+`observe()` handles bounded UTF-8 SSE decoding, backpressure while the adapter commits, finite frame/stream/count limits, idle/total timeouts, and 410 recovery using the same task/result. An abort or close stops observation only. `cancelTask()` is the separate explicit remote cancellation operation. Errors carry stable codes without response text, credential, URL, or underlying cause. HTTP uses exact v1 paths, rejects redirects, and permits HTTP only when explicitly enabled for loopback tests.
+
+Defaults: JSON response 128 KiB, request 64 KiB, per-request timeout 15 s, total request deadline 60 s, at most 3 attempts; SSE frame 128 KiB, stream 8 MiB / 8192 frames, idle 45 s / total 180 s, 16-frame batches. Interrupted observations can resume from the business store's committed cursor. Limits are configurable with finite hard ceilings.
+
+Build/test: `npm ci --ignore-scripts && npm test`. Tests run the shared `../conformance/v1.json` corpus and additional transport/store regressions. Build and tests do not require an Agent service.
+
+Local distribution (no registry publish):
+
+```sh
+node scripts/sync-vendor.mjs /absolute/business-project/vendor/stream-agent
+# In the business repository, pin the generated file: dependency and commit its lockfile.
+npm install --ignore-scripts -w @food/api ./vendor/stream-agent/stream-agent-client-0.1.0.tgz
+```
+
+The explicit sync command creates an npm tarball and `manifest.json` containing package version, artifact SHA-256, and a digest of SDK source files. It never edits a business package or assumes a sibling repository. Rebuild and sync explicitly when upgrading; runtime imports must resolve from the installed tarball rather than a workspace symlink.

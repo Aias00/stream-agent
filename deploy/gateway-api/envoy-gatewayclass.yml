@@ -1,0 +1,7 @@
+# Platform-owned, cluster-scoped resource. Apply separately from app overlays.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: stream-agent-envoy
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller

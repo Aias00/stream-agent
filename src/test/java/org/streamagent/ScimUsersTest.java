@@ -119,7 +119,7 @@ class ScimUsersTest {
             try(var s=new OidcLoginTest.Setup(f,p)){
                 s.bind("alice","subject-alice");var token=s.token(s.finish(p.begin(s.first,"team",null)));var before=new HashMap<String,List<Map<String,Object>>>();
                 for(String table:List.of("agent_user_account","agent_oidc_binding","agent_login_session","agent_org_member","agent_tenant_policy"))before.put(table,f.db.queryForList("SELECT * FROM "+table));
-                assertEquals(4,org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).load().migrate().migrationsExecuted);
+                migratePending(f);
                 for(var entry:before.entrySet()){
                     var upgraded=f.db.queryForList("SELECT * FROM "+entry.getKey());
                     if(entry.getKey().equals("agent_tenant_policy"))for(var row:upgraded){assertEquals(0L,row.remove("scim_mutation_window"));assertEquals(0,row.remove("scim_mutation_attempts"));}
@@ -142,9 +142,15 @@ class ScimUsersTest {
         try(var f=new DurableStoreTest.Fixture(backend);var p=new OidcLoginTest.Provider()){
             org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).cleanDisabled(false).load().clean();org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).target("29").load().migrate();
             try(var s=new OidcLoginTest.Setup(f,p)){
-                var service=service(f,s);service.create("team",HEADERS,draft(true));var before=f.db.queryForList("SELECT * FROM agent_scim_user");assertEquals(3,org.flywaydb.core.Flyway.configure().dataSource(f.db.getDataSource()).load().migrate().migrationsExecuted);assertEquals(before,f.db.queryForList("SELECT * FROM agent_scim_user"));service.create("team",HEADERS,new ScimUsers.Draft("bob","Bob","directory-alice",true,"subject-bob"));assertEquals(2,service.list("team",HEADERS,"externalId eq \"directory-alice\"",1,100).total());
+                var service=service(f,s);service.create("team",HEADERS,draft(true));var before=f.db.queryForList("SELECT * FROM agent_scim_user");migratePending(f);assertEquals(before,f.db.queryForList("SELECT * FROM agent_scim_user"));service.create("team",HEADERS,new ScimUsers.Draft("bob","Bob","directory-alice",true,"subject-bob"));assertEquals(2,service.list("team",HEADERS,"externalId eq \"directory-alice\"",1,100).total());
             }
         }
+    }
+    private static void migratePending(DurableStoreTest.Fixture fixture) {
+        var flyway=org.flywaydb.core.Flyway.configure().dataSource(fixture.db.getDataSource()).load();
+        int pending=flyway.info().pending().length;assertTrue(pending>0);
+        assertEquals(pending,flyway.migrate().migrationsExecuted);
+        assertEquals(0,flyway.info().pending().length);
     }
     @ParameterizedTest @MethodSource("databases")
     void compositeFiltersRespectPrecedencePresenceExactStringsAndDatePrecision(String backend)throws Exception{

@@ -74,6 +74,7 @@ class SessionReadAuthorizationTest {
         Harness(String backend){
             fixture=new DurableStoreTest.Fixture(backend);tx=new TransactionTemplate(new DataSourceTransactionManager(fixture.db.getDataSource()));
             store=new ObservedStore(fixture.db,tx);security=new ObservedSecurity(fixture.db);governance=new ObservedGovernance(fixture.db,tx);
+            ReflectionTestUtils.setField(governance,"store",store);
             ReflectionTestUtils.setField(store,"security",security);ReflectionTestUtils.setField(store,"governance",governance);
             // Session owners can revoke themselves without runs:cancel; that contract remains unchanged.
             credentials=store.create("read_authorization",new SessionSecurity.Identity("read-tenant","alice",Set.of("runs:read","runs:execute","tenant:usage"),Map.of(),System.currentTimeMillis()+60000));

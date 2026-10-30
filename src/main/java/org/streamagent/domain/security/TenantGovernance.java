@@ -26,6 +26,10 @@ public class TenantGovernance {
     private final Policy defaults;
     private final TenantResourceSettings resourceDefaults;
     private final org.streamagent.domain.admin.AdminAudit adminAudit;
+    @org.springframework.beans.factory.annotation.Autowired @org.springframework.context.annotation.Lazy
+    private DurableStore store;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.access.ApplicationTenants> applicationTenants;
     public TenantGovernance(JdbcTemplate db,TransactionTemplate tx,boolean enabled,int active,long daily,long monthly) {
         this(db,tx,enabled,active,daily,monthly,new TenantResourceSettings());
     }
@@ -91,17 +95,39 @@ public class TenantGovernance {
         if(!enabled)return true;
         String tenant=db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);
         long count=db.queryForObject("SELECT COUNT(*) FROM agent_run r JOIN agent_session s ON s.session_id=r.session_id WHERE s.tenant_id=? AND r.status='RUNNING' AND r.lease_until>?",Long.class,tenant,at);
-        return count<resources(tenant).maxRunningRuns();
+        return count<resources(tenant).maxRunningRuns() && canExecuteBusiness(session,at);
+    }
+    /** Candidate screening is advisory; claim repeats this check under the application tenant lock. */
+    public boolean canExecuteBusiness(String session,long at) {
+        var service=applicationTenants==null?null:applicationTenants.getIfAvailable();
+        return service==null || service.canExecute(session,at);
+    }
+    public Set<String> executableBusinessSessions(Collection<String> sessions,long at) {
+        var service=applicationTenants==null?null:applicationTenants.getIfAvailable();
+        return service==null?Set.copyOf(sessions):service.executableSessions(sessions,at);
     }
     public void dispatched(String session,long at) {
         if(enabled)db.update("UPDATE agent_tenant_policy SET last_dispatch_at=? WHERE tenant_id=(SELECT tenant_id FROM agent_session WHERE session_id=?)",at,session);
     }
     public List<String> candidates(long at) {
+        return candidatesForProtocols(at,null);
+    }
+    /** Filter before tenant ranking so unsupported API work cannot hide executable work. */
+    public List<String> candidates(long at,boolean agentTasksEnabled) {
+        return candidatesForProtocols(at,agentTasksEnabled?2:1);
+    }
+    private List<String> candidatesForProtocols(long at,Integer agentTaskProtocol) {
+        String protocolFilter=agentTaskProtocol==null?"":" AND (s.execution_kind<>'API' OR EXISTS (SELECT 1 FROM agent_api_task t WHERE t.session_id=s.session_id AND t.protocol_version IN (?,?)))";
+        var parameters=new ArrayList<Object>();
+        parameters.add(at);
+        if(agentTaskProtocol!=null){parameters.add(1);parameters.add(agentTaskProtocol);}
+        parameters.add(at);
         return db.queryForList("""
             WITH queued AS (
                 SELECT r.run_id,r.created_at,s.tenant_id,
                     ROW_NUMBER() OVER (PARTITION BY s.tenant_id ORDER BY r.created_at,r.run_id) AS tenant_rank
-                FROM agent_run r JOIN agent_session s ON s.session_id=r.session_id WHERE r.status='CREATED'
+                FROM agent_run r JOIN agent_session s ON s.session_id=r.session_id WHERE r.status='CREATED' AND r.model_not_before<=?
+            """+protocolFilter+"""
             ), executing AS (
                 SELECT s.tenant_id,COUNT(*) AS running FROM agent_run r JOIN agent_session s ON s.session_id=r.session_id
                 WHERE r.status='RUNNING' AND r.lease_until>? GROUP BY s.tenant_id
@@ -110,12 +136,24 @@ public class TenantGovernance {
             LEFT JOIN executing e ON e.tenant_id=q.tenant_id
             WHERE q.tenant_rank=1 AND COALESCE(e.running,0)<p.max_running_runs
             ORDER BY p.last_dispatch_at,q.created_at,q.run_id LIMIT 32
-            """,String.class,at);
+            """,String.class,parameters.toArray());
     }
     public <T>T session(String session,Supplier<T> work) {
         if(!enabled)return work.get();
         var owners=db.queryForList("SELECT tenant_id FROM agent_session WHERE session_id=?",session);
         if(owners.isEmpty())throw SessionSecurity.denied();return tenant((String)owners.getFirst().get("tenant_id"),work);
+    }
+    /** Maintenance skips busy tenant gates and keeps the ordinary tenant -> session lock order. */
+    public <T>T trySession(String session,Supplier<T> work,T busy) {
+        if(!enabled)return work.get();
+        if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("maintenance checkpoint requires a fresh transaction");
+        var owners=db.queryForList("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);
+        if(owners.isEmpty())return busy;
+        return tx.execute(status->{
+            var locked=db.queryForList("SELECT tenant_id FROM agent_tenant_policy WHERE tenant_id=? FOR UPDATE SKIP LOCKED",String.class,owners.getFirst());
+            return locked.isEmpty()?busy:work.get();
+        });
     }
     public <T>T tenant(String tenant,Supplier<T> work) {
         if(!enabled)return work.get();validateId(tenant);ensure(tenant);
@@ -134,6 +172,8 @@ public class TenantGovernance {
         var policy=policy(tenant);var date=Instant.ofEpochMilli(now).atZone(ZoneOffset.UTC).toLocalDate();
         reservePeriod(tenant,"d:"+date,policy.dailyTokens(),tokens);
         reservePeriod(tenant,"m:"+date.toString().substring(0,7),policy.monthlyTokens(),tokens);
+        var service=applicationTenants==null?null:applicationTenants.getIfAvailable();
+        if(service!=null)service.reserve(session,tokens,now);
     }
     private void reservePeriod(String tenant,String period,long limit,long tokens) {
         var rows=db.queryForList("SELECT reserved_tokens FROM agent_tenant_usage WHERE tenant_id=? AND period_key=?",tenant,period);
@@ -150,7 +190,7 @@ public class TenantGovernance {
     /** Reads usage after the caller has acquired the tenant lock; used to compose tenant -> session authorization transactions. */
     public Map<String,Object> usageUnderTenantLock(String session) {
         String tenant=db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);
-        long at=db.queryForObject("SELECT CURRENT_TIMESTAMP(3)",java.sql.Timestamp.class).getTime();
+        long at=org.streamagent.infrastructure.persistence.DatabaseClock.now(db);
         return Map.of("tenant_id",tenant,"policy",policy(tenant),"resources",resources(tenant),"connections",db.queryForObject("SELECT COUNT(*) FROM agent_session WHERE tenant_id=? AND connection_lease_until>?",Long.class,tenant,at),"usage",db.queryForList("SELECT period_key,reserved_tokens FROM agent_tenant_usage WHERE tenant_id=? ORDER BY period_key DESC LIMIT 64",tenant));
     }
     public void update(String tenant,Policy policy){update(tenant,policy,"legacy-ops");}
@@ -167,10 +207,7 @@ public class TenantGovernance {
                 var sessions=db.queryForList("SELECT session_id FROM agent_session WHERE tenant_id=? AND (?='' OR user_id=?) ORDER BY session_id",tenant,user,user);
                 for(var row:sessions){String session=(String)row.get("session_id");
                     db.queryForList("SELECT session_id FROM agent_session WHERE session_id=? FOR UPDATE",session);
-                    long at=System.currentTimeMillis();
-                    db.update("UPDATE agent_tool_call SET status='UNKNOWN',error_code='identity_revoked',finished_at=? WHERE session_id=? AND status='STARTED'",at,session);
-                    db.update("UPDATE agent_step SET status='CANCELLED',finished_at=?,updated_at=? WHERE status='RUNNING' AND run_id IN (SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING'))",at,at,session);
-                    db.update("UPDATE agent_run SET status='CANCELLED',execution_epoch=execution_epoch+1,finished_at=?,updated_at=? WHERE session_id=? AND status IN ('CREATED','RUNNING')",at,at,session);
+                    store.cancelForAuthorization(session,"identity_revoked");
                     db.update("UPDATE agent_session SET token_hash='',identity_expires_at=-1,connection_epoch=connection_epoch+1,connection_lease_until=0 WHERE session_id=?",session);
                 }
             }

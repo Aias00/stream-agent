@@ -25,6 +25,20 @@ const tooLarge=await fetch(knowledgeUrl,{method:'POST',headers:{...capability,'C
 assert.equal(tooLarge.status,400);
 const ingressRejected=await fetch(knowledgeUrl,{method:'POST',headers:{...capability,'Content-Type':'application/json'},body:JSON.stringify({title:'over ingress budget',content:'x'.repeat(1100000)})});
 assert.equal(ingressRejected.status,413);
+if(authenticated){
+  // This ordinary identity has no delegated knowledge authority. Reaching its
+  // 403 proves large shared uploads pass the proxy without weakening auth.
+  const sharedUrl=origin+'/api/tenant-admin/knowledge/ingress-probe/documents';
+  for(const content of ['中'.repeat(64000),'x\u0000'.repeat(32000)]) {
+    const body=JSON.stringify({revision:0,title:'shared ingress regression',source:'',content});
+    assert.ok(Buffer.byteLength(body)>65536);
+    const denied=await fetch(sharedUrl,{method:'POST',headers,body});
+    assert.equal(denied.status,403,'shared upload must reach application authorization, not fail the proxy body limit');
+    await denied.arrayBuffer();
+  }
+  const tooLargeShared=await fetch(sharedUrl,{method:'POST',headers,body:JSON.stringify({revision:0,title:'over ingress budget',source:'',content:'x'.repeat(1100000)})});
+  assert.equal(tooLargeShared.status,413);await tooLargeShared.arrayBuffer();
+}
 const documents=await fetch(knowledgeUrl,{headers:capability});assert.equal(documents.status,200);
 for(const document of await documents.json())assert.equal((await fetch(knowledgeUrl+'/'+document.document_id,{method:'DELETE',headers:capability})).status,200);
 console.log('Ingress knowledge Unicode/JSON size limits passed');

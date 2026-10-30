@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
@@ -36,6 +37,8 @@ import {
   type AdminApi,
   type AdminSession,
   type AgentConfiguration,
+  type AgentValidation,
+  type ProcessorCatalog,
   type AuditEntry,
   type Overview,
   type Page,
@@ -49,9 +52,13 @@ import "./admin.css";
 import { useResource } from "./admin-resource";
 import { OrganizationAdmin } from "./OrganizationAdmin";
 import { AccountAdmin } from "./AccountAdmin";
+import { IntegrationsAdmin } from "./IntegrationsAdmin";
+import { ProcessorPlanEditor } from "./ProcessorPlanEditor";
+import { onlyDisablesAgent, processorAvailable, processorKey } from "./processor-plan";
 
-type Tab = "agent" | "organization" | "accounts" | "users" | "quota" | "audit";
+type Tab = "integrations" | "agent" | "organization" | "accounts" | "users" | "quota" | "audit";
 const navigation = [
+  {id:"integrations" as const,label:"应用接入",subtitle:"API Key 与能力授权",icon:KeyRound},
   {
     id: "agent" as const,
     label: "Agent 配置",
@@ -219,7 +226,7 @@ function ResourceError({
   );
 }
 
-function AgentEditor({
+export function AgentEditor({
   api,
   overview,
   agentId,
@@ -237,13 +244,29 @@ function AgentEditor({
     creation ? null : `/agents/${encodeURIComponent(agentId)}`,
   );
   const [form, setForm] = useState<AgentConfiguration | null>(creation || null);
+  const [baseline, setBaseline] = useState<AgentConfiguration | null>(null);
+  const processors = useResource<ProcessorCatalog>(api, "/execution-processors");
+  const [processorError, setProcessorError] = useState<string | null>(null);
+  const [editorVersion, setEditorVersion] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [savePhase, setSavePhase] = useState("正在保存…");
+  const [saveDetail, setSaveDetail] = useState("");
+  const [blocked, setBlocked] = useState<"conflict" | "unknown" | null>(null);
+  const submitLock = useRef(false);
+  const active = useRef(true);
+  const attempted = useRef<AgentConfiguration | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   useEffect(() => {
     if (resource.data) {
       setForm(resource.data);
+      setBaseline(resource.data);
       setError(null);
+      setSaveDetail("");
+      setBlocked(null);
+      setProcessorError(null);
+      setEditorVersion(value => value + 1);
       setSaved(false);
     }
   }, [resource.data]);
@@ -256,26 +279,80 @@ function AgentEditor({
   };
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (!form || saving) return;
+    if (!form || submitLock.current || blocked) return;
+    submitLock.current = true;
     setSaving(true);
+    setSavePhase("正在保存…");
     setError(null);
+    setSaveDetail("");
     setSaved(false);
+    const draft = form;
+    const needsPreflight = Boolean(draft.processors || baseline?.processors);
+    let mutationStarted = false;
     try {
+      if (processorError) { setSaveDetail(processorError); return; }
+      if (draft.processors && !onlyDisablesAgent(draft, creation ? null : baseline)) {
+        if (processors.busy || processors.error || !processors.data) {
+          setSaveDetail("请先成功读取处理器目录再保存。原配置与草稿仍保留；也可仅停用 Agent。"); return;
+        }
+        const missing = draft.processors.bindings.filter(binding => !processorAvailable(binding, processors.data?.items ?? []));
+        if (missing.length) {
+          setSaveDetail(`以下处理器版本不可用：${missing.map(processorKey).join("、")}。请显式删除，或仅关闭“接收新任务”；其他修改暂不能保存。`); return;
+        }
+      }
+      if (needsPreflight) {
+        setSavePhase("正在预检处理器…");
+        const checked = await api<AgentValidation>("/agents/validate", { method: "POST", body: JSON.stringify(draft) });
+        if (!active.current) return;
+        const count = draft.processors?.bindings.length ?? 0;
+        if (checked.agentId !== draft.id || checked.revision !== draft.revision || checked.processorCount !== count
+          || (count ? !/^[a-f0-9]{64}$/.test(checked.processorPlanSha256 ?? "") : checked.processorPlanSha256 !== null)) {
+          setSaveDetail("服务端预检结果与当前草稿不一致，未提交保存。请核对服务状态后重试。"); return;
+        }
+      }
+      setSavePhase("正在保存…");
+      mutationStarted = true; attempted.current = draft;
       const updated = await api<AgentConfiguration>(
         creation ? "/agents" : `/agents/${encodeURIComponent(agentId)}`,
         {
           method: creation ? "POST" : "PUT",
-          body: JSON.stringify(form),
+          body: JSON.stringify(draft),
         },
       );
+      if (!active.current) return;
+      if (updated.id !== draft.id || !Number.isSafeInteger(updated.revision) || updated.revision <= draft.revision)
+        throw new Error("unconfirmed agent mutation");
       setForm(updated);
+      setBaseline(updated);
+      setProcessorError(null);
+      setEditorVersion(value => value + 1);
       setSaved(true);
       onSaved(updated);
     } catch (reason) {
+      if (!active.current) return;
       setError(reason);
+      if (reason instanceof AdminApiError && reason.status === 409 && !creation) setBlocked("conflict");
+      else if (mutationStarted && (!(reason instanceof AdminApiError) || reason.status >= 500 || reason.status === 408)) {
+        setBlocked("unknown");
+        setSaveDetail("保存结果尚未确认。草稿已保留；请读取服务端配置并核对，避免重复提交。");
+      } else if (!mutationStarted && needsPreflight) setSaveDetail(`处理器预检未通过，草稿已保留。${adminError(reason)}`);
     } finally {
-      setSaving(false);
+      submitLock.current = false;
+      if (active.current) setSaving(false);
     }
+  }
+  async function checkCreation() {
+    if (!attempted.current || submitLock.current) return;
+    if (!window.confirm("核对创建结果会读取服务端配置；如已创建，将打开已保存配置。当前草稿可能被替换，确定继续？")) return;
+    submitLock.current = true; setSaving(true);
+    try {
+      const result = await api<AgentConfiguration>(`/agents/${encodeURIComponent(attempted.current.id)}`);
+      if (!active.current) return;
+      setForm(result); setBaseline(result); setBlocked(null); setError(null); setSaveDetail(""); onSaved(result);
+    } catch (reason) {
+      if (!active.current) return;
+      setError(reason); setSaveDetail("尚未确认创建结果，草稿仍保留。请稍后再次核对；当前不会重复提交创建请求。");
+    } finally { submitLock.current = false; if (active.current) setSaving(false); }
   }
   if (resource.busy) return <Busy />;
   if (resource.error)
@@ -303,6 +380,7 @@ function AgentEditor({
   );
   return (
     <form onSubmit={save} className="admin-form" aria-label="Agent 配置">
+      <fieldset className="admin-agent-fields" disabled={saving}>
       <Card
         title={creation ? "创建新的 Agent" : form.name}
         eyebrow="AGENT PROFILE"
@@ -443,6 +521,11 @@ function AgentEditor({
           。工具结果校验和用户权限检查始终生效。
         </p>
       </Card>
+      <Card title="执行处理器" description="选择部署中已启用的规则，补充上下文、限制模型输出与工具调用，并验收结果。保存前会预检配置。">
+        <ProcessorPlanEditor key={editorVersion} value={form.processors} catalog={processors.data?.items ?? []}
+          loading={processors.busy} catalogError={Boolean(processors.error)} disabled={saving}
+          onChange={plan => update("processors", plan)} onInvalid={setProcessorError} reload={processors.reload} />
+      </Card>
       <Card
         title="模型连接"
         description="部署配置只读。模型地址和 API Key 通过服务端环境变量管理。"
@@ -471,12 +554,13 @@ function AgentEditor({
           </div>
         </dl>
       </Card>
+      </fieldset>
       <div className="admin-save-bar">
-        {error ? (
+        {error || saveDetail ? (
           <Notice tone="error">
-            {creation && error instanceof AdminApiError && error.status === 409
+            {saveDetail || (creation && error instanceof AdminApiError && error.status === 409
               ? "这个 Agent ID 已存在，请更换 ID 后创建。你的配置仍保留。"
-              : adminError(error)}
+              : adminError(error))}
           </Notice>
         ) : saved ? (
           <Notice tone="success">Agent 配置已保存。</Notice>
@@ -486,12 +570,11 @@ function AgentEditor({
           </span>
         )}
         <div className="admin-save-actions">
-          {!creation &&
-            error instanceof AdminApiError &&
-            error.status === 409 && (
+          {!creation && blocked && (
               <button
                 type="button"
                 className="admin-button secondary"
+                disabled={saving}
                 onClick={() => {
                   if (
                     window.confirm("重新加载会替换尚未保存的修改，确定继续？")
@@ -502,17 +585,18 @@ function AgentEditor({
                 重新加载配置
               </button>
             )}
+          {creation && blocked === "unknown" && <button type="button" className="admin-button secondary" disabled={saving} onClick={checkCreation}>核对创建结果</button>}
           <button
             id="admin-agent-save"
             className="admin-button primary"
-            disabled={saving}
+            disabled={saving || Boolean(blocked)}
           >
             {saving ? (
               <LoaderCircle size={16} className="spin" />
             ) : (
               <Save size={16} />
             )}
-            {saving ? "正在保存…" : "保存配置"}
+            {saving ? savePhase : "保存配置"}
           </button>
         </div>
       </div>
@@ -1637,7 +1721,9 @@ function Dashboard({
                   ))}
                 </div>
                 <div key={tab}>
-                  {tab === "agent" ? (
+                  {tab === "integrations" ? (
+                    <IntegrationsAdmin api={api}/>
+                  ) : tab === "agent" ? (
                     <AgentSettings api={api} overview={overview.data} />
                   ) : tab === "organization" ? (
                     <OrganizationPage api={api} overview={overview.data} />

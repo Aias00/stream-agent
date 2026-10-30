@@ -36,3 +36,9 @@ including React and Lucide, into `target/frontend-dist/third-party-notices.txt`.
 That file is included in the application JAR and available from the page footer at
 `/third-party-notices.txt`. Exact dependency versions are recorded in
 `package-lock.json`.
+
+The model protocol adapters use [connect](https://github.com/agentic-ai-java/connect),
+`io.github.agentic-ai-java:connect:0.1.0`, under the MIT license. Its copyright
+notice and license are included in the application JAR at
+`META-INF/licenses/connect-LICENSE.txt`. The library uses Gson 2.13.2
+(Apache License 2.0), resolved separately through Maven.

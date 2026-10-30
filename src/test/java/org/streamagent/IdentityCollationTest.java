@@ -21,6 +21,7 @@ class IdentityCollationTest {
         return new SessionSecurity.Identity(tenant,user,Set.of("runs:read","runs:execute"),Map.of(),System.currentTimeMillis()+60000);
     }
     private static SessionSecurity enable(DurableStoreTest.Fixture f,TenantGovernance governance) {
+        ReflectionTestUtils.setField(governance,"store",f.store);
         var security=new SessionSecurity(f.db,new ObjectMapper(),true,SessionSecurityTest.SECRET,"test-issuer","test-app");
         ReflectionTestUtils.setField(f.store,"security",security);
         ReflectionTestUtils.setField(f.store,"governance",governance);

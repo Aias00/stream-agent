@@ -40,6 +40,10 @@ spec:
                 secretKeyRef: {name: agent-identity, key: jwt-secret, optional: true}
             - name: AGENT_ROLE
               value: "gateway"
+            # Trust only the headers rebuilt by the edge proxy; NetworkPolicy
+            # restricts this HTTP port to that proxy's pods.
+            - name: SERVER_FORWARD_HEADERS_STRATEGY
+              value: framework
             - name: AGENT_DB_PASSWORD
               valueFrom:
                 secretKeyRef: {name: agent-database, key: password}

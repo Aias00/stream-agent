@@ -1,0 +1,13 @@
+{
+  "id": "structured-default",
+  "revision": 0,
+  "name": "Structured generation",
+  "enabled": true,
+  "maxTaskSeconds": 120,
+  "generationSeconds": 90,
+  "firstResponseSeconds": 60,
+  "idleSeconds": 15,
+  "maxInputTokens": 16000,
+  "maxOutputTokens": 2048,
+  "maxRunTokens": 64000
+}

@@ -1,0 +1,80 @@
+# Reference controller: Envoy Gateway v1.9.3. See docs/distributed-deployment.md.
+# Apply EnvoyProxy before Gateway when provisioning a new cluster.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: agent-edge
+  namespace: stream-agent
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 2
+        container:
+          image: docker.io/envoyproxy/envoy:distroless-v1.39.6
+      envoyService:
+        type: LoadBalancer
+        externalTrafficPolicy: Local
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: agent-edge
+  namespace: stream-agent
+spec:
+  gatewayClassName: stream-agent-envoy
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: agent-edge
+  listeners:
+    - name: https
+      hostname: agent.example.com
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            # Keep the existing TLS Secret during migration.
+            name: agent-ingress-tls
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: agent-edge
+  namespace: stream-agent
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agent-edge
+  timeout:
+    http:
+      # Idle timeout, NOT total SSE/WS lifetime. Heartbeats keep streams active.
+      streamIdleTimeout: 90s
+  clientIPDetection:
+    xForwardedFor:
+      numTrustedHops: 0
+      disableXForwardedForAppend: false
+  headers:
+    earlyRequestHeaders:
+      # Runs before Envoy reconstructs trusted X-Forwarded-For/Proto from the
+      # direct peer and TLS connection. Never trust forwarded values from users.
+      remove:
+        - Forwarded
+        - X-Forwarded-For
+        - X-Forwarded-Host
+        - X-Forwarded-Port
+        - X-Forwarded-Proto
+        - X-Forwarded-Prefix
+        - X-Forwarded-Ssl

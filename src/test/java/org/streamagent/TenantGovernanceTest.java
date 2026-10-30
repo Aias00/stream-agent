@@ -22,6 +22,7 @@ class TenantGovernanceTest {
         try(var f=new DurableStoreTest.Fixture(backend)) {
             var tx=new TransactionTemplate(new DataSourceTransactionManager(f.db.getDataSource()));
             var gov=new TenantGovernance(f.db,tx,true,2,1000,2000);
+            ReflectionTestUtils.setField(gov,"store",f.store);
             var security=new SessionSecurity(f.db,new ObjectMapper(),true,SessionSecurityTest.SECRET,"test-issuer","test-app");
             ReflectionTestUtils.setField(f.store,"security",security);ReflectionTestUtils.setField(f.store,"governance",gov);
             var identity=new SessionSecurity.Identity("audit-tenant","alice",Set.of("runs:read","runs:execute"),Map.of(),System.currentTimeMillis()+60000);
@@ -82,6 +83,7 @@ class TenantGovernanceTest {
     @ParameterizedTest @MethodSource("databases") void admissionDeduplicationAndUserRevocation(String backend)throws Exception {
         try(var f=new DurableStoreTest.Fixture(backend)){
             var tx=new TransactionTemplate(new DataSourceTransactionManager(f.db.getDataSource()));var gov=new TenantGovernance(f.db,tx,true,1,1000,2000);
+            ReflectionTestUtils.setField(gov,"store",f.store);
             var security=new SessionSecurity(f.db,new ObjectMapper(),true,SessionSecurityTest.SECRET,"test-issuer","test-app");
             ReflectionTestUtils.setField(f.store,"security",security);ReflectionTestUtils.setField(f.store,"governance",gov);
             var alice=new SessionSecurity.Identity("tenant-a","alice",Set.of("runs:read","runs:execute"),Map.of(),System.currentTimeMillis()+60000);

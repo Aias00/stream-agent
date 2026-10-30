@@ -1,0 +1,6 @@
+# Reference controller: Envoy Gateway v1.9.3 (Gateway API v1.6.1).
+# Override v1.9.3's default dataplane image per its release advisory.
+global:
+  images:
+    envoyProxy:
+      image: docker.io/envoyproxy/envoy:distroless-v1.39.6

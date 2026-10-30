@@ -50,13 +50,17 @@ Runtime 明确确认当前身份失效时，以带专用标记的 UNAUTHENTICATE
 
 ## 双向流控
 
+本节的 `event.ack` 属于原生 Session WS/gRPC 协议，表示内置客户端的 IndexedDB 状态与接收游标已提交；当前客户端在 ACK 之后才调用 `onEvent` 回调，因此不能把这个 ACK 解释为任意外部业务事务已经完成。
+
+应用 v1/v2 SSE 另有可选的持久 `consumer` 与 REST 业务 ACK：业务后端先提交自己的业务更新、去重和处理游标，再累计确认事件 ID。Gateway 持久保存该消费组的 `last_ack_seq`，重连从下一条补推；浏览器 EventSource 自动记录的 `Last-Event-ID` 和服务端取页水位 `delivered_seq` 均不代表业务处理完成。该 ACK 保护日志保留，不替代下面原生连接的流控窗口；应用 SSE 的内存仍由取页需求、字节预算和网络写入保护约束。未注册消费者的普通 SSE 保持原游标与保留期语义。接入边界见[持久业务消费与 ACK](application-api.md#持久业务消费与-ack)。
+
 ```mermaid
 flowchart LR
     C[浏览器本地持久队列] -->|单个在途命令| G[Gateway]
     G -->|isReady + 顺序发送| R[Runtime]
     R -->|处理完才 request 1| G
     W[Worker] --> D[可靠输出日志]
-    D -->|最多 32 条未确认事件| R
+    D -->|32 条与字节 ACK 窗口| R
     R -->|isReady + 有界队列| G
     G -->|下游消费才 request 1| C
     C -->|IndexedDB 提交后 event.ack| R
@@ -65,12 +69,23 @@ flowchart LR
 - WS 上行在 Netty 缓冲仍有效时先解码，随后 `concatMap(..., 1)` 顺序等待 gRPC 可写，最多等待 2 秒。不能把未保留的 pooled buffer 带入异步等待。
 - 连接关闭和 Worker 取消均使用协作式停止，不中断可能正在执行 JDBC 的线程；H2 文件通道可能因线程中断被关闭。流取消、连接取消和已接受任务的生命周期分开处理。
 - Runtime 关闭 gRPC 自动入站请求，每处理完一个 ClientEvent 才请求下一个，防止业务处理队列被网络输入无限灌入。
-- Gateway 关闭 gRPC 自动响应请求，初始请求 1 条，下游消费响应队列时再请求 1 条。Runtime 每次发送前检查 isReady，发送不就绪时暂停，100 ms 轮询恢复。
-- 持久事件另有固定 32 条 ACK 窗口。浏览器事务提交后才能 ACK；达到窗口即暂停读日志。心跳、命令 ACK 等控制包不占持久事件窗口，但仍受总队列预算和 HTTP/2 流控限制，没有绕过已排入 TCP 数据的专用通道。
-- Runtime、Gateway 的显式队列默认限制 128 项 / 4 MiB；服务端字节预算按 protobuf 序列化大小计算，JSON 编码与传输层会有额外开销。浏览器业务队列按收到的 UTF-8 / 二进制大小限制 128 项 / 4 MiB，达到上限立即废弃连接。
+- Gateway 关闭 gRPC 自动响应请求，初始请求 1 条，成功编码响应并交给下游时再请求 1 条；这不代表浏览器已收到或持久保存。Runtime 每次发送前检查公开的 `isReady`，不就绪时暂停；`onReady` 只合并唤醒已有有界维护流程，发送前仍复核新鲜授权检查点，轮询保留作兜底。
+- 持久事件同时受固定 32 条与默认 4 MiB 未确认字节窗口限制。字节按真正交给 gRPC `onNext` 的 protobuf 大小计数，不能用“已从日志读出”代替已发送；累计 `event.ack` 释放对应字节信用。浏览器事务提交后才能 ACK；窗口满时暂停后续交付，单个持久事件大于字节窗口则关闭该 RPC，不截断或跳过事件。心跳、命令 ACK 等非持久控制包不占该字节窗口，但仍受总队列预算和 HTTP/2 流控限制，没有绕过已排入 TCP 数据的专用通道。
+- Runtime、Gateway 的显式 protobuf 队列仍默认限制 128 项 / 4 MiB。Gateway 另对实际 UTF-8 JSON 或二进制出站 payload 限制每帧 4 MiB；音频自带的 72 字节协议头计入，WebSocket framing/TLS 开销不计入此 payload。编码直接写入有界缓冲，不先构造无限 JSON 字符串。浏览器业务队列按收到的 UTF-8 / 二进制大小限制 128 项 / 4 MiB，达到上限立即废弃连接。
+- WebSocket 网络层另限制同一响应中已提交而 write promise 未完成的 payload 总量，默认 4 MiB。只在存在未完成写入时计写入停滞，30 秒没有完成进展就关闭连接；空 payload 控制帧也有写入生命周期，pending bytes 为 0 不等于无 pending write。gRPC 持续 `isReady=false` 使用独立的 30 秒就绪超时，不将可写回调视为 socket 写入完成。
 - 浏览器 WebSocket 发送缓冲上限 64 KiB；文字与控制包均检查 bufferedAmount。单个文字 JSON 包默认最多 32 KiB，超限输入在本地入队前拒绝。服务端也独立校验消息大小，内部 gRPC 上行硬上限 66560 B。
 
 这些是应用层预算，不能当作 JVM / 浏览器进程总内存上限；Netty、HTTP/2、TCP、JSON 对象和 IndexedDB 历史还有独立占用。Worker 继续生产并写可靠日志，慢消费者不会倒逼删除未确认输出。数据库容量与磁盘告警仍需要部署方配置。
+
+WS pending 字节只覆盖已进入网络写入处理器的帧；Netty sender 的有限预取中，已编码但尚未进入该处理器的帧不在其中。旧 protobuf 队列在编码交接时扣减，而 gRPC 未 ACK 字节主要约束持久事件；普通控制包仍走各自队列和传输限制。这些预算分别限制不同阶段，没有共享预留机制，不能相加后宣称是精确的每连接内存硬上限。
+
+gRPC 的就绪停滞只在已有待发送控制包、未确认输出或已知新持久输出时启动；新鲜检查点确认已经追平、没有待发送内容的空闲连接不会仅因 `isReady=false` 被此时钟关闭。后续 `session.ready` 或 heartbeat 确实需要发送时仍受保护，业务心跳和身份期限继续独立生效。
+
+WebSocket 编码超限会尝试以 1009 关闭；网络帧超限、待完成字节超限或写入停滞会直接关闭该 WS，不能保证关闭帧能送达。关闭会取消 Gateway–Runtime 的观察 RPC，释放连接资源，不调用任务取消。正常重连仍携带原身份、恢复凭据及最后持久化的 `server_seq`；未收到命令 ACK 时重发原命令 ID/序号。单帧持续超限需核对预算或读取已有任务快照，不应把重连改成重复创建任务。
+
+WebSocket 与应用 SSE 的保护范围使用和 Spring 路由相同的路径段匹配，覆盖路由接受的百分号编码与分号参数。Netty 层从原始请求 URI 解析一次，避免重复解码；路径别名不会遗漏编码帧预算、待完成写入预算或写入停滞保护。
+
+授权和隔离边界保持不变：resume 复核当前身份与 Session 所有者，发送仍受连接 epoch 和授权检查点约束；失效身份使用 4401 触发独立身份续验。`isReady`、网络 write promise 完成、业务 `event.ack` 与音频 `playback.ack` 是不同确认层级，不能相互代替。已经交给传输层的字节无法通过后续撤权撤回。`recovery.gap` 的快照只有实际发送后，其高水位才可被 ACK；不会因增加字节窗口而拒绝正常快照恢复。
 
 ## 限额和重连
 
@@ -86,9 +101,11 @@ Gateway WS 和 Runtime RPC 各自最多 256 个活动连接，按进程计数。
 
 客户端只有一个未确认业务命令在途，等待命令 ACK 超过 10 秒触发重连。本地发件箱最多 64 条、约 5 MB（文字编码和音频正文计入）。重连采用带随机抖动的指数退避：首次 0.5–1 秒，随后 1–2、2–4 秒，最高 15–30 秒；恢复就绪并稳定 30 秒后重置重试次数。页面离开时清理全部定时器，旧连接回调不能重新激活连接。
 
+收到任务取消或含已取消任务的恢复快照时，客户端在同一 IndexedDB 事务中保存状态与事件游标、删除对应 PCM 并记录丢弃标记。事务提交后即使断线，重连仍会补发丢弃确认；播放前及异步读取缓存后也检查持久取消状态。界面回调仅负责停止已经安排的播放，不承担持久取消清理。
+
 ## 配置
 
-Spring 属性均以 `agent.transport.` 开头，对应环境变量见 [.env.example](../.env.example)。`GET /api/config` 的 transport 字段下发客户端需要的探测和队列参数，不包含凭证。
+下表既有属性以 `agent.transport.` 开头，对应环境变量见 [.env.example](../.env.example)。`GET /api/config` 的 transport 字段下发客户端需要的探测和队列参数，不包含凭证；新增服务端出站参数不改变该客户端配置结构。
 
 | 属性后缀 | 默认值 | 含义 |
 |---|---:|---|
@@ -102,11 +119,31 @@ Spring 属性均以 `agent.transport.` 开头，对应环境变量见 [.env.exam
 | ready-timeout-ms | 2000 | Gateway 等待 gRPC 上行可写超时 |
 | grpc-keepalive-ms / grpc-keepalive-timeout-ms | 30000 / 10000 | HTTP/2 PING 间隔 / 超时 |
 
+新增的原生出站预算独立于应用 API SSE，已投影到两套 Compose、示例 env 和 Kubernetes ConfigMap：
+
+| Spring 属性 | 环境变量 | 默认值 |
+|---|---|---:|
+| `agent.grpc.flow-control.write-stall-ms` | `AGENT_GRPC_FLOW_CONTROL_WRITE_STALL_MS` | 30000 |
+| `agent.grpc.flow-control.max-unacked-bytes` | `AGENT_GRPC_FLOW_CONTROL_MAX_UNACKED_BYTES` | 4194304 |
+| `agent.transport.ws-max-frame-bytes` | `AGENT_TRANSPORT_WS_MAX_FRAME_BYTES` | 4194304 |
+| `agent.transport.ws-max-pending-bytes` | `AGENT_TRANSPORT_WS_MAX_PENDING_BYTES` | 4194304 |
+| `agent.transport.ws-write-stall-ms` | `AGENT_TRANSPORT_WS_WRITE_STALL_MS` | 30000 |
+
+gRPC 就绪超时允许 100–300000 ms，未确认字节窗口允许 16384–67108864；它们分别限制公开 readiness 持续不就绪和未收到业务 ACK 的持久输出，不测底层写完成。WS 出站帧至少 128 字节，pending 预算至少容纳一帧，停滞期限必须为正。WS 入站 `max-frame-bytes=32768` 保持原用途；不能直接把该入站限制当作 `text.final` 或 `recovery.gap` 快照的出站大小上限。
+
 非法限制会启动失败。keepalive 间隔至少 10 秒，心跳超时至少为间隔的两倍；调整时必须同步评估后台浏览器、慢存储和代理超时。
+
+ACK 超时从实际发送后开始计时；原 `ready-timeout-ms=2000` 仍表示 Gateway 等待 gRPC 上行可写，新增 `agent.grpc.flow-control.write-stall-ms` 则属于 Runtime 下行。WS write-stall 又是 Gateway 网络写入的期限，三个时钟不会互相覆盖。调整限额时应按输出帧、应用队列、未确认窗口和传输 pending 的不同口径分别核对。
 
 ## 验证
 
 `ConnectionGovernanceTest` 走真实 WebSocket / gRPC，验证心跳关联且不改变持久游标、仅响应服务端探测即可保持连接、停止响应后仍会超时、未 resume 超时、命令突发限制、超大 UTF-8 输入拒绝、连接限额和释放，以及不 ACK 时只交付 32 条、Worker 仍完成、重连恢复全部文字。浏览器 recovery.spec.js 模拟 WebSocket 保持打开但服务端消息被丢弃，验证心跳触发重连、命令幂等重发及文字恢复；另暂停浏览器心跳定时器，将页面放在后台，验证超过原有 45 秒超时窗口仍保持同一连接。client-lifecycle.spec.js 验证业务队列阻塞也不会延迟回应服务端探测。RestartRecoveryTest 额外覆盖文件数据库上的连续换连接和取消，失败时 CI 保留子进程日志。原有强杀重启、Redis 回源和音频恢复测试继续作为回归检查。
+
+新增 `RuntimeGrpcFlowControlTest` 覆盖就绪期限、ACK 字节信用、拒绝超前 ACK、`recovery.gap` 快照确认及空闲连接；`RuntimeGrpcBackpressureTest` 使用真实 Netty gRPC 与 H2 验证不消费响应时的隔离、恢复、任务继续和序号重放。部署默认值及非默认覆写通过 `node --test scripts/api-deployment-config.test.mjs` 检查；该脚本不读取运行 `.env`，不启动服务，也不替代目标环境网络与容量回归。
+
+WebSocket 专项入口为 `WebSocketEventEncoderTest`（UTF-8 与含 72 字节头的音频 payload）、`WebSocketWriteGuardTest`（待完成写入、超限、零字节帧与停滞）、`WebSocketWriteTransportTest`（真实传输安装、隔离和关闭）、`GatewayOutputFailureTest`（编码超限关闭及 RPC 请求竞态中的精确释放）。
+
+2026-10-27 本轮共验证 26 个测试类、136 个后端用例，失败、错误和跳过均为 0；重复执行不重复计数。包括 9 项 gRPC 新增测试、16 项 WebSocket 专项、既有原生连接/ACK/授权/音频/重放回归，以及 SSE 与原生 WebSocket 在同一 Gateway 并存。旧批量检查点测试已适配数据库时钟的连接回调，仍验证整批只读取一次时钟。部署配置另有 5 项通过。本轮数据库夹具使用 H2，未执行 MySQL、目标环境容量验收，也未重启演示服务。
 
 `tests/http-ip.spec.js` 使用映射到 loopback 的测试域名，运行真实非安全 HTTP 上下文，明确检查 Web Locks / `randomUUID` 不可用，再验证文字提交、刷新、断线补发、双标签页互斥及原页面关闭后的接管。另将旧页面冻结并模拟租约到期，新页面接管后恢复旧页面，检查旧页面无法修改发件箱或增加任务。该测试无需开发者将 HTTP Origin 标记为安全，也不跳过浏览器安全检查。
 

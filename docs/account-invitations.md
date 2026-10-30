@@ -8,7 +8,7 @@
 
 受邀人打开 `/invite.html#密钥`，页面先删除地址栏片段，再检查邀请、让用户设置密码。查看邀请不消耗密钥，接受成功才消费。接受操作不创建应用登录、不设置登录 Cookie，也不切换浏览器已有账号；受邀人随后显式登录。当前浏览器已有其他账号时，应退出或使用独立浏览器上下文。
 
-Kubernetes 基础 Ingress 显式发布 `/invite.html`、`/invite.js`、`/invite.css` 三个精确路径，邀请 API 使用已有 `/api/login` 路由；S3 和 SCIM 覆盖继承这些入口。自定义反向代理需同时转发页面、资源和 API，邀请密钥仍只放在 URL 片段中，不作为代理查询参数。
+Kubernetes Gateway API 的基础 `HTTPRoute` 显式发布 `/invite.html`、`/invite.js`、`/invite.css` 三个精确路径，邀请 API 使用已有 `/api/login` 路由；S3 和 SCIM 覆盖继承这些入口，配置见[分布式部署](distributed-deployment.md)。自定义反向代理需同时转发页面、资源和 API，邀请密钥仍只放在 URL 片段中，不作为代理查询参数。
 
 链接有效期 24 小时，一次性使用。数据库只保存密钥摘要；页面不把密钥写入浏览器持久存储。页面使用 no-store、no-referrer 和限制性 CSP。检查与接受需要匹配 Origin，并共用数据库尝试限流；密码计算受并发上限保护，在租户事务之外执行，提交时再次复核授权。
 

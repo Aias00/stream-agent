@@ -1,0 +1,17 @@
+{
+  "id": "text-generator",
+  "revision": 0,
+  "name": "Text generator",
+  "systemPrompt": "Answer the input text. Return an object containing an answer string.",
+  "enabled": true,
+  "contextMaxCharacters": 16000,
+  "historyTurns": 0,
+  "ragTopK": 1,
+  "maxInputTokens": 16000,
+  "maxOutputTokens": 2048,
+  "maxRunTokens": 20000,
+  "allowedTools": [],
+  "maxToolCalls": 1,
+  "maxToolRetries": 0,
+  "updatedAt": 0
+}

@@ -2,13 +2,14 @@ package org.streamagent.worker.tools;
 import org.streamagent.infrastructure.http.BoundedHttp;
 
 import com.fasterxml.jackson.databind.*;
-import jakarta.annotation.PreDestroy;
 import java.net.URI;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Streamable HTTP JSON / SSE request-response subset; no stdio execution or server-initiated actions. */
 public final class McpClient implements AutoCloseable {
@@ -18,6 +19,7 @@ public final class McpClient implements AutoCloseable {
     private final ObjectMapper json;
     private final HttpClient http=HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(3)).build();
     private final AtomicLong ids=new AtomicLong();
+    private final ReentrantLock initializationLock=new ReentrantLock();
     private volatile String session="",version=VERSION;
     private volatile boolean initialized;
     public McpClient(String endpoint,String token,ObjectMapper json) {
@@ -26,16 +28,31 @@ public final class McpClient implements AutoCloseable {
         if(host==null || this.endpoint.getUserInfo()!=null || this.endpoint.getFragment()!=null || !Set.of("http","https").contains(this.endpoint.getScheme()))throw new IllegalArgumentException("invalid MCP endpoint");
         if(!this.endpoint.getScheme().equals("https") && !Set.of("localhost","127.0.0.1","::1","[::1]").contains(host))throw new IllegalArgumentException("non-loopback MCP endpoints require HTTPS");
     }
-    public synchronized void initialize(long timeoutMs)throws Exception {
-        if(initialized)return;
-        long deadline=System.nanoTime()+Duration.ofMillis(timeoutMs).toNanos();
-        JsonNode result=rpc("initialize",Map.of("protocolVersion",VERSION,"capabilities",Map.of(),"clientInfo",Map.of("name","stream-agent","version","0.1.0")),timeoutMs);
-        if(!result.isObject() || !result.path("capabilities").has("tools"))throw new IllegalStateException("MCP server does not advertise tools");
-        String offered=result.path("protocolVersion").asText();if(!Set.of(VERSION,"2025-03-26").contains(offered))throw new IllegalStateException("unsupported MCP protocol version");version=offered;
-        request(Map.of("jsonrpc","2.0","method","notifications/initialized"),remaining(deadline),false);initialized=true;
+    public void initialize(long timeoutMs)throws Exception {
+        initializeUntil(System.nanoTime()+Duration.ofMillis(timeoutMs).toNanos(),()->{});
+    }
+    private void initializeUntil(long deadline,Runnable checkActive)throws Exception {
+        boolean acquired=false;
+        try {
+            // Lock queueing is part of this caller's original budget. Poll the live run guard
+            // without interrupting an owner that may currently be checking its JDBC fence.
+            while(!acquired) {
+                checkActive.run();
+                acquired=initializationLock.tryLock(Math.min(50,remaining(deadline)),TimeUnit.MILLISECONDS);
+            }
+            checkActive.run();remaining(deadline);
+            if(initialized)return;
+            JsonNode result=rpc("initialize",Map.of("protocolVersion",VERSION,"capabilities",Map.of(),"clientInfo",Map.of("name","stream-agent","version","0.1.0")),remaining(deadline));
+            if(!result.isObject() || !result.path("capabilities").has("tools"))throw new IllegalStateException("MCP server does not advertise tools");
+            String offered=result.path("protocolVersion").asText();if(!Set.of(VERSION,"2025-03-26").contains(offered))throw new IllegalStateException("unsupported MCP protocol version");version=offered;
+            checkActive.run();
+            request(Map.of("jsonrpc","2.0","method","notifications/initialized"),remaining(deadline),false);initialized=true;
+            checkActive.run();remaining(deadline);
+        }catch(InterruptedException ex){Thread.currentThread().interrupt();throw ex;}
+        finally{if(acquired)initializationLock.unlock();}
     }
     public List<JsonNode> tools(long timeoutMs)throws Exception {
-        long deadline=System.nanoTime()+Duration.ofMillis(timeoutMs).toNanos();initialize(remaining(deadline));var tools=new ArrayList<JsonNode>();String cursor="";
+        long deadline=System.nanoTime()+Duration.ofMillis(timeoutMs).toNanos();initializeUntil(deadline,()->{});var tools=new ArrayList<JsonNode>();String cursor="";
         for(int page=0;page<4;page++) {
             var result=rpc("tools/list",cursor.isEmpty()?Map.of():Map.of("cursor",cursor),remaining(deadline));var values=result.path("tools");
             if(!values.isArray() || tools.size()+values.size()>64)throw new IllegalStateException("MCP tool catalog budget");values.forEach(tools::add);
@@ -45,7 +62,7 @@ public final class McpClient implements AutoCloseable {
     }
     public JsonNode call(String name,JsonNode arguments,ToolRegistry.Invocation context)throws Exception {
         context.checkActive();
-        long deadline=System.nanoTime()+Duration.ofMillis(Math.min(5000,context.remainingMs())).toNanos();initialize(remaining(deadline));
+        long deadline=Math.min(context.deadlineNanos(),System.nanoTime()+TimeUnit.SECONDS.toNanos(5));initializeUntil(deadline,context::checkActive);
         context.checkActive();
         var result=rpc("tools/call",Map.of("name",name,"arguments",arguments,"_meta",Map.of("stream-agent/session-id",context.run().sessionId(),"stream-agent/run-id",context.run().id(),"stream-agent/call-id",context.callId(),"stream-agent/tenant-id",context.tenantId(),"stream-agent/user-id",context.userId())),remaining(deadline));
         if(!result.isObject() || !result.path("content").isArray())throw new IllegalStateException("invalid MCP tool result");

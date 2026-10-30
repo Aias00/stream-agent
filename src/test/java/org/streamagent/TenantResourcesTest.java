@@ -26,6 +26,7 @@ class TenantResourcesTest {
             var tx=new TransactionTemplate(new DataSourceTransactionManager(fixture.db.getDataSource()));
             governance=new TenantGovernance(fixture.db,tx,true,64,1000000,20000000);
             first=fixture.store;
+            ReflectionTestUtils.setField(governance,"store",first);
             second=new DurableStore(fixture.db,tx,new ObjectMapper());
             for(var node:List.of(first,second)) {
                 ReflectionTestUtils.setField(node,"security",new SessionSecurity(fixture.db,new ObjectMapper(),true,SessionSecurityTest.SECRET,"test-issuer","test-app"));

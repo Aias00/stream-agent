@@ -1,0 +1,21 @@
+{
+  "id": "food-development",
+  "name": "Food Development",
+  "environment": "development",
+  "enabled": true,
+  "revision": 0,
+  "grants": [
+    "food.recipe.generate@1"
+  ],
+  "scopes": [
+    "tasks:create",
+    "tasks:read",
+    "tasks:cancel",
+    "capabilities:read"
+  ],
+  "maxPending": 16,
+  "maxRunning": 4,
+  "requestsPerMinute": 120,
+  "dailyTokens": 1000000,
+  "maxTaskSeconds": 120
+}

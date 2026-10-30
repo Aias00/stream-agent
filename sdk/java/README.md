@@ -1,0 +1,53 @@
+# Java SDK 0.1.0
+
+`org.streamagent:stream-agent-java-sdk:0.1.0` targets Java 21 and has no runtime dependencies. It is an independent Maven project; it does not change the platform's module structure. This increment packages artifacts locally and does not publish to a registry.
+
+## Build and package
+
+```sh
+mvn -f sdk/java/pom.xml verify
+JAVA_HOME=/path/to/jdk21 python3 sdk/java/package-sdk.py \
+  --maven /path/to/mvn --output /tmp/stream-agent-java-sdk-0.1.0
+```
+
+Packaging performs a clean build and all tests, verifies that sources did not change during the build, then writes the JAR, POM and `manifest.json`. The manifest binds artifact SHA-256 hashes to a digest of the ordered source-file hash map. Maven's fixed `project.build.outputTimestamp` makes repeated builds with the same toolchain reproducible. Maven plugins and test dependencies use fixed versions; `mvn -o ... verify` works once those build dependencies are cached. Normal SDK consumers need only the JAR.
+
+The shared fixtures are `sdk/conformance/v1.json`. Tests execute every fixture: task/result bindings, recovery, SSE framing and commit failures, plus real loopback HTTP transport. Additional tests check limits, redirects, credentials, adapter identity and sanitized codec failures. No real model or platform credentials are used.
+
+## Minimal host integration
+
+Provide a `JsonCodec` using your chosen JSON library and an `OperationStore` backed by durable transactions:
+
+```java
+JsonCodec json = hostStrictJsonCodec; // Reject duplicate keys and trailing JSON; preserve integers.
+OperationStore store = hostDatabaseAdapter;
+DurableOperations operations = new DurableOperations(store, json);
+var recovery = operations.resume(existingOperationId);
+
+switch (recovery.action()) {
+  case SUBMIT_SAME_KEY -> {
+    // Use the stored key, frozen binding, identity and unchanged request body.
+    var acceptedBody = postOriginalTask(recovery.operation());
+    operations.accepted(existingOperationId, acceptedBody);
+  }
+  case RESUME_TASK -> reconnectOriginalTask(recovery.operation());
+  case READ_RESULT -> fetchOriginalResult(recovery.operation());
+  case RETURN_RESULT -> useStoredResult(recovery.operation().resultJson());
+  case REJECT_STATE, REJECT_TERMINAL, REJECT_VALIDATION -> stopWithoutCreatingTask();
+}
+
+// Once a formal result and COMPLETED state have been durably received:
+Answer answer = operations.complete(existingOperationId, resultEnvelope, Answer.class);
+```
+
+These orchestration functions are application callbacks, not SDK methods. The SDK calls `OperationStore.read`, `accepted`, `completed` and `rejected` on the real path; an in-memory adapter does not provide crash recovery. The host must authorize the owner, atomically create/freeze the operation, validate input/material fingerprints, preserve previous version contracts and protect concurrent writes. Mutations commit before returning and cannot change the operation ID, idempotency key, binding, identity or fingerprints. The SDK validates returned receipts and forbids cursor regression.
+
+`V1Protocol` validates task/result identity, capability version, schema hash and `VALIDATED` receipts, as well as material counts, UTF-8 sizes and cursor ownership. It does not run an arbitrary JSON Schema engine. Typed DTO decoding and business consistency checks remain separate from upstream validation. Credentials are transport configuration, never part of operation identity; legitimate key rotation does not recreate a task.
+
+## HTTP and SSE
+
+`AgentHttp` permits HTTPS or explicitly enabled loopback HTTP, rejects redirects and paths outside its fixed v1 routes, and enforces bounded request/response sizes and a total response deadline. Use `new V1Protocol.Identity(tenant, subject)` for scoped callers. `Identity.application()` is an explicit legacy application-only mode; invalid or missing user identity never silently selects it.
+
+`SseBody` decodes strict UTF-8 across arbitrary network fragments, accepts CR/LF/CRLF, supports BOM and multiline `data`, and bounds each frame, the stream and frame count. Its handler runs synchronously before another network delivery is requested. Persist the event and its sequence in one host transaction, then return from the handler; received bytes alone must never advance `Last-Event-ID`. Truncated UTF-8 fails, while an otherwise valid frame without a final blank line is discarded at EOF. Default limits preserve Interview's 128 KiB frame / 8 MiB stream / 8,192 frame budgets.
+
+Cancelling a subscription or closing `AgentHttp` stops local transport only. Remote cancellation requires an explicit POST to the original task's `/cancel` endpoint. Reconnect policy, bounded retries, 410 status/result reconciliation, preview persistence, owner ACL and application result commit remain host responsibilities in this increment. Interview adopts these SDK primitives while retaining its existing JPA journal and event transactions.

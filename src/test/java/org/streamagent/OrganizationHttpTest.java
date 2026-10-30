@@ -8,6 +8,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
+import org.streamagent.domain.model.Models;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import java.net.URI;
 import java.net.http.*;
 import java.util.*;
@@ -20,10 +23,24 @@ import static org.junit.jupiter.api.Assertions.*;
     "agent.auth.enabled=true","agent.auth.jwt-secret="+SessionSecurityTest.SECRET,"agent.auth.issuer=test-issuer","agent.auth.audience=test-app",
     "agent.admin.console-enabled=true","agent.admin.cookie-secure=false","agent.admin.key="+AdminConsoleSecurityTest.KEY,
     "agent.organization.require-managed=true","agent.worker.poll-ms=600000","agent.worker.drain-ms=0"})
+@org.springframework.context.annotation.Import(OrganizationHttpTest.ControlledModelConfiguration.class)
 class OrganizationHttpTest {
+    @org.springframework.boot.test.context.TestConfiguration
+    static class ControlledModelConfiguration {
+        @org.springframework.context.annotation.Bean @org.springframework.context.annotation.Primary
+        ControlledModel controlledModel(){return new ControlledModel();}
+    }
+    static final class ControlledModel implements Models {
+        final java.util.concurrent.BlockingQueue<String> started=new java.util.concurrent.LinkedBlockingQueue<>();
+        public Flux<String> chat(List<Message> messages){return Flux.defer(()->{started.add(messages.getLast().content());return Flux.never();});}
+        public Mono<String> transcribe(byte[] pcm){return Mono.just("fixture transcription");}
+        public Flux<byte[]> synthesize(String text){return Flux.empty();}
+        public String mode(){return "test";}
+    }
     static final ObjectMapper JSON=new ObjectMapper();
     @LocalServerPort int port;
     @Autowired JdbcTemplate db;
+    @Autowired ControlledModel model;
     String base(){return "http://127.0.0.1:"+port;}
     record Admin(String cookie,String csrf){}
     HttpResponse<String> request(String method,String path,Object body,Map<String,String> headers)throws Exception {
@@ -85,10 +102,13 @@ class OrganizationHttpTest {
         assertEquals(401,request("GET","/api/sessions/"+session,null,foreign).statusCode());
         try(var peer=new WirePeer(base(),credentials,0)) {
             peer.text("must be cancelled by role change");var ack=peer.acks.poll(3,TimeUnit.SECONDS);assertNotNull(ack);String run=ack.path("run_id").asText();assertFalse(run.isEmpty());
-            assertEquals("CREATED",db.queryForObject("SELECT status FROM agent_run WHERE run_id=?",String.class,run));
+            assertEquals("must be cancelled by role change",model.started.poll(5,TimeUnit.SECONDS));
+            assertEquals("RUNNING",db.queryForObject("SELECT status FROM agent_run WHERE run_id=?",String.class,run));
             save(admin,root+"/roles/writer",role("writer",1,List.of("runs:read")));
             peer.closed.get(3,TimeUnit.SECONDS);
             assertEquals("CANCELLED",db.queryForObject("SELECT status FROM agent_run WHERE run_id=?",String.class,run));
+            assertEquals("CANCELLED",db.queryForObject("SELECT status FROM agent_run_attempt WHERE run_id=?",String.class,run));
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_run_transition WHERE run_id=? AND kind='RUN' AND to_status='CANCELLED' AND reason_code='role_changed'",Integer.class,run));
             assertEquals(0,db.queryForObject("SELECT connection_lease_until FROM agent_session WHERE session_id=?",Long.class,session));
             try(var resumed=new WirePeer(base(),credentials,0)) {
                 assertTrue(resumed.durable.stream().anyMatch(event->event.path("type").asText().equals("generation.cancelled")));
@@ -116,6 +136,7 @@ class OrganizationHttpTest {
             var search=request("POST","/api/sessions/"+session+"/knowledge/search",Map.of("query","orchid"),owner(c));assertEquals(200,search.statusCode(),search.body());assertTrue(search.body().contains("shared handbook"));
             var bob=create(tenant,"bob");var forbiddenSearch=request("POST","/api/sessions/"+bob.path("session_id").asText()+"/knowledge/search",Map.of("query","orchid"),owner(bob));assertEquals(200,forbiddenSearch.statusCode());assertEquals(0,JSON.readTree(forbiddenSearch.body()).size());
             peer.text("orchid task");assertNotNull(peer.acks.poll(3,TimeUnit.SECONDS));
+            assertEquals("orchid task",model.started.poll(5,TimeUnit.SECONDS));
             library.put("revision",2);library.put("readUsers",List.of("bob"));save(admin,path,library);
             peer.closed.get(3,TimeUnit.SECONDS);
             assertEquals(401,request("GET","/api/sessions/"+session,null,owner(c)).statusCode());

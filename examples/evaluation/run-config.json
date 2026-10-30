@@ -1,0 +1,15 @@
+{
+  "label": "synthetic-plumbing-example",
+  "model": "none",
+  "prompt_sha256": "none",
+  "capability_version": "none",
+  "retrieval": {
+    "strategy": "bm25",
+    "min_score": 0,
+    "min_coverage": 0,
+    "relative_score": 0,
+    "max_per_document": 10,
+    "chunk_size": 700,
+    "chunk_overlap": 80
+  }
+}

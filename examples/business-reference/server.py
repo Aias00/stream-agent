@@ -174,7 +174,12 @@ def main():
             with connect() as db, lock:
                 return self.reply(200, {'notes': db.execute('SELECT COUNT(*) FROM notes').fetchone()[0], 'requests': list(requests), **scenarios.state(db)})
 
-    server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
+    class ReferenceServer(ThreadingHTTPServer):
+        # The idempotency example accepts concurrent retries. The default backlog
+        # of five can reset connections before the eight-caller test reaches HTTP.
+        request_queue_size = 32
+
+    server = ReferenceServer(('127.0.0.1', args.port), Handler)
     server.daemon_threads = True
     print(json.dumps({'port': server.server_port}), flush=True)
     try:

@@ -16,7 +16,7 @@ AGENT_ORGANIZATION_REQUIRE_MANAGED=true
 
 本机 HTTP 验证才显式设置 `AGENT_LOGIN_COOKIE_SECURE=false`。生产使用 HTTPS 和准确的公共 Origin，不含路径、查询参数或尾部斜杠；通过 HTTPS 反向代理时也配置该值。登录入口必须与聊天页面同源。Compose 已传递登录配置，Kubernetes ConfigMap 提供同名参数；各实例需保持一致。
 
-分布式 Compose 的公共 Nginx 默认阻断管理 API，Kubernetes 公共 Ingress 也不发布管理路由。账号配置需通过受控的内部管理入口访问 Gateway 的应用 HTTP 端口，并单独配置管理公共 Origin 与管理 Cookie；这些模板不会自动开放管理后台。Kubernetes 使用可选的 `agent-admin` Secret 注入管理密钥，并在 ConfigMap 中显式启用管理后台。
+分布式 Compose 的公共 Nginx 默认阻断管理 API，Kubernetes Gateway API 公共 `HTTPRoute` 也不发布管理路由。账号配置需通过受控的内部管理入口访问 Gateway 的应用 HTTP 端口，并单独配置管理公共 Origin 与管理 Cookie；这些模板不会自动开放管理后台。Kubernetes 使用可选的 `agent-admin` Secret 注入管理密钥，并在 ConfigMap 中显式启用管理后台。HTTPS 终止、转发头清洗及仅应用 Gateway 启用的转发策略见[分布式部署](distributed-deployment.md)。
 
 由全局管理员在 `/admin/` 完成：
 
@@ -75,7 +75,7 @@ Cookie 写操作要求精确 Origin 和 CSRF；登录密码入口要求 Origin�
 | `AGENT_LOGIN_MAX_ACTIVE_TOKENS` | 64，每个应用登录的有效访问凭据上限，允许 2–1024 |
 | `AGENT_LOGIN_MAX_ACTIVE_SESSIONS` | 32，每个租户内账号的有效应用登录上限，允许 1–1024；密码 / OIDC 共用 |
 
-登录及自助改密尝试共享数据库限流，跨节点生效。当前不信任客户端的 `X-Forwarded-For`；反向代理后地址桶可能由多个用户共享，应结合代理入口限流及实际登录负载配置。密码运算饱和返回 503，不无限排队。错误响应不区分未知账号与错误密码。
+登录及自助改密尝试共享数据库限流，跨节点生效。限流使用服务端请求的来源地址，不直接读取客户端的 `X-Forwarded-For`；Kubernetes 参考入口先清洗转发头，再由应用 Gateway 的可信转发策略还原地址。其他未配置可信转发的反向代理部署中，地址桶可能由多个用户共享，应结合代理入口限流及实际登录负载配置。密码运算饱和返回 503，不无限排队。错误响应不区分未知账号与错误密码。
 
 访问凭据签发在租户数据库事务内检查当前登录的有效凭据数；达到上限返回 `429 login_token_limit`，不撤销或替换既有有效凭据，不影响其他登录的额度。所有 Gateway 应配置一致的上限。调低上限不会主动撤销已有凭据，新签发等待有效数量降至上限以下。浏览器显示稍后重试或重新登录提示；现有有效凭据可继续使用。
 

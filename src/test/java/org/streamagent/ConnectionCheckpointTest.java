@@ -25,7 +25,9 @@ class ConnectionCheckpointTest {
             var counted=spy(f.db);ReflectionTestUtils.setField(f.store,"db",counted);
             long beforeRead=System.nanoTime();var checkpoints=f.store.connectionCheckpoints(bindings,List.of());long afterRead=System.nanoTime();assertTrue(checkpoints.get(first).readStartedAtNanos()>=beforeRead && checkpoints.get(first).readStartedAtNanos()<=afterRead);assertEquals(200,checkpoints.size());assertEquals(1,checkpoints.get(first).highWater());
             verify(counted,times(1)).queryForList(anyString(),any(Object[].class));
-            verify(counted,times(1)).queryForObject("SELECT CURRENT_TIMESTAMP(3)",java.sql.Timestamp.class);
+            // DatabaseClock now uses a connection callback for timezone-safe epoch reads;
+            // the shared batch must still perform only one clock read, not one per binding.
+            verify(counted,times(1)).execute(any(org.springframework.jdbc.core.ConnectionCallback.class));
             assertEquals(Long.MAX_VALUE,checkpoints.get(first).validUntil());
             var replaced=new DurableStore.Binding(first.sessionId(),first.epoch()+1,first.expected(),first.highWater(),first.floor());
             f.db.update("UPDATE agent_session SET connection_epoch=connection_epoch+1 WHERE session_id=?",first.sessionId());

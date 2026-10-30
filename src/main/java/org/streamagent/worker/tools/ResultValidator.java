@@ -6,12 +6,15 @@ import com.networknt.schema.*;
 /** Tool results are bounded JSON data; schema validation is independent of input validation. */
 public final class ResultValidator {
     private final JsonSchema schema;
+    private final JsonNode definition;
     public ResultValidator(JsonNode definition) {
+        this.definition=definition.deepCopy();
         // Reuse strict local-only schema checks, including bounded depth and RE2 expressions.
-        new ArgumentsValidator(definition,false);
+        new ArgumentsValidator(this.definition,false);
         var config=new SchemaValidatorsConfig();config.setRegularExpressionFactory(pattern->{var compiled=com.google.re2j.Pattern.compile(pattern);return value->compiled.matcher(value).find();});
-        schema=JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012).getSchema(definition,config);
+        schema=JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012).getSchema(this.definition,config);
     }
+    public JsonNode definition(){return definition.deepCopy();}
     public JsonNode validate(Object value,ObjectMapper json,int limit) {
         try {
             String encoded=json.writeValueAsString(value);

@@ -38,6 +38,7 @@ class UserAccessPolicyTest {
         Setup(DurableStoreTest.Fixture f) {
             this.f=f;tx=new TransactionTemplate(new DataSourceTransactionManager(f.db.getDataSource()));
             governance=new TenantGovernance(f.db,tx,true,100,100000,200000);
+            ReflectionTestUtils.setField(governance,"store",f.store);
             security=new SessionSecurity(f.db,json,true,SessionSecurityTest.SECRET,"test-issuer","test-app");
             audit=new AdminAudit(f.db,json);
             policy=new UserAccessPolicy(f.db,tx,json,governance,f.store,audit);
