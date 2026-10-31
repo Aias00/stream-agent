@@ -16,6 +16,22 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AgentSessionTest {
+    @ParameterizedTest @MethodSource("databases") void disabledOnlyChoiceIsNotAnAuthenticationFailure(String backend) {
+        try(var f=new DurableStoreTest.Fixture(backend);var tasks=new ClosingTasks()) {
+            var s=new UserAccessPolicyTest.Setup(f);var agents=config(f);var alpha=create(agents,"alpha");
+            s.policy.update("tenant","alice",Set.of("runs:read","runs:execute"),Set.of("alpha"),0,"admin");
+            var identity=s.identity("tenant","alice");f.store.create("before_pause",identity);
+            agents.update(disabled(alpha),"admin");
+            assertEquals("agent_disabled",assertThrows(DurableStore.ProtocolException.class,()->f.store.create("after_pause",identity)).code);
+            var controller=new SessionController(f.store,tasks);var security=org.mockito.Mockito.mock(org.streamagent.domain.security.SessionSecurity.class);
+            org.mockito.Mockito.when(security.verify("valid")).thenReturn(identity);ReflectionTestUtils.setField(controller,"security",security);
+            var error=assertThrows(org.springframework.web.server.ResponseStatusException.class,()->controller.create(Map.of("client_stream_id","new"),"valid").block());
+            assertEquals(409,error.getStatusCode().value());
+            assertEquals(1,f.db.queryForObject("SELECT COUNT(*) FROM agent_session",Integer.class));
+            var forbidden=assertThrows(org.springframework.web.server.ResponseStatusException.class,()->controller.create(Map.of("client_stream_id","new","agent_id","default"),"valid").block());
+            assertEquals(403,forbidden.getStatusCode().value());
+        }
+    }
     static final class ClosingTasks extends DatabaseTasks implements AutoCloseable {}
     static Stream<String> databases(){return DurableStoreTest.databases();}
     static AgentConfiguration config(DurableStoreTest.Fixture f){

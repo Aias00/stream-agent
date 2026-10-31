@@ -67,6 +67,13 @@ public class ConsoleController {
         return read(request,()->Map.of("authenticationEnabled",identities.enabled(),"userAuthenticationEnabled",identities.enabled(),"userLoginEnabled",logins.enabled(),"oidcConfigured",logins.oidcConfigured(),"organizationRequired",organizations.requiresManaged(),"provider",agents.providerOverview(),"deploymentTools",Map.of("enabled",tools.enabled(),"allowWrites",tools.allowWrites(),"allowed",tools.allowed()),"counts",directory.overviewCounts(),"permissions",permissions()));
     }
     @GetMapping("/agents") public Mono<Map<String,Object>> agents(ServerHttpRequest request){return read(request,()->Map.of("items",agents.list()));}
+    @org.springframework.beans.factory.annotation.Autowired private AgentAssistant assistant;
+    @GetMapping("/agents/limits") public Mono<Map<String,Integer>> agentLimits(ServerHttpRequest request){return read(request,agents::limits);}
+    @PostMapping("/agents/assist") public Mono<AgentAssistant.Draft> assist(ServerHttpRequest request,@RequestBody AgentAssistant.Request body) {
+        return tasks.call(()->{admin.authenticate(request,true);if(body==null || body.configuration()==null)throw new IllegalArgumentException();if(!body.creation())agents.validate(assistant.baseline(body));return true;})
+            .flatMap(ignored->assistant.suggest(body))
+            .flatMap(draft->tasks.call(()->{admin.authenticate(request,true);agents.validate(draft.configuration());return draft;}));
+    }
     public record ProcessorCatalog(List<org.streamagent.domain.execution.ExecutionProcessors.CatalogEntry> items,String nextCursor) {}
     @GetMapping("/execution-processors") public Mono<ProcessorCatalog> executionProcessors(ServerHttpRequest request){return read(request,()->new ProcessorCatalog(agents.processorCatalog(),null));}
     @PostMapping("/agents/validate") public Mono<AgentConfiguration.Validation> validateAgent(ServerHttpRequest request,@RequestBody AgentConfiguration.Configuration configuration){return write(request,false,actor->agents.validate(configuration));}

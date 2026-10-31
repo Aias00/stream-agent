@@ -29,6 +29,15 @@ class AdminConsoleHttpTest {
         var login=call("POST","/login",Map.of("key",AdminConsoleSecurityTest.KEY),null,null,base());assertEquals(200,login.statusCode());
         assertTrue(login.headers().firstValue("cache-control").orElse("").contains("no-store"));String cookie=login.headers().firstValue("set-cookie").orElseThrow().split(";",2)[0];String csrf=JSON.readTree(login.body()).path("csrfToken").asText();assertFalse(csrf.isBlank());
         var restored=call("GET","/session",null,cookie,null,null);assertEquals(200,restored.statusCode());assertEquals(csrf,JSON.readTree(restored.body()).path("csrfToken").asText());
+        var config=JSON.readTree(call("GET","/agents/default",null,cookie,null,null).body());
+        var assist=Map.of("requirements","Create a helpful assistant","configuration",config);
+        assertEquals(401,call("POST","/agents/assist",assist,null,null,base()).statusCode());
+        assertEquals(403,call("POST","/agents/assist",assist,cookie,null,base()).statusCode());
+        assertEquals(403,call("POST","/agents/assist",assist,cookie,csrf,"https://foreign.example").statusCode());
+        assertEquals(503,call("POST","/agents/assist",assist,cookie,csrf,base()).statusCode());
+        assertEquals(config,JSON.readTree(call("GET","/agents/default",null,cookie,null,null).body()));
+        assertEquals(401,call("GET","/agents/limits",null,null,null,null).statusCode());
+        assertTrue(JSON.readTree(call("GET","/agents/limits",null,cookie,null,null).body()).path("maxRunTokens").asInt()>0);
         var overview=call("GET","/overview",null,cookie,null,null);assertEquals(200,overview.statusCode());assertFalse(JSON.readTree(overview.body()).path("authenticationEnabled").asBoolean());assertFalse(overview.body().contains(AdminConsoleSecurityTest.KEY));assertFalse(overview.body().contains("baseUrl"));
         JsonNode initial=JSON.readTree(call("GET","/agents/default",null,cookie,null,null).body());var updated=JSON.convertValue(initial,new com.fasterxml.jackson.core.type.TypeReference<Map<String,Object>>(){});updated.put("systemPrompt","Configured through actual HTTP.");
         assertEquals(403,call("PUT","/agents/default",updated,cookie,null,base()).statusCode());assertEquals(403,call("PUT","/agents/default",updated,cookie,csrf,"https://foreign.example").statusCode());

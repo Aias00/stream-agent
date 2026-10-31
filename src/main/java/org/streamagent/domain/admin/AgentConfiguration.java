@@ -60,6 +60,7 @@ public class AgentConfiguration {
         defaults=new Configuration(ID,0,"Stream Agent","",true,contextCharacters,10,topK,models.getMaxInputTokens(),models.getMaxOutputTokens(),models.getMaxRunTokens(),tools.allowed(),tools.maxCalls(),retries,0);
     }
     public Configuration get(){return get(ID);}
+    public Map<String,Integer> limits(){return Map.of("contextMaxCharacters",defaults.contextMaxCharacters(),"ragTopK",defaults.ragTopK(),"maxInputTokens",defaults.maxInputTokens(),"maxOutputTokens",defaults.maxOutputTokens(),"maxRunTokens",defaults.maxRunTokens(),"maxToolCalls",defaults.maxToolCalls(),"maxToolRetries",defaults.maxToolRetries());}
     /** Publication uses the same deployment ceiling as runtime context construction. */
     public int contextBudget(Configuration configuration){return Math.min(defaults.contextMaxCharacters(),configuration.contextMaxCharacters());}
     public Configuration get(String id) {

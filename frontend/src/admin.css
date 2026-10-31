@@ -1543,3 +1543,9 @@
     scroll-behavior: auto !important;
   }
 }
+.admin-advanced { border: 1px solid var(--admin-border, #d8dee5); border-radius: 12px; padding: 16px; }
+.admin-advanced > summary { cursor: pointer; font-weight: 600; padding: 4px; }
+.admin-advanced > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+.admin-advanced[open] > summary { margin-bottom: 16px; }
+.admin-ai-preview { margin-top: 16px; padding: 16px; border-left: 3px solid #247565; background: #f2f7f5; color: #183b33; }
+.admin-ai-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; font: inherit; }

@@ -23,7 +23,7 @@ public class SessionController {
         return tasks.call(()->{try{return store.create(body.get("client_stream_id"),security.verify(authorization),body.get("agent_id"));}
             catch(org.streamagent.domain.admin.AgentConfiguration.Missing ex){throw new ResponseStatusException(HttpStatus.NOT_FOUND);}
             catch(IllegalArgumentException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST);}
-            catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(ex.code.equals("agent_disabled")?HttpStatus.CONFLICT:HttpStatus.UNAUTHORIZED);}});
+            catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(ex.code.equals("agent_disabled")?HttpStatus.CONFLICT:ex.code.equals("agent_forbidden")?HttpStatus.FORBIDDEN:HttpStatus.UNAUTHORIZED,ex.code);}});
     }
     @GetMapping("/{id}/agents") public Mono<Map<String,Object>> agents(@PathVariable String id,@RequestHeader("Authorization")String bearer,@RequestHeader("X-Client-Stream")String stream) {
         return tasks.call(()->{try{return store.sessionTransaction(id,()->{

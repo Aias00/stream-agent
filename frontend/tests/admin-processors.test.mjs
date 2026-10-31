@@ -28,6 +28,12 @@ async function withEditor(run,options={}) {
       async function api(path,request={}) {
         const state=window.state,body=request.body?JSON.parse(request.body):null,method=request.method||"GET";
         state.requests.push({path,method,body});
+        if(path==="/agents/limits")return {contextMaxCharacters:12000,ragTopK:3,maxInputTokens:6000,maxOutputTokens:1000,maxRunTokens:10000,maxToolCalls:4,maxToolRetries:1};
+        if(path==="/agents/assist") {
+          const result={configuration:{...body.configuration,id:body.creation?"generated-assistant":body.configuration.id,name:"AI Assistant",systemPrompt:"Generated safe instructions",allowedTools:[]},summary:"Review generated configuration"};
+          if(options.holdAssistant)return await new Promise(resolve=>{window.completeAssistant=()=>resolve(result);});
+          return result;
+        }
         if(path==="/execution-processors") {
           if(state.catalogFailure)throw new AdminApiError(503,"unavailable");
           return {items:structuredClone(state.catalog),nextCursor:null};
@@ -49,16 +55,18 @@ async function withEditor(run,options={}) {
         throw new Error("Unexpected request "+path);
       }
       const overview={authenticationEnabled:true,provider:{mode:"fake",chatModel:"fixture",asrModel:"",ttsModel:"",ttsEnabled:false,apiKeyConfigured:false},deploymentTools:{enabled:true,allowWrites:false,allowed:[]},counts:{tenants:1,users:1,sessions:0,activeRuns:0},permissions:[]};
+      if(options.creation){agent.id="";agent.name="";agent.revision=0;agent.updatedAt=0;}
       const editorRoot=createRoot(document.getElementById("root"));window.unmountEditor=()=>editorRoot.unmount();
-      editorRoot.render(React.createElement(AgentEditor,{api,overview,agentId:"default",onSaved:config=>window.state.saved.push(config)}));
+      editorRoot.render(React.createElement(AgentEditor,{api,overview,agentId:"default",...(options.creation?{creation:agent}:{}),onSaved:config=>window.state.saved.push(config)}));
     </script>`);
     response.writeHead(200,{"Content-Type":"text/html; charset=utf-8"});response.end(html);
   });}};
   const server=await createServer({configFile:false,root,plugins:[react(),fixture],server:{host:"127.0.0.1",port:0},appType:"custom"});let browser;
   try {
-    await server.listen();browser=await chromium.launch({headless:true});const page=await browser.newPage(),errors=[];
+    await server.listen();browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH}:{})});const page=await browser.newPage(),errors=[];
     page.on("pageerror",error=>errors.push(error.message));await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/fixture.html`);
-    await expect(page.getByLabel("Agent 名称",{exact:true})).toHaveValue("Fixture Agent");
+    await expect(page.getByLabel("Agent 名称",{exact:true})).toHaveValue(options.creation?"":"Fixture Agent");
+    await page.getByText("高级设置 · 执行处理器",{exact:true}).click();
     await run(page);assert.deepEqual(errors,[]);
   }finally{await browser?.close();await server.close();}
 }
@@ -66,6 +74,37 @@ const save=page=>page.getByRole("button",{name:"保存配置",exact:true}).click
 const requests=(page,method)=>page.evaluate(method=>window.state.requests.filter(request=>request.method===method),method);
 async function add(page,key){await page.getByLabel("添加已部署处理器",{exact:true}).selectOption(key);await page.getByRole("button",{name:"添加处理器",exact:true}).click();}
 async function submitAgain(page){await page.getByRole("form",{name:"Agent 配置",exact:true}).evaluate(form=>form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));}
+
+test("AI fills the form directly but requires save, and advanced budgets start collapsed",async()=>withEditor(async page=>{
+  await expect(page.locator('input[name="contextMaxCharacters"]')).not.toBeVisible();
+  await expect(page.getByText(/设置 16000 \/ 部署 12000/)).toBeVisible();
+  await page.getByLabel("你希望助手做什么？",{exact:true}).fill("Build a read-only support assistant");
+  await page.getByRole("button",{name:"AI 填写表单",exact:true}).click();
+  await expect(page.getByLabel("Agent 名称",{exact:true})).toHaveValue("AI Assistant");
+  assert.equal((await requests(page,"PUT")).length,0);
+  await save(page);await expect(page.getByText("Agent 配置已保存。",{exact:true})).toBeVisible();
+  assert.equal((await requests(page,"PUT")).length,1);
+  await expect(page.getByText(/已有能力版本保持冻结/)).toBeVisible();
+}));
+
+test("empty creation form gets an ID and fields without creating an Agent",async()=>withEditor(async page=>{
+  await page.getByLabel("你希望助手做什么？",{exact:true}).fill("创建中文客服");
+  await page.getByRole("button",{name:"AI 填写表单",exact:true}).click();
+  await expect(page.locator('input[name="id"]')).toHaveValue("generated-assistant");
+  await expect(page.getByLabel("Agent 名称",{exact:true})).toHaveValue("AI Assistant");
+  const mutations=await requests(page,"POST");assert.equal(mutations.length,1);assert.equal(mutations[0].path,"/agents/assist");assert.equal(mutations[0].body.creation,true);
+},{creation:true}));
+
+test("late AI response cannot overwrite subsequent edits",async()=>withEditor(async page=>{
+  await page.getByLabel("你希望助手做什么？",{exact:true}).fill("Help configure");
+  await page.getByRole("button",{name:"AI 填写表单",exact:true}).click();
+  await page.waitForFunction(()=>typeof window.completeAssistant==="function");
+  await page.getByLabel("Agent 名称",{exact:true}).fill("My later edit");
+  await page.evaluate(()=>window.completeAssistant());
+  await expect(page.getByRole("button",{name:"AI 填写表单",exact:true})).toBeEnabled();
+  await expect(page.getByLabel("Agent 名称",{exact:true})).toHaveValue("My later edit");
+  await expect(page.getByRole("button",{name:"应用草稿到表单",exact:true})).toHaveCount(0);
+},{holdAssistant:true}));
 
 test("processor rules configure all builtins and preserve the explicit order through validation and save",async()=>withEditor(async page=>{
   await add(page,"context.static@1");await page.getByLabel("补充上下文",{exact:true}).fill("Use the approved menu glossary.");
@@ -111,7 +150,7 @@ test("catalog failure preserves the saved plan and other draft edits until an ex
 
 test("a catalog outage does not prevent an old Agent without a processor plan from being edited",async()=>withEditor(async page=>{
   await expect(page.getByText(/处理器目录读取失败/)).toBeVisible();await page.getByLabel("Agent 名称",{exact:true}).fill("Legacy edit");await save(page);
-  await expect(page.getByText("Agent 配置已保存。",{exact:true})).toBeVisible();assert.equal((await requests(page,"POST")).length,0);assert.equal((await requests(page,"PUT"))[0].body.processors,undefined);
+  await expect(page.getByText("Agent 配置已保存。",{exact:true})).toBeVisible();assert.equal((await requests(page,"POST")).length,1);assert.equal((await requests(page,"PUT"))[0].body.processors,undefined);
 },{catalogFailure:true}));
 
 test("catalog outages still allow a verified disable without discarding the processor plan",async()=>withEditor(async page=>{

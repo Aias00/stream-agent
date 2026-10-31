@@ -202,8 +202,12 @@ export class DurableClient {
       headers.Authorization='Bearer '+this.identityToken;
     }
     const {response,data}=await this.request('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:uuid(),...(agentId?{agent_id:agentId}:{})})},true,signal);
-    if(!response.ok)throw new Error(response.status===401 || response.status===403?'创建会话失败，请检查登录凭证；原会话已保留':'创建会话失败，原会话已保留');
-    if(!data || typeof data.session_id!=='string' || typeof data.resume_token!=='string' || typeof data.client_stream_id!=='string')throw new Error('创建会话响应格式无效，原会话已保留');
+    const retained=this.state?.credentials?'；当前会话已保留':'';
+    if(!response.ok){
+      const message=response.status===409?'该 Agent 已停用，无法创建新对话。请选择其他 Agent':response.status===401?'登录已过期或无效，请重新登录':response.status===403?'你没有使用该 Agent 的权限':response.status===404?'该 Agent 不存在，请选择其他 Agent':'暂时无法创建对话，请稍后重试';
+      throw new Error(message+retained);
+    }
+    if(!data || typeof data.session_id!=='string' || typeof data.resume_token!=='string' || typeof data.client_stream_id!=='string')throw new Error('创建会话响应格式无效'+retained);
     return {session_id:data.session_id,resume_token:data.resume_token,client_stream_id:data.client_stream_id,...(typeof data.agent_id==='string'?{agent_id:data.agent_id}:{})};
   }
   async loadAgents(signal) {

@@ -81,10 +81,14 @@ public class DurableStore {
     }
     private String selectAgent(org.streamagent.domain.security.SessionSecurity.Identity identity,String requested) {
         String selected=requested;
-        if(selected==null && agents!=null)selected=agents.list().stream().filter(a->a.enabled() && (security==null || security.allowsAgent(identity,a.id()))).map(org.streamagent.domain.admin.AgentConfiguration.Configuration::id).findFirst().orElseThrow(org.streamagent.domain.security.SessionSecurity::denied);
+        if(selected==null && agents!=null) {
+            var allowed=agents.list().stream().filter(a->security==null || security.allowsAgent(identity,a.id())).toList();
+            if(allowed.isEmpty())throw new ProtocolException("agent_forbidden",0);
+            selected=allowed.stream().filter(a->a.enabled()).map(a->a.id()).findFirst().orElseThrow(()->new ProtocolException("agent_disabled",0));
+        }
         if(selected==null)selected="default";
         org.streamagent.domain.admin.AgentConfiguration.validateId(selected);
-        if(security!=null)security.requireAgent(identity,selected);
+        if(security!=null && !security.allowsAgent(identity,selected))throw new ProtocolException("agent_forbidden",0);
         if(agents!=null)agents.requireEnabled(selected);
         return selected;
     }

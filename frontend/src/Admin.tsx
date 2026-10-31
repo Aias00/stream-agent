@@ -257,6 +257,22 @@ export function AgentEditor({
   const attempted = useRef<AgentConfiguration | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
+  const limits = useResource<Record<string, number>>(api, "/agents/limits");
+  const [requirements, setRequirements] = useState("");
+  const [assisting, setAssisting] = useState(false);
+  const [suggestion, setSuggestion] = useState<{configuration: AgentConfiguration; summary: string; source: string} | null>(null);
+  const formRef = useRef(form); formRef.current = form;
+  async function suggest() {
+    if (!form || assisting || saving || blocked) return;
+    const source = JSON.stringify(form); setAssisting(true); setError(null); setSuggestion(null);
+    try {
+      const draft = await api<{configuration: AgentConfiguration; summary: string}>("/agents/assist", {method:"POST",body:JSON.stringify({requirements,configuration:form,creation:Boolean(creation)})});
+      if (!active.current || source !== JSON.stringify(formRef.current)) return;
+      if ((!creation && draft.configuration.id !== form.id) || draft.configuration.revision !== form.revision) throw new Error("AI 草稿版本不匹配");
+      setForm(draft.configuration);setSaved(false);setProcessorError(null);setEditorVersion(v=>v+1);setSaveDetail("");setSuggestion({...draft,source:JSON.stringify(draft.configuration)});
+    } catch (failure) { if(active.current){setError(null);setSaveDetail(failure instanceof AdminApiError && failure.status===503?"AI 配置助手未启用或未配置真实模型，请联系部署管理员；仍可手动编辑。":failure instanceof AdminApiError && failure.status===502?"AI 未返回有效配置，请调整描述后重试；当前配置未改变。":adminError(failure));} }
+    finally { if(active.current)setAssisting(false); }
+  }
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   useEffect(() => {
     if (resource.data) {
@@ -287,7 +303,7 @@ export function AgentEditor({
     setSaveDetail("");
     setSaved(false);
     const draft = form;
-    const needsPreflight = Boolean(draft.processors || baseline?.processors);
+    const needsPreflight = true;
     let mutationStarted = false;
     try {
       if (processorError) { setSaveDetail(processorError); return; }
@@ -381,6 +397,13 @@ export function AgentEditor({
   return (
     <form onSubmit={save} className="admin-form" aria-label="Agent 配置">
       <fieldset className="admin-agent-fields" disabled={saving}>
+      <Card title="AI 辅助配置" description="描述业务目标，AI 自动填写名称、ID、指令、工具与预算；填写完成后检查并保存。不会自动创建或发布。">
+        <Field label="你希望助手做什么？" hint="例如：只查询订单，回答简短，不执行退款。请勿输入密钥或用户隐私。">
+          <textarea aria-label="你希望助手做什么？" value={requirements} maxLength={4000} rows={3} onChange={event=>setRequirements(event.target.value)} />
+        </Field>
+        <button type="button" className="admin-button secondary" disabled={!requirements.trim() || assisting || Boolean(blocked)} onClick={suggest}>{assisting?"正在生成草稿…":"AI 填写表单"}</button>
+        {suggestion && <Notice tone="success">{suggestion.summary} 你可以继续手动修改，点击“保存配置”才会创建或更新。</Notice>}
+      </Card>
       <Card
         title={creation ? "创建新的 Agent" : form.name}
         eyebrow="AGENT PROFILE"
@@ -449,14 +472,20 @@ export function AgentEditor({
           <span>上次更新：{date(form.updatedAt)}</span>
         </div>
       </Card>
-      <Card
+      <Card title="实际生效限制" description="Agent 设置与部署上限取较小值；用户权限和租户配额还可能进一步限制。">
+        {limits.data ? <><dl className="admin-definition">{Object.entries({contextMaxCharacters:"上下文字符",ragTopK:"知识召回条数",maxInputTokens:"单次输入 Token",maxOutputTokens:"单次输出 Token",maxRunTokens:"任务 Token",maxToolCalls:"工具调用次数",maxToolRetries:"工具重试次数"}).map(([key,label])=><div key={key}><dt>{label}</dt><dd>{Math.min(Number(form[key as keyof AgentConfiguration]),limits.data![key])} <small>（设置 {String(form[key as keyof AgentConfiguration])} / 部署 {limits.data![key]}）</small></dd></div>)}</dl>
+          <button type="button" className="admin-button secondary" onClick={()=>{if(window.confirm("将高级预算恢复为部署默认值，保留名称、提示词及工具选择？")){setForm({...form,...limits.data,historyTurns:10});setSaved(false);}}}>使用部署默认预算</button></>
+          : <Notice>部署上限{limits.busy?"加载中":"读取失败，暂时无法展示生效值"}。<button type="button" onClick={limits.reload}>重新读取</button></Notice>}
+        <p className="admin-footnote">当前可用工具：{overview.deploymentTools.enabled?form.allowedTools.filter(tool=>overview.deploymentTools.allowed.includes(tool)).join("、") || "无":"工具执行已关闭"}。写操作仍受部署开关与用户权限限制。</p>
+      </Card>
+      <details className="admin-advanced"><summary>高级设置 · 上下文与费用预算</summary><Card
         title="上下文与 Token 预算"
         description="用明确的上限控制召回规模、历史长度与单次执行成本。"
       >
         <div className="admin-field-grid">
-          {numeric("contextMaxCharacters", "上下文字符上限", 4000, 64000)}
-          {numeric("historyTurns", "保留历史轮数", 0, 10)}
-          {numeric("ragTopK", "RAG 召回条数", 1, 10)}
+          {numeric("contextMaxCharacters", "上下文字符上限", 4000, 64000,"包含指令、历史和检索资料；越大通常消耗越多。")}
+          {numeric("historyTurns", "保留历史轮数", 0, 10,"0 表示不带历史；每轮包含一次提问和回答。")}
+          {numeric("ragTopK", "RAG 召回条数", 1, 10,"每次最多检索多少条相关资料，仍受上下文总量限制。")}
           {numeric("maxInputTokens", "单次输入 Token 上限", 64, 1000000)}
           {numeric(
             "maxOutputTokens",
@@ -472,8 +501,9 @@ export function AgentEditor({
           )}
         </div>
       </Card>
+      </details>
       <Card
-        title="工具与重试"
+        title="可用工具"
         description="管理后台只能在部署允许的工具范围内进一步收紧权限。"
       >
         {!overview.deploymentTools.enabled && (
@@ -509,10 +539,10 @@ export function AgentEditor({
             <p className="admin-muted">部署尚未允许任何工具。</p>
           )}
         </div>
-        <div className="admin-field-grid two">
+        <details className="admin-advanced"><summary>高级设置 · 工具调用与重试</summary><div className="admin-field-grid two">
           {numeric("maxToolCalls", "每任务工具调用上限", 1, 16)}
           {numeric("maxToolRetries", "工具最大重试次数", 0, 5)}
-        </div>
+        </div></details>
         <p className="admin-footnote">
           写入型工具：
           {overview.deploymentTools.allowWrites
@@ -521,11 +551,12 @@ export function AgentEditor({
           。工具结果校验和用户权限检查始终生效。
         </p>
       </Card>
-      <Card title="执行处理器" description="选择部署中已启用的规则，补充上下文、限制模型输出与工具调用，并验收结果。保存前会预检配置。">
+      <details className="admin-advanced"><summary>高级设置 · 执行处理器</summary><Card title="执行处理器" description="选择部署中已启用的规则，补充上下文、限制模型输出与工具调用，并验收结果。保存前会预检配置。">
         <ProcessorPlanEditor key={editorVersion} value={form.processors} catalog={processors.data?.items ?? []}
           loading={processors.busy} catalogError={Boolean(processors.error)} disabled={saving}
           onChange={plan => update("processors", plan)} onInvalid={setProcessorError} reload={processors.reload} />
       </Card>
+      </details>
       <Card
         title="模型连接"
         description="部署配置只读。模型地址和 API Key 通过服务端环境变量管理。"
@@ -563,7 +594,7 @@ export function AgentEditor({
               : adminError(error))}
           </Notice>
         ) : saved ? (
-          <Notice tone="success">Agent 配置已保存。</Notice>
+          <div><Notice tone="success">Agent 配置已保存。</Notice><p className="admin-footnote">已有能力版本保持冻结；需要更新业务接入时，请在“应用接入”发布新的能力版本。</p></div>
         ) : (
           <span className="admin-muted">
             配置会保存到服务端，重启后仍然有效。
