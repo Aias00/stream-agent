@@ -116,6 +116,8 @@ Agent 可在后台“执行处理器”中添加规则、编辑配置并调整�
 
 ## 本地容量现状
 
+高并发分层、调度、配额、背压和已验证边界见[高并发处理说明](docs/high-concurrency.md)。动态团队的规划、派发、结果交换与恢复边界见[多 Agent 协作机制](docs/multi-agent-collaboration.md)。
+
 **已验证单机10万长连接保持10分钟；尚未验证该连接规模下的完整业务处理能力。**
 
 环境为M4 Pro14核/48GiB宿主、24GiB Linux VM，4 Gateway / 2 Runtime / 2 Worker，MySQL、Redis及压测客户端运行在同一隔离Linux网络，模型为fake。
