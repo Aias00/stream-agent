@@ -81,6 +81,7 @@ class LangfuseObservabilityIntegrationTest {
             assertEquals(1,new HashSet<>(generations.stream().map(SpanData::getTraceId).toList()).size());
             for(var span:generations) {
                 assertEquals("generation",attribute(span,"langfuse.observation.type"));
+                assertNull(attribute(span,"langfuse.observation.status_message"),"Successful provider completion must not be labeled cancelled");
                 assertEquals(peer.credentials.path("session_id").asText(),attribute(span,"session.id"));
                 assertEquals("1",attribute(span,"execution.epoch"));
                 assertNotNull(attribute(span,"langfuse.observation.completion_start_time"));

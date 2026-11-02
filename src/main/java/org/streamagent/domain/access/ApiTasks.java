@@ -81,12 +81,17 @@ public class ApiTasks {
     }
     /** Internal work dispatch namespace cannot be constructed through public task keys. */
     Map<String,Object> submitWorkInput(ApiAccess.Principal caller,String inputId,Request request,long workDeadline) {
+        return submitWorkInput(caller,inputId,request,workDeadline,"","");
+    }
+    Map<String,Object> submitWorkInput(ApiAccess.Principal caller,String inputId,Request request,long workDeadline,String parent,String workId) {
         if(inputId==null || !inputId.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"))throw new IllegalArgumentException("invalid input identity");
         var observations=new ArrayList<TaskTelemetry.Observation>();
-        var span=telemetry==null?null:telemetry.start("agent.work.dispatch",TaskTelemetry.emptyLink(""),Map.of("api.client_id",caller.clientId(),"work.input_id",inputId));
+        var tags=new HashMap<String,String>();tags.put("api.client_id",caller.clientId());tags.put("work.input_id",inputId);tags.put("langfuse.observation.metadata.work_input_id",inputId);
+        if(!workId.isEmpty()){tags.put("work.id",workId);tags.put("langfuse.observation.metadata.work_id",workId);tags.put("langfuse.trace.metadata.work_id",workId);}
+        var span=telemetry==null?null:telemetry.start("agent.work.dispatch",TaskTelemetry.emptyLink(parent),tags);
         if(span!=null)observations.add(span);
         try {
-            var result=submitObserved(caller,inputId,request,1,"",span,observations,"work.input\n",workDeadline);
+            var result=submitObserved(caller,inputId,request,1,parent,span,observations,"work.input\n",workDeadline);
             finishAdmission(observations);return result;
         }catch(RuntimeException | Error failure){observations.forEach(value->{value.error(failure);value.close();});throw failure;}
     }

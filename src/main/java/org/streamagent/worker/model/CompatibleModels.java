@@ -105,6 +105,7 @@ public final class CompatibleModels implements Models {
                     }).concatWith(Flux.defer(() -> {
                         turn.done = prepared.decoder().completed();
                         var calls = turn.finish();
+                        if (generation != null) generation.completed();
                         if (generation != null && !calls.isEmpty()) generation.first();
                         return calls.isEmpty() ? Flux.empty() : Flux.just(new ChatChunk("", calls));
                     }));
@@ -113,7 +114,7 @@ public final class CompatibleModels implements Models {
             // timeout cancels the real source before switching to the typed deadline error.
             if(remaining!=null)stream=stream.timeout(Mono.defer(()->Mono.delay(request.ticket().remaining())),
                 ignored->Mono.defer(()->Mono.delay(request.ticket().remaining())),Flux.error(new ModelCapacity.Limited("model_capacity_call_expired")));
-            return stream.doOnError(error -> { if (generation != null) generation.error(error); })
+            return stream.doOnComplete(()->{if(generation!=null)generation.completed();}).doOnError(error -> { if (generation != null) generation.error(error); })
                 .doFinally(signal -> { if (generation != null) generation.end(signal); })
                 .doFinally(signal->request.ticket().terminated())
                 .doOnSubscribe(request.ticket()::attached);
@@ -131,7 +132,7 @@ public final class CompatibleModels implements Models {
             .retrieve().onStatus(HttpStatusCode::isError, r -> r.releaseBody().thenReturn(new IllegalStateException("ASR upstream HTTP " + r.statusCode().value())))
             .bodyToMono(JsonNode.class).timeout(Duration.ofSeconds(20))
             .switchIfEmpty(Mono.error(new IllegalStateException("empty ASR response")))
-            .map(n -> { String text = n.path("text").asText("").strip(); if (text.isEmpty() || text.length() > 4000) throw new IllegalStateException("ASR text empty or too long");if(generation!=null)generation.chunk(text);return text; })
+            .map(n -> { String text = n.path("text").asText("").strip(); if (text.isEmpty() || text.length() > 4000) throw new IllegalStateException("ASR text empty or too long");if(generation!=null){generation.chunk(text);generation.completed();}return text; })
             .doOnError(error->{if(generation!=null)generation.error(error);}).doFinally(signal->{if(generation!=null)generation.end(signal);});
         });
     }
@@ -151,7 +152,7 @@ public final class CompatibleModels implements Models {
                 try { byte[] bytes = new byte[buffer.readableByteCount()]; buffer.read(bytes);if(generation!=null && bytes.length>0)generation.first();return bytes; }
                 finally { org.springframework.core.io.buffer.DataBufferUtils.release(buffer); }
             }).doOnDiscard(org.springframework.core.io.buffer.DataBuffer.class, org.springframework.core.io.buffer.DataBufferUtils::release)
-            .doOnError(error->{if(generation!=null)generation.error(error);}).doFinally(signal->{if(generation!=null)generation.end(signal);});
+            .doOnComplete(()->{if(generation!=null)generation.completed();}).doOnError(error->{if(generation!=null)generation.error(error);}).doFinally(signal->{if(generation!=null)generation.end(signal);});
         });
     }
     public static byte[] wav(byte[] pcm) {

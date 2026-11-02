@@ -125,6 +125,9 @@ public final class WorkItems {
     private Map<String,Object> inputLocked(String work,String input){id(input);var rows=rows("SELECT * FROM agent_work_input WHERE work_id=? AND input_id=? FOR UPDATE",work,input);if(rows.isEmpty())throw new ApiProblem(404,"WORK_INPUT_NOT_FOUND");return rows.getFirst();}
     public Map<String,Object> input(ApiAccess.Principal caller,String work,String input){return command(caller,"work:read",()->{owned(caller,work);var result=new LinkedHashMap<>(inputLocked(work,input));result.remove("event_hash");result.remove("request_hash");return result;});}
     public Map<String,Object> dispatch(ApiAccess.Principal caller,String work,String input,long expected,ApiTasks.Request request) {
+        return dispatch(caller,work,input,expected,request,"");
+    }
+    public Map<String,Object> dispatch(ApiAccess.Principal caller,String work,String input,long expected,ApiTasks.Request request,String traceParent) {
         Objects.requireNonNull(request);return command(caller,"work:execute",()->{
             var parent=owned(caller,work);var item=inputLocked(work,input);String fingerprint=hash(request);
             var prior=rows("SELECT attempt_id,task_id,request_hash FROM agent_work_attempt WHERE input_id=?",input);
@@ -135,7 +138,7 @@ public final class WorkItems {
             if(db.queryForObject("SELECT COUNT(*) FROM agent_work_input WHERE work_id=? AND state='DISPATCHED'",Integer.class,work)>0)throw new ApiProblem(409,"WORK_REPORT_REQUIRED");
             if(db.queryForObject("SELECT COUNT(*) FROM agent_work_attention WHERE work_id=? AND state='OPEN'",Integer.class,work)>0)throw new ApiProblem(409,"WORK_AWAITING_INPUT");
             if(executions(work).size()>=MAX_ATTEMPTS)throw new ApiProblem(429,"WORK_ATTEMPT_LIMITED");
-            var task=tasks.submitWorkInput(caller,input,request,number(parent,"deadline"));String attempt=UUID.randomUUID().toString();
+            var task=tasks.submitWorkInput(caller,input,request,number(parent,"deadline"),traceParent,work);String attempt=UUID.randomUUID().toString();
             db.update("INSERT INTO agent_work_attempt(attempt_id,attempt_no,work_id,input_id,task_id,request_hash,created_at) VALUES(?,?,?,?,?,?,?)",attempt,executions(work).size()+1,work,input,task.get("id"),fingerprint,store.now());
             db.update("UPDATE agent_work_input SET state='DISPATCHED',task_id=? WHERE input_id=?",task.get("id"),input);advance(work);return Map.of("attempt_id",attempt,"task",task);
         });

@@ -1,0 +1,142 @@
+# Dedicated local Langfuse v4 stack; does not reuse business databases or credentials.
+name: stream-agent-langfuse
+x-langfuse-env: &langfuse-env
+  NEXTAUTH_URL: ${LANGFUSE_PUBLIC_URL:?Set public UI URL}
+  DATABASE_URL: postgresql://langfuse:${LANGFUSE_POSTGRES_PASSWORD:?Set database password}@postgres:5432/langfuse
+  SALT: ${LANGFUSE_SALT:?Set salt}
+  ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:?Set 64 hex characters}
+  TELEMETRY_ENABLED: "false"
+  LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+  CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+  CLICKHOUSE_URL: http://clickhouse:8123
+  CLICKHOUSE_USER: langfuse
+  CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:?Set ClickHouse password}
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_AUTH: ${LANGFUSE_REDIS_PASSWORD:?Set Redis password}
+  REDIS_TLS_ENABLED: "false"
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_S3_PASSWORD:?Set object storage password}
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_S3_PASSWORD}
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+  LANGFUSE_S3_BATCH_EXPORT_ENABLED: "false"
+x-dependencies: &dependencies
+  postgres: {condition: service_healthy}
+  redis: {condition: service_healthy}
+  clickhouse: {condition: service_healthy}
+  minio: {condition: service_healthy}
+services:
+  web:
+    image: ${LANGFUSE_WEB_IMAGE:-docker.langfuse.com/langfuse/langfuse:4}
+    restart: unless-stopped
+    depends_on: *dependencies
+    ports: ["127.0.0.1:3100:3000"]
+    mem_limit: 2g
+    environment:
+      <<: *langfuse-env
+      NODE_OPTIONS: --max-old-space-size=1536
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:?Set session secret}
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://127.0.0.1:9190
+      LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT: http://minio:9000
+      LANGFUSE_INIT_ORG_ID: stream-agent
+      LANGFUSE_INIT_ORG_NAME: Stream Agent
+      LANGFUSE_INIT_PROJECT_ID: stream-agent-local
+      LANGFUSE_INIT_PROJECT_NAME: Stream Agent Local
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:?Set project public key}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:?Set project secret key}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_ADMIN_EMAIL:?Set initial login email}
+      LANGFUSE_INIT_USER_NAME: Stream Agent Admin
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_ADMIN_PASSWORD:?Set initial login password}
+  worker:
+    image: ${LANGFUSE_WORKER_IMAGE:-docker.langfuse.com/langfuse/langfuse-worker:4}
+    restart: unless-stopped
+    depends_on: *dependencies
+    mem_limit: 1280m
+    environment:
+      <<: *langfuse-env
+      NODE_OPTIONS: --max-old-space-size=896
+  postgres:
+    image: ${LANGFUSE_POSTGRES_IMAGE:-postgres:17}
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD}
+      POSTGRES_DB: langfuse
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: ${LANGFUSE_REDIS_IMAGE:-redis:7.4}
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      REDISCLI_AUTH: ${LANGFUSE_REDIS_PASSWORD}
+    command: ["redis-server", "--requirepass", "${LANGFUSE_REDIS_PASSWORD}", "--maxmemory-policy", "noeviction", "--appendonly", "yes"]
+    volumes: ["redis-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  clickhouse:
+    image: ${LANGFUSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.3.62.3}
+    restart: unless-stopped
+    mem_limit: 2560m
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: langfuse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD}
+    volumes: ["clickhouse-data:/var/lib/clickhouse", "clickhouse-logs:/var/log/clickhouse-server"]
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8123/ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  minio:
+    image: ${LANGFUSE_MINIO_IMAGE:-cgr.dev/chainguard/minio}
+    restart: unless-stopped
+    mem_limit: 384m
+    entrypoint: sh
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" /data'
+    environment:
+      MINIO_ROOT_USER: langfuse
+      MINIO_ROOT_PASSWORD: ${LANGFUSE_S3_PASSWORD}
+    volumes: ["minio-data:/data"]
+    ports: ["127.0.0.1:9190:9000"]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  collector:
+    image: ${LANGFUSE_COLLECTOR_IMAGE:-otel/opentelemetry-collector-contrib:0.123.0}
+    restart: unless-stopped
+    mem_limit: 192m
+    command: ["--config=/etc/otelcol/config.yml"]
+    environment:
+      LANGFUSE_AUTH: ${LANGFUSE_AUTH:?Set base64 project key pair}
+    volumes: ["./collector.langfuse-local.yml:/etc/otelcol/config.yml:ro"]
+    ports: ["127.0.0.1:4318:4318"]
+    depends_on: [web]
+volumes:
+  postgres-data:
+  redis-data:
+  clickhouse-data:
+  clickhouse-logs:
+  minio-data:

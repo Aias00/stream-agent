@@ -111,4 +111,11 @@ class ModelObservationsTest {
         reset(span);generation=start(observations("off",null));generation.end(SignalType.CANCEL);
         verify(span).cancelled();verify(span).tag("langfuse.observation.level","WARNING");
     }
+    @Test void downstreamCleanupAfterValidatedCompletionIsNotReportedAsProviderCancellation() {
+        var generation=start(observations("off",null));generation.chunk("complete");generation.completed();generation.end(SignalType.CANCEL);
+        verify(span,never()).cancelled();verify(span,never()).tag("langfuse.observation.level","WARNING");verify(span).close();
+        reset(span);generation=start(observations("off",null));generation.completed();var failure=new IllegalStateException("after completion validation");generation.error(failure);generation.end(SignalType.CANCEL);
+        verify(span).error("model_failed",failure);verify(span).tag("langfuse.observation.level","ERROR");
+    }
+
 }

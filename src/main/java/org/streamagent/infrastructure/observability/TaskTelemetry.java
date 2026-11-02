@@ -23,10 +23,11 @@ public class TaskTelemetry {
         try {
             var rows=db.queryForList("""
                 SELECT r.trace_parent,r.session_id,r.created_at,r.execution_epoch,
-                       t.task_id,t.client_id,t.protocol_version,w.workflow_id,w.node_id,w.node_kind,w.round_no,p.execution_mode,
+                       t.task_id,t.client_id,t.protocol_version,wa.work_id,wa.input_id AS work_input_id,wa.attempt_id AS work_attempt_id,w.workflow_id,w.node_id,w.node_kind,w.round_no,p.execution_mode,
                        (SELECT MAX(j.occurred_at) FROM agent_run_transition j
                         WHERE j.run_id=r.run_id AND j.kind='RUN' AND j.to_status='CREATED') AS queued_at
                 FROM agent_run r LEFT JOIN agent_api_task t ON t.run_id=r.run_id
+                LEFT JOIN agent_work_attempt wa ON wa.task_id=t.task_id
                 LEFT JOIN agent_api_workflow_node w ON w.task_id=t.task_id
                 LEFT JOIN agent_api_workflow p ON p.workflow_id=w.workflow_id WHERE r.run_id=?
                 """,runId);
@@ -42,6 +43,12 @@ public class TaskTelemetry {
                 tags.put("langfuse.observation.metadata.client_id",row.get("client_id").toString());
                 tags.put("langfuse.observation.metadata.protocol_version",row.get("protocol_version").toString());
                 tags.put("langfuse.trace.metadata.task_id",row.get("task_id").toString());
+            }
+            if(row.get("work_id")!=null) {
+                for(var field:Map.of("work_id","work.id","work_input_id","work.input_id","work_attempt_id","work.attempt_id").entrySet()) {
+                    String value=row.get(field.getKey()).toString();tags.put(field.getValue(),value);tags.put("langfuse.observation.metadata."+field.getKey(),value);
+                }
+                tags.put("langfuse.trace.metadata.work_id",row.get("work_id").toString());
             }
             if(row.get("workflow_id")!=null) {
                 tags.put("workflow.id",row.get("workflow_id").toString());tags.put("workflow.node_id",row.get("node_id").toString());

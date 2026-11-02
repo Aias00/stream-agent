@@ -1,5 +1,19 @@
 # 企业级能力首版验收记录
 
+## 2026-11-02 Langfuse真实接入与链路修复
+
+独立Colima环境`colima-otel`（4CPU/6GiB、30GiB容器数据盘，外置存储）部署Langfuse **4.72.0 ARM64**、Postgres、ClickHouse、Redis、MinIO与OTel Collector。新模板、变量样例和已验证镜像摘要位于`deploy/observability/`，私有凭证0600，不进入Git。原业务VM和Tailscale443/8080/8443入口保持，新增HTTPS9443代理Web3100，Collector4318仅绑定回环。
+
+真实联调首次发现WorkItem派发跨数据库线程未传HTTP parent，入口和执行成为两条trace；另发现协议已完成后重入dispose使成功模型误标取消。补齐parent捕获/传递、work/input/attempt ID元数据，以及协议完成标志；幂等重放保留旧parent，事务回滚不计提交，真实取消/错误不被完成标记覆盖。定向回归 **51/51**；随后完整`mvn verify` **1,842项：1,802通过、40环境跳过、0失败/错误**，H2与独立Redis，耗时9分23秒；测试Redis已停止，没有据此宣称MySQL验收。
+
+修复版已部署为`20261102-153652-langfuse-tracing`，JAR SHA-256 `186fdfcb3db9bda58a5c73f50768322d7abeb8242687e6121af696dad08e8fcb`，与完整验证产物逐字节一致，771个类/资源逐项核对。数据库V64不变，保留原模型路由、资源授权和业务配置；仅显式开启OTLP导出、Collector地址、采样1.0及正文off。升级前离线备份数据库与配置。
+
+两条独立合成任务分别用于发现断链与修复后验收，均结果VALIDATED并显式结束工作项，无GitHub写操作、无Food/Interview新增模型任务。修复后trace `210a634c1b454b20846b56e724df9aca`、Task `778e3b4b-da85-43fb-a839-45c3d6b60a05`共21个观测：SPAN17、GENERATION/AGENT/CHAIN/RETRIEVER各1，HTTP/work.dispatch/queue/run/model/output/complete/SSE同trace；generation父节点存在，work/task/Run元数据可关联，模型状态DEFAULT、用量1881 tokens，输入输出均为空，密钥扫描通过。
+
+原生HTTPS登录及Langfuse公共API通过；真实浏览器渲染链路树并截图。本机自动化Chromium直连原平台443和新9443均被环境网络关闭，UI渲染使用Playwright API transport代理，不宣称直连浏览器网络已验收。浏览器错误日志曾包含临时会话，已清理、更换NEXTAUTH_SECRET并确认旧会话失效，项目API密钥保持不变；后续浏览器脚本只输出受控结果。
+
+14项业务数据/配置保留、18条历史结果及终态SSE、38份历史资料正文保留均通过；平台、Food、Interview、Langfuse健康，原仓库调度恢复。私有证据：`observability/live-verification-v2.json`、`ui-verification.json`、`business-preservation.json`、`resource-preservation.json`、`session-rotation-verification.json`、`release-verification.json`、`langfuse-full-verify.log/.json`与`langfuse-sdk-live-verification.json`。旧任务历史spans不补写，未来任务按当前配置导出；SQL仍为业务审计依据。
+
 ## 2026-11-02 版本化资源本机部署与业务接通
 
 完整 Maven verify **1,838项：1,798通过、40环境相关跳过、0失败/错误**，H2及独立Redis，耗时9分52秒；测试Redis已停止。本轮没有全量MySQL验收。Python业务回归 **29/29**，缓存运维工具 **2/2**，包括显式复核幂等、保留采集去重基线、bootstrap不隐式扩权，以及缓存固定来源/提交、重放不重复fetch、保留引用和拒绝软链接。完整日志/回执为私有`versioned-resources-full-verify.log/.json`。

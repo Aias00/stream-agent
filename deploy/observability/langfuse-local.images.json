@@ -1,0 +1,44 @@
+{
+  "WEB": {
+    "tag": "docker.langfuse.com/langfuse/langfuse:4",
+    "digest": "docker.langfuse.com/langfuse/langfuse@sha256:c311fd9db4b69f6514fdcb1b86a2a105d5a4ed51fbf0ded033ff2722459c804a",
+    "image_id": "sha256:c311fd9db4b69f6514fdcb1b86a2a105d5a4ed51fbf0ded033ff2722459c804a",
+    "architecture": "arm64"
+  },
+  "WORKER": {
+    "tag": "docker.langfuse.com/langfuse/langfuse-worker:4",
+    "digest": "docker.langfuse.com/langfuse/langfuse-worker@sha256:aa1724b989a00f1e4ca9930709202489c73deaaf2f1116bbd3d71c77edb8fedb",
+    "image_id": "sha256:aa1724b989a00f1e4ca9930709202489c73deaaf2f1116bbd3d71c77edb8fedb",
+    "architecture": "arm64"
+  },
+  "POSTGRES": {
+    "tag": "postgres:17",
+    "digest": "postgres@sha256:3b0cda93be7c8dba2ed484d19393d93845dc3dafb88973e248ba8e6d99d784e1",
+    "image_id": "sha256:3b0cda93be7c8dba2ed484d19393d93845dc3dafb88973e248ba8e6d99d784e1",
+    "architecture": "arm64"
+  },
+  "REDIS": {
+    "tag": "redis:7.4",
+    "digest": "redis@sha256:b6b6e3dc0c0952737748e55d5d885272840c7e42ba41ab1d5489f693419882f5",
+    "image_id": "sha256:b6b6e3dc0c0952737748e55d5d885272840c7e42ba41ab1d5489f693419882f5",
+    "architecture": "arm64"
+  },
+  "CLICKHOUSE": {
+    "tag": "clickhouse/clickhouse-server:26.3.62.3",
+    "digest": "clickhouse/clickhouse-server@sha256:de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a",
+    "image_id": "sha256:de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a",
+    "architecture": "arm64"
+  },
+  "MINIO": {
+    "tag": "cgr.dev/chainguard/minio:latest",
+    "digest": "cgr.dev/chainguard/minio@sha256:090010a3f73f6aa2dff606c61cd0de3640b22748abe19f4e48cce6dc9de7a53f",
+    "image_id": "sha256:090010a3f73f6aa2dff606c61cd0de3640b22748abe19f4e48cce6dc9de7a53f",
+    "architecture": "arm64"
+  },
+  "COLLECTOR": {
+    "tag": "otel/opentelemetry-collector-contrib:0.123.0",
+    "digest": "otel/opentelemetry-collector-contrib@sha256:e39311df1f3d941923c00da79ac7ba6269124a870ee87e3c3ad24d60f8aee4d2",
+    "image_id": "sha256:e39311df1f3d941923c00da79ac7ba6269124a870ee87e3c3ad24d60f8aee4d2",
+    "architecture": "arm64"
+  }
+}

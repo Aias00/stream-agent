@@ -4,10 +4,11 @@
 
 框架沿用 Micrometer / OpenTelemetry，经 OTLP HTTP 向 Collector 导出，再由可选 Collector 配置转发 Langfuse。应用不依赖 Langfuse SDK，也不持有 Langfuse API 密钥。未选择 Langfuse 的 Compose override 时，原观测栈仍仅导出到本地 Tempo。
 
-应用任务已补齐本工程内的受理、排队、Worker 执行、输出落库、SSE 交付与可选业务 ACK 关联。该关联不依赖 HTTP 连接一直在线；本轮没有为运行实例开启真实导出、重启应用或启动 Collector，真实 Langfuse 展示仍需目标环境联调。
+应用任务已补齐本工程内的受理、排队、Worker 执行、输出落库、SSE 交付与可选业务 ACK 关联。该关联不依赖 HTTP 连接一直在线。本机已在2026-11-02完成真实Langfuse部署和验收，见下文；其他环境需按配置部署并验证。
 
 | 观测 | Langfuse 类型与字段 |
 |---|---|
+| agent.work.dispatch | span；工作项显式派发，HTTP parent随Run持久化，关联工作项/输入/任务 |
 | agent.api.submit / agent.api.submit.replay | span；应用任务受理与幂等重放，关联 task / client / Run |
 | agent.task.queue | span；数据库最近一次进入 CREATED 至本次 Worker 领取的排队区间 |
 | agent.run | agent；Run、Session、execution epoch、Agent ID / revision |
@@ -117,6 +118,42 @@ docker compose -f deploy/observability/compose.yml \
 
 Collector 同时导出 Tempo 和 Langfuse，队列和重试有上限；Langfuse 不可用不会改变 MySQL 的任务状态或恢复事实，但进程崩溃、队列满、重试耗尽和抽样都可能造成观测丢失。Trace 不是审计或计费的可靠存储。当前模板会转发收到的其他应用 Trace；如需只保留 AI spans，应按部署需求增加过滤和容量规划。
 
+## 独立本机实例（已验收）
+
+自包含模板为 `deploy/observability/compose.langfuse-local.yml`，Collector配置为`collector.langfuse-local.yml`，变量说明见`langfuse-local.env.example`。基于[官方Docker Compose部署](https://langfuse.com/self-hosting/deployment/docker-compose)及[Headless初始化](https://langfuse.com/self-hosting/administration/headless-initialization)，独立运行Web、Worker、Postgres、ClickHouse、Redis、MinIO和Collector。不会复用业务数据库或业务凭证。当前已验证Langfuse **4.72.0 / ARM64**；实际镜像摘要在`langfuse-local.images.json`，本机私有环境中已固定这些摘要。
+
+先用密码管理器或`secrets.token_hex(32)`生成各项独立随机值，写入权限0600的私有env文件；ENCRYPTION_KEY是64位hex，LANGFUSE_AUTH是项目公钥、冒号、私钥整体Base64。首次初始化的组织、项目、登录账号及项目Key在重启时复用，不能通过重生成密钥替代备份。不要输出展开后的Compose配置或原始浏览器错误日志。
+
+```bash
+docker --context colima-otel compose \
+  --env-file /private/langfuse.env \
+  -f deploy/observability/compose.langfuse-local.yml config --quiet
+
+docker --context colima-otel compose \
+  --env-file /private/langfuse.env \
+  -f deploy/observability/compose.langfuse-local.yml up -d
+```
+
+模板仅将Web3100、Collector4318及对象存储9190绑定127.0.0.1，数据库不发布主机端口。LANGFUSE_PUBLIC_URL必须与实际浏览器入口一致；本机额外用独立Tailscale HTTPS9443代理Web，不修改原443/8080/8443入口。媒体上传未在本次验收范围内，模板的本机9190媒体URL不适用于远程浏览器。当前重点是工程内执行元数据，模型正文off。
+
+本机虚拟机为独立`colima-otel`，4CPU/6GiB、容器数据盘30GiB，状态及磁盘位于外置运行目录。原`colima-interview`保持运行。Mac重启后若VM未运行，应先启动它；容器restart策略不等于VM自动启动：
+
+```bash
+COLIMA_HOME=/Volumes/data/.stream-agent-runtime/observability/colima \
+COLIMA_CACHE_HOME=/Volumes/data/.stream-agent-runtime/observability/cache \
+colima start --profile otel --activate=false
+```
+
+Web入口为`https://aiass-mac-mini.tail73d4c.ts.net:9443`，项目`stream-agent-local`；登录信息在本机权限0600的`~/Library/Application Support/stream-agent/langfuse/login.json`，不写入Git或文档。项目API密钥仅在Langfuse和Collector环境中，中台只持Collector地址。
+
+本次真实联调修复两项问题：WorkItem派发缺少跨数据库线程的HTTP parent；正常模型流完成后的重入dispose被误记为模型取消。现在优先从Reactor Observation捕获parent，合法W3C头作为兜底；事务提交后保留Run parent。Worker、模型及工具通过`work_id / work_input_id / work_attempt_id`关联，重复派发不替换旧parent。仅在协议完成校验后标记模型完成，真实中断和错误仍保留原状态。
+
+验收trace `210a634c1b454b20846b56e724df9aca` 包含21个观测，HTTP→work.dispatch→queue/run→generation→output/complete与SSE同trace，模型类型GENERATION、状态DEFAULT、实际用量1881 tokens；正文为空，密钥扫描通过。该验收使用合成材料，未调用GitHub写操作。首次探针用于定位断链，第二次在修复后验证；两条Task均成功且显式结束工作项，没有把旧Task重新执行或修改历史trace。
+
+浏览器实际渲染了链路树并保存截图；本机自动化Chromium直连现有Tailscale443和新9443均被网络关闭，渲染验收通过Playwright API transport代理完成。原生HTTPS客户端的登录、页面和API另已通过，不能将此归因于新Langfuse服务。验收时原始浏览器错误日志包含过临时会话，已更换NEXTAUTH_SECRET、验证旧会话失效并清理日志；项目API密钥保持不变。
+
+旧任务没有导出的历史spans不会补回；升级后订阅旧任务可产生新的交付span，不能据此宣称补齐历史执行。SSE订阅取消标记只表示该订阅结束，不等同于任务取消。观测数据不替代SQL审计；本机Compose是演示部署，不宣称高可用或完整备份策略。
+
 ## 正文采集与脱敏
 
 默认 off，不构建输入正文属性，也不累计输出正文。可选择 redacted，但必须提供一个应用级 AiContentSanitizer Bean；缺失时启动失败，禁止静默回退到原文采集。
@@ -143,7 +180,7 @@ Provider 错误只导出固定状态说明和既有结构化诊断，错误响�
 4. 验证幂等重试、事务回滚、取消、Provider 失败、多轮工具、自动重做和采样，确认原任务 parent 不被替换，没有重复 generation 计费观测或原文泄漏。
 5. 分别核对 SSE Publisher 交付、应用业务事务和 ACK 提交；断线重连应产生新订阅 span，不能把交付数量直接视为已处理数量。
 
-本地测试使用隔离 H2、HTTP/WS、本地模拟 Provider 和 OpenTelemetry SpanProcessor：验证 ASR/Chat/异步 TTS 关联、实际 token、正文关闭/脱敏/超限/失败、Provider 错误、取消及现有权限/预算行为。Collector YAML 和 Compose 合并配置通过静态校验；没有把数据发送到真实 Langfuse，也未运行新的 Collector 容器或验收 Langfuse UI。跨产品最终展示、价格、生产导出可靠性仍需在目标环境联调。
+本地测试使用隔离 H2、HTTP/WS、本地模拟 Provider 和 OpenTelemetry SpanProcessor：验证 ASR/Chat/异步 TTS 关联、实际 token、正文关闭/脱敏/超限/失败、Provider 错误、取消及现有权限/预算行为。Collector YAML 和 Compose 合并配置通过静态校验；首版仅用本地模拟链路；后续本机真实Langfuse/Collector/UI验收见上节。其他环境的价格、容量与生产导出可靠性仍需单独联调。
 
 测试分类：ModelObservationsTest 为内容/用量/生命周期单元测试；LangfuseObservabilityIntegrationTest 为本地真实链路语义验证；ApiTaskSubmissionTracingTest、ApiTaskTracingTest 覆盖 API 受理、幂等、事务与跨线程 parent；事件、ACK 与 Worker 观测测试覆盖其各自生命周期。CompatibleTransportIntegrationTest、CompatibleToolPlanningTest、ModelUsagePublicationTest 继续验证传输、工具轮次和用量兼容；其他 Agent / Skill / 预算回归验证既有约束。
 

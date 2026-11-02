@@ -70,7 +70,7 @@ public class ModelObservations {
         private final ExecutionTelemetry.Scope span;
         private final org.streamagent.infrastructure.observability.FirstOutputTelemetry.Request firstOutput;
         private final StringBuilder output=new StringBuilder();
-        private boolean first,ended,failed;
+        private boolean first,ended,failed,completed;
         Generation(ExecutionTelemetry.Scope span,org.streamagent.infrastructure.observability.FirstOutputTelemetry.Request firstOutput){this.span=span;this.firstOutput=firstOutput;}
         private void tag(String key,String value){try{if(span!=null)span.tag(key,value);}catch(RuntimeException ignored){}}
         void content(String direction,Object value) {
@@ -111,10 +111,12 @@ public class ModelObservations {
             tag("langfuse.observation.level","ERROR");tag("langfuse.observation.status_message","Model request failed");
             try{if(span!=null)span.error("model_failed",failure);}catch(RuntimeException ignored){}
         }
+        /** Protocol completion precedes downstream cleanup, which may reentrantly dispose the subscription. */
+        public synchronized void completed(){if(!ended && !failed)completed=true;}
         public synchronized void end(reactor.core.publisher.SignalType signal) {
             if(ended)return;
             if(overflow)tag("ai.content.output.omitted","size_limit");else if(!output.isEmpty())content("output",output.toString());
-            if(signal==reactor.core.publisher.SignalType.CANCEL && !failed) {
+            if(signal==reactor.core.publisher.SignalType.CANCEL && !failed && !completed) {
                 tag("langfuse.observation.level","WARNING");tag("langfuse.observation.status_message","Model request cancelled");
                 try{if(span!=null)span.cancelled();}catch(RuntimeException ignored){}
             }

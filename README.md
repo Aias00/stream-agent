@@ -362,7 +362,7 @@ export AGENT_REDIS_PORT=6379
 
 企业级演进的执行顺序见 [实施计划](docs/enterprise-roadmap.md)。执行 trace、持久任务指标、Prometheus 与观测栈配置见 [可观测性](docs/observability.md)；全局任务汇总默认关闭，启用需配置管理密钥。
 
-应用任务 trace 已覆盖本工程内的受理、排队、Worker / 模型 / 工具、聚合输出落库、SSE 订阅及可选业务 ACK，可按 `task_id` metadata 关联；幂等重放保留原任务 parent。SSE 观测止于 Publisher 交付，ACK 观测以数据库事务提交为准；它们不能代替任务台账，也不包含 Food、Magpie 或远端 MCP 的内部处理。导出仍默认关闭，本轮没有重启运行实例或启用真实 Langfuse 导出，Collector 与界面展示需目标环境联调。完整字段、旧任务限制和 OTLP 配置见[任务追踪契约](docs/langfuse.md#应用任务的工程内追踪契约)。
+应用任务 trace 已覆盖本工程内的受理、排队、Worker / 模型 / 工具、聚合输出落库、SSE 订阅及可选业务 ACK，可按 `task_id` metadata 关联；幂等重放保留原任务 parent。SSE 观测止于 Publisher 交付，ACK 观测以数据库事务提交为准；它们不能代替任务台账，也不包含 Food、Magpie 或远端 MCP 的内部处理。导出默认关闭；本机已显式启用Langfuse 4.72.0并验收真实HTTP→工作项派发→Worker→模型→SSE链路，可按work_id/task_id查找。模型正文保持关闭；历史spans不自动补回。完整字段、旧任务限制和 OTLP 配置见[任务追踪契约](docs/langfuse.md#应用任务的工程内追踪契约)。
 
 分布式运行支持 all / gateway / runtime / worker 角色，内部 RPC 可启用 mTLS。Kubernetes 公共入口已迁移到 Gateway API（Envoy Gateway 参考实现），统一承载 HTTPS、SSE 与 WebSocket，SCIM 通过可选 HTTPRoute 接入；保留路由白名单、转发头清洗和网络隔离。源码镜像、Compose、安装迁移步骤及验证边界见 [分布式部署](docs/distributed-deployment.md#kubernetes-模板)。
 

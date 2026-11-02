@@ -58,4 +58,16 @@ class ApiTaskTracingTest {
             verify(transport).require(request);verify(access).authenticate("private-key","tasks:create","","");
         }finally{database.close();}
     }
+    @Test void workControllerCapturesServerParentBeforeSwitchingDatabaseThread() {
+        var database=new DatabaseTasks();var access=mock(ApiAccess.class);var tasks=mock(ApiTasks.class);var transport=mock(ApiTransport.class);var work=mock(WorkItems.class);
+        var caller=new ApiAccess.Principal("alpha","key",Set.of("work:execute"));when(transport.authenticate(any(),eq(access),eq("work:execute"))).thenReturn(caller);
+        var parsed=new ApiTasks.Request("capability","1",new ObjectMapper().createObjectNode(),new ObjectMapper().createObjectNode());when(tasks.request(any())).thenReturn(parsed);
+        when(work.dispatch(eq(caller),eq("work"),eq("input"),eq(1L),eq(parsed),anyString())).thenAnswer(call->{assertTrue(Thread.currentThread().isVirtual());assertEquals(SERVER_PARENT,call.getArgument(5));return Map.of("attempt_id","attempt");});
+        var request=MockServerHttpRequest.post("/api/v1/work-items/work/inputs/input/execute").header("traceparent",HEADER_PARENT).build();
+        try {
+            var response=new WorkItemsController(work,access,tasks,transport,database).execute(request,"work","input","{\"expected_revision\":1,\"task\":{}}".getBytes(java.nio.charset.StandardCharsets.UTF_8)).contextWrite(Context.of(ObservationThreadLocalAccessor.KEY,serverObservation())).block(java.time.Duration.ofSeconds(3));
+            assertEquals("attempt",response.get("attempt_id"));
+        }finally{database.close();}
+    }
+
 }

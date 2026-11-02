@@ -20,12 +20,13 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
- "server.address=127.0.0.1","agent.grpc.port=0","agent.api.enabled=true","agent.api.work-items-enabled=true","agent.api.allow-insecure-loopback=true",
+ "management.otlp.tracing.export.enabled=false","server.address=127.0.0.1","agent.grpc.port=0","agent.api.enabled=true","agent.api.work-items-enabled=true","agent.api.allow-insecure-loopback=true",
  "agent.auth.enabled=true","agent.auth.jwt-secret=","agent.auth.issuer=","agent.auth.audience=","agent.auth.jwk-set-uri=","agent.login.enabled=false",
  "agent.context.rag-enabled=false","agent.context.memory-enabled=false","agent.models.tts-enabled=false",
  "agent.admin.console-enabled=true","agent.admin.cookie-secure=false","agent.admin.key="+AdminConsoleSecurityTest.KEY,
  "spring.datasource.url=jdbc:h2:mem:work-items-http;MODE=MySQL;DB_CLOSE_DELAY=-1"})
 @Import(WorkItemsHttpTest.Capture.class)
+@org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability(metrics=false,tracing=true)
 @DirtiesContext(classMode=DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class WorkItemsHttpTest {
@@ -33,6 +34,7 @@ class WorkItemsHttpTest {
  @org.springframework.boot.test.context.TestConfiguration static class Capture {
   @Bean @Primary Models model(){return new Models(){public Flux<String> chat(List<Message> messages){CALLS.incrementAndGet();return Flux.just("{\"answer\":\"fixture\"}");}public Mono<String> transcribe(byte[] bytes){return Mono.just("fixture");}public Flux<byte[]> synthesize(String text){return Flux.empty();}public String mode(){return "work-fixture";}};}
  }
+ @Autowired org.springframework.jdbc.core.JdbcTemplate db;
  @LocalServerPort int port;@Autowired ApiAccess access;@Autowired AgentConfiguration agents;@Autowired ApplicationTenants tenants;
  String key,narrow;final HttpClient http=HttpClient.newHttpClient();String base(){return "http://127.0.0.1:"+port;}
  @BeforeAll void setup()throws Exception {
@@ -43,7 +45,7 @@ class WorkItemsHttpTest {
  }
  @AfterAll void close(){http.close();}
  HttpResponse<String> call(String method,String path,String credential,String tenant,String subject,String idem,Object body)throws Exception {
-  var request=HttpRequest.newBuilder(URI.create(base()+path)).timeout(Duration.ofSeconds(10));if(credential!=null)request.header("X-API-Key",credential);if(tenant!=null)request.header("X-Agent-Tenant",tenant).header("X-Agent-Subject",subject);if(idem!=null)request.header("Idempotency-Key",idem);
+  var request=HttpRequest.newBuilder(URI.create(base()+path)).timeout(Duration.ofSeconds(10)).header("traceparent","00-"+"a".repeat(32)+"-"+"b".repeat(16)+"-01");if(credential!=null)request.header("X-API-Key",credential);if(tenant!=null)request.header("X-Agent-Tenant",tenant).header("X-Agent-Subject",subject);if(idem!=null)request.header("Idempotency-Key",idem);
   if(body==null)request.method(method,HttpRequest.BodyPublishers.noBody());else request.header("Content-Type","application/json").method(method,HttpRequest.BodyPublishers.ofByteArray(body instanceof byte[] bytes?bytes:JSON.writeValueAsBytes(body)));return http.send(request.build(),HttpResponse.BodyHandlers.ofString());
  }
  JsonNode ok(String method,String path,String idem,Object body)throws Exception {var response=call(method,path,key,"family:A","Alice",idem,body);assertEquals(200,response.statusCode(),response.body());return JSON.readTree(response.body());}
@@ -52,6 +54,7 @@ class WorkItemsHttpTest {
   String root="/api/v1/work-items";int baseline=CALLS.get();var created=ok("POST",root,"create",Map.of("goal","menu goal"));String path=root+"/"+created.path("id").asText();
   var input=ok("POST",path+"/inputs","input",Map.of("expected_revision",1,"text","less oil"));assertEquals(baseline,CALLS.get());String inputPath=path+"/inputs/"+input.path("input_id").asText();
   var request=Map.of("capability_id","work-fixture","capability_version","1","input",Map.of("text","explicit input"));var dispatch=ok("POST",inputPath+"/execute",null,Map.of("expected_revision",2,"task",request));String task=dispatch.path("task").path("id").asText();
+  String parent=db.queryForObject("SELECT r.trace_parent FROM agent_run r JOIN agent_api_task t ON t.run_id=r.run_id WHERE t.task_id=?",String.class,task);assertTrue(parent.startsWith("00-"+"a".repeat(32)+"-"),parent);
   await().atMost(Duration.ofSeconds(15)).untilAsserted(()->assertEquals("COMPLETED",ok("GET",path,null,null).path("executions").get(0).path("run_status").asText()));assertEquals(baseline+1,CALLS.get());
   var report=ok("POST",path+"/reports","question",Map.of("expected_revision",revision(path),"attempt_id",dispatch.path("attempt_id").asText(),"kind","WAITING_INPUT","summary","Confirm preference"));assertEquals("WAITING_INPUT",ok("GET",path,null,null).path("stage").asText());
   var answer=ok("POST",path+"/attention/"+report.path("attention_id").asText()+"/answer","answer",Map.of("expected_revision",revision(path),"text","vegetarian"));assertEquals(baseline+1,CALLS.get());

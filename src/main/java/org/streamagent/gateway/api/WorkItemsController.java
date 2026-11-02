@@ -40,9 +40,11 @@ public final class WorkItemsController {
         var caller=transport.authenticate(request,access,"work:write");var body=parse(raw,Set.of("expected_revision","text"));return work.append(caller,id,key(request),revision(body),text(body,"text"));
     });}
     @GetMapping("/{id}/inputs/{input}") public Mono<Map<String,Object>> input(ServerHttpRequest request,@PathVariable String id,@PathVariable String input){return database.call(()->work.input(transport.authenticate(request,access,"work:read"),id,input));}
-    @PostMapping("/{id}/inputs/{input}/execute") public Mono<Map<String,Object>> execute(ServerHttpRequest request,@PathVariable String id,@PathVariable String input,@RequestBody byte[] raw){return database.call(()->{
-        var caller=transport.authenticate(request,access,"work:execute");var body=parse(raw,Set.of("expected_revision","task"));if(!body.path("task").isObject())throw new ApiProblem(400,"INVALID_REQUEST");return work.dispatch(caller,id,input,revision(body),tasks.request(body.get("task")));
-    });}
+    @PostMapping("/{id}/inputs/{input}/execute") public Mono<Map<String,Object>> execute(ServerHttpRequest request,@PathVariable String id,@PathVariable String input,@RequestBody byte[] raw){
+        return Mono.deferContextual(context->{String parent=ApiTaskTracing.parent(request,context);return database.call(()->{
+            var caller=transport.authenticate(request,access,"work:execute");var body=parse(raw,Set.of("expected_revision","task"));if(!body.path("task").isObject())throw new ApiProblem(400,"INVALID_REQUEST");return work.dispatch(caller,id,input,revision(body),tasks.request(body.get("task")),parent);
+        });});
+    }
     @PostMapping("/{id}/inputs/{input}/disposition") public Mono<Map<String,Object>> disposition(ServerHttpRequest request,@PathVariable String id,@PathVariable String input,@RequestBody byte[] raw){return database.call(()->{
         var caller=transport.authenticate(request,access,"work:write");var body=parse(raw,Set.of("expected_revision","action","reason","target_work_id","target_revision"));String action=text(body,"action");
         if(!action.equals("ROUTE")&&(body.has("target_work_id")||body.has("target_revision")))throw new ApiProblem(400,"INVALID_REQUEST");
