@@ -184,6 +184,14 @@ public class SessionSecurity {
         Long count=db.queryForObject("SELECT COUNT(*) FROM agent_identity_block WHERE tenant_id=? AND (user_id=? OR user_id='')",Long.class,identity.tenant(),identity.user());
         if(count!=null && count>0)throw denied();
     }
+    /** Reject invalid membership before Agent selection turns an identity failure into a policy denial. */
+    public void requireCurrentIdentity(Identity identity) {
+        if(!enabled)return;
+        if(identity==null || !validId(identity.tenant()) || !validId(identity.user()) || expired(identity))throw denied();
+        checkBlocked(identity);
+        var access=api();
+        if(access==null || !access.serviceIdentity(identity))effective(identity,null);
+    }
     public void bind(String session,Identity identity) {
         if(!enabled)return;
         if(identity==null || !validId(identity.tenant()) || !validId(identity.user()) || expired(identity))throw denied();

@@ -74,9 +74,20 @@ public class ApiTasks {
         var span=telemetry==null?null:telemetry.start("agent.api.submit",TaskTelemetry.emptyLink(parent),Map.of("api.client_id",caller.clientId(),"api.protocol_version",Integer.toString(protocol)));
         if(span!=null)observations.add(span);
         try {
-            var result=submitObserved(caller,key,request.get(),protocol,parent,span,observations);
+            var result=submitObserved(caller,key,request.get(),protocol,parent,span,observations,"",0);
             finishAdmission(observations);
             return result;
+        }catch(RuntimeException | Error failure){observations.forEach(value->{value.error(failure);value.close();});throw failure;}
+    }
+    /** Internal work dispatch namespace cannot be constructed through public task keys. */
+    Map<String,Object> submitWorkInput(ApiAccess.Principal caller,String inputId,Request request,long workDeadline) {
+        if(inputId==null || !inputId.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"))throw new IllegalArgumentException("invalid input identity");
+        var observations=new ArrayList<TaskTelemetry.Observation>();
+        var span=telemetry==null?null:telemetry.start("agent.work.dispatch",TaskTelemetry.emptyLink(""),Map.of("api.client_id",caller.clientId(),"work.input_id",inputId));
+        if(span!=null)observations.add(span);
+        try {
+            var result=submitObserved(caller,inputId,request,1,"",span,observations,"work.input\n",workDeadline);
+            finishAdmission(observations);return result;
         }catch(RuntimeException | Error failure){observations.forEach(value->{value.error(failure);value.close();});throw failure;}
     }
     private void finishAdmission(List<TaskTelemetry.Observation> observations) {
@@ -100,7 +111,7 @@ public class ApiTasks {
         span.tag("langfuse.observation.metadata.task_id",task);span.tag("langfuse.observation.metadata.run_id",run);
         span.tag("langfuse.trace.metadata.task_id",task);
     }
-    private Map<String,Object> submitObserved(ApiAccess.Principal caller,String key,Request request,int protocol,String parent,TaskTelemetry.Observation span,List<TaskTelemetry.Observation> observations) {
+    private Map<String,Object> submitObserved(ApiAccess.Principal caller,String key,Request request,int protocol,String parent,TaskTelemetry.Observation span,List<TaskTelemetry.Observation> observations,String namespace,long workDeadline) {
         requireSupportedProtocol(protocol);
         if(key==null || !key.matches("[a-zA-Z0-9_.:-]{1,128}"))throw new ApiProblem(400,"INVALID_IDEMPOTENCY_KEY");
         if(protocol==1 && (!request.requiredFeatures().isEmpty() || request.deadlineSeconds()!=null))throw new ApiProblem(400,"UNKNOWN_FIELD");
@@ -111,7 +122,7 @@ public class ApiTasks {
         String fingerprint=fingerprint(request,boundedInput,protocol);
         // The separator cannot appear in a valid v1 key, so a crafted legacy
         // key cannot collide with the v2 command namespace before hashing.
-        String idempotency=ApiAccess.hash(access.scopeKey(caller,protocol==1?key:"v2.create\n"+key));
+        String idempotency=ApiAccess.hash(access.scopeKey(caller,namespace+(protocol==1?key:"v2.create\n"+key)));
         return governance.tenant(ApiAccess.tenant(caller.clientId()),()->{
             db.queryForList("SELECT client_id FROM agent_api_client WHERE client_id=? FOR UPDATE",caller.clientId());var client=access.lockedClient(caller.clientId());
             access.requireKey(caller,"tasks:create");
@@ -141,6 +152,7 @@ public class ApiTasks {
             int taskSeconds=taskSeconds(client,definition);
             if(request.deadlineSeconds()!=null){if(request.deadlineSeconds()>taskSeconds)throw new ApiProblem(422,"TASK_DEADLINE_TOO_LARGE");taskSeconds=request.deadlineSeconds();}
             long at=store.now(),deadline=at+1000L*taskSeconds;
+            if(workDeadline>0){deadline=Math.min(deadline,workDeadline);if(deadline<=at)throw new ApiProblem(409,"WORK_DEADLINE_EXCEEDED");}
             return create(caller,definition,input,request.businessReference(),contextRefs,idempotency,fingerprint,at,deadline,parent,span);
         });
     }

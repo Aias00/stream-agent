@@ -1,5 +1,7 @@
 # Agent 能力中台架构与实施计划
 
+2026-11-01 补充：[持续工作与受治理中台方案](continuous-agent-roadmap.md)，重点参考 Superagent 的持续工作/输入归属与 RepoOps 的审批/证据机制；不引入 AgentTeams。新方案是待实施设计，当前能力仍以代码与部署验收为准。
+
 状态：P0 文档、P1 受控工具任务（只读工具与固定策略 Sandbox）、P4 固定图编排及 [v3 三模式统一执行](executions.md)已在当前工作区实现，新增能力默认关闭。v3 统一发布和调用单 Agent、固定模板与有界动态协作；v3 父级持久进度流、应用 WebSocket、[统一定义治理](execution-governance.md)及工作流条件 / 发布期静态子流程展开已补入源码；P2 的 v3 静态图持久人工输入与节点级恢复已补入源码；V53 的[受信应用后端委派与连接登记](application-delegations.md)已补入源码；独立用户证明、连接调用适配器、外部业务写入、P3、定时与其他协议适配仍为规划。实际接口分别见[应用 API v1](application-api.md)、[P1 / v2 接入指南](agent-tasks.md)和[有界工作流](workflows.md)，各自维护独立 OpenAPI。本文后续交互与资源设计见[协议演进草案](api/agent-task-proposal.md)。代码实现、目标环境验收与服务启用分别记录，不能据此认定已部署。
 
 目标是让 Food 及后续业务通过稳定协议使用 Agent 执行能力。业务拥有领域数据、资源授权和业务回执；中台统一管理应用接入、能力版本、执行、工具授权、交互恢复、事件与审计。接入新业务应主要增加能力配置和业务工具适配，不给 Gateway、SessionRuntime 或 RunWorker 增加业务分支。

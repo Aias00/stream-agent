@@ -170,8 +170,8 @@ class ExecutionTaskEventsTest {
 
     @Test void pagesAndRetentionStayBoundedAndExpiredLeaseCannotRead()throws Exception {
         try(var f=new Fixture()) {
-            String id=f.completed();long high=f.high(id);ReflectionTestUtils.setField(f.parentEvents,"pageBytes",1024);
-            ReflectionTestUtils.setField(f.parentEvents,"maxFrameBytes",1024);ReflectionTestUtils.setField(f.parentEvents,"cleanupBatch",2);
+            String id=f.completed();long high=f.high(id);ReflectionTestUtils.setField(f.parentEvents,"pageBytes",4096);
+            ReflectionTestUtils.setField(f.parentEvents,"maxFrameBytes",4096);ReflectionTestUtils.setField(f.parentEvents,"cleanupBatch",2);
             var sub=f.open(id,null);long cursor=0;var seen=new ArrayList<Long>();
             try {
                 while(cursor<high){var batch=f.parentEvents.read(sub,cursor);assertTrue(batch.cursor()>cursor);seen.addAll(batch.events().stream().map(ApiTaskEvents.Event::sequence).toList());cursor=batch.cursor();}

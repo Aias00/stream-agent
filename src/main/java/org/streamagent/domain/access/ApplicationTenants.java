@@ -109,6 +109,12 @@ public class ApplicationTenants {
         return caller;
     }
     private long rate(List<Map<String,Object>> rows,long window){return rows.isEmpty() || ((Number)rows.getFirst().get("rate_window")).longValue()!=window?0:((Number)rows.getFirst().get("rate_count")).longValue();}
+    /** New durable work needs an enabled identity policy, without consuming task pending quota. */
+    public void requireCreation(ApiAccess.Principal caller) {
+        transactionRequired();var policy=get(caller.clientId());
+        if(!scoped(caller)){if(policy.required())throw new ApiProblem(400,"BUSINESS_SCOPE_REQUIRED");return;}
+        if(!policy.enabled())throw new ApiProblem(403,"BUSINESS_TENANCY_DISABLED");registered(caller);
+    }
     public void admit(ApiAccess.Principal caller){admission(caller,true,false);}
     /** Continuation of accepted parents/trials: legacy identity remains valid after required is enabled. */
     public void admitDerived(ApiAccess.Principal caller){admission(caller,false,false);}

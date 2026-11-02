@@ -66,6 +66,8 @@ class RuntimeGrpcFlowControlTest {
             doAnswer(c->{f.hydrated.incrementAndGet();return audio.toBuilder().setAudio(ByteString.copyFrom(new byte[4800])).build();}).when(f.audio).hydrate(audio);
             f.connect(0);await(()->f.durable().equals(List.of(1L)) && f.hydrated.get()==2);
             int reads=f.reads.get();Thread.sleep(120);assertEquals(reads,f.reads.get());assertEquals(2,f.hydrated.get());
+            verify(f.log,never()).read(anyString(),eq(2L),anyInt());
+            verify(f.log,never()).read(anyString(),eq(2L),anyInt(),anyLong());
             f.ack(2);Thread.sleep(50);verify(f.store,never()).acknowledge(any(),eq(2L),anyLong());
             assertEquals(List.of(1L),f.durable(),"read cursor is not permission to ACK unsent audio");
             f.ack(1);await(()->f.durable().equals(List.of(1L,2L)));

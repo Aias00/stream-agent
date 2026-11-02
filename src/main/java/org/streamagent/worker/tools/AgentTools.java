@@ -47,6 +47,7 @@ public class AgentTools {
         private final long deadline;
         private final boolean agentTask;
         private int round,ordinal;
+        private boolean finalizing;
         Conversation(DurableStore.Run run,List<Models.Message> original,String traceParent,ExecutionCancellation cancelled,long generationDeadlineNanos) {
             this.run=run;this.traceParent=traceParent;this.cancelled=cancelled;
             agentTask=registry.agentTask(run.sessionId());
@@ -68,11 +69,11 @@ public class AgentTools {
         public reactor.core.publisher.Flux<Models.ChatChunk> next() {
             checkActive();
             if(!specs.isEmpty()) {
-                if(round++>=settings.maxRounds())throw new IllegalStateException("tool round limit reached");
+                if(!finalizing){if(round>=settings.maxRounds())finishTools();else round++;}
                 ContextBudget.requireConversation(store.json(messages),maxContextCharacters);
             }
-            var firstTimeout=specs.isEmpty()?null:remaining();
-            var stream=specs.isEmpty()?models.chat(List.copyOf(messages)).map(text->new Models.ChatChunk(text,List.of())):models.chat(List.copyOf(messages),specs);
+            var firstTimeout=specs.isEmpty()||finalizing?null:remaining();
+            var stream=specs.isEmpty()||finalizing?models.chat(List.copyOf(messages)).map(text->new Models.ChatChunk(text,List.of())):models.chat(List.copyOf(messages),specs);
             var processors=org.streamagent.domain.execution.ExecutionProcessors.current();
             if(processors!=null)stream=processors.model(stream);
             if(firstTimeout!=null) {
@@ -87,9 +88,15 @@ public class AgentTools {
             return stream.doOnError(error->{if(cancelled.getAsBoolean())span.cancelled();else span.error("model_failed",error);})
                 .doFinally(signal->{if(signal==reactor.core.publisher.SignalType.CANCEL)span.cancelled();span.close();});
         }
+        private void finishTools() {
+            if(finalizing)return;finalizing=true;
+            messages.add(new Models.Message("system","Tool iteration/call budget reached. No further tool calls are permitted. Return the best final response using only verified progress so far, clearly state incomplete work and do not invent success. Preserve the required result schema; do not claim unperformed actions."));
+        }
         public boolean continueWith(String content,List<Models.ToolCall> calls) {
             checkActive();if(calls.isEmpty())return false;
-            remaining();
+            if(!finalizing && System.nanoTime()>=deadline){finishTools();return true;}
+            if(finalizing)throw new IllegalStateException("final answer attempted another tool call");
+            if(ordinal+calls.size()>maxCalls){finishTools();return true;}
             if(specs.isEmpty() || calls.size()>4 || ordinal+calls.size()>maxCalls)throw new IllegalStateException("tool call budget exceeded");
             for(var call:calls)if(!identifiers.add(call.id()))throw new IllegalStateException("duplicate model tool-call id");
             messages.add(new Models.Message("assistant",content,calls,null));

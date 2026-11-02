@@ -1,0 +1,41 @@
+[
+  {
+    "repository": "example/project",
+    "number": 12,
+    "kind": "ISSUE",
+    "title": "Streaming response stalls after reconnect",
+    "body": "The stream stops after a network switch. Exact version and reproduction steps have not been supplied.",
+    "state": "open",
+    "updated_at": "2026-11-02T00:00:00Z",
+    "comments": [],
+    "coverage": [
+      "Synthetic fixture; no live GitHub item."
+    ]
+  },
+  {
+    "repository": "example/project",
+    "number": 34,
+    "kind": "PR",
+    "title": "Bound outgoing stream buffers",
+    "body": "Adds a bounded queue and timeout handling.",
+    "state": "open",
+    "updated_at": "2026-11-02T00:00:00Z",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "files": [
+      {
+        "path": "src/stream.py",
+        "patch": "+ if queue.full(): pause()"
+      }
+    ],
+    "checks": [
+      {
+        "name": "unit",
+        "status": "completed",
+        "conclusion": "success"
+      }
+    ],
+    "coverage": [
+      "Synthetic fixture. Excerpt only; tests and full source were not inspected."
+    ]
+  }
+]

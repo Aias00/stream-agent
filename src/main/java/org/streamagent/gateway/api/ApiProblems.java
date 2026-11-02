@@ -7,7 +7,7 @@ import org.streamagent.domain.admin.AdminSecurity;
 import org.streamagent.domain.security.TenantGovernance;
 import java.util.*;
 
-@RestControllerAdvice(assignableTypes={TaskApiController.class,TaskApiV2Controller.class,WorkflowApiController.class,ClientAdminController.class,ExecutionApiController.class,ExecutionAdminController.class,ExecutionGovernanceController.class,AdminExecutionTrialsController.class,ApplicationDelegationsController.class,DelegationAdminController.class,BusinessTenantsAdminController.class,ContextResourcesController.class,ApplicationKnowledgeAdminController.class})
+@RestControllerAdvice(assignableTypes={WorkItemsAdminController.class,WorkItemsController.class,TaskApiController.class,TaskApiV2Controller.class,WorkflowApiController.class,ClientAdminController.class,ExecutionApiController.class,ExecutionAdminController.class,ExecutionGovernanceController.class,AdminExecutionTrialsController.class,ApplicationDelegationsController.class,DelegationAdminController.class,BusinessTenantsAdminController.class,ContextResourcesController.class,ApplicationKnowledgeAdminController.class})
 @org.streamagent.bootstrap.deployment.EnabledRole("gateway")
 public class ApiProblems {
     private ResponseEntity<Map<String,Object>> response(int status,String code) {

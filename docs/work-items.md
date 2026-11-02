@@ -1,0 +1,94 @@
+# 持久工作项、输入归属与人工待办
+
+这是持续 Agent 路线 P1 的后端显式协调实现。WorkItem 保存业务目标和续办状态，Input 保存持久输入及唯一当前归属，Attempt 关联既有 Task/Run，Report 表达执行后的业务判断，Attention 保存待回答的问题。任务完成不代表目标完成，也不会自动获得执行外部动作的权限。
+
+默认关闭：同时设置 `AGENT_API_ENABLED=true`、`AGENT_API_WORK_ITEMS_ENABLED=true` 才注册业务和管理接口。先备份数据库，再统一升级相关角色，Flyway V63 新建七类表；不修改既有任务数据。现有 API Key 不会自动获得新增 scope，应用和凭证都需明确授权。该能力目前只派发 v1 任务；v2/v3、自动来源订阅、自动调度、工作项专用事件流属于后续阶段。
+
+## 边界与通信
+
+采用 HTTPS JSON，身份认证、可信代理、`X-Agent-Tenant` / `X-Agent-Subject` 及限流沿用应用 API。身份头的确切名称以[主协议](api/openapi.json)为准。业务后端持有 API Key，不应交给浏览器；管理员只读面板使用现有管理会话 Cookie。全部响应 `Cache-Control: no-store`。
+
+应用、业务租户、业务用户精确匹配，区分大小写，不允许跨作用域路由。跨界资源隐藏为 404。新建工作项检查业务身份必填和启用策略；派发时再次检查任务、能力、模型、工具、上下文资源、队列及并发配额。停用身份后，已有工作的查询与整理仍可进行，不能借工作项绕过执行准入。
+
+## 接口与权限
+
+所有成功请求返回 HTTP 200 JSON。[OpenAPI](api/work-items-openapi.json)提供请求字段。下面路径均以 `/api/v1/work-items` 为前缀。
+
+| 方法与路径 | 权限 | 请求正文 |
+|---|---|---|
+| POST / | work:write | goal、可选 deadline_seconds |
+| GET / | work:read | cursor、limit 查询参数 |
+| GET /{id} | work:read | 无 |
+| POST /{id}/inputs | work:write | expected_revision、text |
+| GET /{id}/inputs/{input} | work:read | 无 |
+| POST /{id}/inputs/{input}/execute | work:execute，以及 tasks:create | expected_revision、task（原 v1 请求） |
+| POST /{id}/inputs/{input}/disposition | work:write | expected_revision、action、reason；ROUTE 另需 target_work_id、target_revision |
+| POST /{id}/reports | work:report | expected_revision、attempt_id、kind、summary |
+| POST /{id}/attention/{attention}/answer | work:write | expected_revision、text |
+| POST /{id}/transitions | work:write；STOP 另需 tasks:cancel | expected_revision、action、reason |
+
+除 execute 以输入 ID 作为固定执行身份外，所有 POST 要求 `Idempotency-Key`，格式 `[a-zA-Z0-9_.:-]{1,128}`。业务调用方应同时持有 tasks:read，以查询既有任务状态、结果与 SSE/WebSocket 流；工作项查询本身不转发模型流。
+
+创建相同幂等键和目标/期限返回同一工作项的当前投影。输入按原始工作项和事件键去重；转交后重投原始事件只返回原输入与当前归属，不再生成新输入。处置、报告、回答、状态转换保存命令回执；完全相同请求即使 revision 已变化也返回原回执，改变正文返回 409。执行使用私有命名空间，不能通过公开任务幂等键预占。幂等性不绕过已撤销凭证的检查。
+
+## 状态与一致性
+
+| 对象 | 状态或行为 |
+|---|---|
+| WorkItem | OPEN → END → ENDED；ENDED → RESUME → OPEN；OPEN → STOP → STOPPED，STOPPED 不可恢复 |
+| OPEN 阶段投影 | WAITING_INPUT（有待办）、WORKING（有活动任务）、ROUTING（有退回输入）、IDLE；到期显示 EXPIRED |
+| Input | PENDING → DISPATCHED → PROCESSED；PENDING → RETURNED → ROUTE 后在目标变为 PENDING；PENDING/RETURNED 可 IGNORE |
+| Report | PROGRESS 仅用于活动执行；WAITING_INPUT、READY、BLOCKED、FAILED、DROPPED 为最终报告；READY 要求 Run 已 COMPLETED |
+| Attention | WAITING_INPUT 最终报告创建 OPEN 待办；回答创建一条新 PENDING 输入并标记 RESOLVED；STOP 标记 CANCELLED |
+
+数据库应用门禁与工作项行锁串行化变更，revision 从 1 递增。新命令必须携带当前 revision；路由同时校验源和目标 revision。工作项、输入派发、Task 创建与 Attempt 关联在同一事务，失败不留下半条任务。一个输入只能绑定一次执行，同一工作项同时最多一个活动执行；完成后必须先提交最终报告才能派发下一条输入。最终报告不可换键覆盖，历史 Attempt 不能提交新报告。
+
+GET 输入只是读取，不写“模型已读”确认；DISPATCHED 表示任务已绑定，PROCESSED 表示可信后端已提交最终报告，均不能据此推断最终用户已消费结果。结果流的可选业务 ACK 仍使用既有 Task 消费协议。
+
+输入归属转交必须先 RETURN，再显式 ROUTE；不自动猜测目标。原始来源不变，当前归属改变，原拥有者不再读取正文。转交/忽略/退回及 END/RESUME/STOP 原因持久记录在 history。每条输入最多转交 8 次。
+
+END 要求没有活动执行、未处理输入和未回答待办；不会因为模型说“完成”而自动结束。RESUME 不延长原期限。STOP 使用既有任务取消机制取消活动任务、忽略未派发输入并取消待办；过期后仍可 STOP 释放资源。取消依赖原 Worker 的持久取消与租约机制，不保证正在进行的外部副作用可撤销。
+
+## 接入闭环示例
+
+1. 后端用稳定业务意图 ID 作为创建幂等键，提交 `{"goal":"持续整理本周菜单","deadline_seconds":86400}`，保存返回的工作项 ID。
+2. 用户补充偏好时，提交 inputs，正文带当前 `expected_revision`，幂等键使用业务事件 ID。冲突时重新 GET 当前工作项；不要给同一事件换键重试。
+3. 后端读取当前拥有的 input，决定采纳、退回或忽略。采纳后，组装原 v1 capability 请求，通过 execute 派发。返回 `attempt_id` 和 `task.id`；任务流与结果仍从原 Task 接口读取。
+4. Run 完成后，后端校验结果，再提交最终报告。需要澄清就使用 WAITING_INPUT，界面展示持久 attention；用户回答后提交 answer，得到下一条输入，再决定执行。
+5. 验收后端确认目标完成时提交 END。后续在原期限内可 RESUME；不再需要的工作使用 STOP。不要把模型输出中的“已完成”直接转换为 END。
+
+```mermaid
+sequenceDiagram
+    participant B as 可信业务后端
+    participant W as WorkItems / DB
+    participant T as Task / Worker
+    participant U as 业务用户
+    B->>W: create + append（幂等与 revision）
+    B->>W: execute（显式 task 请求）
+    W->>T: 同事务创建 Task 与 Attempt
+    T-->>B: 既有 SSE / WebSocket / result
+    B->>W: WAITING_INPUT 最终报告
+    W-->>B: 持久 Attention
+    B->>U: 展示问题
+    U->>B: 回答
+    B->>W: answer → 新 PENDING 输入
+    B->>W: 再次显式 execute
+    T-->>B: 新执行结果
+    B->>W: READY 报告 → END
+```
+
+## 执行与人工信任边界
+
+目标及输入正文不会隐式拼入模型 prompt。可信业务后端读取输入，明确组装 `task.input`、能力版本和上下文资源，再显式 execute。读取、追加、回答、路由、报告和管理查询均不启动模型。回答不是立即恢复同一 Run，而是产生新输入，后端决定是否创建下一次执行。
+
+Report 来自持有 work:report 的可信业务后端，并校验真实 Run 状态；不是模型自行证明结果可靠，也不是独立审批人的签名。Attention 的回答权限同样属于业务应用，应用应自行验证终端用户与业务资源权限。版本绑定审批、工具副作用授权和外部回执属于 P2，不应拿 READY 或 END 代替它们。
+
+期限默认 86400 秒，可选 60～2592000 秒，使用数据库时间；新任务截止时间取原任务预算与工作项剩余期限中的较小值。到期阻止新输入、派发、报告、回答及续办，已有记录仍可查询、已有任务依靠原执行超时机制收敛，不新增工作项专属到期扫描器。
+
+## 容量与管理
+
+当前硬限制：每应用 1024 个工作项、每租户/用户作用域 128 个；每工作项最多 256 条输入（当前或原始归属均计数）、32 次执行、256 条报告、2048 条命令。goal/summary 最多 2000、正文 4000、原因 1000 个 UTF-16 代码单元；请求体最多 32768 字节，拒绝非法 UTF-8、未知字段及重复 JSON 字段。计数包括已结束记录，暂不自动删除；这属于受控试运行容量，不能当作无限长期存档。
+
+管理后台“应用接入 → 持续工作与人工待办”按需加载，提供列表分页、作用域、执行尝试、输入归属、报告和待办的只读视图；浏览器没有业务 API Key，也没有自动执行权限。管理接口为 `/api/admin/console/integrations/clients/{clientId}/work-items` 及 `/{id}`，沿用现有管理员认证。
+
+总体阶段与后续边界见[持续 Agent 路线](continuous-agent-roadmap.md)。

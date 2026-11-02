@@ -394,6 +394,9 @@ public class SessionRuntime extends SessionServiceGrpc.SessionServiceImplBase im
             if(binding==null||!pending.isEmpty())return;
             if(checkpoint==null && !store.owns(binding)){terminateStale("stale connection");return;}
             for(int batch=0;batch<8;batch++) {
+                // The final event of a page may already be queued behind readiness/ACK credit.
+                // Do not fetch another page (even an empty tail) until that pending event is sent.
+                if(!pending.isEmpty())return;
                 if(caughtUpResume || checkpoint!=null && checkpoint.highWater()<=cursor){caughtUp();return;}
                 if(!((ServerCallStreamObserver<ServerEvent>)out).isReady()){writeBlocked();return;}
                 long available=32-(cursor-received);

@@ -762,6 +762,152 @@
         },
         "description": "Requires administrator Cookie and a current selected Key belonging to this application. Only administrator-recorded trials may be accessed. No original API key is supplied. Private request/answer bodies never enter audit records. Origin and CSRF checks are mandatory. Reuse the original body and Idempotency-Key for an unknown response; never derive a replacement command from a newer readback revision."
       }
+    },
+    "/api/admin/console/integrations/clients/{client}/execution-trials/{id}/events": {
+      "get": {
+        "summary": "Read authenticated trial progress over SSE",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "key_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-selected-key-scopes": [
+          "tasks:read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Durable task events containing optional PROCESSING component and Plan projections",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "application/problem+json with stable code. Key/client unavailability is 403; only admin-session failure is 401.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Administrator Cookie only; key_id selects an existing credential. Read/renew rechecks the administrator session and application authority. Child node ownership is checked before subscription. Existing durable cursors and stream budgets apply; no consumer ACK on this admin view.",
+        "operationId": "streamTrialProgress"
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/execution-trials/{id}/nodes/{node}/events": {
+      "get": {
+        "summary": "Read authenticated trial progress over SSE",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "key_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "required": true
+          },
+          {
+            "name": "node",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-selected-key-scopes": [
+          "tasks:read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Durable task events containing optional PROCESSING component and Plan projections",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "application/problem+json with stable code. Key/client unavailability is 403; only admin-session failure is 401.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "./executions-openapi.json#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Administrator Cookie only; key_id selects an existing credential. Read/renew rechecks the administrator session and application authority. Child node ownership is checked before subscription. Existing durable cursors and stream budgets apply; no consumer ACK on this admin view.",
+        "operationId": "streamTrialNodeProgress"
+      }
     }
   },
   "components": {

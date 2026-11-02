@@ -114,6 +114,12 @@ Agent 可在后台“执行处理器”中添加规则、编辑配置并调整�
 
 应用能力已有模型绑定、服务端调用、只读工具和受控 Sandbox、结构化结果及三种执行模式；v3 定义治理已有草稿与版本选择闭环；后续重点是发布审批 / 自动质量评估、业务资源与连接授权、持久交互，见[中台实施计划](docs/agent-platform-plan.md)。[框架架构演进](docs/framework-architecture-direction.md)说明实现边界，[业务闭环复盘](docs/framework-business-contract.md)保留操作幂等与可信回执的设计依据。
 
+[持久工作项与人工待办](docs/work-items.md)提供 P1 显式协调闭环：输入归属与退回路由、v1 执行关联、结构化报告、人工回答及结束续办，默认关闭；[工作项 OpenAPI](docs/api/work-items-openapi.json)。
+
+[PR / Issue 收集与处理示例](examples/repo-triage/README.md)：独立业务适配器采集 GitHub，使用标准工作项完成分诊、PR 初评、人工澄清和建议验收。 支持一键登记、私有凭证配置和定时调度；[结构化 SSE 执行过程与运行保护](docs/execution-progress.md)。
+
+持续工作、后续输入路由、产物验收与业务动作的分阶段增强计划见[持续 Agent 中台方案](docs/continuous-agent-roadmap.md)；该文档为待实施设计。
+
 ## 本地容量现状
 
 高并发分层、调度、配额、背压和已验证边界见[高并发处理说明](docs/high-concurrency.md)。动态团队的规划、派发、结果交换与恢复边界见[多 Agent 协作机制](docs/multi-agent-collaboration.md)。

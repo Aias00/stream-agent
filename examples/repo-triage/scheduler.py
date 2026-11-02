@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Persistent, single-instance fixed-delay scheduler for the independent repository backend."""
+import argparse
+import collections
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import random
+import re
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+
+import triage
+
+
+class Schedule:
+    def __init__(self, database):
+        path = Path(database).expanduser().absolute()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.lock = os.open(str(path) + ".scheduler.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            state = str(path) + ".schedule.sqlite"
+            fd = os.open(state, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            os.fchmod(fd, 0o600)
+            os.close(fd)
+            self.db = sqlite3.connect(state)
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.execute("CREATE TABLE IF NOT EXISTS jobs(job TEXT PRIMARY KEY,next_run REAL NOT NULL,failures INTEGER NOT NULL,last_outcome TEXT NOT NULL)")
+        except Exception:
+            if hasattr(self, "db"):
+                self.db.close()
+            os.close(self.lock)
+            raise
+
+    def close(self):
+        self.db.close()
+        os.close(self.lock)
+
+    def due(self, job, now):
+        row = self.db.execute("SELECT * FROM jobs WHERE job=?", (job,)).fetchone()
+        return row is None or row["next_run"] <= now
+
+    def finish(self, job, interval, result, now, jitter=random.random):
+        old = self.db.execute("SELECT failures FROM jobs WHERE job=?", (job,)).fetchone()
+        failures = 0 if result["ok"] else min(30, (old[0] if old else 0) + 1)
+        delay = interval
+        if failures:
+            delay = max(interval, min(1800, 30 * 2 ** min(failures - 1, 6)), result.get("retry_after") or 0)
+            delay += min(30, delay * .1) * jitter()
+        with self.db:
+            self.db.execute("INSERT INTO jobs VALUES(?,?,?,?) ON CONFLICT(job) DO UPDATE SET next_run=excluded.next_run,failures=excluded.failures,last_outcome=excluded.last_outcome", (job, now + delay, failures, "OK" if result["ok"] else result["code"]))
+        return now + delay
+
+
+def run_child(command, stop, timeout):
+    # Short-lived children hold the inbox lock; the daemon never monopolizes operator access.
+    child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            if stop.is_set() or time.monotonic() >= deadline:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGTERM)
+                try:
+                    child.communicate(timeout=3)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
+                    child.communicate()
+                return {"ok": False, "code": "STOPPED" if stop.is_set() else "JOB_TIMEOUT"}
+            try:
+                stdout, stderr = child.communicate(timeout=.25)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if child.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+    try:
+        value = json.loads(stdout if child.returncode == 0 or child.returncode == 2 else stderr)
+    except (ValueError, UnicodeError):
+        return {"ok": False, "code": "CHILD_FAILED"}  # Never log arbitrary child output or model drafts.
+    if child.returncode == 0:
+        counts = dict(collections.Counter(x.get("state", "UNKNOWN") for x in value)) if isinstance(value, list) else {"new_events": value.get("new_events", 0)}
+        return {"ok": True, "code": "OK", "counts": counts}
+    errors = value if isinstance(value, list) else [value]
+    retries = [x.get("retry_after") for x in errors if isinstance(x, dict)]
+    retries = [x for x in retries if type(x) is int and 0 <= x <= 10 ** 12]
+    return {"ok": False, "code": "ITEMS_REQUIRE_ATTENTION" if child.returncode == 2 else "REMOTE_REJECTED", "retry_after": max(retries, default=0)}
+
+
+def tick(schedule, jobs, stop, timeout, runner=run_child, clock=time.time, log=print):
+    failed = False
+    for job, interval, command in jobs:
+        if stop.is_set():
+            break
+        if not schedule.due(job, clock()):
+            continue
+        try:
+            result = runner(command, stop, timeout)
+        except OSError:
+            result = {"ok": False, "code": "CHILD_START_FAILED"}
+        next_run = schedule.finish(job, interval, result, clock())
+        failed |= not result["ok"]
+        log(triage.encoded({"job": job, "outcome": result["code"], "next_run": next_run, "counts": result.get("counts", {})}), flush=True)
+    return 2 if failed else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", default="data/repo-triage/inbox.sqlite")
+    parser.add_argument("--env-file", help="Private adapter-env.json produced by bootstrap")
+    parser.add_argument("--repo", action="append", type=triage.repository, required=True)
+    parser.add_argument("--state", choices=("open", "closed", "all"), default="all")
+    parser.add_argument("--collect-interval", type=int, default=300)
+    parser.add_argument("--process-interval", type=int, default=30)
+    parser.add_argument("--job-timeout", type=int, default=120)
+    parser.add_argument("--max-pages", type=int, choices=range(1, 101), default=10)
+    parser.add_argument("--capability", default="repo.triage")
+    parser.add_argument("--version", default="1")
+    parser.add_argument("--once", action="store_true", help="Run due jobs once, for cron/systemd timers")
+    args = parser.parse_args()
+    triage.load_environment(args.env_file)
+    if min(args.collect_interval, args.process_interval, args.job_timeout) < 1:
+        parser.error("Intervals and timeout must be positive seconds")
+    database = str(Path(args.db).expanduser().absolute())
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    try:
+        schedule = Schedule(database)
+    except BlockingIOError:
+        print(triage.encoded({"outcome": "SCHEDULER_ALREADY_RUNNING"}), flush=True)
+        return 0
+    with contextlib.closing(schedule):
+        # Validate local configuration before installing any recurring work; no HTTP call here.
+        api = triage.api_from_env()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", args.capability) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", args.version):
+            raise ValueError("Invalid capability/version")
+        with contextlib.closing(triage.Store(database)) as inbox:
+            inbox.bind({"origin": api.origin, "tenant": api.headers["X-Agent-Tenant"], "subject": api.headers["X-Agent-Subject"], "capability": args.capability, "version": args.version})
+        base = [sys.executable, str(Path(__file__).with_name("triage.py")), "--db", database]
+        jobs = [("collect:" + repo + ":" + args.state, args.collect_interval, base + ["collect", "--repo", repo, "--state", args.state, "--max-pages", str(args.max_pages)]) for repo in dict.fromkeys(args.repo)]
+        jobs.append(("process", args.process_interval, base + ["process", "--capability", args.capability, "--version", args.version]))
+        while not stop.is_set():
+            outcome = tick(schedule, jobs, stop, args.job_timeout)
+            if args.once:
+                return outcome
+            if stop.is_set():
+                break
+            # Fixed delay, persisted wall-clock deadlines: restart runs overdue jobs once, never catches up old ticks.
+            now = time.time()
+            next_run = min(schedule.db.execute("SELECT next_run FROM jobs WHERE job=?", (job,)).fetchone()[0] for job, _, _ in jobs)
+            stop.wait(min(30, max(.1, next_run - now)))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(1)

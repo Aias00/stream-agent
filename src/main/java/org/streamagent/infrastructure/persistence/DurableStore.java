@@ -72,7 +72,7 @@ public class DurableStore {
         return create(stream,identity,null);
     }
     public Credentials create(String stream,org.streamagent.domain.security.SessionSecurity.Identity identity,String agentId) {
-        java.util.function.Supplier<Credentials> create=()->transaction(()->{String selected=selectAgent(identity,agentId);var credentials=createSession(stream,selected);if(security!=null)security.bind(credentials.session_id(),identity);return credentials;});
+        java.util.function.Supplier<Credentials> create=()->transaction(()->{if(security!=null)security.requireCurrentIdentity(identity);String selected=selectAgent(identity,agentId);var credentials=createSession(stream,selected);if(security!=null)security.bind(credentials.session_id(),identity);return credentials;});
         return governance!=null && security!=null && security.enabled()?governance.tenant(identity.tenant(),create):create.get();
     }
     public Credentials create(String stream) {

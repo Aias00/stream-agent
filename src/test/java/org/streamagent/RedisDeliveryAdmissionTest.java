@@ -38,7 +38,10 @@ class RedisDeliveryAdmissionTest {
             runtime.connect(response);var failure=org.mockito.ArgumentCaptor.forClass(Throwable.class);verify(response).onError(failure.capture());
             assertEquals(Status.Code.UNAVAILABLE,Status.fromThrowable(failure.getValue()).getCode());verify(response,never()).request(anyInt());
         }
-        var worker=new RunWorker(store,mock(Models.class),mock(AudioStorage.class),10000,telemetry,"admission-fixture",0,1,mock(ContextService.class),mock(AgentTools.class),mock(ModelBudget.class));
+        var worker=spy(new RunWorker(store,mock(Models.class),mock(AudioStorage.class),10000,telemetry,"admission-fixture",0,1,mock(ContextService.class),mock(AgentTools.class),mock(ModelBudget.class)));
+        // Startup recovery is independent maintenance and intentionally runs during a delivery outage.
+        // Isolate claim admission rather than racing that background task on the same store mock.
+        doNothing().when(worker).recover();
         ReflectionTestUtils.setField(worker,"notifications",notifications);
         try{worker.start();worker.poll();verifyNoInteractions(store,tasks);}finally{worker.close();}
     }

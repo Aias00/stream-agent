@@ -63,6 +63,29 @@ public class AdminExecutionTrialsController {
     }
     @GetMapping("/{id}")
     public Mono<Map<String,Object>> view(ServerHttpRequest request,@PathVariable String client,@PathVariable String id){return read(request,()->trials.view(client,keyId(request),id));}
+    @org.springframework.beans.factory.annotation.Autowired private ApiEventStreams streams;
+    @org.springframework.beans.factory.annotation.Autowired private ExecutionTaskEvents parentEvents;
+    @org.springframework.beans.factory.annotation.Autowired private ApiTaskEvents leafEvents;
+    @GetMapping(value={"/{id}/events","/{id}/nodes/{node}/events"},produces=MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Mono<ResponseEntity<reactor.core.publisher.Flux<org.springframework.http.codec.ServerSentEvent<Map<String,Object>>>>> events(ServerHttpRequest request,@PathVariable String client,@PathVariable String id,@PathVariable(required=false)String node) {
+        TaskEventSource underlying=node==null?parentEvents:leafEvents;
+        TaskEventSource guarded=new TaskEventSource(){
+            private void check(){try{administrator(request,false);}catch(AdminSecurity.Rejected denied){throw new ApiProblem(401,"ADMIN_SESSION_EXPIRED");}}
+            public org.streamagent.infrastructure.output.ApiEventNotifications notifications(){return underlying.notifications();}
+            public ApiTaskEvents.Subscription open(ApiAccess.Principal caller,String task,String cursor,boolean preview,int protocol,String consumer){return underlying.open(caller,task,cursor,preview,protocol,consumer);}
+            public ApiTaskEvents.Batch read(ApiTaskEvents.Subscription sub,long after){check();return underlying.read(sub,after);}
+            public void renew(ApiTaskEvents.Subscription sub){check();underlying.renew(sub);}
+            public void close(ApiTaskEvents.Subscription sub){underlying.close(sub);}
+            public Map<String,Object> consumer(ApiAccess.Principal caller,String task,String consumer,int protocol){throw new ApiProblem(400,"TRIAL_CONSUMER_UNSUPPORTED");}
+            public Map<String,Object> ack(ApiAccess.Principal caller,String task,String consumer,String event,int protocol){throw new ApiProblem(400,"TRIAL_CONSUMER_UNSUPPORTED");}
+        };
+        return streams.response(guarded,()->{
+            administrator(request,false);var caller=trials.eventCaller(client,keyId(request),id,node);
+            var cursors=request.getHeaders().get("Last-Event-ID");if(cursors!=null && cursors.size()!=1)throw new ApiProblem(400,"INVALID_EVENT_CURSOR");
+            String task=id;int protocol=3;if(node!=null){var child=trials.eventNode(id,node);task=(String)child.get("task_id");protocol=((Number)child.get("protocol")).intValue();}
+            return underlying.open(caller,task,cursors==null?null:cursors.getFirst(),node!=null,protocol,null);
+        });
+    }
     @GetMapping("/{id}/result")
     public Mono<Map<String,Object>> result(ServerHttpRequest request,@PathVariable String client,@PathVariable String id){return read(request,()->trials.result(client,keyId(request),id));}
     @GetMapping("/{id}/interactions")

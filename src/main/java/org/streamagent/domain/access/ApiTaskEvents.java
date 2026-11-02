@@ -82,6 +82,11 @@ public class ApiTaskEvents implements TaskEventSource {
             default->{type="task.failed";data.put("status","FAILED");data.put("error",task.get("error_code")==null?"EXECUTION_FAILED":task.get("error_code"));}
         }
         }
+        if(!type.equals("task.preview")) {
+            String state=String.valueOf(data.getOrDefault("status","FAILED"));
+            if(tool)data.put("processing",ProcessingMessages.component("ToolCall",String.valueOf(data.get("call_id")),id,String.valueOf(data.get("tool")),state));
+            else data.put("processing",ProcessingMessages.component("Agent",id,null,"Agent",state));
+        }
         long sequence=Math.addExact(((Number)task.get("event_seq")).longValue(),1);
         long revision=((Number)task.get("revision")).longValue();
         if(protocol==2 && !tool && !event.getType().equals("text.delta"))revision=Math.addExact(revision,1);

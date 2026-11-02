@@ -17,7 +17,9 @@ public class ToolEngine {
     public static class TransientFailure extends RuntimeException {public TransientFailure(){super("upstream temporarily unavailable");}}
     @org.springframework.beans.factory.annotation.Value("${agent.tools.max-retries:2}") private int maxRetries=2;
     @org.springframework.beans.factory.annotation.Value("${agent.tools.retry-backoff-ms:100}") private long backoffMs=100;
-    @jakarta.annotation.PostConstruct void validateRetry(){if(maxRetries<0 || maxRetries>5 || backoffMs<1 || backoffMs>2000)throw new IllegalArgumentException("invalid tool retry policy");}
+    @org.springframework.beans.factory.annotation.Value("${agent.tools.call-timeout-ms:8000}") private long callTimeoutMs=8000;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.core.env.Environment environment;
+    @jakarta.annotation.PostConstruct void validateRetry(){if(callTimeoutMs<1 || callTimeoutMs>60000 || maxRetries<0 || maxRetries>5 || backoffMs<1 || backoffMs>2000)throw new IllegalArgumentException("invalid tool retry policy");}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.SessionSecurity security;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.context.Skills skills;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private ToolRegistry registry;
@@ -53,7 +55,11 @@ public class ToolEngine {
         if(!"function".equals(call.type()))throw new IllegalArgumentException("unsupported model tool type");
         var policy=org.streamagent.domain.admin.AgentConfiguration.current();
         int maxCalls=policy==null?settings.maxCalls():Math.min(settings.maxCalls(),policy.maxToolCalls());
-        int retries=policy==null?maxRetries:Math.min(maxRetries,policy.maxToolRetries());
+        String tool=call.function().name();
+        long timeout=environment==null?callTimeoutMs:environment.getProperty("agent.tools.timeouts."+tool+".timeout-ms",Long.class,callTimeoutMs);
+        int configuredRetries=environment==null?maxRetries:environment.getProperty("agent.tools.timeouts."+tool+".max-retries",Integer.class,maxRetries);
+        if(timeout<1 || timeout>60000 || configuredRetries<0 || configuredRetries>5)throw new IllegalArgumentException("invalid per-tool execution policy");
+        int retries=policy==null?configuredRetries:Math.min(configuredRetries,policy.maxToolRetries());
         if(ordinal<1 || ordinal>maxCalls || !settings.enabled())throw new IllegalStateException("tool call budget exceeded");
         String name=call.function().name(),arguments=call.function().arguments();var definition=available.get(name);
         String schema=definition==null?"":definition.parameters().toString();
@@ -73,17 +79,19 @@ public class ToolEngine {
                 Object value=null;int attempted=0;
                 for(int attempt=1;;attempt++) {
                     if(!store.active(run) || System.nanoTime()>=deadline)throw new CancellationException("tool retry fenced or timed out");
+                    long attemptDeadline=Math.min(deadline,System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeout));
                     checkInvocation(run,definition,deadline);
-                    try(var permit=concurrency.acquire(run,started.id(),name,deadline)) {
+                    try(var permit=concurrency.acquire(run,started.id(),name,attemptDeadline)) {
                         // Database lock waits count against the budget. Recheck cancellation and authorization after admission.
-                        if(!store.active(run) || System.nanoTime()>=deadline || Thread.currentThread().isInterrupted())throw new CancellationException("tool admission fenced or timed out");
-                        checkInvocation(run,definition,deadline);
+                        if(!store.active(run) || System.nanoTime()>=attemptDeadline || Thread.currentThread().isInterrupted())throw new CancellationException("tool admission fenced or timed out");
+                        checkInvocation(run,definition,attemptDeadline);
                         ledger.attempt(run,started.id(),++attempted);
                         var identity=security==null?null:security.identity(run.sessionId());
-                        checkInvocation(run,definition,deadline);
-                        invoked=true;value=definition.invoker().invoke(new ToolRegistry.Invocation(run,started.id(),deadline,span.parent(),identity==null?"":identity.tenant(),identity==null?"":identity.user(),()->checkInvocation(run,definition,deadline)),parsed);break;
+                        checkInvocation(run,definition,attemptDeadline);
+                        invoked=true;value=definition.invoker().invoke(new ToolRegistry.Invocation(run,started.id(),attemptDeadline,span.parent(),identity==null?"":identity.tenant(),identity==null?"":identity.user(),()->checkInvocation(run,definition,attemptDeadline)),parsed);if(System.nanoTime()>=deadline)throw new ToolFailure("tool_deadline_exceeded",definition.writes());if(System.nanoTime()>=attemptDeadline)throw new java.util.concurrent.TimeoutException("tool attempt timed out");break;
                     }
                     catch(Exception failure) {
+                        if((failure instanceof CancellationException || failure instanceof IllegalStateException && !(failure instanceof ToolRegistry.PolicyViolation)) && System.nanoTime()>=attemptDeadline && System.nanoTime()<deadline && !Thread.currentThread().isInterrupted() && store.active(run))failure=new java.util.concurrent.TimeoutException("tool attempt timed out");
                         if(!retryable(definition.writes(),failure,attempt,retries))throw failure;
                         telemetry.event("agent.tool.retry","scheduled");
                         long delay=Math.min(2000,backoffMs*(1L<<(attempt-1)));
@@ -111,7 +119,7 @@ public class ToolEngine {
             }catch(CancellationException ex){span.cancelled();throw ex;}
             catch(Exception ex) {
                 if(ex instanceof ToolRegistry.PolicyViolation violation)policyFailure=violation;
-                error=ex instanceof DurableStore.ProtocolException?"tool_permission_denied":ex instanceof ToolFailure failure?failure.code():ex instanceof IllegalArgumentException?"invalid_or_disallowed_tool":"tool_execution_failed";
+                error=ex instanceof java.util.concurrent.TimeoutException || ex instanceof java.net.http.HttpTimeoutException?"tool_timeout":ex instanceof DurableStore.ProtocolException?"tool_permission_denied":ex instanceof ToolFailure failure?failure.code():ex instanceof IllegalArgumentException?"invalid_or_disallowed_tool":"tool_execution_failed";
                 boolean uncertain=ex instanceof ToolFailure failure?failure.uncertain():definition!=null && definition.writes() && invoked;
                 status=uncertain?"UNKNOWN":"FAILED";
                 result=store.json(Map.of("ok",false,"error",error,"outcome_uncertain",status.equals("UNKNOWN")));span.error(error);

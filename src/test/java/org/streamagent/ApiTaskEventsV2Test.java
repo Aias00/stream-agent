@@ -149,7 +149,7 @@ class ApiTaskEventsV2Test {
                 assertEquals(true,data(batch.events().get(4)).get("cached"));
                 var ordinaryFailure=data(batch.events().get(6));assertEquals("FAILED",ordinaryFailure.get("status"));assertEquals("TOOL_EXECUTION_FAILED",ordinaryFailure.get("error"));assertFalse(ordinaryFailure.containsKey("outcome_uncertain"));
                 var uncertain=data(batch.events().get(8));
-                assertEquals(Set.of("call_id","tool","status","duration_ms","error","outcome_uncertain"),uncertain.keySet());
+                assertEquals(Set.of("call_id","tool","status","duration_ms","error","outcome_uncertain","processing"),uncertain.keySet());
                 assertEquals(unknown.id(),uncertain.get("call_id"));assertEquals("sandbox_execute",uncertain.get("tool"));assertEquals("UNKNOWN",uncertain.get("status"));
                 assertEquals("TOOL_OUTCOME_UNCERTAIN",uncertain.get("error"));assertEquals(true,uncertain.get("outcome_uncertain"));assertTrue(number(uncertain.get("duration_ms"))>=0);
                 for(var projected:batch.events())assertEquals(projected.sequence()==1?1:2,number(projected.data().get("task_revision")));
@@ -227,7 +227,7 @@ class ApiTaskEventsV2Test {
             var replacement=f.events.open(f.replacement("alpha"),task.id(),null,true,2);
             try{assertEquals(List.of("task.accepted"),types(f.events.read(replacement,0)));}finally{f.events.close(replacement);}
             var nativeShape=f.events.open(f.replacement("alpha"),old.id(),null,true);
-            try{var accepted=f.events.read(nativeShape,0).events().getFirst();assertEquals(Map.of("task_id",old.id(),"status","QUEUED"),accepted.data());}finally{f.events.close(nativeShape);}
+            try{var accepted=f.events.read(nativeShape,0).events().getFirst();var legacy=new java.util.LinkedHashMap<>(accepted.data());var processing=(Map<?,?>)legacy.remove("processing");assertEquals("PROCESSING",processing.get("type"));assertEquals("Agent",processing.get("component_type"));assertEquals(Map.of("task_id",old.id(),"status","QUEUED"),legacy);}finally{f.events.close(nativeShape);}
         }
     }
 

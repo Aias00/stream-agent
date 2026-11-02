@@ -1,0 +1,25 @@
+{
+  "id": "repo-triage-development",
+  "name": "Repository Triage Development",
+  "environment": "development",
+  "enabled": true,
+  "revision": 0,
+  "grants": [
+    "repo.triage@1"
+  ],
+  "scopes": [
+    "tasks:create",
+    "tasks:read",
+    "tasks:cancel",
+    "capabilities:read",
+    "work:read",
+    "work:write",
+    "work:execute",
+    "work:report"
+  ],
+  "maxPending": 16,
+  "maxRunning": 4,
+  "requestsPerMinute": 120,
+  "dailyTokens": 1000000,
+  "maxTaskSeconds": 120
+}

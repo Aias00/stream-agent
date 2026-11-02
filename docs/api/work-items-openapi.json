@@ -1,0 +1,1622 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "stream-agent Persistent Work API",
+    "version": "1.0.0",
+    "description": "Experimental P1 explicit coordination; default off. HTTPS and existing transport policy apply. No implicit model execution or business approval."
+  },
+  "paths": {
+    "/api/v1/work-items": {
+      "post": {
+        "summary": "Create persistent work",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:write"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON projection or persistent command receipt. See work-items.md for returned fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Work"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "goal": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  },
+                  "deadline_seconds": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 2592000,
+                    "default": 86400
+                  }
+                },
+                "required": [
+                  "goal"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "List exact business-scope work",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:read"
+        ],
+        "parameters": [
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON projection or persistent command receipt. See work-items.md for returned fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/List"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/work-items/{id}": {
+      "get": {
+        "summary": "View work, attempts, reports, attention and history",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:read"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON projection or persistent command receipt. See work-items.md for returned fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Work"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/work-items/{id}/inputs": {
+      "post": {
+        "summary": "Append durable input",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:write"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON projection or persistent command receipt. See work-items.md for returned fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                },
+                "required": [
+                  "expected_revision",
+                  "text"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/work-items/{id}/inputs/{input}": {
+      "get": {
+        "summary": "Read input owned by this work",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:read"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "input",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON projection or persistent command receipt. See work-items.md for returned fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/work-items/{id}/inputs/{input}/execute": {
+      "post": {
+        "summary": "Explicitly dispatch an existing v1 task",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:execute",
+          "tasks:create"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "input",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON projection or persistent command receipt. See work-items.md for returned fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "task": {
+                    "$ref": "openapi.json#/components/schemas/Submit"
+                  }
+                },
+                "required": [
+                  "expected_revision",
+                  "task"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/work-items/{id}/inputs/{input}/disposition": {
+      "post": {
+        "summary": "Return, ignore or transfer input",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:write"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "input",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON projection or persistent command receipt. See work-items.md for returned fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "RETURN",
+                      "IGNORE",
+                      "ROUTE"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  },
+                  "target_work_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "target_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "expected_revision",
+                  "action",
+                  "reason"
+                ]
+              }
+            }
+          }
+        },
+        "description": "ROUTE requires target_work_id and target_revision; other actions reject both. Exact same business scope only."
+      }
+    },
+    "/api/v1/work-items/{id}/reports": {
+      "post": {
+        "summary": "Submit trusted-backend execution report",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:report"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON projection or persistent command receipt. See work-items.md for returned fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "attempt_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "PROGRESS",
+                      "WAITING_INPUT",
+                      "READY",
+                      "BLOCKED",
+                      "FAILED",
+                      "DROPPED"
+                    ]
+                  },
+                  "summary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  }
+                },
+                "required": [
+                  "expected_revision",
+                  "attempt_id",
+                  "kind",
+                  "summary"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/work-items/{id}/attention/{attention}/answer": {
+      "post": {
+        "summary": "Resolve attention with a new pending input",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:write"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "attention",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON projection or persistent command receipt. See work-items.md for returned fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                },
+                "required": [
+                  "expected_revision",
+                  "text"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/work-items/{id}/transitions": {
+      "post": {
+        "summary": "End, resume or stop work",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:write"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON projection or persistent command receipt. See work-items.md for returned fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "END",
+                      "RESUME",
+                      "STOP"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  }
+                },
+                "required": [
+                  "expected_revision",
+                  "action",
+                  "reason"
+                ]
+              }
+            }
+          }
+        },
+        "description": "STOP additionally requires tasks:cancel. STOP works after expiry; RESUME never extends deadline."
+      }
+    },
+    "/api/admin/console/integrations/clients/{clientId}/work-items": {
+      "get": {
+        "summary": "Administrator read-only work projection",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clientId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only projection; list uses nextCursor, public list uses next_cursor."
+          },
+          "401": {
+            "description": "Administrator session required"
+          },
+          "404": {
+            "description": "Disabled or missing resource"
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{clientId}/work-items/{id}": {
+      "get": {
+        "summary": "Administrator read-only work projection",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clientId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only projection; list uses nextCursor, public list uses next_cursor."
+          },
+          "401": {
+            "description": "Administrator session required"
+          },
+          "404": {
+            "description": "Disabled or missing resource"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key"
+      },
+      "AdminCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "stream_agent_admin"
+      }
+    },
+    "schemas": {
+      "Summary": {
+        "type": "object",
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "goal": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "OPEN",
+              "ENDED",
+              "STOPPED"
+            ]
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "deadline": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "work_id",
+          "goal",
+          "status",
+          "revision",
+          "created_at",
+          "deadline"
+        ]
+      },
+      "InputMetadata": {
+        "type": "object",
+        "properties": {
+          "input_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "origin_work_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "enum": [
+              "PENDING",
+              "DISPATCHED",
+              "PROCESSED",
+              "RETURNED",
+              "IGNORED"
+            ]
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "route_count": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_id",
+          "origin_work_id",
+          "state",
+          "route_count",
+          "created_at"
+        ]
+      },
+      "Attempt": {
+        "type": "object",
+        "properties": {
+          "attempt_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "input_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "attempt_no": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "run_status": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "attempt_id",
+          "input_id",
+          "task_id",
+          "attempt_no",
+          "run_status"
+        ]
+      },
+      "Report": {
+        "type": "object",
+        "properties": {
+          "report_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "attempt_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "enum": [
+              "PROGRESS",
+              "WAITING_INPUT",
+              "READY",
+              "BLOCKED",
+              "FAILED",
+              "DROPPED"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "report_id",
+          "attempt_id",
+          "kind",
+          "summary",
+          "created_at"
+        ]
+      },
+      "Attention": {
+        "type": "object",
+        "properties": {
+          "attention_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "report_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "question": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "OPEN",
+              "RESOLVED",
+              "CANCELLED"
+            ]
+          },
+          "response_input_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attention_id",
+          "report_id",
+          "question",
+          "state",
+          "created_at"
+        ]
+      },
+      "History": {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "input_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "action": {
+            "type": "string"
+          },
+          "target_work_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "action",
+          "reason",
+          "created_at"
+        ]
+      },
+      "Work": {
+        "type": "object",
+        "properties": {
+          "goal": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "OPEN",
+              "ENDED",
+              "STOPPED"
+            ]
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "deadline": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "stage": {
+            "enum": [
+              "IDLE",
+              "WORKING",
+              "WAITING_INPUT",
+              "ROUTING",
+              "EXPIRED",
+              "ENDED",
+              "STOPPED"
+            ]
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InputMetadata"
+            }
+          },
+          "executions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Attempt"
+            }
+          },
+          "reports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Report"
+            }
+          },
+          "attention": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Attention"
+            }
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/History"
+            }
+          }
+        },
+        "required": [
+          "goal",
+          "status",
+          "revision",
+          "created_at",
+          "deadline",
+          "id",
+          "stage",
+          "inputs",
+          "executions",
+          "reports",
+          "attention",
+          "history"
+        ]
+      },
+      "List": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Summary"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ]
+      }
+    }
+  }
+}

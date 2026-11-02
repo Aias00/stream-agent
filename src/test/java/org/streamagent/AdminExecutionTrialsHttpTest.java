@@ -127,6 +127,11 @@ class AdminExecutionTrialsHttpTest {
         var catalog=admin("GET",f.path("/capabilities"),null,null);assertEquals(200,catalog.statusCode(),catalog.body());var items=JSON.readTree(catalog.body()).path("items");assertEquals(1,items.size());assertEquals(mode.name(),items.get(0).path("mode").asText());assertFalse(catalog.body().contains("PRIVATE_"));
         var task=accepted(f,"trial-first");String id=task.path("id").asText();assertEquals(mode.name(),task.path("mode").asText());
         var snapshot=completed(f,id);assertEquals(f.expectedRuns(),snapshot.path("nodes").size());assertEquals(f.expectedRuns(),CALLS.get(f.client()).size());
+        var stream=admin("GET",f.path("/"+id+"/events"),null,null);assertEquals(200,stream.statusCode(),stream.body());assertTrue(stream.body().contains("PROCESSING"));assertTrue(stream.body().contains("Plan"));assertTrue(stream.body().contains("FINISHED"));
+        if(mode==ExecutionDefinitions.Mode.MULTI_AGENT)assertTrue(stream.body().contains("SubAgentCall"));
+        String node=snapshot.path("nodes").get(0).path("id").asText();var childStream=admin("GET",f.path("/"+id+"/nodes/"+node+"/events"),null,null);assertEquals(200,childStream.statusCode(),childStream.body());assertTrue(childStream.body().contains("PROCESSING"));
+        assertEquals(404,admin("GET",f.path("/"+id+"/nodes/not-owned/events"),null,null).statusCode());
+        assertEquals(401,call("GET",f.path("/"+id+"/events"),null,null,null,null,null,Map.of()).statusCode());
         assertEquals(f.expectedRuns(),db.queryForObject("SELECT COUNT(*) FROM agent_run r JOIN agent_session s ON s.session_id=r.session_id WHERE s.tenant_id=?",Integer.class,ApiAccess.tenant(f.client())));
         var result=admin("GET",f.path("/"+id+"/result"),null,null);assertEquals(200,result.statusCode(),result.body());
         String expected="PRIVATE_TRIAL_INPUT_member"+(mode==ExecutionDefinitions.Mode.WORKFLOW?"_member":"");assertEquals(expected,JSON.readTree(result.body()).path("data").path("answer").asText());

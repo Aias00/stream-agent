@@ -1,0 +1,136 @@
+# PR / Issue 收集与处理场景
+
+这是独立业务适配器示例：GitHub 快照、处理进度和去重记录保存在本地 SQLite，中台只接收标准 WorkItem/Input/Task 命令。不在执行内核新增 GitHub 实体。Python 3 标准库即可运行，`gh` 仅用于可选读取已有 GitHub 登录凭证。
+
+已覆盖：收集 Issue、PR、讨论、评审、行内评论、文件补丁片段和检查状态；持久去重；模型分类、优先级、证据、建议和回复草稿；人工澄清与续办；人工验收后结束工作项。GitHub 请求全部为 GET。这里的“处理”指分析、分诊、澄清和建议验收，不包含自动修改代码、发评论、打标签、关 Issue、批准或合并 PR；后续写操作应接入独立审批与动作回执。
+
+## 一键接入与验证
+
+先部署支持 V63 的中台并开启工作项入口。在私有环境中设置 `AGENT_API_URL`、`AGENT_ADMIN_KEY`，即可自动完成专用 Agent、能力、应用、租户策略和应用 Key 的登记：
+
+```bash
+python3 examples/repo-triage/bootstrap.py --smoke
+```
+
+`--smoke` 会通过当前配置的模型分析两个合成样例（Issue、PR），不是仅检查连通性；不读取或写入真实 GitHub 内容。省略该参数只完成登记。脚本通过管理 Cookie + CSRF API 操作，不写中台数据库；管理员凭证只在登记进程中使用，不写给业务适配器。
+
+生成的 `data/repo-triage/bootstrap-state.json` 和 `adapter-env.json` 均为 0600，包含后端应用凭证，不能提交或交给浏览器。重复运行会核对配置并复用已保存 Key；已有配置不一致时拒绝覆盖。签发响应丢失时会保留 ISSUING 状态并停止，防止重跑不断产生不可找回的凭证，需在管理端核对后恢复。
+
+随后直接使用生成的私有配置运行，无需手工复制应用 Key：
+
+```bash
+python3 examples/repo-triage/scheduler.py \
+  --env-file data/repo-triage/adapter-env.json --repo Aias00/stream-agent
+
+python3 examples/repo-triage/triage.py \
+  --env-file data/repo-triage/adapter-env.json status
+
+# 订阅已创建 Task 的实时文本、PROCESSING 过程和最终事件，不重新生成任务
+python3 examples/repo-triage/watch.py --task TASK_UUID
+```
+
+部署管理端配置了不同的公开 Origin 时，登记进程需设置 `AGENT_ADMIN_ORIGIN` 为该精确 Origin。`--directory`、`--tenant`、`--subject` 可指定独立目录和业务身份；改变身份或 origin 时不复用旧登记状态。以下手工配置步骤用于审查或接入已有应用。
+
+## 配置
+
+先统一部署支持 V63 的中台，并开启 `AGENT_API_ENABLED=true`、`AGENT_API_WORK_ITEMS_ENABLED=true`。在管理后台依次登记：
+
+1. `agent.json`：专用无工具 Agent `repo-triage`。
+2. `capability.json`：发布 `repo.triage@1`，固定输入/结果 Schema。
+3. `client.json`：独立应用 `repo-triage-development`，只授予此能力及需要的 work/task scope。
+4. 在应用下启用业务租户策略，建议要求身份头；`business-tenants.json` 给出初始策略示例（已有策略需使用当前 revision）。为仓库治理服务配置独立租户，例如 `engineering`，服务用户 `repo-triage-bot`。每个仓库的权限在业务适配器入口控制，不能让终端用户任意传仓库代替授权。
+5. 签发应用 Key，保存到私有环境；按预计处理量配置应用、租户和用户 RPM（示例应用 120 RPM；每个完整分诊约十余次 API 请求，用户默认 30 RPM 可能先成为瓶颈）。收到 429/503 后按 Retry-After 退避，再运行同一命令，不换数据库或幂等键。
+
+环境变量：
+
+| 变量 | 含义 |
+|---|---|
+| AGENT_API_URL | 中台 HTTPS origin，开发可使用回环 HTTP |
+| AGENT_API_KEY | 本应用后端凭证；不输出到日志 |
+| AGENT_BUSINESS_TENANT | 业务租户，与数据库绑定 |
+| AGENT_BUSINESS_SUBJECT | 业务服务用户，与数据库绑定 |
+| GITHUB_TOKEN / GH_TOKEN | 只读仓库凭证；未配置则使用 `gh auth token --hostname github.com` |
+
+GitHub 细粒度权限需要 Metadata、Issues、Pull requests 读取，Checks 读取用于 CI 状态。Checks 返回 403 会记录“不可用”，不会当作 CI 通过；其他采集错误中止本轮，已入库数据保留。不读取任意 API origin 或 GitHub 返回的外部 URL，不执行仓库代码。GitHub Enterprise 尚未适配。
+
+## 运行
+
+命令在工程根目录执行。所有命令使用同一绝对数据库路径；默认 `data/repo-triage/inbox.sqlite` 已被 Git 忽略。数据库及锁文件权限为 0600，单进程排他锁防止重复业务协调；不得删库规避冲突或额度。
+
+```bash
+# 没有 GitHub 凭证时也可先导入两条离线场景（一个 Issue，一个 PR）
+python3 examples/repo-triage/triage.py import examples/repo-triage/sample-snapshots.json
+
+# 或只读采集指定真实仓库；默认 open，需要包括关闭/合并变化时用 --state all
+python3 examples/repo-triage/triage.py collect --repo Aias00/stream-agent --state all
+
+# 将输入关联中台工作项，派发或收取已有任务结果；不会一直占用进程等待
+python3 examples/repo-triage/triage.py process
+
+# 查看工作项、任务、人工待办及结构化建议；输出可能包含私有仓库内容
+python3 examples/repo-triage/triage.py status
+
+# 有 WAITING 时，填写业务问题的答案（示例编号来自离线 fixture）
+python3 examples/repo-triage/triage.py answer --repo example/project --number 12 \
+  --key clarify-12-1 --text '版本 2；网络切换后可稳定复现'
+python3 examples/repo-triage/triage.py process
+
+# DONE 表示一份分析建议完成，人工接受后才能结束对应工作项
+python3 examples/repo-triage/triage.py accept --repo example/project --number 12 \
+  --key accept-12-1 --text '已确认分诊结果，转交维护者修复'
+```
+
+`process` 每次为每个条目处理最多一个输入，返回 RUNNING 后隔几秒重跑即可查询原任务。新增 `scheduler.py` 可定时串行运行采集和处理，也可由外部定时器触发；不自动安装系统服务或 Webhook。遇到待办时阻止新的 GitHub 输入派发；人工答案优先处理，再处理此前积压的仓库更新。人工答案不自动授予工具权限。
+
+输入变化后只追加新输入，不重复创建已有工作项；已 ENDED 的工作在原期限内显式 RESUME。相同快照重复采集不产生新任务；A→B→A 的真实变化会产生新的事件。PR head 在采集期间变化会拒绝该快照，要求重新采集。
+
+## 定时调度
+
+持续运行（默认每 300 秒采集、每 30 秒处理/查询一次）：
+
+```bash
+python3 examples/repo-triage/scheduler.py \
+  --db /absolute/private/path/inbox.sqlite \
+  --repo Aias00/stream-agent \
+  --collect-interval 300 --process-interval 30
+```
+
+`--repo` 可重复指定多个仓库，默认 `--state all`，因此也能感知关闭/合并后的变化。采集与处理是独立任务，某个仓库采集失败仍会推进已有队列。每轮串行执行，按本轮结束时间计算下一次，不补跑离线期间的每个时间点。单个子任务默认最多 120 秒，可用 `--job-timeout` 修改；超时终止子进程，未知命令结果依靠原持久幂等状态恢复。
+
+退避使用指数增长、少量抖动，并至少等待服务端 `Retry-After`。中台 429/503 会结束本批处理，不继续遍历其他条目请求同一个限流作用域。配置和授权失败也会退避并写元数据日志，需要维护者处理；不会自动换凭证、改权限或重建业务意图。日志仅记录任务、结果、状态计数及下次时间，不记录模型草稿或 API Key。
+
+调度状态保存在 `inbox.sqlite.schedule.sqlite`，单实例锁为 `inbox.sqlite.scheduler.lock`。采集/处理子进程才短时持有原收件箱锁，人工 `answer`、`accept` 可在轮次之间运行；若碰到正在执行的一轮，等待后重试同一命令。备份时应同时保存收件箱与调度数据库。进程重启保留退避和执行时间；不要删除状态文件绕过调度。
+
+系统定时器可调用单轮模式，只有已到期的任务会执行：
+
+```bash
+python3 examples/repo-triage/scheduler.py \
+  --db /absolute/private/path/inbox.sqlite \
+  --repo Aias00/stream-agent --once
+```
+
+`--once` 每分钟触发时，30 秒处理间隔会受外部一分钟周期约束。第二个调度进程发现同一锁后会直接跳过。SIGINT / SIGTERM 会停止调度并结束正在运行的子进程，不取消已经持久创建的中台任务；下次运行继续查询原任务。
+
+Linux 持续服务模板见 [repo-triage.service](deploy/repo-triage.service)。由部署方创建 `repo-triage` 系统用户，将 `triage.py`、`scheduler.py` 放到 `/opt/repo-triage`，替换仓库占位符；把上述五项环境配置写入 `/etc/repo-triage.env`（root 所有、0600）。服务环境显式提供只读 GITHUB_TOKEN，不依赖交互用户的 gh 登录。然后安装 unit 并执行 `systemctl daemon-reload`、`systemctl enable --now repo-triage`。本工程不会自动安装或启动该系统任务。
+
+## 持久性与边界
+
+- SQLite 先保存事件与稳定命令 ID，再提交中台。create、append、dispatch 或 report 响应丢失后可重跑；固定身份及持久命令正文避免重复 Task、报告或回答。明确的 CAS 拒绝才刷新 revision，不把未知结果当作失败重新执行。
+- 数据库绑定中台 origin、租户、用户、能力版本，换 API Key 不影响绑定。不能随意更改这些字段继续使用同一库。保护并备份 SQLite；单机文件锁不是多副本调度器。
+- 工作项期限 30 天，RESUME 不延长它；到期/停止返回 OPERATOR_REQUIRED，必须显式安排新意图，脚本不会自动创建第二个目标。每作用域 128 个工作项、每工作项 256 输入/32 执行等限制继续由中台执行；本地最多 128 条目、4096 事件，无自动清理。
+- 采集每个子集合最多第一页 100 条，保留更小摘要；达到预算明确标记证据不完整。条目列表最多 `--max-pages` 页，达到上限返回非零，不能当作采集完成。这里没有时间游标或完整 GitHub 历史保证。
+- 原始有界快照最多 64KB，本地保存；模型使用最多约 2800 UTF-16 单元的投影，同时约束转义后的任务 JSON。正文、补丁、评论可能截断，尤其不能据此作合并放行判断。未来大证据应接标准上下文资源 API。
+- 结果需中台 Schema 验证及适配器业务验证。FAILED 不会自动重新调用模型；待人工检查后以新收集事件继续。READY/DONE 仅表示建议可查看，accept 不会关闭 GitHub Issue 或合并 PR。
+- 命令退出码：0 为执行/收集完成或正在等待；2 表示本批至少一项需重试/人工处理；1 为配置、网络或命令错误。输出中不包含 Key，但 status 包含业务内容，应按仓库权限保管。
+
+## 验证
+
+```bash
+python3 -m unittest discover -s examples/repo-triage -p 'test_*.py' -v
+JAVA_HOME=/path/to/jdk21 mvn -B -Dgrpc.codegen.version=1.78.0 -Dfrontend.skip=true \
+  -Dtest=RepoTriageHttpTest test
+```
+
+Python 回归使用本地 HTTP fixture 验证 GET 采集、PR 区分、检查权限不足、head 变化、分页上限、重定向凭证隔离、跨进程去重及未知结果恢复。Java 回归启动真实中台 HTTP / DB / Worker，通过独立 Python 进程导入 Issue+PR、派发、澄清、再次执行及人工结束；模型是确定性 fixture，无真实模型费用，GitHub 没有任何写操作。
+
+协议依据：[GitHub Issues](https://docs.github.com/en/rest/issues/issues)、[Pull Requests](https://docs.github.com/en/rest/pulls/pulls)、[Reviews](https://docs.github.com/en/rest/pulls/reviews)。GitHub Issues 列表包含 PR，适配器依照 `pull_request` 字段区分两者。

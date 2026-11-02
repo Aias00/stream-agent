@@ -524,3 +524,8 @@ Food 实际配置只切换 `STREAM_AGENT_URL`，原 API Key 保持不变；API �
 重启后，本机及 Tailscale HTTPS 的 readiness / liveness 均返回 `200 / UP`，原 Food API Key 查询能力目录返回 200，并可读取全部 15 个历史任务（13 个 `COMPLETED`、2 个 `FAILED`）；抽查历史结果为 `VALIDATED`。通过 Tailscale HTTPS 重放 3 条业务 SSE 事件，其中包含 `task.completed`；本机 WebSocket 重放 3 条业务事件后以 1000 正常关闭。严格 TLS 校验的 Python 客户端直连 WSS，握手返回 101，收到 4 条 JSON 消息（含流控制消息），终态为 `task.completed`，关闭码为 1000。验证结果保存在本次备份目录的 `verification.json`。本轮没有重新验收网页登录，也没有创建新的模型生成任务。
 
 `AGENT_API_AGENT_TASKS_ENABLED=false`、`AGENT_API_EXECUTIONS_ENABLED=false` 保持原配置，因此 v2 / v3 任务入口及依赖 v3 开关的定义治理接口尚未启用；安装新版与 V50 迁移不会自动开启它们。
+
+
+## 结构化执行过程
+
+SSE / WebSocket 的既有事件增加 PROCESSING 组件、父子关系和 Plan 进度投影，原事件 ID、重放与 ACK 不变。应用 Key 不暴露给浏览器；后台试运行使用独立管理 Cookie SSE。详见[执行过程与运行保护](execution-progress.md)。

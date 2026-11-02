@@ -65,7 +65,8 @@ public final class ExecutionEventJournal {
             sequence=Math.addExact(sequence,1);
             var envelope=new LinkedHashMap<String,Object>();envelope.put("protocol_version","3");envelope.put("event_id",id+":"+sequence);
             envelope.put("task_id",id);envelope.put("sequence",Long.toString(sequence));envelope.put("task_revision",revision);
-            envelope.put("occurred_at",at);envelope.put("type",event.type());envelope.put("data",event.data());
+            var data=new LinkedHashMap<>(event.data());if(event.type().startsWith("node."))data.put("plan",current.get("processing"));else data.put("processing",current.get("processing"));
+            envelope.put("occurred_at",at);envelope.put("type",event.type());envelope.put("data",data);
             db.update("INSERT INTO agent_execution_event(task_id,event_seq,event_type,data_json,created_at) VALUES(?,?,?,?,?)",id,sequence,event.type(),access.encode(envelope),at);
         }
         db.update("UPDATE agent_api_workflow SET event_seq=?,event_projection_json=? WHERE workflow_id=?",sequence,encoded,id);
@@ -89,7 +90,7 @@ public final class ExecutionEventJournal {
     private Map<String,Object> projection(String id,Map<String,Object> row) {
         var current=new LinkedHashMap<>(taskData(id,row));var nodes=new ArrayList<Map<String,Object>>();
         for(var node:db.queryForList("SELECT node_id,status,task_id,node_kind,round_no,definition_json,source_path,skip_reason,interaction_id,interaction_expires_at FROM agent_api_workflow_node WHERE workflow_id=? ORDER BY ordinal FOR UPDATE",id))nodes.add(nodeProjection(id,node,access));
-        current.put("nodes",nodes);return current;
+        current.put("nodes",nodes);current.put("processing",ProcessingMessages.plan(id,String.valueOf(row.get("status")),nodes));return current;
     }
     /** One allowlisted shape for task snapshots and durable/replayed progress events. */
     public static Map<String,Object> nodeProjection(String workflowId,Map<String,Object> node,ApiAccess access) {
@@ -99,6 +100,7 @@ public final class ExecutionEventJournal {
         var item=new LinkedHashMap<String,Object>();item.put("id",node.get("node_id"));item.put("status",node.get("status"));item.put("task_id",task);
         item.put("protocol_version",protocol);item.put("kind",node.get("node_kind"));item.put("round",node.get("round_no"));
         for(String field:List.of("source_path","skip_reason","interaction_id","interaction_expires_at"))if(node.get(field)!=null)item.put(field,node.get(field));
+        if(!human){var definition=access.decode((String)node.get("definition_json"),ApiAccess.Definition.class);item.put("name",definition.agent().name());item.put("processing",ProcessingMessages.component("DELEGATE".equals(node.get("node_kind"))?"SubAgentCall":"Agent",workflowId+":"+node.get("node_id"),workflowId,definition.agent().name(),String.valueOf(node.get("status"))));}
         if(human && node.get("interaction_id")!=null)item.put("links",Map.of("interaction","/api/v3/tasks/"+workflowId+"/interactions/"+node.get("interaction_id")));
         else item.put("links",task==null?Map.of():Map.of("self",path,"result",path+"/result","events",path+"/events","websocket_events",path+"/events/ws"));
         return item;

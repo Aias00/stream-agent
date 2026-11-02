@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {AdminApiError,adminError,type AdminApi} from "./admin-api";
+import {TrialLiveProgress} from "./ExecutionProgress";
 import {useCatalog} from "./admin-catalog";
 
 type Client={id:string;name:string;revision:number;enabled:boolean;scopes:string[]};
@@ -155,6 +156,7 @@ function TrialSession({api,client,credential}:{api:AdminApi;client:Client;creden
     {task&&<div><h3>试运行任务</h3><p><code>{task.id}</code> · {task.capability_id}@{task.capability_version} · {task.mode} · <strong>{task.status}</strong> · revision {task.revision}</p>{task.error&&<p role="alert">任务错误：{task.error}</p>}
       <div className="admin-row-actions"><button className="admin-button secondary" disabled={!canRead||reading} onClick={()=>void refresh(task.id)}>刷新试运行任务</button><button className="admin-button secondary" disabled={busy||!has("tasks:cancel")||terminal(task)&&!cancelUncertain} onClick={()=>void cancel()}>{cancelUncertain?"重试原取消请求":"取消试运行"}</button></div>
       {!has("tasks:cancel")&&<p className="admin-footnote">所选凭证或应用没有 tasks:cancel，无法取消。</p>}
+      {canRead&&<TrialLiveProgress key={`${task.id}:${credential.id}`} base={base} taskId={task.id} keyId={credential.id}/>}
       {task.nodes?.map(node=><div key={node.id}><p>{node.id} · {node.kind} · 第 {node.round} 轮 · {node.status}{node.task_id?` · ${node.task_id}`:""}{node.source_path&&<span> · 来源：{node.source_path}</span>}{node.skip_reason&&<span> · {node.skip_reason==="CONDITION_FALSE"?"条件未满足，已跳过":`跳过原因：${node.skip_reason}`}</span>}</p>{canRead&&node.kind==="HUMAN_INPUT"&&node.interaction_id&&<TrialInteraction key={`${task.id}:${node.interaction_id}:${viewEpoch}`} api={api} base={base} credential={credential} task={task} node={node} canRespond={has("tasks:respond")} onTask={snapshot=>{apply(snapshot);history.reload();}}/>}</div>)}
       {result&&<div><h3>试运行最终结果</h3><pre>{format(result.data)}</pre></div>}
     </div>}

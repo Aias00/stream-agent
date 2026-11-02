@@ -58,6 +58,17 @@ public class AdminExecutionTrials {
             return task;
         });
     }
+    public ApiAccess.Principal eventCaller(String client,String keyId,String task,String node) {
+        var caller=access.authenticateAdminTrial(client,keyId,"tasks:read");
+        return scoped(caller,"tasks:read",()->{owned(caller,task);
+            if(node!=null && db.queryForObject("SELECT COUNT(*) FROM agent_api_workflow_node WHERE workflow_id=? AND node_id=? AND task_id IS NOT NULL",Integer.class,task,node)!=1)throw new ApiProblem(404,"TRIAL_NODE_NOT_FOUND");
+            return caller;
+        });
+    }
+    public Map<String,Object> eventNode(String task,String node) {
+        var rows=db.queryForList("SELECT task_id,definition_json FROM agent_api_workflow_node WHERE workflow_id=? AND node_id=? AND task_id IS NOT NULL",task,node);
+        if(rows.isEmpty())throw new ApiProblem(404,"TRIAL_NODE_NOT_FOUND");var row=rows.getFirst();return Map.of("task_id",row.get("task_id"),"protocol",access.decode((String)row.get("definition_json"),ApiAccess.Definition.class).protocolVersion());
+    }
     public Map<String,Object> view(String client,String keyId,String task) {
         var caller=access.authenticateAdminTrial(client,keyId,"tasks:read");
         return scoped(caller,"tasks:read",()->{owned(caller,task);return tasks.view(caller,task);});

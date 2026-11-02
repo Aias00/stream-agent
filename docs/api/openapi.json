@@ -1937,6 +1937,9 @@
               "null"
             ],
             "description": "Fixed public error code when present; never native exception text."
+          },
+          "processing": {
+            "$ref": "#/components/schemas/ProcessingMessage"
           }
         }
       },
@@ -1977,6 +1980,9 @@
           },
           "result": {
             "$ref": "#/components/schemas/Result"
+          },
+          "processing": {
+            "$ref": "#/components/schemas/ProcessingMessage"
           }
         }
       },
@@ -1991,6 +1997,9 @@
           },
           "result": {
             "$ref": "#/components/schemas/Result"
+          },
+          "processing": {
+            "$ref": "#/components/schemas/ProcessingMessage"
           }
         },
         "description": "Current task view without an SSE event ID. Validated result is present when available. Does not advance the reconnect cursor."
@@ -2281,6 +2290,87 @@
           }
         },
         "description": "Administrator-published application retrieval policy version; the caller cannot supply this field on task creation."
+      },
+      "ProcessingMessage": {
+        "type": "object",
+        "required": [
+          "type",
+          "component_type",
+          "component_id",
+          "parent_id",
+          "name",
+          "status",
+          "state"
+        ],
+        "properties": {
+          "type": {
+            "const": "PROCESSING"
+          },
+          "component_type": {
+            "enum": [
+              "ToolCall",
+              "SubAgentCall",
+              "Agent",
+              "Plan"
+            ]
+          },
+          "component_id": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PENDING",
+              "EXECUTING",
+              "FINISHED"
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "settled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "state"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "parameters": {

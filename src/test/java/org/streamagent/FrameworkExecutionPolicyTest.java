@@ -62,7 +62,7 @@ class FrameworkExecutionPolicyTest {
                 var tools=new AgentTools(mock(Models.class),registry,engine,settings,n.f.store,n.telemetry,null,null);
                 var conversation=tools.open(run,List.of(new Models.Message("user","fixture")),"",new ExecutionCancellation());
                 var second=new Models.ToolCall("second-call","function",new Models.FunctionCall("fixture","{}"));
-                assertThrows(IllegalStateException.class,()->conversation.continueWith("",List.of(call("fixture","{}"),second)));
+                assertTrue(conversation.continueWith("",List.of(call("fixture","{}"),second)),"Over-budget batch must request a tool-free final answer without executing any call");
                 assertEquals(0,effects.get());
             }
         }

@@ -1,0 +1,22 @@
+{
+  "clientId": "repo-triage-development",
+  "enabled": true,
+  "required": true,
+  "revision": 0,
+  "tenant": {
+    "maxPending": 16,
+    "maxRunning": 4,
+    "requestsPerMinute": 120,
+    "dailyTokens": 1000000,
+    "monthlyTokens": 31000000
+  },
+  "subject": {
+    "maxPending": 16,
+    "maxRunning": 4,
+    "requestsPerMinute": 120,
+    "dailyTokens": 1000000,
+    "monthlyTokens": 31000000
+  },
+  "maxTenants": 64,
+  "maxSubjectsPerTenant": 64
+}
