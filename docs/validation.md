@@ -1,5 +1,15 @@
 # 企业级能力首版验收记录
 
+## 2026-11-02 真实仓库持续只读运行与首段延迟定位
+
+本轮成果提交 `d4d1a1e` 并推送 GitHub main。真实仓库 `Aias00/stream-agent` 的持久收件箱派发首条任务，模型已完成；只读取 GitHub，分析报告保存在业务适配器及中台，不发送评论、不修改仓库。默认 300 秒采集、30 秒推进已有任务。
+
+已复核此前实时 SSE 探针的服务端日志：同一 Run 的 `model_request` → `model_first_text` 为 **23,821.37ms**，首文本 → 首次输出事务提交为 **13.30ms**；首文本观测至 SSE 服务端首次预览日志约 **14ms**。客户端原测量为派发返回后 **23,848ms**。不同测量边界不能直接相加，SSE onNext 不等于客户端已经消费。当前证据把主要等待定位在模型请求观测边界至首文本之间，而非持久输出或 SSE 出站；仍未区分 HTTP 建连、Magpie 路由/排队、供应商及模型推理，不据此推断其根因或 P95。历史 SSE 重放的年龄不能当成实时首 token 延迟。
+
+常驻采用当前用户的 launchd LaunchAgent `org.streamagent.repo-triage`。实测 launchd 读取外置卷脚本返回 EPERM（当前终端可读），因此运行副本、0600 应用凭证与唯一活动 SQLite 位于 `~/Library/Application Support/stream-agent/repo-triage/`，日志位于 `~/Library/Logs/stream-agent/`；原外置卷收件箱通过 SQLite backup 迁移后保留，不再调度。没有更改磁盘授权，也不将该问题归因于磁盘损坏。运行副本以源提交和文件散列记录版本，后续更新源码需同步发布副本。
+
+最终运行验证：launchd 状态 running；常驻进程实际采集成功，连续处理轮次正常。唯一真实 Issue 的 Task 为 COMPLETED、结果 VALIDATED、业务判定 RECOMMENDATION，本地 DONE；仅表示建议已生成，工作项尚未人工 END。后续轮询未重复派发，仍只有一个真实模型 Task；中台 readiness UP。回执位于私有 `repo-triage-continuous-verification.json`，不包含原始正文或回复草稿。
+
 ## 2026-11-02 自动接入与结构化执行过程
 
 repo-triage 新增管理员 Cookie/CSRF 自动登记与重复运行核对，生成 0600 私有应用环境文件；已有配置漂移拒绝覆盖，签发结果未知时保留 ISSUING 并停止，不反复产生新 Key。真实 HTTP 回归连续运行两次 bootstrap，只生成一个凭证，再以独立 Python 进程完成 Issue/PR 分诊、澄清、积压更新与验收。

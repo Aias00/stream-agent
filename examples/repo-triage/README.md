@@ -113,6 +113,33 @@ python3 examples/repo-triage/scheduler.py \
 
 Linux 持续服务模板见 [repo-triage.service](deploy/repo-triage.service)。由部署方创建 `repo-triage` 系统用户，将 `triage.py`、`scheduler.py` 放到 `/opt/repo-triage`，替换仓库占位符；把上述五项环境配置写入 `/etc/repo-triage.env`（root 所有、0600）。服务环境显式提供只读 GITHUB_TOKEN，不依赖交互用户的 gh 登录。然后安装 unit 并执行 `systemctl daemon-reload`、`systemctl enable --now repo-triage`。本工程不会自动安装或启动该系统任务。
 
+## 本机 macOS 常驻运行
+
+本机已安装用户级 LaunchAgent `org.streamagent.repo-triage`，300 秒采集一次 `Aias00/stream-agent`，30 秒推进一次任务。当前用户登录后自动运行，退出登录或关机时不保证持续执行；生产长期运行使用上面的 Linux 服务。
+
+launchd 不能读取本机外置卷，因此当前活动运行目录为 `~/Library/Application Support/stream-agent/repo-triage/`：其中包含 Python 运行副本、0600 `adapter-env.json` 和唯一活动 `inbox.sqlite`。原外置卷收件箱是迁移前备份，不要与新目录同时启动。这里的副本不会随 `git pull` 自动升级；升级前停服务、备份 SQLite 和私有配置，再同步经过验证的 Python 文件，核对 `deployment.json` 的提交与散列后启动。不要输出凭证或将私有运行目录提交 Git。
+
+```bash
+# 查看状态
+launchctl print gui/$(id -u)/org.streamagent.repo-triage
+
+# 停止（保留中台已派发任务与本地持久状态）
+launchctl bootout gui/$(id -u)/org.streamagent.repo-triage
+
+# 恢复
+launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/org.streamagent.repo-triage.plist"
+
+# 查看元数据日志，不包含模型草稿
+tail -n 20 "$HOME/Library/Logs/stream-agent/repo-triage-scheduler.log"
+
+# 查看业务结果（可能包含私有仓库内容，只在可信终端操作）
+python3 "$HOME/Library/Application Support/stream-agent/repo-triage/triage.py" \
+  --env-file "$HOME/Library/Application Support/stream-agent/repo-triage/adapter-env.json" \
+  --db "$HOME/Library/Application Support/stream-agent/repo-triage/inbox.sqlite" status
+```
+
+收集范围及应用凭证由部署配置固定；GitHub 仅 GET。待人工澄清或验收的条目不会自动批准、评论或合并。
+
 ## 持久性与边界
 
 - SQLite 先保存事件与稳定命令 ID，再提交中台。create、append、dispatch 或 report 响应丢失后可重跑；固定身份及持久命令正文避免重复 Task、报告或回答。明确的 CAS 拒绝才刷新 revision，不把未知结果当作失败重新执行。
