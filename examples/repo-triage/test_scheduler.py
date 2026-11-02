@@ -7,6 +7,8 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).parent))
 spec = importlib.util.spec_from_file_location("scheduler", Path(__file__).with_name("scheduler.py"))
@@ -15,6 +17,23 @@ spec.loader.exec_module(m)
 
 
 class SchedulerTest(unittest.TestCase):
+    def test_repository_window_only_changes_the_selected_repository_job(self):
+        jobs = []
+        api = SimpleNamespace(origin="https://agent.test", headers={"X-Agent-Tenant": "team", "X-Agent-Subject": "bot"})
+        with tempfile.TemporaryDirectory() as directory:
+            argv = ["scheduler.py", "--db", str(Path(directory) / "inbox.sqlite"), "--repo", "Aias00/stream-agent",
+                    "--repo", "Apache/Shenyu", "--repo-latest-items", "apache/shenyu=5", "--once"]
+            def tick(schedule, scheduled, stop, timeout):
+                jobs.extend(scheduled)
+                return 0
+            with patch.object(sys, "argv", argv), patch.object(m.triage, "api_from_env", return_value=api), patch.object(m, "tick", side_effect=tick):
+                self.assertEqual(0, m.main())
+        self.assertEqual("collect:aias00/stream-agent:all", jobs[0][0])
+        self.assertNotIn("--latest-items", jobs[0][2])
+        self.assertEqual("collect:apache/shenyu:all:latest=5", jobs[1][0])
+        self.assertEqual(["--latest-items", "5"], jobs[1][2][-2:])
+        self.assertEqual("process", jobs[2][0])
+
     def test_schedule_survives_restart_and_does_not_replay_missed_ticks(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "inbox.sqlite"

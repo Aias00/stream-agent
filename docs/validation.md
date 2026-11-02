@@ -1,5 +1,13 @@
 # 企业级能力首版验收记录
 
+## 2026-11-02 接入 Apache Shenyu
+
+现有同一常驻调度新增 `apache/shenyu`，保留 `Aias00/stream-agent` 的原采集范围和数据。GitHub 读取时该仓库有354条未关闭 Issue/PR，超过示例本地128条容量；本机显式配置 `--repo-latest-items apache/shenyu=5`，只采集按更新时间排序的最近5条（Issue/PR混合，含已关闭），不是全历史接入或无损变更流。默认300秒采集、30秒推进任务。旧收件箱、调度数据库和启动配置均已备份。
+
+适配器增加全局/逐仓库最近窗口配置、快照范围说明和 `collection_complete=false`，保留原全量列表达到页预算即报不完整的行为。窗口外快速变化可能漏采；入库条目持续累积仍受原容量/配额约束。Python回归 **26/26** 通过，覆盖范围标注、请求边界、参数校验及仅改变目标仓库的任务装配；CLI帮助和 `git diff --check` 通过。本次未修改 Java 或重建中台服务。
+
+真实验收：5条采集、5个Task，**4个COMPLETED且结果VALIDATED、1个FAILED**；业务结果为 **3 DONE、1 WAITING、1 FAILED**。失败PR #8280 的日志源为 `ChatStreamValidator.accept:38`（模型流结束合法性校验），公开错误 EXECUTION_FAILED；日志没有记录确切上游finish_reason，不能据此确定是长度截断、其他结束原因还是重复完成。保留任务与失败报告，不自动重试或放宽协议校验。原仓库仍只有原先1条事件，没有因新范围重复派发。中台健康，GitHub写操作0。私有回执 `repo-triage-shenyu-verification.json` 只保存状态及标识，不保存模型草稿。
+
 ## 2026-11-02 真实仓库持续只读运行与首段延迟定位
 
 本轮成果提交 `d4d1a1e` 并推送 GitHub main。真实仓库 `Aias00/stream-agent` 的持久收件箱派发首条任务，模型已完成；只读取 GitHub，分析报告保存在业务适配器及中台，不发送评论、不修改仓库。默认 300 秒采集、30 秒推进已有任务。

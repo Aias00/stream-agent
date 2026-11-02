@@ -19,6 +19,16 @@ import time
 import triage
 
 
+def repository_window(value):
+    repo, separator, limit = value.partition("=")
+    if not separator or not limit.isascii() or not limit.isdigit() or not 1 <= int(limit) <= 100:
+        raise argparse.ArgumentTypeError("Expected OWNER/REPOSITORY=COUNT, with COUNT between 1 and 100")
+    try:
+        return triage.repository(repo), int(limit)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 class Schedule:
     def __init__(self, database):
         path = Path(database).expanduser().absolute()
@@ -126,10 +136,15 @@ def main():
     parser.add_argument("--process-interval", type=int, default=30)
     parser.add_argument("--job-timeout", type=int, default=120)
     parser.add_argument("--max-pages", type=int, choices=range(1, 101), default=10)
+    parser.add_argument("--latest-items", type=int, choices=range(1, 101), help="Bound each repository to its latest updated items; not a lossless feed")
+    parser.add_argument("--repo-latest-items", action="append", type=repository_window, default=[], help="Per-repository window, e.g. apache/shenyu=5; overrides --latest-items")
     parser.add_argument("--capability", default="repo.triage")
     parser.add_argument("--version", default="1")
     parser.add_argument("--once", action="store_true", help="Run due jobs once, for cron/systemd timers")
     args = parser.parse_args()
+    windows = dict(args.repo_latest_items)
+    if len(windows) != len(args.repo_latest_items) or not set(windows) <= set(args.repo):
+        parser.error("Repository windows must be unique and refer to a configured --repo")
     triage.load_environment(args.env_file)
     if min(args.collect_interval, args.process_interval, args.job_timeout) < 1:
         parser.error("Intervals and timeout must be positive seconds")
@@ -150,7 +165,13 @@ def main():
         with contextlib.closing(triage.Store(database)) as inbox:
             inbox.bind({"origin": api.origin, "tenant": api.headers["X-Agent-Tenant"], "subject": api.headers["X-Agent-Subject"], "capability": args.capability, "version": args.version})
         base = [sys.executable, str(Path(__file__).with_name("triage.py")), "--db", database]
-        jobs = [("collect:" + repo + ":" + args.state, args.collect_interval, base + ["collect", "--repo", repo, "--state", args.state, "--max-pages", str(args.max_pages)]) for repo in dict.fromkeys(args.repo)]
+        jobs = []
+        for repo in dict.fromkeys(args.repo):
+            limit = windows.get(repo, args.latest_items)
+            window = [] if limit is None else ["--latest-items", str(limit)]
+            suffix = "" if limit is None else ":latest=" + str(limit)
+            jobs.append(("collect:" + repo + ":" + args.state + suffix, args.collect_interval,
+                         base + ["collect", "--repo", repo, "--state", args.state, "--max-pages", str(args.max_pages)] + window))
         jobs.append(("process", args.process_interval, base + ["process", "--capability", args.capability, "--version", args.version]))
         while not stop.is_set():
             outcome = tick(schedule, jobs, stop, args.job_timeout)

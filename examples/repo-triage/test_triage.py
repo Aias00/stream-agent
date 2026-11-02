@@ -88,6 +88,32 @@ class StateTest(unittest.TestCase):
 
 
 class GitHubTest(unittest.TestCase):
+    def test_recent_window_stops_before_fetching_extra_evidence_and_marks_scope(self):
+        calls, snapshots = [], []
+        class Http:
+            def request(self, method, path):
+                calls.append(path)
+                return [{"number": n} for n in range(1, 101)]
+        class GitHub(m.GitHub):
+            def snapshot(self, repo, issue):
+                snapshots.append(issue["number"])
+                return {"number": issue["number"], "coverage": []}
+        rows = list(GitHub(Http()).collect("apache/shenyu", "all", 1, 5))
+        self.assertEqual([1, 2, 3, 4, 5], snapshots)
+        self.assertEqual(1, len(calls))
+        self.assertEqual(5, len(rows))
+        self.assertTrue(all("not full repository history" in row["coverage"][0] for row in rows))
+
+    def test_recent_window_validates_bounds_and_handles_small_repository(self):
+        class Http:
+            def request(self, method, path):
+                return []
+        github = m.GitHub(Http())
+        self.assertEqual([], list(github.collect("apache/shenyu", latest_items=5)))
+        for value in (0, 101, True, "5"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                list(github.collect("apache/shenyu", latest_items=value))
+
     def test_real_http_collection_is_get_only_and_distinguishes_prs_and_incomplete_checks(self):
         calls = []
         class Handler(BaseHTTPRequestHandler):

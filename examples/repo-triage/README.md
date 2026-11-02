@@ -95,6 +95,17 @@ python3 examples/repo-triage/scheduler.py \
   --collect-interval 300 --process-interval 30
 ```
 
+大仓库可显式限定最近更新窗口，避免首次接入就耗尽本地条目和模型预算。例如保留原仓库范围，只为 Shenyu 配置最近 5 条：
+
+```bash
+python3 examples/repo-triage/scheduler.py \
+  --env-file data/repo-triage/adapter-env.json \
+  --repo Aias00/stream-agent --repo apache/shenyu \
+  --repo-latest-items apache/shenyu=5
+```
+
+`collect --latest-items 5` 限定一次采集窗口；调度器 `--latest-items 5` 为所有仓库提供默认窗口，`--repo-latest-items OWNER/REPO=COUNT` 可分别覆盖。数量为 1–100。窗口是按 GitHub 更新时间排序的 Issue/PR 混合列表；快照会标注范围，CLI 返回 `collection_complete=false`，不把窗口当全量历史或无损变更流。窗口外条目可能漏过快速变化，但已入库任务仍继续推进；新条目累积后仍受 128 条本地容量和中台配额约束，不自动扩容或删除历史。改变窗口会改变证据范围，可能产生新输入。该模式适合有界演示，完整治理需增量游标与归档能力。
+
 `--repo` 可重复指定多个仓库，默认 `--state all`，因此也能感知关闭/合并后的变化。采集与处理是独立任务，某个仓库采集失败仍会推进已有队列。每轮串行执行，按本轮结束时间计算下一次，不补跑离线期间的每个时间点。单个子任务默认最多 120 秒，可用 `--job-timeout` 修改；超时终止子进程，未知命令结果依靠原持久幂等状态恢复。
 
 退避使用指数增长、少量抖动，并至少等待服务端 `Retry-After`。中台 429/503 会结束本批处理，不继续遍历其他条目请求同一个限流作用域。配置和授权失败也会退避并写元数据日志，需要维护者处理；不会自动换凭证、改权限或重建业务意图。日志仅记录任务、结果、状态计数及下次时间，不记录模型草稿或 API Key。
@@ -115,7 +126,7 @@ Linux 持续服务模板见 [repo-triage.service](deploy/repo-triage.service)。
 
 ## 本机 macOS 常驻运行
 
-本机已安装用户级 LaunchAgent `org.streamagent.repo-triage`，300 秒采集一次 `Aias00/stream-agent`，30 秒推进一次任务。当前用户登录后自动运行，退出登录或关机时不保证持续执行；生产长期运行使用上面的 Linux 服务。
+本机已安装用户级 LaunchAgent `org.streamagent.repo-triage`，300 秒采集一次 `Aias00/stream-agent` 和 `apache/shenyu`，30 秒推进一次任务；Shenyu 显式限定最近更新的 5 条，原仓库范围不变。当前用户登录后自动运行，退出登录或关机时不保证持续执行；生产长期运行使用上面的 Linux 服务。
 
 launchd 不能读取本机外置卷，因此当前活动运行目录为 `~/Library/Application Support/stream-agent/repo-triage/`：其中包含 Python 运行副本、0600 `adapter-env.json` 和唯一活动 `inbox.sqlite`。原外置卷收件箱是迁移前备份，不要与新目录同时启动。这里的副本不会随 `git pull` 自动升级；升级前停服务、备份 SQLite 和私有配置，再同步经过验证的 Python 文件，核对 `deployment.json` 的提交与散列后启动。不要输出凭证或将私有运行目录提交 Git。
 

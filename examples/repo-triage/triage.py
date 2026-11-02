@@ -179,13 +179,22 @@ class GitHub:
                 raise RuntimeError("PR head changed while collecting; rerun collection before analysis")
         return validate_snapshot(item)
 
-    def collect(self, repo, state="open", max_pages=10):
+    def collect(self, repo, state="open", max_pages=10, latest_items=None):
+        if latest_items is not None and (type(latest_items) is not int or not 1 <= latest_items <= 100):
+            raise ValueError("latest_items must be between 1 and 100")
+        collected = 0
         for page in range(1, max_pages + 1):
             rows = self.get(f"/repos/{repo}/issues?state={state}&sort=updated&direction=desc&per_page=100&page={page}")
             if not isinstance(rows, list):
                 raise ValueError("Unexpected GitHub issues response")
             for issue in rows:
-                yield self.snapshot(repo, issue)
+                item = self.snapshot(repo, issue)
+                if latest_items is not None:
+                    item["coverage"].append(f"Collection scope: latest {latest_items} updated {state} items only; not full repository history or a lossless change feed.")
+                yield item
+                collected += 1
+                if latest_items is not None and collected >= latest_items:
+                    return
             if len(rows) < 100:
                 return
         raise RuntimeError("Collection page budget reached; increase --max-pages. Stored items are retained; collection is incomplete")
@@ -498,6 +507,7 @@ def main():
     collect.add_argument("--repo", required=True, type=repository)
     collect.add_argument("--state", choices=("open", "closed", "all"), default="open")
     collect.add_argument("--max-pages", type=int, choices=range(1, 101), default=10)
+    collect.add_argument("--latest-items", type=int, choices=range(1, 101), help="Explicit recent-item window; does not collect full repository history")
     sub.add_parser("import").add_argument("file")
     sub.add_parser("status")
     process = sub.add_parser("process")
@@ -521,9 +531,10 @@ def main():
                 token = response.stdout.strip()
             github = GitHub(Http("https://api.github.com", {"Authorization": "Bearer " + token, "X-GitHub-Api-Version": "2026-03-10"}))
             changed = 0
-            for snapshot in github.collect(args.repo, args.state, args.max_pages):
+            for snapshot in github.collect(args.repo, args.state, args.max_pages, args.latest_items):
                 changed += store.enqueue(snapshot)
-            print(encoded({"repository": args.repo, "new_events": changed, "collection_complete": True}))
+            print(encoded({"repository": args.repo, "new_events": changed, "collection_complete": args.latest_items is None,
+                           "scope": "FULL_LIST" if args.latest_items is None else "LATEST_ITEMS", "latest_items": args.latest_items}))
         elif args.command == "import":
             path = Path(args.file)
             if path.stat().st_size > 1024 * 1024:
