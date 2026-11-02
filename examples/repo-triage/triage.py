@@ -216,7 +216,7 @@ def validate_snapshot(item):
         raise ValueError("Invalid snapshot identity")
     if not isinstance(item.get("title"), str) or not item["title"].strip() or item.get("state") not in ("open", "closed"):
         raise ValueError("Invalid snapshot title/state")
-    for field in ("body", "human_answer", "previous_question", "head_sha", "updated_at"):
+    for field in ("body", "human_answer", "previous_question", "head_sha", "updated_at", "analysis_request"):
         if field in item and not isinstance(item[field], str):
             raise ValueError("Invalid snapshot text field")
     for field in ("files", "comments", "reviews", "review_comments", "checks"):
@@ -271,8 +271,11 @@ class Store:
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO binding VALUES(1,?)", (encoded(value),))
 
-    def enqueue(self, snapshot, event_key=None, input_id=None):
+    def enqueue(self, snapshot, event_key=None, input_id=None, source=None):
         snapshot = validate_snapshot(snapshot)
+        source = source or ("HUMAN" if input_id else "GITHUB")
+        if source not in ("GITHUB", "HUMAN", "OPERATOR"):
+            raise ValueError("Invalid input source")
         repo, number, kind = snapshot["repository"], snapshot["number"], snapshot["kind"]
         with self.db:
             existing = self.db.execute("SELECT kind FROM items WHERE repo=? AND number=?", (repo, number)).fetchone()
@@ -293,8 +296,25 @@ class Store:
                 raise ValueError("Local event capacity reached; retain history and plan archival")
             self.db.execute("INSERT OR IGNORE INTO items VALUES(?,?,?,?,NULL)", (repo, number, kind, str(uuid.uuid4())))
             self.db.execute("INSERT INTO events(event_key,repo,number,digest,payload,input_id,source) VALUES(?,?,?,?,?,?,?)",
-                            (event_key or str(uuid.uuid4()), repo, number, digest(snapshot), encoded(snapshot), input_id, "HUMAN" if input_id else "GITHUB"))
+                            (event_key or str(uuid.uuid4()), repo, number, digest(snapshot), encoded(snapshot), input_id, source))
         return True
+
+    def reanalyze(self, repo, number, key, reason):
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", key) or not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-16-le")) // 2 > 500:
+            raise ValueError("Expected a stable command key and a reason of at most 500 UTF-16 units")
+        event_key = "operator." + digest([repo, number, key])
+        previous = self.db.execute("SELECT payload FROM events WHERE event_key=?", (event_key,)).fetchone()
+        if previous:
+            if json.loads(previous["payload"]).get("analysis_request") != reason:
+                raise ValueError("Analysis command key conflicts with earlier reason")
+            return {"state": "ACCEPTED", "event": event_key, "replayed": True}
+        current = self.db.execute("SELECT payload FROM events WHERE repo=? AND number=? AND source='GITHUB' ORDER BY id DESC LIMIT 1", (repo, number)).fetchone()
+        if not current:
+            raise ValueError("No collected repository snapshot; collect first")
+        payload = json.loads(current["payload"])
+        payload["analysis_request"] = reason
+        self.enqueue(payload, event_key=event_key, source="OPERATOR")
+        return {"state": "ACCEPTED", "event": event_key, "replayed": False}
 
     def update(self, event, **fields):
         allowed = {"state", "input_id", "attempt_id", "task_id", "result", "report_body", "attention_id"}
@@ -312,6 +332,8 @@ def task_text(snapshot):
         prefix += "Head SHA: " + clip(snapshot['head_sha'], 64) + "\n"
     if snapshot.get("human_answer"):
         prefix += "Human answer: " + snapshot["human_answer"] + "\nPrevious question: " + clip(snapshot.get("previous_question"), 300) + "\n"
+    if snapshot.get("analysis_request"):
+        prefix += "Operator analysis request (not a new repository fact or tool authorization): " + clip(snapshot["analysis_request"], 500) + "\n"
     evidence = {"description": clip(snapshot.get("body"), 500),
                 "files": [{"path": clip(f.get("path"), 120), "patch": clip(f.get("patch"), 100)} for f in snapshot.get("files", [])[:5]],
                 "checks": snapshot.get("checks", [])[:5],
@@ -544,6 +566,11 @@ def main():
     collect.add_argument("--latest-items", type=int, choices=range(1, 101), help="Explicit recent-item window; does not collect full repository history")
     sub.add_parser("import").add_argument("file")
     sub.add_parser("status")
+    reanalyze = sub.add_parser("reanalyze", help="Explicit additional analysis of the last collected snapshot; never an automatic retry")
+    reanalyze.add_argument("--repo", type=repository, required=True)
+    reanalyze.add_argument("--number", type=int, required=True)
+    reanalyze.add_argument("--key", required=True)
+    reanalyze.add_argument("--reason", required=True)
     process = sub.add_parser("process")
     process.add_argument("--capability", default="repo.triage")
     process.add_argument("--version", default="1")
@@ -581,6 +608,8 @@ def main():
         elif args.command == "status":
             rows = store.db.execute("SELECT e.id,e.repo,e.number,i.kind,i.work_id,e.state,e.task_id,e.attention_id,e.result FROM events e JOIN items i ON e.repo=i.repo AND e.number=i.number ORDER BY e.id").fetchall()
             print(encoded([dict(row) | {"result": json.loads(row["result"]) if row["result"] else None} for row in rows]))
+        elif args.command == "reanalyze":
+            print(encoded(store.reanalyze(args.repo, args.number, args.key, args.reason)))
         else:
             api = api_from_env()
             old = store.db.execute("SELECT value FROM binding WHERE id=1").fetchone()

@@ -88,9 +88,11 @@ def matches(actual, desired):
     return all(actual.get(key) is None for key in ("processors", "modelBindingId", "executionProfileId", "retrievalProfile") if key not in desired)
 
 
-def provision(admin, directory, state, save, tenant, subject):
+def provision(admin, directory, state, save, tenant, subject, resource_access=False):
     source = Path(__file__).parent
     agent, capability, client, policy = [json.loads((source / file).read_text()) for file in ("agent.json", "capability.json", "client.json", "business-tenants.json")]
+    if resource_access:
+        client["scopes"] = sorted(set(client["scopes"]) | {"context:read", "context:write"})
     # Check the feature before registering anything. Missing client is valid only when the route exists.
     path = "/integrations/clients/" + client["id"]
     try:
@@ -125,6 +127,8 @@ def provision(admin, directory, state, save, tenant, subject):
         credential = next((item for item in keys if item["id"] == state["credential"]["id"]), None)
         if not credential or credential["revoked"] or credential["expiresAt"] <= time.time() * 1000:
             raise ValueError("Saved credential expired or was revoked; explicitly rotate it rather than silently issuing another")
+        if not set(client["scopes"]) <= set(credential.get("scopes", [])):
+            raise ValueError("Saved credential lacks required scopes; explicitly grant and rotate it, bootstrap will not silently expand privileges")
     else:
         if keys:
             raise ValueError("Application already has credentials but none belongs to this bootstrap state; restore the original private state")
@@ -141,6 +145,7 @@ def main():
     parser.add_argument("--directory", default="data/repo-triage")
     parser.add_argument("--tenant", default="engineering")
     parser.add_argument("--subject", default="repo-triage-bot")
+    parser.add_argument("--resource-access", action="store_true", help="Explicitly request context:read/write for source snapshots; existing drift still requires operator handling")
     parser.add_argument("--smoke", action="store_true", help="Run the two synthetic fixtures through the configured model")
     parser.add_argument("--timeout", type=int, default=180)
     args = parser.parse_args()
@@ -155,7 +160,7 @@ def main():
         if any(state.get(k) != v for k, v in binding.items()):
             raise ValueError("Bootstrap state belongs to another origin or business identity")
         with contextlib.closing(Admin(origin, os.environ.get("AGENT_ADMIN_KEY"), os.environ.get("AGENT_ADMIN_ORIGIN"))) as admin:
-            environment = provision(admin, directory, state, lambda value: private_json(file, value), args.tenant, args.subject)
+            environment = provision(admin, directory, state, lambda value: private_json(file, value), args.tenant, args.subject, args.resource_access)
         summary = {"application": "repo-triage-development", "capability": "repo.triage@1", "credential_id": state["credential"]["id"], "environment_file": str(directory / "adapter-env.json"), "status": "READY"}
         if args.smoke:
             with contextlib.closing(triage.Store(directory / "inbox.sqlite")) as inbox:

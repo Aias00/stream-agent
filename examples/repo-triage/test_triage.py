@@ -17,6 +17,22 @@ def snapshot(number=12):
 
 
 class StateTest(unittest.TestCase):
+    def test_explicit_reanalysis_is_durable_idempotent_and_does_not_forge_repository_changes(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.closing(m.Store(Path(directory) / "inbox.sqlite")) as store:
+            original = snapshot()
+            store.enqueue(original)
+            command = store.reanalyze("example/project", 12, "source-review-1", "Review with frozen source evidence")
+            self.assertFalse(command["replayed"])
+            self.assertFalse(store.enqueue(original), "Manual analysis must not change the GitHub dedup baseline")
+            payload = store.db.execute("SELECT payload FROM events WHERE source='OPERATOR'").fetchone()[0]
+            self.assertIn("not a new repository fact", m.task_text(json.loads(payload)))
+            store.enqueue(original | {"body": "new upstream content"})
+            self.assertTrue(store.reanalyze("example/project", 12, "source-review-1", "Review with frozen source evidence")["replayed"])
+            self.assertEqual(payload, store.db.execute("SELECT payload FROM events WHERE source='OPERATOR'").fetchone()[0])
+            self.assertEqual(3, store.db.execute("SELECT count(*) FROM events").fetchone()[0])
+            with self.assertRaises(ValueError):
+                store.reanalyze("example/project", 12, "source-review-1", "Changed intent")
+
     def test_platform_source_references_preserve_pr_versions_and_immutable_operation_keys(self):
         calls = []
         class Api:

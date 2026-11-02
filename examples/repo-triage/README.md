@@ -176,3 +176,11 @@ Python 回归使用本地 HTTP fixture 验证 GET 采集、PR 区分、检查权
 ## 可选源码证据
 
 平台的[版本化资源](../../docs/versioned-resources.md)通过既有context_refs绑定任务。适配器只维护仓库到资源别名的业务映射，例如 `--resource-source apache/shenyu=source-a`；平台配置本地共享Git缓存、精确身份授权及只读读取，不把PR监听放进平台。需显式部署V64、开启资源功能、准备base/head提交并授予应用及Key的context:read/write。首版为PR分别附加base/head版本的少量文件摘录，Issue不猜测代码版本；默认仍为API证据模式。工具浏览需额外发布工具契约及授权，不自动开启。详细配置、API、容量和限制见上述方案。
+
+## 显式追加复核
+
+本机已显式配置 `apache/shenyu=shenyu-source`，现有常驻使用源码快照模式；其他仓库不会因此自动获得源码权限。当前已采集PR的14个版本共用约13MiB缓存，没有按任务检出目录。未来新SHA仍需运维用通用缓存工具准备，缺失版本会保留意图并拒绝派发，不退回HEAD。
+
+`reanalyze --repo OWNER/REPO --number N --key STABLE_KEY --reason TEXT` 以最后一次已采集的GitHub快照创建明确的追加分析意图，随后由process/scheduler在原工作项下执行。重复同一key和原因不产生新输入；相同key改变原因拒绝。该操作记为OPERATOR，不伪造GitHub更新、不改变采集去重基线，不自动重跑失败任务，也不能越过人工待办门禁。适用于明确要求换用源码证据复核等场景。
+
+首次登记源码模式可用 `bootstrap.py --resource-access` 显式申请context:read/write；现有应用漂移或已保存Key缺少范围时仍拒绝自动扩权/重签发，需要受信管理员处理。源码接入之后重复bootstrap也应保留此参数。

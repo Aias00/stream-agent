@@ -47,6 +47,15 @@ git --git-dir=/private/resource-cache/source-a.git fetch --no-tags --depth=1 \
   <FULL_SHA>:refs/resource-versions/<FULL_SHA>
 ```
 
+仓库同时提供受信运维入口 `scripts/resources/prepare_git.py`：固定 HTTPS 来源、完整 SHA、跨进程文件锁、保留引用、64版本上限、存储/时间预算；不创建checkout。只继承网络代理变量，不把应用/模型/管理员凭证带入Git子进程。同一版本重复准备复用已有对象，来源变更拒绝。例：
+
+```bash
+python3 scripts/resources/prepare_git.py \
+  --cache /private/resource-cache/source-a.git \
+  --remote https://github.com/OWNER/REPOSITORY.git \
+  --revision FULL_SHA --timeout 180 --max-mib 1024
+```
+
 该保留策略是首版部署责任，不宣称已经具备跨节点租约或自动GC治理。缓存建议限制服务账号只读、固定磁盘预算；空间不足时拒绝准备新版本，不删除仍被绑定的版本。
 
 应用和 API Key 都需要现有 `context:write`、`context:read`。创建快照：
@@ -81,7 +90,17 @@ python3 examples/repo-triage/scheduler.py \
 
 业务从PR快照提取完整base/head SHA，并按新增/删除状态分别选择最多2个文本补丁文件；两个平台快照通过context_refs绑定原任务。Issue没有权威代码版本，首版不自动猜测HEAD。资源准备失败会保留原业务意图、稳定命令和待处理输入，不退回另一提交或创建替代任务。已有Task不追加/替换资源，新配置只影响未来派发。平台未提供的SHA由运维先准备；不得为绕过缺失版本重新建立工作项。
 
-bootstrap默认权限不变，不会自动给现有应用Key扩权；来源模式需管理员显式授予context权限并签发适当Key。示例当前本机常驻仍使用API证据模式，部署源码资源模式需同步服务、来源缓存/授权及业务运行副本后单独验收。
+bootstrap默认权限不变，不会自动给现有应用Key扩权；来源模式需管理员显式授予context权限并签发适当Key。本机已按下节完成源码模式部署；其他环境仍需同步服务、来源缓存/授权及业务运行副本后单独验收。
+
+## 本机部署验收（2026-11-02）
+
+已升级V64并恢复同一常驻调度；Shenyu映射到`shenyu-source`，仍每300秒采集最近更新5条、每30秒推进。当前已采集PR的14个base/head版本保留在同一个bare缓存中，大小13,588,066字节（约13MiB），无checkout。
+
+以明确的OPERATOR复核意图为PR #8289新增1个任务，重复命令不重复派发；两个快照通过context_refs进入实际模型，Task COMPLETED、结果VALIDATED、业务DONE，87段SSE预览，首次预览单次18,672ms。该数字不是性能基准或优化效果结论。线上仍为v1有限源码摘录分析；v2动态浏览工具的端到端验证以集成fixture为准，未开启线上v2执行模式。
+
+仅repo-triage应用新增context:read/write，并签发一枚相应范围的Key；原Key保留回滚且实测不能获取context权限。Food/Interview原数据、历史结果与资料保留；管理员与应用密钥未输出。根目录bootstrap重复核对需带`--resource-access`。
+
+当前Git连接器不自动获取未来新SHA。未知版本会拒绝准备并保留原业务意图，运维可用prepare_git.py固定准备后继续，不会退回HEAD或自动重建任务。已等待人工回答的工作项仍保持门禁；不批量重跑历史失败。
 
 ## 后续阶段
 

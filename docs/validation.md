@@ -1,5 +1,17 @@
 # 企业级能力首版验收记录
 
+## 2026-11-02 版本化资源本机部署与业务接通
+
+完整 Maven verify **1,838项：1,798通过、40环境相关跳过、0失败/错误**，H2及独立Redis，耗时9分52秒；测试Redis已停止。本轮没有全量MySQL验收。Python业务回归 **29/29**，缓存运维工具 **2/2**，包括显式复核幂等、保留采集去重基线、bootstrap不隐式扩权，以及缓存固定来源/提交、重放不重复fetch、保留引用和拒绝软链接。完整日志/回执为私有`versioned-resources-full-verify.log/.json`。
+
+补充通用运维工具`scripts/resources/prepare_git.py`，固定HTTPS远程、精确SHA、跨进程锁、64版本/时间/容量预算及保留引用；只继承代理设置，不把平台/应用/模型凭证传给Git。首次真实准备因未继承本机代理而超时，补充代理白名单后成功。业务适配器新增`reanalyze`显式追加意图，不伪造GitHub事件、不自动重跑失败任务；`bootstrap --resource-access`只显式申请context范围，已有漂移/旧Key不足仍拒绝自动扩权。
+
+已离线备份数据库、原配置和独立业务运行状态，升级至`20261102-143834-versioned-resources`（V64），JAR SHA-256 `696a856066996622e3ee4e86d773b8dd0b43723170c52b7291c67726014b06d0`。部署仅新增开启资源功能和私有来源配置加载，模型路由、v2/v3开关、共享容量与资料清理设置保持原值。本机/Tailscale readiness/liveness均UP。
+
+真实PR #8289源码复核：新增1个明确意图的Task，base/head两份快照、COMPLETED、VALIDATED、业务DONE；实时SSE87段预览，单次首预览18,672ms。旧Key未获得context权限；另签发一枚范围精确的新Key并保存到0600文件，重复bootstrap复用，无重复签发或模型任务。两项错租户/用户的源码访问被拒绝。已采集PR共14个版本共享13,588,066字节缓存，没有checkout。未来新SHA仍需运维准备，不宣称已实现自动远程同步。
+
+Food/Interview与其他应用的14项数据/配置保留检查通过；18条历史结果和终态SSE（Interview17/Food1）、38份历史上下文正文保留及三个服务健康检查通过，没有向Food/Interview新增模型任务。原Shenyu工作项保留，不批量重跑历史失败或绕过人工待办。独立常驻仍使用原数据库，追加Shenyu资源别名映射后恢复。私有证据：`versioned-resources-live-verification.json`、`versioned-resources-preservation.json`、`versioned-resources-credential-verification.json`、`versioned-resources-sdk-live-verification.json`与`versioned-resources-context-preservation.json`。
+
 ## 2026-11-02 通用版本化资源首版
 
 方案及分阶段边界记录在[版本化资源与任务隔离](versioned-resources.md)。平台新增通用provider接口、资源快照API、V64快照定位表及resource_list/read/search只读工具；复用已有context_refs、应用/租户/用户精确所有权、正文配额、幂等和保留机制。Git只是首个离线只读连接器，使用共享本地bare对象库，不checkout、不运行仓库代码、不访问网络。监听仓库、选择base/head和变更文件、生成分诊任务仍只在repo-triage业务适配器中。

@@ -70,5 +70,9 @@ class RepoTriageHttpTest {
   assertEquals(0,python("import",updateFile.toString()).path("new_events").asInt());assertTrue(INPUTS.get(baseline+2).contains("Human answer:"),"Answer must precede queued GitHub update");
   for(String number:List.of("12","34"))assertEquals("ENDED",python("accept","--repo","example/project","--number",number,"--text","Operator accepted the local recommendation","--key","accept-"+number).path("status").asText());
   assertEquals(0,python("process").size());assertEquals(baseline+4,CALLS.get());assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_work_item WHERE status='ENDED'",Integer.class));assertEquals(4,db.queryForObject("SELECT COUNT(*) FROM agent_api_task",Integer.class));
+  var manual=python("reanalyze","--repo","example/project","--number","34","--key","source-review-1","--reason","Review using the available bounded evidence");assertFalse(manual.path("replayed").asBoolean());
+  assertTrue(python("reanalyze","--repo","example/project","--number","34","--key","source-review-1","--reason","Review using the available bounded evidence").path("replayed").asBoolean());
+  await().atMost(Duration.ofSeconds(20)).pollInterval(Duration.ofMillis(200)).untilAsserted(()->{python("process");var statuses=python("status");assertEquals("DONE",statuses.get(statuses.size()-1).path("state").asText());});
+  assertEquals(baseline+5,CALLS.get());assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_work_item",Integer.class));assertEquals(5,db.queryForObject("SELECT COUNT(*) FROM agent_api_task",Integer.class));
  }
 }

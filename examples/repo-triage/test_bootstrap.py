@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 import tempfile
+import json
+import time
 import unittest
 import sys
 sys.path.insert(0,str(Path(__file__).parent))
@@ -22,6 +24,29 @@ class BootstrapTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory,self.assertRaisesRegex(ValueError,'WorkItem API unavailable'):
             m.provision(Admin(),Path(directory),{},lambda _:None,'engineering','bot')
         self.assertEqual(1,len(calls));self.assertEqual('GET',calls[0][0])
+
+    def test_resource_mode_requires_explicit_matching_application_and_key_scopes(self):
+        root=Path(__file__).parent
+        agent,capability,client,policy=[json.loads((root/name).read_text()) for name in ('agent.json','capability.json','client.json','business-tenants.json')]
+        legacy=list(client['scopes']);client['scopes']=legacy+['context:read','context:write'];policy['revision']=1
+        calls=[]
+        class Admin:
+            def call(self,method,path,body=None):
+                calls.append((method,path))
+                if path.endswith('/agents'):return {'items':[agent]}
+                if path.endswith('/business-tenant-policy'):return policy
+                return {}
+            def pages(self,path):
+                if path.endswith('/capabilities'):return [{'enabled':True,'definition':{'agent':agent,'capability':capability}}]
+                if path.endswith('/clients'):return [client]
+                return [{'id':'legacy','revoked':False,'expiresAt':int(time.time()*1000)+60000,'scopes':legacy}]
+        state={'credential':{'id':'legacy'},'phase':'READY'}
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError,'application differs'):
+                m.provision(Admin(),Path(directory),state,lambda _:None,'engineering','bot')
+            with self.assertRaisesRegex(ValueError,'lacks required scopes'):
+                m.provision(Admin(),Path(directory),state,lambda _:None,'engineering','bot',True)
+        self.assertTrue(all(method=='GET' for method,_ in calls),'No implicit grant or credential rotation')
 
     def test_private_state_is_atomic_and_environment_rejects_process_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
