@@ -45,6 +45,13 @@ def repository(value):
     return value.lower()
 
 
+def resource_source(value):
+    repo, separator, source = value.partition("=")
+    if not separator or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", source):
+        raise ValueError("Expected OWNER/REPOSITORY=RESOURCE_SOURCE_ID")
+    return repository(repo), source
+
+
 def retry_delay(headers, now=None):
     now = time.time() if now is None else now
     raw = headers.get("Retry-After", "")
@@ -338,8 +345,32 @@ def validate_result(value):
 
 
 class Processor:
-    def __init__(self, store, api, capability="repo.triage", version="1"):
+    def __init__(self, store, api, capability="repo.triage", version="1", resource_sources=None):
         self.store, self.api, self.capability, self.version = store, api, capability, version
+        self.resource_sources = dict(resource_sources or {})
+
+    def source_refs(self, row):
+        source = self.resource_sources.get(row["repo"])
+        if not source:
+            return []
+        snapshot = json.loads(row["payload"])
+        if snapshot["kind"] != "PR":
+            return []  # Issues have no authoritative code revision in the current collector.
+        refs = []
+        for side, field in (("base", "base_sha"), ("head", "head_sha")):
+            revision = snapshot.get(field, "")
+            if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", revision):
+                raise ValueError("Source-enabled PR requires immutable base/head versions")
+            paths = [f["path"] for f in snapshot.get("files", []) if f.get("patch") and
+                     f.get("status") not in (("added", "renamed", "copied") if side == "base" else ("removed",))][:2]
+            value = self.mutation(row["event_key"] + ".source." + side, "/api/v1/resource-snapshots",
+                                  {"source_id": source, "version": revision, "paths": paths})
+            if value.get("deleted"):
+                raise ValueError("Bound source snapshot was deleted; operator action required")
+            ref = value["context_ref"]
+            if ref not in refs:
+                refs.append(ref)
+        return refs
 
     def mutation(self, key, path, body):
         fingerprint = digest({k: v for k, v in body.items() if k != "expected_revision"})
@@ -409,6 +440,9 @@ class Processor:
         if not task_id:
             task = {"capability_id": self.capability, "capability_version": self.version,
                     "input": {"text": text}, "business_reference": {"repository": row["repo"], "number": str(row["number"]), "event": row["event_key"]}}
+            refs = self.source_refs(row)
+            if refs:
+                task["context_refs"] = refs
             dispatched = self.api.request("POST", path + f"/inputs/{input_id}/execute", {"expected_revision": view["revision"], "task": task})
             task_id, attempt = dispatched["task"]["id"], dispatched["attempt_id"]
             self.store.update(row["id"], task_id=task_id, attempt_id=attempt, state="RUNNING")
@@ -513,6 +547,7 @@ def main():
     process = sub.add_parser("process")
     process.add_argument("--capability", default="repo.triage")
     process.add_argument("--version", default="1")
+    process.add_argument("--resource-source", action="append", type=resource_source, default=[], help="Optional repository-to-platform-source binding")
     for name in ("answer", "accept"):
         operator = sub.add_parser(name)
         operator.add_argument("--repo", type=repository, required=True)
@@ -553,7 +588,10 @@ def main():
             if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", cap) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", version):
                 raise ValueError("Invalid capability/version")
             store.bind({"origin": api.origin, "tenant": api.headers["X-Agent-Tenant"], "subject": api.headers["X-Agent-Subject"], "capability": cap, "version": version})
-            processor = Processor(store, api, cap, version)
+            sources = args.resource_source if args.command == "process" else []
+            if len(dict(sources)) != len(sources):
+                raise ValueError("Duplicate resource source binding")
+            processor = Processor(store, api, cap, version, sources)
             result = processor.process() if args.command == "process" else processor.operator(args.repo, args.number, args.command, args.text, args.key)
             print(encoded(result))
             if isinstance(result, list) and any(x["state"] in ("RETRY_REQUIRED", "OPERATOR_REQUIRED") for x in result):

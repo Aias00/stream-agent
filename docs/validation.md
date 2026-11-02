@@ -1,5 +1,15 @@
 # 企业级能力首版验收记录
 
+## 2026-11-02 通用版本化资源首版
+
+方案及分阶段边界记录在[版本化资源与任务隔离](versioned-resources.md)。平台新增通用provider接口、资源快照API、V64快照定位表及resource_list/read/search只读工具；复用已有context_refs、应用/租户/用户精确所有权、正文配额、幂等和保留机制。Git只是首个离线只读连接器，使用共享本地bare对象库，不checkout、不运行仓库代码、不访问网络。监听仓库、选择base/head和变更文件、生成分诊任务仍只在repo-triage业务适配器中。
+
+Java定向回归最终 **44/44** 通过，使用H2、真实本地HTTP/Worker及确定性模型，包含V63→V64保留迁移、同缓存两个版本并发隔离、跨应用/业务用户拒绝、命令重放/并发创建、来源停用、删除后拒绝额外读取、不可变已接受摘录、路径穿越/软链接/二进制拒绝和取消。真实HTTP验证v1源码摘录进入模型；v2实际resource_read工具结果进入下一推理轮；独立Python业务进程用同一标准API为一个PR绑定base/head两个快照并生成通过校验的报告。原上下文、工作项、工具及repo-triage业务回归保持通过。Python **27/27**、后端包边界、OpenAPI内部引用、CLI和diff检查通过。没有将专项测试当作全库回归，也未验证MySQL或供应商模型。
+
+首轮HTTP发现新Controller未加入ApiProblems白名单，已修复；工具HTTP fixture最初把v1配置成带工具Agent，被既有准入规则拒绝，修正为独立v1/v2 Agent后验证通过，没有放宽生产限制。相关失败日志保留，最终证据为私有 `versioned-resources-integration-final.log`。功能门禁调整后，3项HTTP回归复验与JAR打包通过（`versioned-resources-feature-gate-package.log`）；关闭资源功能时不注册资源工具。
+
+功能默认关闭，提供私有来源配置模板。当前运行中的Shenyu常驻仍为V63/API证据模式，没有修改既有业务Key权限、来源配置或创建额外真实模型任务。代码与集成fixture已落地；上线源码模式需发布V64、运维准备目标Git提交、配置精确来源授权，并显式给予应用/Key的context权限、同步业务运行副本。后续远程获取、缓存回收/分发、索引及可写工作区属于独立阶段，未宣称完成。
+
 ## 2026-11-02 接入 Apache Shenyu
 
 现有同一常驻调度新增 `apache/shenyu`，保留 `Aias00/stream-agent` 的原采集范围和数据。GitHub 读取时该仓库有354条未关闭 Issue/PR，超过示例本地128条容量；本机显式配置 `--repo-latest-items apache/shenyu=5`，只采集按更新时间排序的最近5条（Issue/PR混合，含已关闭），不是全历史接入或无损变更流。默认300秒采集、30秒推进任务。旧收件箱、调度数据库和启动配置均已备份。

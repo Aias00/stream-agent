@@ -138,6 +138,7 @@ def main():
     parser.add_argument("--max-pages", type=int, choices=range(1, 101), default=10)
     parser.add_argument("--latest-items", type=int, choices=range(1, 101), help="Bound each repository to its latest updated items; not a lossless feed")
     parser.add_argument("--repo-latest-items", action="append", type=repository_window, default=[], help="Per-repository window, e.g. apache/shenyu=5; overrides --latest-items")
+    parser.add_argument("--resource-source", action="append", type=triage.resource_source, default=[], help="Repository-to-platform-source binding, e.g. apache/shenyu=source-1")
     parser.add_argument("--capability", default="repo.triage")
     parser.add_argument("--version", default="1")
     parser.add_argument("--once", action="store_true", help="Run due jobs once, for cron/systemd timers")
@@ -145,6 +146,8 @@ def main():
     windows = dict(args.repo_latest_items)
     if len(windows) != len(args.repo_latest_items) or not set(windows) <= set(args.repo):
         parser.error("Repository windows must be unique and refer to a configured --repo")
+    if len(dict(args.resource_source)) != len(args.resource_source) or not set(dict(args.resource_source)) <= set(args.repo):
+        parser.error("Resource sources must be unique and refer to a configured --repo")
     triage.load_environment(args.env_file)
     if min(args.collect_interval, args.process_interval, args.job_timeout) < 1:
         parser.error("Intervals and timeout must be positive seconds")
@@ -172,7 +175,8 @@ def main():
             suffix = "" if limit is None else ":latest=" + str(limit)
             jobs.append(("collect:" + repo + ":" + args.state + suffix, args.collect_interval,
                          base + ["collect", "--repo", repo, "--state", args.state, "--max-pages", str(args.max_pages)] + window))
-        jobs.append(("process", args.process_interval, base + ["process", "--capability", args.capability, "--version", args.version]))
+        source_flags = [argument for repo, source in args.resource_source for argument in ("--resource-source", repo + "=" + source)]
+        jobs.append(("process", args.process_interval, base + ["process", "--capability", args.capability, "--version", args.version] + source_flags))
         while not stop.is_set():
             outcome = tick(schedule, jobs, stop, args.job_timeout)
             if args.once:

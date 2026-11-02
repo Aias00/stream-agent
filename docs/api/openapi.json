@@ -1658,6 +1658,71 @@
           }
         }
       }
+    },
+    "/api/v1/resource-snapshots": {
+      "post": {
+        "operationId": "createResourceSnapshot",
+        "summary": "Create immutable task evidence from an authorized versioned file source",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "context:write",
+          "context:read"
+        ],
+        "description": "Default disabled. Operator-provisioned sources have exact application/tenant/subject grants. Accepts no URL, credential or host path. Local git connector is read-only/offline: existing full commit required. Selected excerpts use context-resource quotas, deletion and retention. Identical scoped command replays its context_ref; changed intent conflicts. Task context_refs bind the returned reference; tool access requires both live source authorization and Run binding. Does not clone, execute code, mount a writable workspace or create a knowledge index.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceSnapshotRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Created or exact replay; deleted may be true for tombstones.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceSnapshot"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "400 invalid envelope; 401/403 authentication/scope; 404 source missing or unauthorized/disabled; 409 idempotency conflict; 413 input/snapshot too large; 422 unavailable version/file or unsupported content; 429 context storage quota; 503 preparation/source/database unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2369,6 +2434,59 @@
                 }
               }
             }
+          }
+        }
+      },
+      "ResourceSnapshotRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "version",
+          "paths"
+        ],
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Immutable provider version; git requires a full lowercase commit SHA (40 or 64 hex digits), never a branch."
+          },
+          "paths": {
+            "type": "array",
+            "maxItems": 5,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        }
+      },
+      "ResourceSnapshot": {
+        "type": "object",
+        "required": [
+          "context_ref",
+          "source_id",
+          "version",
+          "deleted"
+        ],
+        "properties": {
+          "context_ref": {
+            "$ref": "#/components/schemas/ContextRef"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
           }
         }
       }

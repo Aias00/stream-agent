@@ -44,6 +44,7 @@ public final class ContextResources {
         public Map<String,Object> content(){return Map.of("resource_id",ref.resource_id(),"revision",ref.revision(),"sha256",ref.sha256(),"name",name,"media_type",mediaType,"text",text);}
         public Map<String,Object> provenance(){return Map.of("resource_id",ref.resource_id(),"revision",ref.revision(),"sha256",ref.sha256(),"characters",characters,"bytes",bytes);}
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.resources.ResourceSnapshots> versionedResources;
     private final JdbcTemplate db;private final ApiAccess access;private final DurableStore store;private final TenantGovernance governance;
     public ContextResources(JdbcTemplate db,ApiAccess access,DurableStore store,TenantGovernance governance){this.db=db;this.access=access;this.store=store;this.governance=governance;}
     private static void unicode(String value) {
@@ -131,6 +132,7 @@ public final class ContextResources {
             var row=resource(caller,ref.resource_id(),true);
             if(number(row,"deleted_at")!=0 || row.get("body")==null)throw new ApiProblem(410,"CONTEXT_RESOURCE_DELETED");
             if(number(row,"revision")!=ref.revision() || !ref.sha256().equals(row.get("sha256")))throw new ApiProblem(409,"CONTEXT_RESOURCE_CHANGED");
+            if(versionedResources!=null){var snapshots=versionedResources.getIfAvailable();if(snapshots!=null)snapshots.authorizeBinding(caller,ref.resource_id());}
             rows.put(ref.resource_id(),row);
         }
         long characters=0,bytes=0;for(var ref:values){characters+=number(rows.get(ref.resource_id()),"character_count");bytes+=number(rows.get(ref.resource_id()),"byte_count");}
@@ -141,7 +143,7 @@ public final class ContextResources {
         var values=refs(input);if(values.isEmpty())return;transaction();
         var rows=db.queryForList("SELECT session_id FROM agent_api_task WHERE task_id=? AND client_id=?",task,caller.clientId());
         if(rows.isEmpty())throw new ApiProblem(404,"TASK_NOT_FOUND");access.requireTaskScope(caller,(String)rows.getFirst().get("session_id"),"TASK_NOT_FOUND");
-        for(int i=0;i<values.size();i++){var ref=values.get(i);owned(caller,resource(caller,ref.resource_id(),false));db.update("INSERT INTO agent_api_task_context(task_id,ordinal,resource_id,revision,sha256) VALUES(?,?,?,?,?)",task,i,ref.resource_id(),ref.revision(),ref.sha256());}
+        for(int i=0;i<values.size();i++){var ref=values.get(i);owned(caller,resource(caller,ref.resource_id(),false));if(versionedResources!=null){var snapshots=versionedResources.getIfAvailable();if(snapshots!=null)snapshots.authorizeBinding(caller,ref.resource_id());}db.update("INSERT INTO agent_api_task_context(task_id,ordinal,resource_id,revision,sha256) VALUES(?,?,?,?,?)",task,i,ref.resource_id(),ref.revision(),ref.sha256());}
     }
     public void bindWorkflow(ApiAccess.Principal caller,String workflow,List<Ref> input) {
         var values=refs(input);if(values.isEmpty())return;transaction();requireWorkflow(caller,workflow);

@@ -172,3 +172,7 @@ JAVA_HOME=/path/to/jdk21 mvn -B -Dgrpc.codegen.version=1.78.0 -Dfrontend.skip=tr
 Python 回归使用本地 HTTP fixture 验证 GET 采集、PR 区分、检查权限不足、head 变化、分页上限、重定向凭证隔离、跨进程去重及未知结果恢复。Java 回归启动真实中台 HTTP / DB / Worker，通过独立 Python 进程导入 Issue+PR、派发、澄清、再次执行及人工结束；模型是确定性 fixture，无真实模型费用，GitHub 没有任何写操作。
 
 协议依据：[GitHub Issues](https://docs.github.com/en/rest/issues/issues)、[Pull Requests](https://docs.github.com/en/rest/pulls/pulls)、[Reviews](https://docs.github.com/en/rest/pulls/reviews)。GitHub Issues 列表包含 PR，适配器依照 `pull_request` 字段区分两者。
+
+## 可选源码证据
+
+平台的[版本化资源](../../docs/versioned-resources.md)通过既有context_refs绑定任务。适配器只维护仓库到资源别名的业务映射，例如 `--resource-source apache/shenyu=source-a`；平台配置本地共享Git缓存、精确身份授权及只读读取，不把PR监听放进平台。需显式部署V64、开启资源功能、准备base/head提交并授予应用及Key的context:read/write。首版为PR分别附加base/head版本的少量文件摘录，Issue不猜测代码版本；默认仍为API证据模式。工具浏览需额外发布工具契约及授权，不自动开启。详细配置、API、容量和限制见上述方案。

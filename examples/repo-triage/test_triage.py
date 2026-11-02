@@ -17,6 +17,29 @@ def snapshot(number=12):
 
 
 class StateTest(unittest.TestCase):
+    def test_platform_source_references_preserve_pr_versions_and_immutable_operation_keys(self):
+        calls = []
+        class Api:
+            def request(self, method, path, body=None, idem=None):
+                calls.append((path, body, idem))
+                return {"context_ref": {"resource_id": body["version"][:8] + "-0000-0000-0000-000000000000", "revision": 1, "sha256": "f" * 64}, "deleted": False}
+        with tempfile.TemporaryDirectory() as directory, contextlib.closing(m.Store(Path(directory) / "inbox.sqlite")) as store:
+            payload = snapshot() | {"kind": "PR", "base_sha": "a" * 40, "head_sha": "b" * 40,
+                                    "files": [{"path": "new.py", "status": "added", "patch": "+new"}, {"path": "old.py", "status": "removed", "patch": "-old"}]}
+            row = {"repo": "example/project", "payload": m.encoded(payload), "event_key": "event"}
+            self.assertEqual([], m.Processor(store, Api()).source_refs(row))
+            processor = m.Processor(store, Api(), resource_sources={"example/project": "code"})
+            refs = processor.source_refs(row)
+            self.assertEqual(2, len(refs))
+            self.assertEqual(["old.py"], calls[0][1]["paths"])
+            self.assertEqual(["new.py"], calls[1][1]["paths"])
+            self.assertEqual("a" * 40, calls[0][1]["version"])
+            self.assertEqual("b" * 40, calls[1][1]["version"])
+            self.assertEqual(refs, processor.source_refs(row))
+            self.assertEqual(2, len(calls), "Replay uses persisted receipts without new API writes")
+            with self.assertRaises(ValueError):
+                processor.source_refs(row | {"payload": m.encoded(payload | {"head_sha": "main"})})
+
     def test_restart_dedup_revert_and_human_answer_do_not_create_poll_loop(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.sqlite"
