@@ -1,5 +1,7 @@
 package org.streamagent.infrastructure.observability;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.streamagent.domain.access.ApiAccess;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import java.util.*;
@@ -12,6 +14,7 @@ public class TaskTelemetry {
     }
     public record OutputPosition(long sequence,long firstOutputAt){}
     public record CompletionState(String runStatus,String resultValidation,boolean epochMatches){}
+    private static final ObjectMapper JSON=new ObjectMapper();
     private final JdbcTemplate db;
     private final ExecutionTelemetry telemetry;
     public TaskTelemetry(JdbcTemplate db,ExecutionTelemetry telemetry){this.db=db;this.telemetry=telemetry;}
@@ -23,10 +26,12 @@ public class TaskTelemetry {
         try {
             var rows=db.queryForList("""
                 SELECT r.trace_parent,r.session_id,r.created_at,r.execution_epoch,
-                       t.task_id,t.client_id,t.protocol_version,wa.work_id,wa.input_id AS work_input_id,wa.attempt_id AS work_attempt_id,w.workflow_id,w.node_id,w.node_kind,w.round_no,p.execution_mode,
+                       t.task_id,t.client_id,t.protocol_version,t.business_reference_json,s.tenant_id,s.user_id,bs.tenant_hash,bs.subject_hash,wa.work_id,wa.input_id AS work_input_id,wa.attempt_id AS work_attempt_id,w.workflow_id,w.node_id,w.node_kind,w.round_no,p.execution_mode,
                        (SELECT MAX(j.occurred_at) FROM agent_run_transition j
                         WHERE j.run_id=r.run_id AND j.kind='RUN' AND j.to_status='CREATED') AS queued_at
                 FROM agent_run r LEFT JOIN agent_api_task t ON t.run_id=r.run_id
+                LEFT JOIN agent_session s ON s.session_id=r.session_id
+                LEFT JOIN agent_api_session_scope bs ON bs.session_id=r.session_id AND bs.client_id=t.client_id
                 LEFT JOIN agent_work_attempt wa ON wa.task_id=t.task_id
                 LEFT JOIN agent_api_workflow_node w ON w.task_id=t.task_id
                 LEFT JOIN agent_api_workflow p ON p.workflow_id=w.workflow_id WHERE r.run_id=?
@@ -59,10 +64,32 @@ public class TaskTelemetry {
                 tags.put("workflow.round",row.get("round_no").toString());
                 tags.put("langfuse.observation.metadata.execution_mode",row.get("execution_mode").toString());
             }
+            businessCorrelation(row,tags);
             long created=((Number)row.get("created_at")).longValue();
             long queued=row.get("queued_at") instanceof Number value?value.longValue():created;
             return new Link((String)row.get("trace_parent"),tags,created,queued);
         }catch(RuntimeException unavailable){return emptyLink("");}
+    }
+    /** Only explicitly opted-in, bounded identifiers; never export arbitrary business references. */
+    private static void businessCorrelation(Map<String,Object> row,Map<String,String> tags) {
+        if(row.get("client_id")==null || !(row.get("business_reference_json") instanceof String reference))return;
+        try {
+            var node=JSON.readTree(reference);var id=node.path("correlation_id");
+            if(!id.isTextual() || !id.textValue().matches("[A-Za-z0-9_.:-]{1,128}"))return;
+            String correlation=id.textValue();
+            tags.put("business.correlation_id",correlation);
+            tags.put("langfuse.observation.metadata.business_correlation_id",correlation);
+            tags.put("langfuse.trace.metadata.business_correlation_id",correlation);
+            // Independent task traces form a session; never claim an invented parent/child relationship.
+            var scope=List.of(row.get("client_id").toString(),Objects.toString(row.get("tenant_hash"),Objects.toString(row.get("tenant_id"),"")),
+                Objects.toString(row.get("subject_hash"),Objects.toString(row.get("user_id"),"")),correlation);
+            tags.put("langfuse.session.id","business-"+ApiAccess.hash(JSON.writeValueAsString(scope)));
+            var step=node.path("step_id");
+            if(step.isTextual() && step.textValue().matches("[A-Za-z0-9_.:-]{1,128}")) {
+                tags.put("business.step_id",step.textValue());
+                tags.put("langfuse.observation.metadata.business_step_id",step.textValue());
+            }
+        }catch(java.io.IOException | RuntimeException ignored){/* Tracing never changes task execution. */}
     }
     public OutputPosition outputPosition(String runId,long epoch) {
         try {

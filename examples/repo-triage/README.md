@@ -370,3 +370,11 @@ python3 examples/repo-triage/triage.py --db data/repo-triage/inbox.sqlite \
 调度器每 60 秒运行 `sync-usage --limit 32`，分批同步主任务、分片及重试任务的 provider 用量。终态且用量完整的 Task 不再重复拉取；未完成和缺失用量会继续轮转。请求限流立即停止当前批次，随后退避重试，不放宽业务限流。首次历史回填可能需要多个周期。
 
 手动执行：`python3 triage.py --db /path/to/inbox.sqlite --env-file /path/to/adapter-env.json sync-usage --limit 32`。该命令不调用模型、不写 GitHub；失败保留上次有效缓存。完整性不足时，只能展示已知消耗，不能将其当作全量成本。
+
+### 审阅状态与链路定位
+
+工作台将队列状态和结论分别展示：`DONE` 表示执行完成，`PASS / NEEDS_CHANGES / INCONCLUSIVE` 表示审阅判定，不能将执行完成解释成自动批准。可以按三种结论筛选；等待人工补充的 PENDING 记录显示为“待补充”，不会算作正在运行。分片进度与 GitHub 发布状态仍独立显示。
+
+新事件的标准 Task 请求通过 `business_reference.correlation_id` 关联整个审阅事件，通过 `step_id` 区分分片、汇总和 final。在 Langfuse 的 observation metadata 中按 `business_correlation_id` 查找，再按 `business_step_id` 区分步骤；各 Task 是独立 Trace，归入同一隔离的业务 session。复用节点保留原 Task 的链路。旧派发请求不改写，不会为补充埋点重跑模型。
+
+调度日志中 `ALREADY_PUBLISHED` 表示已存在或刚核对成功的回执，`PUBLISHED` 才表示本轮新提交成功。用量同步会将平台 Retry-After 传给调度器，避免在长限流窗口内反复请求。

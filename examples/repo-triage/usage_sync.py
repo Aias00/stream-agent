@@ -20,7 +20,7 @@ def refresh(store, api, limit=32, clock=time.time):
         tasks.update(triage.event_task_ids(store, row['id']))
     synced = {r['task_id']: dict(r) for r in store.db.execute('SELECT * FROM usage_sync')}
     candidates = sorted((t for t in tasks if not synced.get(t, {}).get('final')), key=lambda t: (synced.get(t, {}).get('checked_at', 0), t))
-    counts = {'refreshed': 0, 'finalized': 0, 'failed': 0, 'remaining': len(candidates)}
+    counts = {'refreshed': 0, 'finalized': 0, 'failed': 0, 'remaining': len(candidates), 'retry_after': 0}
     for task in candidates[:limit]:
         final = False
         error = None
@@ -40,6 +40,9 @@ def refresh(store, api, limit=32, clock=time.time):
             # Retain the last valid snapshot; retry fairly without logging credentials or bodies.
             throttled = isinstance(failure, triage.RemoteError) and failure.status == 429
             error = 'RATE_LIMITED' if throttled else 'USAGE_REFRESH_FAILED'
+            delay = failure.retry_after if isinstance(failure, triage.RemoteError) else None
+            if type(delay) is int and 0 <= delay <= 10**12:
+                counts['retry_after'] = max(counts['retry_after'], delay)
             counts['failed'] += 1
         with store.db:
             store.db.execute('INSERT OR REPLACE INTO usage_sync VALUES(?,?,?,?)', (task, clock(), int(final), error))

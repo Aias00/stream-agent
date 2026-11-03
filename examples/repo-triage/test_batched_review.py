@@ -96,6 +96,30 @@ class BatchTest(unittest.TestCase):
             with self.assertRaises(triage.AdapterError):self.advance()
         doc=self.complete();self.assertTrue(doc['all_parts_passed'])
         self.assertEqual(self.api.calls,self.store.db.execute('SELECT COUNT(*) FROM review_nodes').fetchone()[0])
+    def test_old_lost_dispatch_intent_is_replayed_without_new_metadata(self):
+        self.api.lose=True
+        with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=plan()):
+            with self.assertRaises(triage.AdapterError):self.advance()
+        operation=self.store.db.execute("SELECT * FROM operations WHERE path='/api/v1/tasks'").fetchone()
+        body=json.loads(operation['body']);body['business_reference'].pop('correlation_id');body['business_reference'].pop('step_id')
+        with self.store.db:
+            self.store.db.execute('UPDATE operations SET body=?,fingerprint=? WHERE op_key=?',(triage.encoded(body),triage.digest(body),operation['op_key']))
+        self.complete()
+        restored=json.loads(self.store.db.execute('SELECT body FROM operations WHERE op_key=?',(operation['op_key'],)).fetchone()[0])
+        self.assertNotIn('correlation_id',restored['business_reference'])
+        self.assertEqual(self.api.calls,self.store.db.execute('SELECT COUNT(*) FROM review_nodes').fetchone()[0])
+
+    def test_fresh_partition_plan_persists_final_correlation_before_dispatching(self):
+        import correlation
+        with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=plan()):self.advance()
+        row=self.store.db.execute('SELECT * FROM events WHERE id=?',(self.row['id'],)).fetchone()
+        self.assertEqual('DISPATCHING',row['state'])
+        self.assertEqual(row['event_key'],correlation.final_reference(self.store,row)['correlation_id'])
+        for operation in self.store.db.execute("SELECT body FROM operations WHERE path='/api/v1/tasks'"):
+            reference=json.loads(operation['body'])['business_reference']
+            self.assertEqual(row['event_key'],reference['correlation_id'])
+            self.assertTrue(reference['step_id'].startswith('part-'))
+
     def test_one_inconclusive_partition_prevents_approval_even_if_final_claims_pass(self):
         with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=plan()):self.advance()
         next(iter(self.api.tasks.values()))['review_verdict']='INCONCLUSIVE'

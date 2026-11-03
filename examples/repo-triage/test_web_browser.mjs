@@ -98,3 +98,21 @@ test('verified merged PR is labelled and cannot be manually reviewed again',()=>
  await expect(page.getByRole('textbox',{name:'人工补充回答'})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'发布 Review'})).toBeDisabled();
 }));
+
+test('completed uncertain review has a separate verdict filter and pending human input is not running',()=>fixture(async(page,config)=>{
+ await page.route('**/reviews/api/items',async route=>{
+  const response=await route.fetch(),value=await response.json();
+  for(const item of value.items){
+   if(item.kind==='PR')item.latest.result.review_verdict='INCONCLUSIVE';
+   else {item.state='WAITING';item.latest.state='PENDING';item.latest.display_state='WAITING';}
+  }
+  await route.fulfill({response,json:value});
+ });
+ await page.locator('#access-key').fill(config.key);await page.getByRole('button',{name:'进入审阅工作台 →'}).click();
+ await expect(page.locator('#stats')).toContainText('另有 1 项等待人工补充');
+ await expect(page.locator('#stats')).toContainText('1 项结论不确定');
+ await page.locator('#state').selectOption('INCONCLUSIVE');await expect(page.locator('.item')).toHaveCount(1);
+ await expect(page.locator('.item')).toContainText('分析完成');await expect(page.locator('.item')).toContainText('结论不确定');
+ await page.locator('#state').selectOption('RUNNING');await expect(page.locator('.item')).toHaveCount(0);
+ await page.locator('#state').selectOption('WAITING');await expect(page.locator('.item')).toHaveCount(1);
+}));

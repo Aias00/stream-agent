@@ -162,6 +162,10 @@ class WebTest(unittest.TestCase):
         self.login();item=next(x for x in json.loads(self.call('/api/items')[1])['items'] if x['number']==13)
         self.assertEqual('WAITING',item['state']);self.assertEqual('PENDING',item['queue_state'])
         self.assertEqual('Which version?',item['latest']['blocking_question']['question'])
+        self.assertEqual('WAITING',item['latest']['display_state'])
+        with contextlib.closing(triage.Store(self.app.database)) as store:
+            store.diagnose(item['latest']['id'],'WAITING_INPUT')
+        self.assertEqual('WAITING',self.app.data(3)['latest']['display_state'])
 
     def test_static_csp_and_stale_publication_rejected(self):
         status,_,headers=self.call('/');self.assertEqual(200,status)

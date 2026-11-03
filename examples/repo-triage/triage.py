@@ -586,6 +586,8 @@ class Processor:
         if not task_id:
             task = {"capability_id": self.capability, "capability_version": self.version,
                     "input": {"text": text}, "business_reference": {"repository": row["repo"], "number": str(row["number"]), "event": row["event_key"]}}
+            import correlation
+            task["business_reference"].update(correlation.final_reference(self.store, row))
             refs = self.source_refs(row)
             if refs:
                 task["context_refs"] = refs
@@ -687,6 +689,14 @@ def aggregate_usage(ids,cached):
         known=sum(x['known_'+name] for x in values)
         result['known_'+name]=known;result[name]=known if complete else None
     return result
+
+
+def display_state(event):
+    if event.get('merged'):
+        return 'MERGED'
+    if event['state'] in ('PENDING', 'WAITING') and (event.get('blocking_question') or (event.get('diagnostic') or {}).get('code') == 'WAITING_INPUT'):
+        return 'WAITING'
+    return event['state']
 
 
 def status(store, api=None):
@@ -848,7 +858,7 @@ def main():
         elif args.command == "sync-usage":
             import usage_sync
             counts = usage_sync.refresh(store, api_from_env(), args.limit)
-            print(encoded({"usage_sync": counts, **({"error_code": "USAGE_REFRESH_INCOMPLETE"} if counts["failed"] else {})}))
+            print(encoded({"usage_sync": counts, **({"error_code": "USAGE_REFRESH_INCOMPLETE", "retry_after": counts["retry_after"]} if counts["failed"] else {})}))
             if counts["failed"]:
                 return 2
         elif args.command == "status":

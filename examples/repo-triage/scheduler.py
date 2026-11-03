@@ -105,7 +105,7 @@ def run_child(command, stop, timeout):
     except (ValueError, UnicodeError):
         return {"ok": False, "code": "CHILD_FAILED"}  # Never log arbitrary child output or model drafts.
     if child.returncode == 0:
-        counts = dict(collections.Counter(x.get("state", "UNKNOWN") for x in value)) if isinstance(value, list) else (value["usage_sync"] if "usage_sync" in value else {"new_events": value.get("new_events", 0)})
+        counts = dict(collections.Counter("ALREADY_PUBLISHED" if x.get("state")=="PUBLISHED" and x.get("replayed") else x.get("state", "UNKNOWN") for x in value)) if isinstance(value, list) else (value["usage_sync"] if "usage_sync" in value else {"new_events": value.get("new_events", 0)})
         return {"ok": True, "code": "OK", "counts": counts}
     errors = value if isinstance(value, list) else [value]
     retries = [x.get("retry_after") for x in errors if isinstance(x, dict)]

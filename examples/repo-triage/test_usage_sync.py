@@ -53,10 +53,11 @@ class UsageSyncTest(unittest.TestCase):
             calls=[]
             def request(method,path):
                 calls.append(path)
-                raise triage.RemoteError(429,'RATE_LIMITED',1)
+                raise triage.RemoteError(429,'RATE_LIMITED',300)
             api=SimpleNamespace(origin='http://test',headers={'X-Agent-Tenant':'team','X-Agent-Subject':'bot'},request=request)
             result=usage_sync.refresh(store,api)
             self.assertEqual(1,len(calls))
             self.assertEqual(3,result['remaining'])
             self.assertEqual(1,result['failed'])
+            self.assertEqual(300,result['retry_after'])
             self.assertEqual('RATE_LIMITED',store.db.execute('SELECT error_code FROM usage_sync').fetchone()[0])

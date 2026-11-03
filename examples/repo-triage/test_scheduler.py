@@ -110,6 +110,11 @@ class SchedulerTest(unittest.TestCase):
             m.tick(schedule, [("never", 1, ["unused"])], stop, 1, lambda *_: self.fail("Must not launch child"))
             self.assertEqual(0, schedule.db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0])
 
+    def test_publication_summary_separates_existing_receipts_from_new_publications(self):
+        script='import json; print(json.dumps([{"state":"PUBLISHED","replayed":True},{"state":"PUBLISHED"},{"state":"SKIPPED"}]))'
+        value=m.run_child([sys.executable,"-c",script],threading.Event(),5)
+        self.assertEqual({"ALREADY_PUBLISHED":1,"PUBLISHED":1,"SKIPPED":1},value["counts"])
+
     def test_child_summary_omits_results_and_preserves_rate_limit_hint(self):
         success = m.run_child([sys.executable, "-c", 'import json; print(json.dumps([{"state":"DONE","result":{"reply_draft":"PRIVATE"}}]))'], threading.Event(), 5)
         self.assertEqual({"DONE": 1}, success["counts"])

@@ -207,3 +207,34 @@ Provider 错误只导出固定状态说明和既有结构化诊断，错误响�
 最新构建与回归结果统一记录在[验证记录](validation.md)。本地测试和配置静态校验不代表真实 Langfuse 服务已联通、运行实例已升级或新版本容量已验收。
 
 基础指标和恢复审计继续由 [可观测性](observability.md) 与[任务状态审计](task-state-audit.md)承担。
+
+## 独立 Task 的业务关联
+
+外部应用可在现有 `business_reference` 中显式传入两个可选标识：
+
+```json
+{
+  "correlation_id": "review-event-123",
+  "step_id": "part-0"
+}
+```
+
+标识只接受 1–128 个 ASCII 字母、数字和 `_.:-`，不要放入凭证、用户信息或正文。未传入或不符合格式时，不创建业务分组；不改变任务执行、授权、请求幂等及结果校验。平台不会导出其余任意 `business_reference` 字段，也不会把这些高基数标识作为指标标签。
+
+Run 执行阶段及其模型等显式子观测中会包含：
+
+| 属性 | 含义 |
+|---|---|
+| `business.correlation_id` / metadata `business_correlation_id` | 业务方指定的执行组 |
+| `business.step_id` / metadata `business_step_id` | 当前任务步骤 |
+| `langfuse.session.id` | 持久应用身份、租户、主体和关联 ID 的 SHA-256 分组标识 |
+
+不同租户或主体即使使用相同关联 ID，也不会归入同一 Langfuse session。这个分组不是授权边界：Langfuse 项目的访问仍由该服务自身的权限配置管理。业务分组用于查找多条独立 Task Trace，不伪造父子调用关系；受理 HTTP span 不保证已携带业务分组，实际执行阶段为本轮保证的边界。Langfuse session/metadata 属性遵循[官方 OTEL 映射](https://langfuse.com/integrations/native/opentelemetry#important-propagating-trace-attributes-to-all-spans)。
+
+Repo Triage 在新审阅事件的各分片和最终任务中使用同一关联 ID；步骤为 `part-*`、汇总节点名或 `final`。原有未决派发意图保留原始请求，不为了补埋点更换幂等请求内容。复用的历史分片保留原 Task 和原 session，通过业务库中的 `reused_from`、Task ID 查找，不能当作新一轮又发生了一次模型调用。历史任务不回填虚构的 Trace。
+
+## Langfuse 维护轮询降噪
+
+两个 Langfuse Collector 模板新增 `filter/langfuse_maintenance`，仅过滤 `stream-agent` 服务中明确列出的成功调度 wrapper，例如 `task run-worker.poll` 和 `task output-log.project`。必须同时满足 outcome=SUCCESS、exception=none、非 ERROR 且无 `api.task_id`，才会被丢弃。错误、显式 `agent.*` 阶段、带任务标识、其他服务和未知名称均保留。
+
+使用 Tempo + Langfuse 的模板已拆为独立出口 pipeline：Tempo 保留完整 Trace，只有 Langfuse 出口应用过滤。Prometheus 的采集和指标不受影响。过滤使用[Collector 0.123.0 官方 filter processor](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.123.0/processor/filterprocessor/README.md)；配置经过同版本镜像 validate，并以 6 条合成 span 实际投递验证（过滤 1 条，保留 5 条）。过滤只作用于后续写入，不删除 Langfuse 已有数据，也不提供可靠事件账本或持久导出队列。
