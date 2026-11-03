@@ -81,6 +81,20 @@ test('expired evidence is visible and cannot be manually republished',()=>fixtur
  });
  await page.locator('#access-key').fill(config.key);await page.getByRole('button',{name:'进入审阅工作台 →'}).click();
  await page.getByRole('button').filter({hasText:'Review <img'}).click();
- await expect(page.locator('#detail')).toContainText('原始审阅证据已超过保留期限并清理');
+ await expect(page.locator('#detail')).toContainText('原始审阅证据已按合并状态或保留期限清理');
+ await expect(page.getByRole('button',{name:'发布 Review'})).toBeDisabled();
+}));
+
+
+test('verified merged PR is labelled and cannot be manually reviewed again',()=>fixture(async(page,config)=>{
+ await page.route('**/reviews/api/items/*',async route=>{
+  const response=await route.fetch();const item=await response.json();
+  for(const event of [...item.history,item.latest]){event.merged=true;event.blocking_question={attention_id:'old-question',question:'Need more context'};}
+  await route.fulfill({response,json:item});
+ });
+ await page.locator('#access-key').fill(config.key);await page.getByRole('button',{name:'进入审阅工作台 →'}).click();
+ await page.getByRole('button').filter({hasText:'Review <img'}).click();
+ await expect(page.locator('#detail')).toContainText('已合并');
+ await expect(page.getByRole('textbox',{name:'人工补充回答'})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'发布 Review'})).toBeDisabled();
 }));

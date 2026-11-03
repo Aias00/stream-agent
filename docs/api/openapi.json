@@ -1876,6 +1876,70 @@
           }
         }
       }
+    },
+    "/api/v1/context-resources/{resource_id}/history": {
+      "parameters": [
+        {
+          "name": "resource_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/BusinessTenant"
+        },
+        {
+          "$ref": "#/components/parameters/BusinessSubject"
+        }
+      ],
+      "delete": {
+        "operationId": "deleteContextResourceHistory",
+        "summary": "Owner explicitly ends evidence history after business completion",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scope": "context:write",
+        "description": "Requires prior body retirement and independently verifies all references, leases and unresolved business work. Ignores the normal retention delay. Preserves Task results and model usage. Repeated request after deletion returns404 CONTEXT_RESOURCE_NOT_FOUND; a generic missing route is not proof of deletion.",
+        "responses": {
+          "200": {
+            "description": "History deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "resource_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "history_expired": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "resource_id",
+                    "history_expired"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "CONTEXT_RESOURCE_NOT_FOUND, including after successful deletion; ownership remains private."
+          },
+          "409": {
+            "description": "CONTEXT_RESOURCE_BODY_RETAINED or CONTEXT_RESOURCE_IN_USE; history preserved."
+          }
+        }
+      }
     }
   },
   "components": {

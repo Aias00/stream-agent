@@ -53,6 +53,32 @@ class ContextHistoryRetentionTest {
             assertEquals(1,cleaner(f,"alpha").cleanup().deleted());
         }
     }
+    @Test void ownerCanEndHistoryEarlyAfterBusinessCompletionButNotWhileBodyIsRetained()throws Exception {
+        try(var f=new ApplicationTenantsTest.Fixture()){
+            var caller=f.caller("","");var resources=ContextResourcesTest.resources(f);
+            org.springframework.test.util.ReflectionTestUtils.setField(resources,"historyRetention",cleaner(f,"alpha"));
+            var ref=ContextResourcesTest.ref(resources.upload(caller,"source",ContextResourcesTest.text("evidence")));
+            assertEquals("CONTEXT_RESOURCE_BODY_RETAINED",assertThrows(ApiProblem.class,()->resources.forget(caller,ref.resource_id())).code);
+            String task=(String)f.tasks.submit(caller,"task",ContextResourcesTest.request(f,ref)).get("id");
+            var run=f.base.store.claim(f.run(task),"worker",60000);f.base.store.complete(run,"{\"answer\":\"ok\"}");
+            f.base.db.update("UPDATE agent_run SET lease_until=0 WHERE run_id=?",run.id());resources.release(caller,ref.resource_id());
+            assertEquals(0,cleaner(f,"alpha").cleanup().deleted(),"ordinary TTL has not elapsed");
+            assertEquals(true,resources.forget(caller,ref.resource_id()).get("history_expired"));
+            assertEquals(404,assertThrows(ApiProblem.class,()->resources.metadata(caller,ref.resource_id())).status);
+            assertEquals("VALIDATED",f.tasks.result(caller,task).get("validation"));
+        }
+    }
+    @Test void explicitStoppedBusinessWorkAllowsCleanupWithoutAReviewReport()throws Exception {
+        try(var f=new WorkItemsTest.Fixture("h2")){
+            var resources=ContextResourcesTest.resources(f);org.springframework.test.util.ReflectionTestUtils.setField(resources,"historyRetention",cleaner(f,"alpha"));
+            var ref=ContextResourcesTest.ref(resources.upload(f.caller,"source",ContextResourcesTest.text("evidence")));
+            String work=f.create("review"),input=f.append(work);var receipt=f.work.dispatch(f.caller,work,input,f.revision(work),ContextResourcesTest.request(f,ref));String task=f.task(receipt);
+            f.complete(task);f.base.db.update("UPDATE agent_run SET lease_until=0 WHERE run_id=(SELECT run_id FROM agent_api_task WHERE task_id=?)",task);resources.release(f.caller,ref.resource_id());
+            assertEquals("CONTEXT_RESOURCE_IN_USE",assertThrows(ApiProblem.class,()->resources.forget(f.caller,ref.resource_id())).code);
+            f.work.transition(f.caller,work,"stop",f.revision(work),"STOP","Business completed externally");
+            assertEquals(true,resources.forget(f.caller,ref.resource_id()).get("history_expired"));
+        }
+    }
     @Test void unexpiredEvidenceAndOtherApplicationsAreNotTouched()throws Exception {
         try(var f=new ApplicationTenantsTest.Fixture()){
             var caller=f.caller("","");var resources=ContextResourcesTest.resources(f);

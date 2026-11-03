@@ -305,7 +305,7 @@ class Store:
         if not old:raise ValueError("Missing application binding")
         value = json.loads(old["value"])
         if value["version"] == version:return value
-        if self.db.execute("SELECT 1 FROM events WHERE state='DISPATCHING' OR (task_id IS NOT NULL AND state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED')) LIMIT 1").fetchone():
+        if self.db.execute("SELECT 1 FROM events WHERE state='DISPATCHING' OR (task_id IS NOT NULL AND state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED','MERGED')) LIMIT 1").fetchone():
             raise ValueError("Finish accepted tasks before switching capability version")
         value["version"] = version
         with self.db:
@@ -501,13 +501,14 @@ class Processor:
     def process(self):
         outcomes = []
         if self.version=='5':
-            import context_lifecycle
+            import context_lifecycle,review_history,merged_lifecycle
+            merged_pairs=merged_lifecycle.maintain(self)
             context_lifecycle.maintain(self)
-            import review_history
-            review_history.cleanup(self.store)
+            forgotten=merged_lifecycle.forget_archived(self,merged_pairs)
+            review_history.cleanup(self.store,merged_pairs=merged_pairs,forgotten_resources=forgotten)
         if self.coalesce:self.store.coalesce_pending()
         # At most one event per item per invocation, so a hot PR cannot starve all other items.
-        rows = self.store.db.execute("SELECT i.*, e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number WHERE e.id=(SELECT x.id FROM events x WHERE x.repo=i.repo AND x.number=i.number AND x.state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED') ORDER BY (x.input_id IS NULL),x.id LIMIT 1) ORDER BY e.id").fetchall()
+        rows = self.store.db.execute("SELECT i.*, e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number WHERE e.id=(SELECT x.id FROM events x WHERE x.repo=i.repo AND x.number=i.number AND x.state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED','MERGED') ORDER BY (x.input_id IS NULL),x.id LIMIT 1) ORDER BY e.id").fetchall()
         for row in rows:
             try:
                 outcome = self.one(row)
@@ -524,6 +525,12 @@ class Processor:
 
     def one(self, row):
         item = f"{row['repo']}#{row['number']}"
+        if self.version=='5' and row['kind']=='PR':
+            import merged_lifecycle
+            if merged_lifecycle.merged(self.store,row['repo'],row['number']):
+                return {'item':item,'state':'MERGE_CLEANUP_PENDING'}
+            if json.loads(row['payload']).get('merged') is True:
+                return {'item':item,'state':'MERGE_VERIFICATION_PENDING'}
         work_id = row["work_id"]
         if not work_id:
             created = self.api.request("POST", ROOT, {"goal": f"Triage and follow up {row['kind']} {item}; produce evidence-based recommendations and questions. The model never writes GitHub; the business adapter may publish commit-bound reviews according to explicit verdict and evidence gates when enabled.", "deadline_seconds": 2592000}, row["create_key"])
@@ -633,7 +640,7 @@ class Processor:
                 raise ValueError("Expected open attention changed; refresh before answering")
             receipt = self.mutation(op_key, path + f"/attention/{attention[0]['attention_id']}/answer", {"expected_revision": view["revision"], "text": text})
         else:
-            if self.store.db.execute("SELECT COUNT(*) FROM events WHERE repo=? AND number=? AND state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED')", (repo, number)).fetchone()[0]:
+            if self.store.db.execute("SELECT COUNT(*) FROM events WHERE repo=? AND number=? AND state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED','MERGED')", (repo, number)).fetchone()[0]:
                 raise ValueError("Unprocessed collected events remain")
             latest = self.store.db.execute("SELECT state FROM events WHERE repo=? AND number=? ORDER BY id DESC LIMIT 1", (repo, number)).fetchone()
             if not latest or latest["state"] != "DONE":
@@ -687,6 +694,9 @@ def status(store, api=None):
             with store.db:
                 store.db.execute("INSERT OR REPLACE INTO task_usage VALUES(?,?)", (task_id, encoded(value)))
     diagnostics = {r["event_id"]: {"code": r["code"], "checked_at": r["checked_at"]} for r in store.db.execute("SELECT * FROM event_diagnostics")} if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_diagnostics'").fetchone() else {}
+    merged_pairs=set()
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_pr_lifecycle'").fetchone():
+        merged_pairs={(r['repo'],r['number']) for r in store.db.execute('SELECT repo,number FROM github_pr_lifecycle WHERE merged=1')}
     waiting = {}
     for row in rows:
         if row["state"] == "WAITING" and row["result"]:
@@ -717,7 +727,7 @@ def status(store, api=None):
         groups[(row["repo"], row["number"])].update(event_tasks[row["id"]])
     totals={item:aggregate_usage(ids,cached) for item,ids in groups.items()}
     import review_history
-    return [dict(row) | {"evidence_expired_at":review_history.expired(store,row["id"]), "result": json.loads(row["result"]) if row["result"] else None,
+    return [dict(row) | {"merged":(row["repo"],row["number"]) in merged_pairs, "evidence_expired_at":review_history.expired(store,row["id"]), "result": json.loads(row["result"]) if row["result"] else None,
                          "usage": cached.get(row["task_id"]),
                          "review_execution": executions.get(row["id"]),
                          "review_usage": aggregate_usage(event_tasks[row["id"]],cached) if row["id"] in executions else None,

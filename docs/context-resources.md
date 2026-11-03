@@ -159,3 +159,10 @@ V59 提供两个独立策略，时间均以数据库时钟核对：
 删除在同一事务内解除引用并删除证据元数据、版本索引和上传回执，不留下悬空外键。Task / Workflow 标记 `context_history_expired=true`；结论、结果、任务 ID 和模型用量保留，读取旧执行原文返回 `CONTEXT_HISTORY_EXPIRED`。旧资源元数据返回404。证据上传幂等窗口随证据过期结束，旧上传 key 此后可能创建新资源；已经受理 Task 的自身幂等语义保持不变。重新审阅需重新采集、上传证据。
 
 本策略针对证据历史，不自动删除业务结论或消耗记录。数据库备份及 Langfuse 等外部追踪系统须使用各自的保留政策。
+
+
+## 业务完成后提前删除历史
+
+`DELETE /api/v1/context-resources/{resource_id}/history` 需要原作用域的 `context:write`。它允许所有者显式结束保留期，200 返回 `resource_id` 和 `history_expired=true`。必须先归档释放正文；仍保留正文返回409 `CONTEXT_RESOURCE_BODY_RETAINED`；有活跃引用、租约或未完成业务工作返回409 `CONTEXT_RESOURCE_IN_USE`。显式 STOPPED 的 WorkItem 已结束业务，不再要求补发失去意义的报告，但模型 Run / Workflow 的终态和租约保护仍须通过。
+
+删除后资源返回404 `CONTEXT_RESOURCE_NOT_FOUND`，重复请求也返回该404；业务只有持有可信的原上传回执时才能将它视作删除响应丢失后的完成确认。路由不存在或普通404不等于清理成功。任务结论、消耗与原 Task 的幂等性不受影响。中台不解释 PR 等业务实体，由业务后端依据自己的生命周期决定何时调用。

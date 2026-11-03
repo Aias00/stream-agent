@@ -118,6 +118,21 @@ class ReviewTest(unittest.TestCase):
         value=self.publisher.publish('example/project',12)
         self.assertEqual('PUBLISHED',value['state']);self.assertEqual(1,self.github.posts)
 
+    def test_merge_receipt_reconciliation_never_posts_another_review(self):
+        self.github.lose_receipt=True
+        with self.assertRaises(RuntimeError):self.publisher.publish('example/project',12)
+        self.assertTrue(self.publisher.reconcile_closed('example/project',12))
+        self.assertEqual(1,self.github.posts)
+        self.assertEqual('PUBLISHED',self.store.db.execute('SELECT state FROM github_reviews').fetchone()[0])
+
+    def test_missing_merge_receipt_keeps_uncertain_intent(self):
+        self.github.lose_receipt=True
+        with self.assertRaises(RuntimeError):self.publisher.publish('example/project',12)
+        self.github.reviews.clear()
+        self.assertFalse(self.publisher.reconcile_closed('example/project',12))
+        self.assertEqual('SUBMITTING',self.store.db.execute('SELECT state FROM github_reviews').fetchone()[0])
+        self.assertEqual(1,self.github.posts)
+
     def test_new_unfinished_event_blocks_old_recommendation(self):
         self.payload['body'] = 'New input'
         self.store.enqueue(self.payload)

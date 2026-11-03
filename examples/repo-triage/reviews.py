@@ -47,6 +47,8 @@ class Publisher:
             raise ValueError('Latest event must have a validated completed recommendation')
         import review_history
         if review_history.expired(self.store,row['id']):return {'state':'SKIPPED','code':'EVIDENCE_HISTORY_EXPIRED'}
+        import merged_lifecycle
+        if merged_lifecycle.merged(self.store,repo,number):return {'state':'SKIPPED','code':'PR_MERGED'}
         snapshot = json.loads(row['payload'])
         result = triage.validate_result(json.loads(row['result']))
         sha = snapshot.get('head_sha', '')
@@ -133,6 +135,18 @@ class Publisher:
         else:
             raise ValueError('Review reconciliation budget exceeded; no write attempted')
         return None
+
+    def reconcile_closed(self, repo, number):
+        # A closed/merged PR still permits receipt lookup; never POST a new Review here.
+        pending=self.store.db.execute("SELECT d.* FROM github_review_deliveries d JOIN events e ON e.id=d.event_id WHERE e.repo=? AND e.number=? AND d.state='SUBMITTING'",(repo,number)).fetchall()
+        if not pending:return True
+        actor=self.github.request('GET','/user')['id']
+        for prior in pending:
+            if prior['author_id']!=actor:return False
+            found=self.find_review(f'/repos/{repo}/pulls/{number}',prior['body'],prior['commit_sha'],actor,prior['action'])
+            if not found:return False
+            self.record(prior['event_id'],prior['body'],prior['commit_sha'],actor,found,prior['action'])
+        return True
 
     def publish_one(self, repo, number, expected_event=None):
         latest = self.store.db.execute('SELECT id FROM events WHERE repo=? AND number=? ORDER BY id DESC LIMIT 1', (repo, number)).fetchone()

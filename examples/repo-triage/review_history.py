@@ -4,7 +4,7 @@ import os
 import time
 import triage
 
-SAFE = {'DONE','FAILED','ANSWERED','SUPERSEDED'}
+SAFE = {'DONE','FAILED','ANSWERED','SUPERSEDED','MERGED'}
 
 
 def expired(store,event_id):
@@ -13,7 +13,7 @@ def expired(store,event_id):
     return row['expired_at'] if row else None
 
 
-def cleanup(store,days=None,now=None,limit=8):
+def cleanup(store,days=None,now=None,limit=8,merged_pairs=None,forgotten_resources=None):
     days=int(os.environ.get('REPO_TRIAGE_EVIDENCE_RETENTION_DAYS','30')) if days is None else days
     if type(days) is not int or not 1<=days<=365:raise ValueError('Evidence retention must be 1..365 days')
     now=time.time() if now is None else now
@@ -36,12 +36,16 @@ def cleanup(store,days=None,now=None,limit=8):
     protected={(e['repo'],e['number']) for e in events if e['state'] not in SAFE}
     if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_review_deliveries'").fetchone():
         protected.update((r['repo'],r['number']) for r in store.db.execute("SELECT e.repo,e.number FROM github_review_deliveries d JOIN events e ON e.id=d.event_id WHERE d.state='SUBMITTING'"))
+    merged_pairs=merged_pairs or set();forgotten_resources=forgotten_resources or set()
     eligible=set()
     for event in events:
         ids=resources[event['id']]
         if not ids or expired(store,event['id']) or (event['repo'],event['number']) in protected:continue
         if any(not archives.get(resource) for resource in ids):continue
-        if max(archives[resource] for resource in ids)+days*86400<=now:eligible.add(event['id'])
+        pair=(event['repo'],event['number'])
+        if pair in merged_pairs:
+            if ids<=forgotten_resources:eligible.add(event['id'])
+        elif max(archives[resource] for resource in ids)+days*86400<=now:eligible.add(event['id'])
     owners={}
     for event_id,ids in resources.items():
         for resource in ids:owners.setdefault(resource,set()).add(event_id)
@@ -69,5 +73,7 @@ def cleanup(store,days=None,now=None,limit=8):
             for resource in ids:
                 store.db.execute('DELETE FROM operations WHERE op_key=?',('context.release.'+triage.digest(resource),))
                 store.db.execute('DELETE FROM context_archives WHERE resource_id=?',(resource,))
+                if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_history_forget'").fetchone():
+                    store.db.execute('DELETE FROM context_history_forget WHERE resource_id=?',(resource,))
         count+=len(group);groups+=1
     return count

@@ -5,7 +5,7 @@ import time
 import triage
 
 BATCH = 8
-TERMINAL = {'DONE','FAILED','WAITING','ANSWERED','SUPERSEDED'}
+TERMINAL = {'DONE','FAILED','WAITING','ANSWERED','SUPERSEDED','MERGED'}
 
 
 def initialize(store):

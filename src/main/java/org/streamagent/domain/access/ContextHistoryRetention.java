@@ -56,6 +56,11 @@ public final class ContextHistoryRetention {
         var args=new ArrayList<Object>(clients);args.add(cutoff);args.add(cursorAt);args.add(cursorAt);args.add(cursorId);args.add(batch);
         return db.queryForList("SELECT resource_id,client_id,purged_at FROM agent_api_context_resource WHERE client_id IN ("+in+") AND online_retained=FALSE AND body IS NULL AND purged_at>0 AND purged_at<=? AND (purged_at>? OR (purged_at=? AND resource_id>?)) ORDER BY purged_at,resource_id LIMIT ?",args.toArray());
     }
+    /** Explicit owner-requested deletion uses the same terminal/lease checks, without a TTL. */
+    public boolean forget(String client,String id) {
+        if(!TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("context history deletion requires admission transaction");
+        return expire(client,id,Long.MAX_VALUE);
+    }
     private boolean expire(String client,String id,long cutoff) {
         if(db.queryForList("SELECT tenant_id FROM agent_tenant_policy WHERE tenant_id=? FOR UPDATE SKIP LOCKED",String.class,ApiAccess.tenant(client)).isEmpty())return false;
         if(db.queryForList("SELECT client_id FROM agent_api_client WHERE client_id=? FOR UPDATE SKIP LOCKED",String.class,client).isEmpty())return false;
@@ -67,7 +72,7 @@ public final class ContextHistoryRetention {
         // A terminal model Task may still belong to an unresolved WorkItem question/recovery.
         long unresolved=db.queryForObject("""
             SELECT COUNT(*) FROM agent_api_task_context c JOIN agent_work_attempt a ON a.task_id=c.task_id
-            JOIN agent_work_item w ON w.work_id=a.work_id WHERE c.resource_id=? AND
+            JOIN agent_work_item w ON w.work_id=a.work_id WHERE c.resource_id=? AND w.status='OPEN' AND
             (EXISTS(SELECT 1 FROM agent_work_attention q WHERE q.work_id=w.work_id AND q.state='OPEN')
              OR EXISTS(SELECT 1 FROM agent_work_input i WHERE i.work_id=w.work_id AND i.state IN ('PENDING','RETURNED','DISPATCHED'))
              OR NOT EXISTS(SELECT 1 FROM agent_work_report r WHERE r.attempt_id=a.attempt_id))

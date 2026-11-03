@@ -126,7 +126,7 @@ class Application:
             latest = history[-1]
             publication = next((event['review'] for event in reversed(history) if event['review'] and event['snapshot'].get('head_sha') == latest['snapshot'].get('head_sha')), None)
             result.append({'repo': repo, 'number': number, 'kind': latest['kind'],
-                           'title': latest['snapshot']['title'], 'state': 'WAITING' if latest.get('blocking_question') and latest['state'] in ('PENDING','WAITING') else latest['state'], 'queue_state': latest['state'],
+                           'title': latest['snapshot']['title'], 'state': 'MERGED' if latest.get('merged') else 'WAITING' if latest.get('blocking_question') and latest['state'] in ('PENDING','WAITING') else latest['state'], 'queue_state': latest['state'],
                            'github_url': f'https://github.com/{repo}/{"pull" if latest["kind"] == "PR" else "issues"}/{number}',
                            'event_count': len(history), 'latest': latest, 'history': history, 'review': publication})
         if event_id is not None:

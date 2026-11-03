@@ -10,6 +10,7 @@ function node(tag, className, text) {
 }
 
 export function renderAnswer(event, submit) {
+  if (event.merged) return null;
   const question = event.blocking_question;
   if (!question) {
     const code = event.diagnostic?.code;

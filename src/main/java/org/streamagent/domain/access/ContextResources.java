@@ -130,6 +130,15 @@ public final class ContextResources {
             return metadata(resource(caller,id,false));
         });
     }
+    /** Business lifecycle completion may explicitly end history retention early. */
+    public Map<String,Object> forget(ApiAccess.Principal caller,String id) {
+        return governance.tenant(ApiAccess.tenant(caller.clientId()),()->{
+            access.requireKey(caller,"context:write");var row=resource(caller,id,true);
+            if(row.get("body")!=null)throw new ApiProblem(409,"CONTEXT_RESOURCE_BODY_RETAINED");
+            if(historyRetention==null || !historyRetention.forget(caller.clientId(),id))throw new ApiProblem(409,"CONTEXT_RESOURCE_IN_USE");
+            return Map.of("resource_id",id,"history_expired",true);
+        });
+    }
     public Map<String,Object> usage(ApiAccess.Principal caller) {
         return governance.tenant(ApiAccess.tenant(caller.clientId()),()->{
             access.requireKey(caller,"context:read");
