@@ -140,7 +140,10 @@ class Application:
         if not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', task):
             raise Problem(404, 'TASK_NOT_FOUND')
         with self.read_db() as db:
-            if not db.execute('SELECT 1 FROM events WHERE task_id=?', (task,)).fetchone():
+            known=db.execute('SELECT 1 FROM events WHERE task_id=?',(task,)).fetchone()
+            if not known and db.execute("SELECT 1 FROM sqlite_master WHERE name='review_node_attempts' AND type='table'").fetchone():
+                known=db.execute('SELECT 1 FROM review_node_attempts WHERE task_id=?',(task,)).fetchone()
+            if not known:
                 raise Problem(404, 'TASK_NOT_FOUND')
 
     def action(self, event_id, action, body=None):
@@ -150,12 +153,12 @@ class Application:
             if not row:
                 raise Problem(404, 'EVENT_NOT_FOUND')
             if action == 'usage':
-                if not row['task_id']:
-                    raise Problem(409, 'TASK_NOT_READY')
-                value = self.api.request('GET', '/api/v1/tasks/'+row['task_id']+'/usage')
-                triage.validate_usage(value, row['task_id'])
-                with store.db:
-                    store.db.execute('INSERT OR REPLACE INTO task_usage VALUES(?,?)', (row['task_id'], triage.encoded(value)))
+                task_ids=triage.event_task_ids(store,event_id)
+                if not task_ids:raise Problem(409,'TASK_NOT_READY')
+                for task_id in sorted(task_ids):
+                    value=self.api.request('GET','/api/v1/tasks/'+task_id+'/usage')
+                    triage.validate_usage(value,task_id)
+                    with store.db:store.db.execute('INSERT OR REPLACE INTO task_usage VALUES(?,?)',(task_id,triage.encoded(value)))
                 return value
             if action == 'answer':
                 body = body or {}

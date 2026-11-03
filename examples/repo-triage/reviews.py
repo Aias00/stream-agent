@@ -61,7 +61,13 @@ class Publisher:
             return {'state': 'SKIPPED', 'code': 'PR_CLOSED'}
         if (live.get('head') or {}).get('sha') != sha:
             return {'state': 'SKIPPED', 'code': 'HEAD_CHANGED'}
-        proposed, reason = approval.proposed(result, snapshot, approval.frozen_document(self.store,row))
+        evidence=approval.frozen_document(self.store,row)
+        if evidence and 'batch_review' in evidence:
+            import batched_review
+            evidence=batched_review.verified(self.store,row,evidence)
+            if evidence and evidence.get('base_sha')!=(live.get('base') or {}).get('sha'):
+                return {'state':'SKIPPED','code':'BASE_CHANGED'}
+        proposed, reason = approval.proposed(result, snapshot, evidence)
         action, gate = approval.live_gate(self.github,repo,sha,proposed,actor,live)
         if action != proposed:reason=gate
         with self.store.db:
@@ -97,6 +103,8 @@ class Publisher:
         current=self.github.request('GET',path)
         if current.get('state')!='open' or current.get('merged'):return {'state':'SKIPPED','code':'PR_CLOSED'}
         if (current.get('head') or {}).get('sha')!=sha:return {'state':'SKIPPED','code':'HEAD_CHANGED'}
+        if evidence and evidence.get('base_sha') and 'all_nodes_completed' in evidence and evidence['base_sha']!=(current.get('base') or {}).get('sha'):
+            return {'state':'SKIPPED','code':'BASE_CHANGED'}
         refreshed, _ = approval.live_gate(self.github,repo,sha,action,actor,current)
         if refreshed != action:return {'state':'SKIPPED','code':'REVIEW_ELIGIBILITY_CHANGED'}
         with self.store.db:
@@ -130,12 +138,12 @@ class Publisher:
             return {'state': 'SKIPPED', 'code': 'EVENT_SUPERSEDED', 'number': number}
         try:
             result = self.publish(repo, number) | {'number': number}
-            if self.refresh_on_change and result.get('code') == 'HEAD_CHANGED':
+            if self.refresh_on_change and result.get('code') in ('HEAD_CHANGED','BASE_CHANGED'):
                 ignored = {r['review_id']:r['author_id'] for r in self.store.db.execute("SELECT review_id,author_id FROM github_review_deliveries WHERE state='PUBLISHED'")}
                 collector = triage.GitHub(self.github, ignored_reviews=ignored)
                 snapshot = collector.snapshot(repo, collector.get(f'/repos/{repo}/issues/{number}'))
                 self.store.enqueue(snapshot)
-                self.store.reanalyze(repo, number, 'review-current-head-'+snapshot['head_sha'],
+                self.store.reanalyze(repo, number, 'review-current-head-'+triage.digest([snapshot['head_sha'],snapshot.get('base_sha')])[:40],
                                      'Refresh analysis for the observed current GitHub head before automatic Review publication. Preserve uncertainty and never claim unverified actions.')
                 result = {'number': number, 'state': 'REANALYSIS_QUEUED', 'code': 'HEAD_CHANGED'}
             return result

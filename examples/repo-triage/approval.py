@@ -97,6 +97,7 @@ def proposed(result, snapshot, evidence):
         return 'COMMENT','REVIEW_EVIDENCE_MISSING'
     if verdict == 'PASS':
         if result['blocking_findings']:return 'COMMENT','BLOCKING_FINDINGS_PRESENT'
+        if evidence.get('all_parts_passed') is False or evidence.get('all_nodes_completed') is False:return 'COMMENT','PARTITION_REVIEW_NOT_PASSED'
         if not evidence.get('complete_diff'):return 'COMMENT','INCOMPLETE_DIFF'
         if not evidence.get('ci',{}).get('passed'):return 'COMMENT','CI_NOT_PASSED'
         return 'APPROVE','EXPLICIT_PASS'

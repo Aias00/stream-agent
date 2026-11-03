@@ -56,3 +56,18 @@ test('automatic mode displays publication policy without a manual confirmation b
  await expect(page.locator('#detail')).toContainText('已启用自动提交');
  await expect(page.getByRole('button',{name:'发布 Review'})).toBeHidden();
 },{automatic:true}));
+
+
+test('partitioned review displays child progress, verdicts and aggregate usage',()=>fixture(async(page,config)=>{
+ await page.route('**/reviews/api/items/*',async route=>{
+  const response=await route.fetch();const item=await response.json();
+  for(const event of [...item.history,item.latest]){event.review_execution={total:7,completed:3,tasks:[{node:'part-0',level:0,task_id:event.task_id,state:'DONE',verdict:'PASS'}]};event.review_usage={tasks:8,complete:true,model_calls:8,missing_usage_calls:0,known_total_tokens:12500,total_tokens:12500,known_input_tokens:10000,input_tokens:10000,known_output_tokens:2500,output_tokens:2500};}
+  await route.fulfill({response,json:item});
+ });
+ await page.locator('#access-key').fill(config.key);await page.getByRole('button',{name:'进入审阅工作台 →'}).click();
+ await page.getByRole('button').filter({hasText:'Review <img'}).click();
+ await expect(page.locator('#detail')).toContainText('3/7 个分批或汇总任务已完成');
+ await expect(page.locator('#detail')).toContainText('part-0 · 分析完成 · 审阅通过');
+ await expect(page.getByRole('button',{name:'查看执行过程'})).toBeVisible();
+ await expect(page.locator('#detail .usage-cell strong').nth(2)).toHaveText('12,500');
+}));

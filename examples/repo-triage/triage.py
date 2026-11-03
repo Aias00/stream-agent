@@ -439,7 +439,7 @@ class Processor:
         self.publisher = publisher
 
     def source_refs(self, row):
-        if self.version == "4" and row["kind"] == "PR":
+        if self.version in ("4", "5") and row["kind"] == "PR":
             import approval
             from reviews import github_from_env
             key = row["event_key"] + ".review-evidence"
@@ -528,14 +528,35 @@ class Processor:
         path = ROOT + "/" + work_id
         view = self.api.request("GET", path)
         if view["stage"] == "EXPIRED" or view["status"] == "STOPPED":
+            if self.version == '5' and row['kind']=='PR':
+                import batched_review
+                batched_review.cancel(self,row)
             return {"item": item, "state": "OPERATOR_REQUIRED", "work_id": work_id, "reason": view["stage"]}
         if any(a["state"] == "OPEN" for a in view["attention"]) and not row["report_body"]:
             return {"item": item, "state": "WAITING_INPUT", "work_id": work_id}
         if view["status"] == "ENDED":
             self.mutation(row["event_key"] + ".resume", path + "/transitions", {"expected_revision": view["revision"], "action": "RESUME", "reason": "New collected repository update"})
             view = self.api.request("GET", path)
+        if self.version == "5" and row['kind'] == "PR" and not row['task_id']:
+            import batched_review
+            try:
+                document = batched_review.advance(self,row)
+            except AdapterError as error:
+                if error.code!='REVIEW_HEAD_CHANGED':raise
+                from reviews import github_from_env
+                collector=GitHub(github_from_env(),ignored_reviews=ignored_review_ids(self.store))
+                snapshot=collector.snapshot(row['repo'],collector.get(f"/repos/{row['repo']}/issues/{row['number']}"))
+                self.store.enqueue(snapshot)
+                self.store.update(row['id'],state='SUPERSEDED')
+                return {'item':item,'state':'REANALYSIS_QUEUED','reason':'HEAD_CHANGED'}
+            if document is None:
+                return {'item':item,'state':'RUNNING','work_id':row['work_id'],'review_phase':'PARTITIONS'}
+            key=row['event_key']+'.review-evidence'
+            previous=self.store.db.execute('SELECT body FROM operations WHERE op_key=?',(key,)).fetchone()
+            body=json.loads(previous['body']) if previous else {'name':'PR cross-file review','media_type':'text/plain','text':encoded(document)}
+            self.mutation(key,'/api/v1/context-resources',body)
         snapshot = json.loads(row["payload"])
-        text = ("Review " + row["repo"] + "#" + str(row["number"]) + " at " + snapshot.get("head_sha", "") + ". Inspect the frozen review evidence attachment. Return an explicit verdict; incomplete evidence must be INCONCLUSIVE.") if self.version == "4" and row["kind"] == "PR" else task_text(snapshot)
+        text = ("Review " + row["repo"] + "#" + str(row["number"]) + " at " + snapshot.get("head_sha", "") + ". Inspect the frozen review evidence attachment and its scope. Return an explicit verdict; incomplete evidence must be INCONCLUSIVE.") if self.version in ("4", "5") and row["kind"] == "PR" else task_text(snapshot)
         input_id = row["input_id"]
         if not input_id:
             receipt = self.api.request("POST", path + "/inputs", {"expected_revision": view["revision"], "text": text}, row["event_key"])
@@ -631,9 +652,28 @@ def ignored_review_ids(store):
     return {r['review_id']:r['author_id'] for r in store.db.execute("SELECT review_id,author_id FROM "+table+" WHERE state='PUBLISHED'")}
 
 
+def event_task_ids(store, event_id):
+    tasks={r['task_id'] for r in store.db.execute('SELECT task_id FROM events WHERE id=?',(event_id,)) if r['task_id']}
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='review_node_attempts' AND type='table'").fetchone():
+        tasks.update(r['task_id'] for r in store.db.execute('SELECT task_id FROM review_node_attempts WHERE event_id=?',(event_id,)))
+    return tasks
+
+
+def aggregate_usage(ids,cached):
+    values=[cached[x] for x in ids if x in cached]
+    complete=bool(ids) and len(values)==len(ids) and all(x['complete'] for x in values)
+    result={'tasks':len(ids),'unavailable_tasks':len(ids)-len(values),'complete':complete,
+            'model_calls':sum(x['model_calls'] for x in values),'missing_usage_calls':sum(x['missing_usage_calls'] for x in values)}
+    for name in ('input_tokens','output_tokens','total_tokens'):
+        known=sum(x['known_'+name] for x in values)
+        result['known_'+name]=known;result[name]=known if complete else None
+    return result
+
+
 def status(store, api=None):
     rows = store.db.execute("SELECT e.id,e.repo,e.number,i.kind,i.work_id,e.state,e.task_id,e.attention_id,e.result FROM events e JOIN items i ON e.repo=i.repo AND e.number=i.number ORDER BY e.id").fetchall()
-    task_ids = {r["task_id"] for r in rows if r["task_id"]}
+    event_tasks={r["id"]:event_task_ids(store,r["id"]) for r in rows}
+    task_ids = set().union(*event_tasks.values()) if rows else set()
     if api is not None:
         # Do not overwrite a good cached snapshot with a fabricated zero on failure.
         for task_id in sorted(task_ids):
@@ -660,25 +700,21 @@ def status(store, api=None):
         for r in store.db.execute("SELECT * FROM github_review_policy"):
             policies[r['event_id']]={k:r[k] for k in ('proposed','effective','reason')}
             if r['event_id'] in reviews:reviews[r['event_id']]['policy']=policies[r['event_id']]
+    executions={}
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_nodes'").fetchone():
+        for node in store.db.execute('SELECT event_id,node,level,task_id,state,result,reused_from FROM review_nodes ORDER BY level,node'):
+            value=executions.setdefault(node['event_id'],{'total':0,'completed':0,'tasks':[]})
+            value['total']+=1;value['completed']+=int(node['state']=='DONE')
+            value['tasks'].append({k:node[k] for k in ('node','level','task_id','state','reused_from')} | {'verdict':json.loads(node['result']).get('review_verdict') if node['result'] else None})
     groups = {}
     for row in rows:
         groups.setdefault((row["repo"], row["number"]), set())
-        if row["task_id"]:
-            groups[(row["repo"], row["number"])].add(row["task_id"])
-    totals = {}
-    for item, ids in groups.items():
-        values = [cached[x] for x in ids if x in cached]
-        complete = bool(ids) and len(values) == len(ids) and all(x["complete"] for x in values)
-        total = {"tasks": len(ids), "unavailable_tasks": len(ids) - len(values), "complete": complete,
-                 "model_calls": sum(x["model_calls"] for x in values),
-                 "missing_usage_calls": sum(x["missing_usage_calls"] for x in values)}
-        for name in ("input_tokens", "output_tokens", "total_tokens"):
-            known = sum(x["known_" + name] for x in values)
-            total["known_" + name] = known
-            total[name] = known if complete else None
-        totals[item] = total
+        groups[(row["repo"], row["number"])].update(event_tasks[row["id"]])
+    totals={item:aggregate_usage(ids,cached) for item,ids in groups.items()}
     return [dict(row) | {"result": json.loads(row["result"]) if row["result"] else None,
                          "usage": cached.get(row["task_id"]),
+                         "review_execution": executions.get(row["id"]),
+                         "review_usage": aggregate_usage(event_tasks[row["id"]],cached) if row["id"] in executions else None,
                          "item_usage": totals[(row["repo"], row["number"])],
                          "review": reviews.get(row["id"]), "review_policy": policies.get(row["id"]), "diagnostic": diagnostics.get(row["id"]),
                          "blocking_question": waiting.get((row["repo"], row["number"]))} for row in rows]

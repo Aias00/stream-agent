@@ -1,0 +1,159 @@
+{
+  "id": "repo.triage",
+  "version": "5",
+  "agentId": "repo-triage",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "text": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 3000
+      }
+    },
+    "required": [
+      "text"
+    ]
+  },
+  "deadlineSeconds": 120,
+  "resultSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "summary": {
+        "type": "string",
+        "maxLength": 350
+      },
+      "question": {
+        "type": "string",
+        "maxLength": 500
+      },
+      "reply_draft": {
+        "type": "string",
+        "maxLength": 350
+      },
+      "category": {
+        "type": "string",
+        "enum": [
+          "BUG",
+          "FEATURE",
+          "QUESTION",
+          "MAINTENANCE",
+          "SECURITY"
+        ]
+      },
+      "priority": {
+        "type": "string",
+        "enum": [
+          "P0",
+          "P1",
+          "P2",
+          "P3"
+        ]
+      },
+      "decision": {
+        "type": "string",
+        "enum": [
+          "NEEDS_INPUT",
+          "RECOMMENDATION"
+        ]
+      },
+      "next_steps": {
+        "type": "array",
+        "maxItems": 3,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        }
+      },
+      "evidence": {
+        "type": "array",
+        "maxItems": 3,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        }
+      },
+      "review_verdict": {
+        "type": "string",
+        "enum": [
+          "PASS",
+          "NEEDS_CHANGES",
+          "INCONCLUSIVE"
+        ]
+      },
+      "review_reason": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 250
+      },
+      "reviewed_head": {
+        "type": "string",
+        "maxLength": 64
+      },
+      "blocking_findings": {
+        "type": "array",
+        "maxItems": 4,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 250
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "side": {
+              "type": "string",
+              "enum": [
+                "LEFT",
+                "RIGHT"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "HIGH",
+                "CRITICAL"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "required": [
+            "path",
+            "line",
+            "side",
+            "severity",
+            "message"
+          ]
+        }
+      }
+    },
+    "required": [
+      "summary",
+      "question",
+      "reply_draft",
+      "category",
+      "priority",
+      "decision",
+      "next_steps",
+      "evidence",
+      "review_verdict",
+      "review_reason",
+      "reviewed_head",
+      "blocking_findings"
+    ]
+  },
+  "executionProfileId": "repo-triage"
+}

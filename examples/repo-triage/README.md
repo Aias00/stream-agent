@@ -2,7 +2,7 @@
 
 这是独立业务适配器示例：GitHub 快照、处理进度和去重记录保存在本地 SQLite，中台只接收标准 WorkItem/Input/Task 命令。不在执行内核新增 GitHub 实体。业务服务使用 Python 3 标准库；可选 `gh` 用于读取已有 GitHub 凭证及原生 REST 传输。安装 `gh` 时自动采用原生客户端，否则回退到标准库 HTTP。两者使用同一凭证和协议。
 
-已覆盖：收集 Issue、PR、讨论、评审、行内评论、文件补丁片段和检查状态；持久去重；模型分类、优先级、证据、建议和回复草稿；人工澄清与续办；人工验收后结束工作项。当前本机已启用 PR Review 自动回写，v4 将明确通过的审阅自动提交为绑定 commit 的 `APPROVE`，已验证的阻断问题提交 `REQUEST_CHANGES`，证据不足提交 `COMMENT`；不修改代码、打标签、关闭或合并。回写由业务适配器执行，中台模型不持有 GitHub 写凭证。
+已覆盖：收集 Issue、PR、讨论、评审、行内评论、文件补丁片段和检查状态；持久去重；模型分类、优先级、证据、建议和回复草稿；人工澄清与续办；人工验收后结束工作项。当前本机已启用 PR Review 自动回写，v5 将完整分批审阅后明确通过的结论自动提交为绑定 commit 的 `APPROVE`，已验证的阻断问题提交 `REQUEST_CHANGES`，证据不足提交 `COMMENT`；不修改代码、打标签、关闭或合并。回写由业务适配器执行，中台模型不持有 GitHub 写凭证。
 
 ## 审阅业务页面
 
@@ -228,11 +228,19 @@ Python 回归使用本地 HTTP fixture 验证 GET 采集、PR 区分、检查权
 
 分析结果可通过 GitHub Reviews API 提交为正式 Review（`APPROVE` / `REQUEST_CHANGES` / `COMMENT`）。凭证需要目标仓库的 **Pull requests: write** 权限；能读取公开仓库并不代表能提交 Review。API 依据：[创建 Review](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)。
 
+v5 使用持久化的分批审阅，不因 PR 总差异超过单次上下文就直接降级。先固定当前 head/base 和分页收集的全部文件差异，优先按整文件分组；超大文件优先按完整 hunk 拆分，必要时继续分片并提供相邻片段上下文。原始 diff 不截断，所有文件 / hunk 的覆盖关系存入 `review_plans` 和 `review_nodes`，提交前重新核对覆盖清单，防止遗漏分片却批准。
+
+每个分批任务使用标准 `/api/v1/tasks` 和 context resource，不在中台内核增加 GitHub 模型。同一 PR 同时最多2个分批执行；Task 与附件都有持久幂等键，响应丢失或适配器重启后续跑。head/base、CI 和完整分片文档完全相同的已验证 PASS 可复用，保留来源事件；失败或不明确的结果不当作通过缓存。执行失败或结果非法会显式重试一次，仍失败则保留任务 ID 并形成 INCONCLUSIVE，不假装已完成审阅。所有分片完成后生成跨文件综合审阅；总结超过预算时递归创建持久化汇总节点，最终 WorkItem 关联的 Task 形成整份 PR 的结论。原始差异、分片和中间汇总都保留，最终摘要不会冒充原始代码证据。
+
+v5 分片按实际 UTF-8 字节及模型 HTTP JSON 再转义后的大小计入10000预算，专用配置仍为16000字符，给冻结的提示词、结果 Schema、身份和上下文封装留出余量；Diff 以纯文本写入附件，避免嵌套 JSON 多余转义。这只是单次调用的窗口，不是整个 PR 的大小限制。`PARTITION` 的 PASS 仅指该分片；最终批准还需全部分片和汇总完成且均通过，最终跨文件审阅 PASS，CI / SHA / GitHub 发布门禁通过。不能用最终模型一句“通过”覆盖未完成、失败或未解决的子审阅。二进制 / API 缺失或截断的真实证据缺口、实际执行失败和具体未解决的正确性问题仍会明确披露，不自动批准。
+
+业务页面显示分批和汇总节点进度，可订阅每个子任务的 SSE；本次审阅和 PR 累计用量包含全部子任务、明确重试以及最终 Task，避免只统计最后的总结调用。工作项停止或过期时会核对未知提交结果并取消子任务。历史 v4 单次审阅保持可追溯，不原地改写。
+
 v4 使用标准 context resource 固定审阅证据，保存完整差异及 CI 快照（附件编码预算7000字符，预留16000字符上下文中的指令和 Schema 空间）。缺失、二进制、截断、超过100文件或超过预算的差异明确标记为不完整，不准批准。输出增加 `review_verdict`、`review_reason`、`reviewed_head` 和 `blocking_findings`；旧版 `RECOMMENDATION` 仅表示形成建议，仍为 COMMENT，不当作 PASS。
 
 APPROVE 必须同时满足：PASS、无阻断发现、完整差异、冻结与实时 CI 均通过、分析 SHA 匹配当前 HEAD、非草稿、非本人 PR、GitHub 确认可合并。没有 CI 或 CI 状态未知时保留 COMMENT；`mergeable_state=blocked` 不直接判失败，因为可能只是等待评审。REQUEST_CHANGES 的每个发现必须能定位到提供的 diff 行。模型没有执行本地测试，Review 会披露此限制。旧 COMMENT 不阻断同 commit 后续明确通过的 APPROVE，但不会自动把历史建议改成通过。
 
-已有部署先等待已受理任务结束、保留原发布版本，通过管理 API 发布新 Agent 快照 / 能力版本并保留已有 grants、增加 repo.triage@4，随后 `use-version --version 4` 并更新 scheduler 参数；bootstrap 遇到 Agent 漂移会拒绝覆盖，不能拿新模板强写旧定义。
+已有部署先等待已受理任务结束、保留原发布版本，通过管理 API 发布新 Agent 快照 / 能力版本并保留已有 grants、增加 repo.triage@5，随后 `use-version --version 5` 并更新 scheduler 参数；bootstrap 遇到 Agent 漂移会拒绝覆盖，不能拿新模板强写旧定义。
 
 先对指定 PR 发布最新已校验建议：
 
@@ -267,24 +275,24 @@ python3 examples/repo-triage/triage.py \
 
 - `usage`：该 Task 对应 Run 的调用数、缺失调用数、已知输入/输出/总 token。包括同一 Run 内的多轮、重试及不同执行 epoch 的持久化模型调用；不把预留额度当消耗，也不将其他 Workflow 节点的独立 Task 隐式算入。
 - `item_usage`：该 PR/Issue 的所有本地事件关联 Task 的累计用量，包含失败任务，按 task_id 去重。未刷新任务数为 `unavailable_tasks`；这是本地适配器收集范围的累计，不代表 GitHub 仓库全部历史。
-- `review`：该事件对应的发布状态、Review ID 和链接；向 GitHub 发布本身不消耗模型 token。单次 Review 的模型用量取其关联事件的 `usage`。
+- `review`：该事件对应的发布状态、Review ID 和链接；向 GitHub 发布本身不消耗模型 token。单次总结 Task 用量取 `usage`；v5 完整审阅用量取 `review_usage`，包含分批、汇总、明确重试和最终 Task，复用任务在 PR 累计中按 task_id 去重。
 
 任务尚未终止或有模型调用缺失 usage 时，`complete=false`，`input_tokens`、`output_tokens`、`total_tokens` 均为 null；`known_*` 仅表示已返回的实际用量。累计用量只在全部已关联任务快照完整时给出完整总量，否则保留已知合计和缺失计数。用量由上游报告，不是财务账单；Langfuse 导出丢失或采样不影响此处数据库统计。
 
 
 ## 执行阻塞修复与版本策略
 
-推荐新部署通过 `bootstrap.py --version 4` 注册 `agent-v4.json`、`execution-profile.json` 和 `capability-v4.json`。v1 的3000输出 token 容易被推理模型耗尽；v2 将上限设为8000，保留每 Run 24000 token 的总预算，并要求简短摘要、回复及最多3条证据 / 建议。不会放宽模型完成和结果Schema校验，也不会把被截断的输出当成成功。这里的版本号是 `repo.triage` 业务能力版本，仍使用 `/api/v1` Task 协议，不是切换到另一套协议。v3在同一简洁输出策略上绑定专用执行配置：首帧等待60秒、帧间空闲60秒、生成总期限90秒、Task期限120秒，避免免费模型路由偶发停顿被默认15秒等待提前终止。它不影响 Food / Interview 的执行配置。v1 / v2模板用于旧版兼容，已发布版本不会原地覆盖。
+推荐新部署通过 `bootstrap.py --version 5` 注册 `agent-v5.json`、`execution-profile.json` 和 `capability-v5.json`。v1 的3000输出 token 容易被推理模型耗尽；v2 将上限设为8000，保留每 Run 24000 token 的总预算，并要求简短摘要、回复及最多3条证据 / 建议。不会放宽模型完成和结果Schema校验，也不会把被截断的输出当成成功。这里的版本号是 `repo.triage` 业务能力版本，仍使用 `/api/v1` Task 协议，不是切换到另一套协议。v3在同一简洁输出策略上绑定专用执行配置：首帧等待60秒、帧间空闲60秒、生成总期限90秒、Task期限120秒，避免免费模型路由偶发停顿被默认15秒等待提前终止。它不影响 Food / Interview 的执行配置。v1 / v2模板用于旧版兼容，已发布版本不会原地覆盖。
 
 已有部署需明确执行：备份业务 SQLite 和 Agent 配置 → 在管理端按 revision 更新专用 Agent → 登记专用执行配置并发布不可变 `repo.triage@3` → 为现有应用增加新版本 grant、保留旧版本 → 等待已接受任务结束后切换适配器。应用 Key 不需要轮换，旧 Task 和结果仍绑定原定义。`bootstrap` 仍拒绝静默覆盖已有漂移配置，不把它当作自动升级器。
 
 ```bash
 python3 examples/repo-triage/triage.py \
   --env-file data/repo-triage/adapter-env.json \
-  --db data/repo-triage/inbox.sqlite use-version --version 4
+  --db data/repo-triage/inbox.sqlite use-version --version 5
 
 python3 examples/repo-triage/scheduler.py \
-  --env-file data/repo-triage/adapter-env.json --version 4 --publish-reviews \
+  --env-file data/repo-triage/adapter-env.json --version 5 --publish-reviews \
   --repo apache/shenyu --repo-latest-items apache/shenyu=5 \
   --resource-source apache/shenyu=shenyu-source \
   --source-cache apache/shenyu=/absolute/bare/cache/shenyu.git \
