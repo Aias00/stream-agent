@@ -37,6 +37,7 @@ public class ApplicationTenants {
         }
     }
     private static final ObjectMapper JSON=new ObjectMapper();
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.TokenBudgetPolicy tokenBudgetPolicy;
     private final JdbcTemplate db;
     private final TenantGovernance governance;
     private final AdminAudit audit;
@@ -201,12 +202,13 @@ public class ApplicationTenants {
         if(tokens<1)throw new IllegalArgumentException("invalid business token reservation");
         var caller=sessionPrincipal(sessionId);if(caller==null)return;transactionRequired();var policy=get(caller.clientId());
         var date=Instant.ofEpochMilli(now).atZone(ZoneOffset.UTC).toLocalDate();String day="d:"+date,month="m:"+date.toString().substring(0,7);
-        reservePeriod(caller,"",day,policy.tenant().dailyTokens(),tokens);reservePeriod(caller,"",month,policy.tenant().monthlyTokens(),tokens);
-        String subject=hash(caller.businessSubject());reservePeriod(caller,subject,day,policy.subject().dailyTokens(),tokens);reservePeriod(caller,subject,month,policy.subject().monthlyTokens(),tokens);
+        boolean enforce=tokenBudgetPolicy==null || !tokenBudgetPolicy.observeOnlyClient(caller.clientId());
+        reservePeriod(caller,"",day,policy.tenant().dailyTokens(),tokens,enforce);reservePeriod(caller,"",month,policy.tenant().monthlyTokens(),tokens,enforce);
+        String subject=hash(caller.businessSubject());reservePeriod(caller,subject,day,policy.subject().dailyTokens(),tokens,enforce);reservePeriod(caller,subject,month,policy.subject().monthlyTokens(),tokens,enforce);
     }
-    private void reservePeriod(ApiAccess.Principal caller,String subject,String period,long limit,long tokens) {
+    private void reservePeriod(ApiAccess.Principal caller,String subject,String period,long limit,long tokens,boolean enforce) {
         String tenant=hash(caller.businessTenant());var rows=db.queryForList("SELECT reserved_tokens FROM agent_api_business_usage WHERE client_id=? AND tenant_hash=? AND subject_hash=? AND period_key=?",Long.class,caller.clientId(),tenant,subject,period);
-        long used=rows.isEmpty()?0:rows.getFirst();if(tokens>limit-used)throw new TenantGovernance.Limited();
+        long used=rows.isEmpty()?0:rows.getFirst();if(enforce && tokens>limit-used)throw new TenantGovernance.Limited();
         if(rows.isEmpty())db.update("INSERT INTO agent_api_business_usage(client_id,tenant_hash,subject_hash,period_key,reserved_tokens) VALUES(?,?,?,?,?)",caller.clientId(),tenant,subject,period,tokens);
         else db.update("UPDATE agent_api_business_usage SET reserved_tokens=reserved_tokens+? WHERE client_id=? AND tenant_hash=? AND subject_hash=? AND period_key=?",tokens,caller.clientId(),tenant,subject,period);
     }

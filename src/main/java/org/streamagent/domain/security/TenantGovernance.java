@@ -19,6 +19,7 @@ public class TenantGovernance {
     public record Resources(int maxConnections,int maxRunningRuns) {
         public Resources {if(maxConnections<1 || maxConnections>100000 || maxRunningRuns<1 || maxRunningRuns>10000)throw new IllegalArgumentException("invalid tenant resources");}
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private TokenBudgetPolicy tokenBudgetPolicy;
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final String renewalLock;
@@ -170,15 +171,16 @@ public class TenantGovernance {
         if(!enabled)return;if(tokens<1)throw new IllegalArgumentException("invalid token reservation");
         String tenant=db.queryForObject("SELECT tenant_id FROM agent_session WHERE session_id=?",String.class,session);
         var policy=policy(tenant);var date=Instant.ofEpochMilli(now).atZone(ZoneOffset.UTC).toLocalDate();
-        reservePeriod(tenant,"d:"+date,policy.dailyTokens(),tokens);
-        reservePeriod(tenant,"m:"+date.toString().substring(0,7),policy.monthlyTokens(),tokens);
+        boolean enforce=tokenBudgetPolicy==null || !tokenBudgetPolicy.observeOnlySession(session);
+        reservePeriod(tenant,"d:"+date,policy.dailyTokens(),tokens,enforce);
+        reservePeriod(tenant,"m:"+date.toString().substring(0,7),policy.monthlyTokens(),tokens,enforce);
         var service=applicationTenants==null?null:applicationTenants.getIfAvailable();
         if(service!=null)service.reserve(session,tokens,now);
     }
-    private void reservePeriod(String tenant,String period,long limit,long tokens) {
+    private void reservePeriod(String tenant,String period,long limit,long tokens,boolean enforce) {
         var rows=db.queryForList("SELECT reserved_tokens FROM agent_tenant_usage WHERE tenant_id=? AND period_key=?",tenant,period);
         long used=rows.isEmpty()?0:((Number)rows.getFirst().get("reserved_tokens")).longValue();
-        if(tokens>limit-used)throw new Limited();
+        if(enforce && tokens>limit-used)throw new Limited();
         if(rows.isEmpty())db.update("INSERT INTO agent_tenant_usage(tenant_id,period_key,reserved_tokens) VALUES(?,?,?)",tenant,period,tokens);
         else db.update("UPDATE agent_tenant_usage SET reserved_tokens=reserved_tokens+? WHERE tenant_id=? AND period_key=?",tokens,tenant,period);
     }

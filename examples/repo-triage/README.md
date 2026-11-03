@@ -259,6 +259,14 @@ SQLite `github_reviews` 保存发布意图、GitHub 身份和回执。`github_re
 本地测试：`python3 -m unittest discover -s examples/repo-triage -p 'test_*.py'`。测试使用模拟 GitHub，不向真实仓库发布。
 
 
+## 当前采集阶段：只记录 token 消耗
+
+当前审阅应用选择 `OBSERVE_ONLY`：不启用输入 token 估算门禁、单 Run 累计成本上限、应用 / 业务租户 / 用户的日月 token 配额，也不新增每 PR 总预算。供应商返回的实际输入、输出和总 token 继续写入持久用量记录，重试和复用任务按 ID 追溯、去重；缺失 usage 仍标记未知，不用预留额度冒充实际消耗。先运行采样，后续再依据真实数据设计预算。
+
+运维配置：`AGENT_MODELS_TOKEN_BUDGET_OBSERVE_ONLY_CLIENTS=repo-triage-development`。这是服务端指定的应用白名单，客户端不能自行绕过；其他应用不受影响。管理用量接口返回 `token_budget_mode=OBSERVE_ONLY`。配置留空恢复原来的预算门禁；保留已有预算数值供未来评估，不通过调大数值来假装取消限制。
+
+上下文窗口、单次输出生成长度、分片大小、并发、排队和超时仍属于执行边界，继续生效；分片不会截断整个 PR 的证据。预估与预留记录仍保留用于分析，它们不代表真实计费 token，观察模式下不会因超过成本配额而拒绝任务。
+
 ## PR / Review token 统计
 
 升级中台后，通过业务应用身份拉取用量并缓存：

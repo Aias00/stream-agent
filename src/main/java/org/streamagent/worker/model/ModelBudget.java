@@ -15,6 +15,7 @@ public class ModelBudget {
     /** Optional model work was skipped before admission so the main answer keeps its budget. */
     public static class AuxiliarySkipped extends IllegalStateException {public AuxiliarySkipped(String message){super(message);}}
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.infrastructure.persistence.ModelUsageRetries usageRetries;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.TokenBudgetPolicy tokenBudgetPolicy;
     private static final ThreadLocal<Scope> CURRENT=new ThreadLocal<>();
     static DurableStore.Run currentRun(){var scope=CURRENT.get();return scope==null?null:scope.run;}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private io.micrometer.core.instrument.MeterRegistry meters;
@@ -54,6 +55,9 @@ public class ModelBudget {
     public static Ticket reserve(int input,int output,String kind,String route,String bucket) {
         if(input<0 || output<0 || (long)input+output>Integer.MAX_VALUE)throw new IllegalArgumentException("invalid model token reservation");
         var scope=CURRENT.get();return scope==null?new Ticket(null):scope.reserve(input,output,kind,route,bucket);
+    }
+    public static boolean enforcesTokenBudget() {
+        var scope=CURRENT.get();return scope==null || !scope.observeOnly;
     }
     public record Usage(long input,long output){}
     public static final class Ticket {
@@ -98,6 +102,7 @@ public class ModelBudget {
         final org.streamagent.domain.security.SessionSecurity.PermissionScope permissions;
         final org.streamagent.domain.context.Skills.Scope skillScope;
         final int maxRunTokens;
+        final boolean observeOnly;
         final long mainTurnHeadroom;
         boolean auxiliary;
         boolean closed,finished;
@@ -105,6 +110,7 @@ public class ModelBudget {
         Scope(DurableStore.Run run,org.streamagent.domain.admin.AgentConfiguration.Scope policy,org.streamagent.domain.security.SessionSecurity.PermissionScope permissions,org.streamagent.domain.context.Skills.Scope skillScope){
             this.skillScope=skillScope;this.run=run;this.policy=policy;this.permissions=permissions;
             var current=org.streamagent.domain.admin.AgentConfiguration.current();
+            observeOnly=tokenBudgetPolicy!=null && tokenBudgetPolicy.observeOnlySession(run.sessionId());
             maxRunTokens=current==null?settings.getMaxRunTokens():Math.min(settings.getMaxRunTokens(),current.maxRunTokens());
             // Named routes inherit these deployment ceilings. Match CompatibleModels' effective limits.
             int input=current==null?settings.getMaxInputTokens():Math.min(settings.getMaxInputTokens(),current.maxInputTokens());
@@ -120,9 +126,9 @@ public class ModelBudget {
             java.util.function.Supplier<Boolean> reservation=()->store.fenced(run,()-> {
                 Long used=db.queryForObject("SELECT COALESCE(SUM(reserved_tokens),0) FROM agent_model_usage WHERE run_id=?",Long.class,run.id());
                 // Keep the check inside the fenced reservation, before tenant/model admission or usage writes.
-                if(auxiliary && used+input+output+mainTurnHeadroom>maxRunTokens)
+                if(!observeOnly && auxiliary && used+input+output+mainTurnHeadroom>maxRunTokens)
                     throw new AuxiliarySkipped("auxiliary model call would consume main generation budget");
-                if(used+input+output>maxRunTokens)throw new Exceeded("run token reservation budget exceeded");
+                if(!observeOnly && used+input+output>maxRunTokens)throw new Exceeded("run token reservation budget exceeded");
                 if(governance!=null)governance.reserve(run.sessionId(),(long)input+output,store.now());
                 if(capacity!=null)ticket.permit=capacity.admit(run,ticket.id,route,bucket,(long)input+output);
                 db.update("INSERT INTO agent_model_usage(call_id,run_id,session_id,execution_epoch,kind,estimated_input_tokens,reserved_tokens,created_at) VALUES(?,?,?,?,?,?,?,?)",ticket.id,run.id(),run.sessionId(),run.epoch(),kind,input,input+output,store.now());

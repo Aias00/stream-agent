@@ -347,11 +347,12 @@ public class ApiTasks {
         result.put("input_tokens",complete?input:null);result.put("output_tokens",complete?output:null);result.put("total_tokens",complete?Math.addExact(input,output):null);
         result.put("billing",false);return result;
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.TokenBudgetPolicy tokenBudgetPolicy;
     public Map<String,Object> usage(String clientId) {
         access.client(clientId);
         var tasks=db.queryForMap("SELECT COUNT(*) AS tasks FROM agent_api_task WHERE client_id=?",clientId);
         var tokens=db.queryForMap("SELECT COALESCE(SUM(u.reserved_tokens),0) AS reserved_tokens,COALESCE(SUM(u.actual_input_tokens),0) AS actual_input_tokens,COALESCE(SUM(u.actual_output_tokens),0) AS actual_output_tokens,COALESCE(SUM(CASE WHEN u.actual_input_tokens IS NULL THEN 1 ELSE 0 END),0) AS missing_usage_calls FROM agent_model_usage u JOIN agent_api_task t ON t.run_id=u.run_id WHERE t.client_id=?",clientId);
-        return Map.of("period","lifetime","tasks",tasks,"tokens",tokens,"billing",false);
+        return Map.of("period","lifetime","tasks",tasks,"tokens",tokens,"billing",false,"token_budget_mode",tokenBudgetPolicy!=null && tokenBudgetPolicy.observeOnlyClient(clientId)?"OBSERVE_ONLY":"ENFORCED");
     }
     public Map<String,Object> result(ApiAccess.Principal caller,String taskId) {return result(caller,taskId,1);}
     public Map<String,Object> result(ApiAccess.Principal caller,String taskId,int protocol) {

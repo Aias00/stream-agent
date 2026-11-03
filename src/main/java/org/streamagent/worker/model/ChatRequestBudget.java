@@ -44,6 +44,6 @@ public final class ChatRequestBudget {
     /** Preflight optional inputs using the actual binding's model name and effective policy limits. */
     public static boolean fitsCurrent(ModelSettings deployment,ObjectMapper mapper,List<Models.Message> messages,List<Models.ToolSpec> tools) {
         var selected=selectedSettings(deployment);
-        return estimate(mapper,body(selected,messages,tools),messages.size(),tools.size())<=maxInput(selected);
+        return !ModelBudget.enforcesTokenBudget() || estimate(mapper,body(selected,messages,tools),messages.size(),tools.size())<=maxInput(selected);
     }
 }
