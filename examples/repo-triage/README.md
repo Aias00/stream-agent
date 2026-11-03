@@ -2,7 +2,7 @@
 
 这是独立业务适配器示例：GitHub 快照、处理进度和去重记录保存在本地 SQLite，中台只接收标准 WorkItem/Input/Task 命令。不在执行内核新增 GitHub 实体。业务服务使用 Python 3 标准库；可选 `gh` 用于读取已有 GitHub 凭证及原生 REST 传输。安装 `gh` 时自动采用原生客户端，否则回退到标准库 HTTP。两者使用同一凭证和协议。
 
-已覆盖：收集 Issue、PR、讨论、评审、行内评论、文件补丁片段和检查状态；持久去重；模型分类、优先级、证据、建议和回复草稿；人工澄清与续办；人工验收后结束工作项。当前本机已启用 PR Review 自动回写，将校验通过的建议提交为绑定 commit 的 `COMMENT` Review，无需人工点击；不批准、请求变更、修改代码、打标签、关闭或合并。回写由业务适配器执行，中台模型不持有 GitHub 写凭证。
+已覆盖：收集 Issue、PR、讨论、评审、行内评论、文件补丁片段和检查状态；持久去重；模型分类、优先级、证据、建议和回复草稿；人工澄清与续办；人工验收后结束工作项。当前本机已启用 PR Review 自动回写，v4 将明确通过的审阅自动提交为绑定 commit 的 `APPROVE`，已验证的阻断问题提交 `REQUEST_CHANGES`，证据不足提交 `COMMENT`；不修改代码、打标签、关闭或合并。回写由业务适配器执行，中台模型不持有 GitHub 写凭证。
 
 ## 审阅业务页面
 
@@ -12,7 +12,7 @@
 
 这是一个与现有适配器固定应用、租户和服务用户绑定的**单运营工作空间**，尚不宣称多用户 RBAC。独立业务访问密钥在本机私有 `~/Library/Application Support/stream-agent/repo-triage/web-login.json` 中（0600），不是 `AGENT_ADMIN_KEY`，也不是应用 API Key；浏览器不会收到中台或 GitHub 凭证。登录建立1小时 HttpOnly / Secure / SameSite Cookie，修改操作校验精确 Origin 与 CSRF；退出会撤销服务器会话。对外部署必须使用 HTTPS，同一 origin 下的管理会话和业务会话相互独立。
 
-页面支持显式刷新所选分析的实际用量，并展示自动提交的 GitHub `COMMENT` Review 状态及链接。发布沿用持久回执、commit 核验和不确定结果不重发的规则；旧事件不能覆盖最新建议。本机调度器和页面均已配置 `--publish-reviews`，页面不再显示发布确认按钮；未配置该开关的独立部署仍可保留手动模式。失败、等待补充或未校验的结果不可发布；GitHub 写权限不足或适配器锁占用会显示错误，不绕过权限或创建重复任务。页面会显示阻塞后续输入的未回答问题，可填写事实或决策后点击“提交回答并续办”。回答绑定原问题和稳定命令键，响应未知时保留草稿，绝不自动代答；重新分析及人工验收也可使用已有 CLI。
+页面支持显式刷新所选分析的实际用量，并展示自动提交的 GitHub Review 的实际类型、状态及链接。发布沿用持久回执、commit 核验和不确定结果不重发的规则；旧事件不能覆盖最新建议。本机调度器和页面均已配置 `--publish-reviews`，页面不再显示发布确认按钮；未配置该开关的独立部署仍可保留手动模式。失败、等待补充或未校验的结果不可发布；GitHub 写权限不足或适配器锁占用会显示错误，不绕过权限或创建重复任务。页面会显示阻塞后续输入的未回答问题，可填写事实或决策后点击“提交回答并续办”。回答绑定原问题和稳定命令键，响应未知时保留草稿，绝不自动代答；重新分析及人工验收也可使用已有 CLI。
 
 独立部署：
 
@@ -226,7 +226,13 @@ Python 回归使用本地 HTTP fixture 验证 GET 采集、PR 区分、检查权
 
 ## PR Review 回写
 
-分析结果可通过 GitHub Reviews API 提交为正式的 `COMMENT` Review。凭证需要目标仓库的 **Pull requests: write** 权限；能读取公开仓库并不代表能提交 Review。API 依据：[创建 Review](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)。
+分析结果可通过 GitHub Reviews API 提交为正式 Review（`APPROVE` / `REQUEST_CHANGES` / `COMMENT`）。凭证需要目标仓库的 **Pull requests: write** 权限；能读取公开仓库并不代表能提交 Review。API 依据：[创建 Review](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)。
+
+v4 使用标准 context resource 固定审阅证据，保存完整差异及 CI 快照（附件编码预算7000字符，预留16000字符上下文中的指令和 Schema 空间）。缺失、二进制、截断、超过100文件或超过预算的差异明确标记为不完整，不准批准。输出增加 `review_verdict`、`review_reason`、`reviewed_head` 和 `blocking_findings`；旧版 `RECOMMENDATION` 仅表示形成建议，仍为 COMMENT，不当作 PASS。
+
+APPROVE 必须同时满足：PASS、无阻断发现、完整差异、冻结与实时 CI 均通过、分析 SHA 匹配当前 HEAD、非草稿、非本人 PR、GitHub 确认可合并。没有 CI 或 CI 状态未知时保留 COMMENT；`mergeable_state=blocked` 不直接判失败，因为可能只是等待评审。REQUEST_CHANGES 的每个发现必须能定位到提供的 diff 行。模型没有执行本地测试，Review 会披露此限制。旧 COMMENT 不阻断同 commit 后续明确通过的 APPROVE，但不会自动把历史建议改成通过。
+
+已有部署先等待已受理任务结束、保留原发布版本，通过管理 API 发布新 Agent 快照 / 能力版本并保留已有 grants、增加 repo.triage@4，随后 `use-version --version 4` 并更新 scheduler 参数；bootstrap 遇到 Agent 漂移会拒绝覆盖，不能拿新模板强写旧定义。
 
 先对指定 PR 发布最新已校验建议：
 
@@ -240,7 +246,7 @@ python3 examples/repo-triage/reviews.py \
 
 发布前确认 PR 仍开放且 head SHA 与分析快照一致。已关闭的 PR 跳过；head 变化则收集新证据并创建带稳定命令键的重新分析意图，待新结果校验通过后提交，不把旧结论发到新版本。单条不符合条件或结果待核对的 PR 不会阻断其他 PR；限流仍按 Retry-After 退避。Review 明确披露证据范围、任务 ID 和 commit；当前是汇总评审，不生成未经验证的行内定位，不宣称已执行测试。检查和提交之间如果发生新 push，Review 仍绑定原 commit，不会错误绑定新版本。
 
-SQLite `github_reviews` 保存发布意图、GitHub 身份和回执。同一仓库/PR/commit 最多发布一次，讨论更新或采集自己的 Review 不会循环发布。采集器只忽略能同时匹配本地发布回执 ID 和作者 ID 的自身 Review，不依据正文标记过滤他人反馈；只有 updated_at 改变、其余已收集证据未变时不创建新分析，避免自身提交形成反馈任务。提交响应丢失后先分页核对同一作者、正文及 commit 的远程记录；无法确认时停止，绝不直接重发。此时需人工核对远程状态和本地 SUBMITTING 记录，不应删库绕过去重。更换 GitHub 身份或改动已持久化意图会被拒绝。
+SQLite `github_reviews` 保存发布意图、GitHub 身份和回执。`github_review_deliveries` 保留各类型独立的意图和回执，`github_review_policy` 保存判定原因；同一仓库/PR/commit/类型最多发布一次，讨论更新或采集自己的 Review 不会循环发布。采集器只忽略能同时匹配本地发布回执 ID 和作者 ID 的自身 Review，不依据正文标记过滤他人反馈；只有 updated_at 改变、其余已收集证据未变时不创建新分析，避免自身提交形成反馈任务。提交响应丢失后先分页核对同一作者、正文及 commit 的远程记录；无法确认时停止，绝不直接重发。此时需人工核对远程状态和本地 SUBMITTING 记录，不应删库绕过去重。更换 GitHub 身份或改动已持久化意图会被拒绝。
 
 本地测试：`python3 -m unittest discover -s examples/repo-triage -p 'test_*.py'`。测试使用模拟 GitHub，不向真实仓库发布。
 
@@ -268,17 +274,17 @@ python3 examples/repo-triage/triage.py \
 
 ## 执行阻塞修复与版本策略
 
-推荐新部署通过 `bootstrap.py --version 3` 注册 `agent-v2.json`、`execution-profile.json` 和 `capability-v3.json`。v1 的3000输出 token 容易被推理模型耗尽；v2 将上限设为8000，保留每 Run 24000 token 的总预算，并要求简短摘要、回复及最多3条证据 / 建议。不会放宽模型完成和结果Schema校验，也不会把被截断的输出当成成功。这里的版本号是 `repo.triage` 业务能力版本，仍使用 `/api/v1` Task 协议，不是切换到另一套协议。v3在同一简洁输出策略上绑定专用执行配置：首帧等待60秒、帧间空闲60秒、生成总期限90秒、Task期限120秒，避免免费模型路由偶发停顿被默认15秒等待提前终止。它不影响 Food / Interview 的执行配置。v1 / v2模板用于旧版兼容，已发布版本不会原地覆盖。
+推荐新部署通过 `bootstrap.py --version 4` 注册 `agent-v4.json`、`execution-profile.json` 和 `capability-v4.json`。v1 的3000输出 token 容易被推理模型耗尽；v2 将上限设为8000，保留每 Run 24000 token 的总预算，并要求简短摘要、回复及最多3条证据 / 建议。不会放宽模型完成和结果Schema校验，也不会把被截断的输出当成成功。这里的版本号是 `repo.triage` 业务能力版本，仍使用 `/api/v1` Task 协议，不是切换到另一套协议。v3在同一简洁输出策略上绑定专用执行配置：首帧等待60秒、帧间空闲60秒、生成总期限90秒、Task期限120秒，避免免费模型路由偶发停顿被默认15秒等待提前终止。它不影响 Food / Interview 的执行配置。v1 / v2模板用于旧版兼容，已发布版本不会原地覆盖。
 
 已有部署需明确执行：备份业务 SQLite 和 Agent 配置 → 在管理端按 revision 更新专用 Agent → 登记专用执行配置并发布不可变 `repo.triage@3` → 为现有应用增加新版本 grant、保留旧版本 → 等待已接受任务结束后切换适配器。应用 Key 不需要轮换，旧 Task 和结果仍绑定原定义。`bootstrap` 仍拒绝静默覆盖已有漂移配置，不把它当作自动升级器。
 
 ```bash
 python3 examples/repo-triage/triage.py \
   --env-file data/repo-triage/adapter-env.json \
-  --db data/repo-triage/inbox.sqlite use-version --version 3
+  --db data/repo-triage/inbox.sqlite use-version --version 4
 
 python3 examples/repo-triage/scheduler.py \
-  --env-file data/repo-triage/adapter-env.json --version 3 --publish-reviews \
+  --env-file data/repo-triage/adapter-env.json --version 4 --publish-reviews \
   --repo apache/shenyu --repo-latest-items apache/shenyu=5 \
   --resource-source apache/shenyu=shenyu-source \
   --source-cache apache/shenyu=/absolute/bare/cache/shenyu.git \

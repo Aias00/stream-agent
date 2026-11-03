@@ -54,5 +54,5 @@ test('automatic mode displays publication policy without a manual confirmation b
  await page.locator('#access-key').fill(config.key);await page.getByRole('button',{name:'进入审阅工作台 →'}).click();
  await page.getByRole('button').filter({hasText:'Review <img'}).click();
  await expect(page.locator('#detail')).toContainText('已启用自动提交');
- await expect(page.getByRole('button',{name:'发布 COMMENT Review'})).toBeHidden();
+ await expect(page.getByRole('button',{name:'发布 Review'})).toBeHidden();
 },{automatic:true}));

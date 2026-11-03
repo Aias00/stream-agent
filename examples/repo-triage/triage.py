@@ -412,7 +412,7 @@ def task_text(snapshot):
 
 def validate_result(value):
     fields = {"summary", "category", "priority", "decision", "question", "reply_draft", "next_steps", "evidence"}
-    if not isinstance(value, dict) or set(value) != fields:
+    if not isinstance(value, dict) or set(value) not in (fields, fields | {"review_verdict", "review_reason", "reviewed_head", "blocking_findings"}):
         raise ValueError("Triage result fields mismatch")
     for name, limit in [("summary", 600), ("question", 500), ("reply_draft", 1000)]:
         if not isinstance(value[name], str) or len(value[name].encode("utf-16-le")) // 2 > limit:
@@ -424,6 +424,9 @@ def validate_result(value):
     for name in ("next_steps", "evidence"):
         if not isinstance(value[name], list) or len(value[name]) > 8 or any(not isinstance(x, str) or not x.strip() or len(x.encode("utf-16-le")) // 2 > 300 for x in value[name]):
             raise ValueError("Invalid triage evidence/steps")
+    if "review_verdict" in value:
+        import approval
+        approval.validate(value)
     return value
 
 
@@ -436,6 +439,14 @@ class Processor:
         self.publisher = publisher
 
     def source_refs(self, row):
+        if self.version == "4" and row["kind"] == "PR":
+            import approval
+            from reviews import github_from_env
+            key = row["event_key"] + ".review-evidence"
+            saved = self.store.db.execute("SELECT body FROM operations WHERE op_key=?", (key,)).fetchone()
+            body = json.loads(saved["body"]) if saved else {"name": "PR review evidence", "media_type": "text/plain", "text": encoded(approval.document(github_from_env(), json.loads(row["payload"])))}
+            receipt = self.mutation(key, "/api/v1/context-resources", body)
+            return [{k: receipt[k] for k in ("resource_id", "revision", "sha256")}]
         source = self.resource_sources.get(row["repo"])
         if not source:
             return []
@@ -510,7 +521,7 @@ class Processor:
         item = f"{row['repo']}#{row['number']}"
         work_id = row["work_id"]
         if not work_id:
-            created = self.api.request("POST", ROOT, {"goal": f"Triage and follow up {row['kind']} {item}; produce evidence-based recommendations and questions. The model never writes GitHub; the business adapter may publish validated COMMENT reviews when enabled.", "deadline_seconds": 2592000}, row["create_key"])
+            created = self.api.request("POST", ROOT, {"goal": f"Triage and follow up {row['kind']} {item}; produce evidence-based recommendations and questions. The model never writes GitHub; the business adapter may publish commit-bound reviews according to explicit verdict and evidence gates when enabled.", "deadline_seconds": 2592000}, row["create_key"])
             work_id = created["id"]
             with self.store.db:
                 self.store.db.execute("UPDATE items SET work_id=? WHERE repo=? AND number=?", (work_id, row["repo"], row["number"]))
@@ -523,7 +534,8 @@ class Processor:
         if view["status"] == "ENDED":
             self.mutation(row["event_key"] + ".resume", path + "/transitions", {"expected_revision": view["revision"], "action": "RESUME", "reason": "New collected repository update"})
             view = self.api.request("GET", path)
-        text = task_text(json.loads(row["payload"]))
+        snapshot = json.loads(row["payload"])
+        text = ("Review " + row["repo"] + "#" + str(row["number"]) + " at " + snapshot.get("head_sha", "") + ". Inspect the frozen review evidence attachment. Return an explicit verdict; incomplete evidence must be INCONCLUSIVE.") if self.version == "4" and row["kind"] == "PR" else task_text(snapshot)
         input_id = row["input_id"]
         if not input_id:
             receipt = self.api.request("POST", path + "/inputs", {"expected_revision": view["revision"], "text": text}, row["event_key"])
@@ -613,6 +625,12 @@ class Processor:
         return receipt
 
 
+def ignored_review_ids(store):
+    table = "github_review_deliveries" if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_review_deliveries'").fetchone() else "github_reviews"
+    if not store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():return {}
+    return {r['review_id']:r['author_id'] for r in store.db.execute("SELECT review_id,author_id FROM "+table+" WHERE state='PUBLISHED'")}
+
+
 def status(store, api=None):
     rows = store.db.execute("SELECT e.id,e.repo,e.number,i.kind,i.work_id,e.state,e.task_id,e.attention_id,e.result FROM events e JOIN items i ON e.repo=i.repo AND e.number=i.number ORDER BY e.id").fetchall()
     task_ids = {r["task_id"] for r in rows if r["task_id"]}
@@ -633,6 +651,15 @@ def status(store, api=None):
     if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_reviews'").fetchone():
         reviews = {r["event_id"]: {"state": r["state"], "review_id": r["review_id"], "url": r["url"]}
                    for r in store.db.execute("SELECT * FROM github_reviews")}
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_review_deliveries'").fetchone():
+        for r in store.db.execute("SELECT * FROM github_review_deliveries"):
+            if r['event_id'] in reviews and reviews[r['event_id']]['review_id']==r['review_id']:
+                reviews[r['event_id']]['action']=r['action']
+    policies = {}
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_review_policy'").fetchone():
+        for r in store.db.execute("SELECT * FROM github_review_policy"):
+            policies[r['event_id']]={k:r[k] for k in ('proposed','effective','reason')}
+            if r['event_id'] in reviews:reviews[r['event_id']]['policy']=policies[r['event_id']]
     groups = {}
     for row in rows:
         groups.setdefault((row["repo"], row["number"]), set())
@@ -653,7 +680,7 @@ def status(store, api=None):
     return [dict(row) | {"result": json.loads(row["result"]) if row["result"] else None,
                          "usage": cached.get(row["task_id"]),
                          "item_usage": totals[(row["repo"], row["number"])],
-                         "review": reviews.get(row["id"]), "diagnostic": diagnostics.get(row["id"]),
+                         "review": reviews.get(row["id"]), "review_policy": policies.get(row["id"]), "diagnostic": diagnostics.get(row["id"]),
                          "blocking_question": waiting.get((row["repo"], row["number"]))} for row in rows]
 
 
@@ -735,7 +762,7 @@ def main():
                     raise ValueError("Set GITHUB_TOKEN/GH_TOKEN or authenticate gh for github.com")
                 token = response.stdout.strip()
             from github_http import client
-            ignored = {r['review_id']:r['author_id'] for r in store.db.execute("SELECT review_id,author_id FROM github_reviews WHERE state='PUBLISHED'")} if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_reviews'").fetchone() else {}
+            ignored = ignored_review_ids(store)
             github = GitHub(client(token), ignored_reviews=ignored)
             changed = 0
             for snapshot in github.collect(args.repo, args.state, args.max_pages, args.latest_items):
