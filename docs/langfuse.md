@@ -144,7 +144,7 @@ COLIMA_CACHE_HOME=/Volumes/data/.stream-agent-runtime/observability/cache \
 colima start --profile otel --activate=false
 ```
 
-Web入口为`https://aiass-mac-mini.tail73d4c.ts.net:9443`，项目`stream-agent-local`；登录信息在本机权限0600的`~/Library/Application Support/stream-agent/langfuse/login.json`，不写入Git或文档。项目API密钥仅在Langfuse和Collector环境中，中台只持Collector地址。
+当前规范Web入口为`https://fuse.aias.eu.org`（最初通过Tailscale9443验收），项目`stream-agent-local`；登录信息在本机权限0600的`~/Library/Application Support/stream-agent/langfuse/login.json`，不写入Git或文档。项目API密钥仅在Langfuse和Collector环境中，中台只持Collector地址。
 
 本次真实联调修复两项问题：WorkItem派发缺少跨数据库线程的HTTP parent；正常模型流完成后的重入dispose被误记为模型取消。现在优先从Reactor Observation捕获parent，合法W3C头作为兜底；事务提交后保留Run parent。Worker、模型及工具通过`work_id / work_input_id / work_attempt_id`关联，重复派发不替换旧parent。仅在协议完成校验后标记模型完成，真实中断和错误仍保留原状态。
 
@@ -153,6 +153,25 @@ Web入口为`https://aiass-mac-mini.tail73d4c.ts.net:9443`，项目`stream-agent
 浏览器实际渲染了链路树并保存截图；本机自动化Chromium直连现有Tailscale443和新9443均被网络关闭，渲染验收通过Playwright API transport代理完成。原生HTTPS客户端的登录、页面和API另已通过，不能将此归因于新Langfuse服务。验收时原始浏览器错误日志包含过临时会话，已更换NEXTAUTH_SECRET、验证旧会话失效并清理日志；项目API密钥保持不变。
 
 旧任务没有导出的历史spans不会补回；升级后订阅旧任务可产生新的交付span，不能据此宣称补齐历史执行。SSE订阅取消标记只表示该订阅结束，不等同于任务取消。观测数据不替代SQL审计；本机Compose是演示部署，不宣称高可用或完整备份策略。
+
+## Cloudflare Tunnel 公网入口
+
+本机使用独立的 `stream-agent-platform` Tunnel，不修改既有业务 Tunnel：
+
+| 域名 | 本机服务 | 页面 |
+|---|---|---|
+| `agent.aias.eu.org` | `http://127.0.0.1:18080` | `https://agent.aias.eu.org/admin/` |
+| `fuse.aias.eu.org` | `http://127.0.0.1:3100` | `https://fuse.aias.eu.org` |
+
+配置模板见 [cloudflared 配置](../deploy/cloudflared/config.example.yml)。本机私有配置为 `~/.cloudflared/stream-agent/config.yml`，LaunchAgent 为 `org.streamagent.cloudflared`；凭证 JSON 不入库。Tunnel 随用户登录启动，服务本身须已启动；Langfuse VM 不因 Tunnel 配置而自动启动。DNS 由 `cloudflared tunnel route dns TUNNEL_UUID HOSTNAME` 创建，无需开放路由器入站端口。
+
+中台 `AGENT_ADMIN_PUBLIC_ORIGIN`、`AGENT_LOGIN_PUBLIC_ORIGIN` 已切到 `https://agent.aias.eu.org`，网关允许的 Origin 增加此域名。旧 Tailscale 地址仍能到达服务，但管理和用户登录应使用新的规范域名，避免 Origin 校验拒绝。API Key 和业务身份头规则不变。
+
+Langfuse `LANGFUSE_PUBLIC_URL` / `NEXTAUTH_URL` 使用 `https://fuse.aias.eu.org`，Web 与 Worker 一并应用；`LANGFUSE_AUTH_DISABLE_SIGNUP=true` 禁止公开注册，已有账号继续登录，登录凭证文件路径保持不变。模型仍经本地 Collector 导出，项目密钥不交给浏览器，正文采集仍关闭。对象存储9190和Collector4318没有公网映射，媒体上传仍不属于此次验收范围。
+
+Cloudflare 本区的 Browser Integrity Check 会拒绝默认 Python-urllib User-Agent（HTTP403/1010）；适配器使用明确的 `stream-agent-repo-triage/1` 标识，不关闭整个域的安全策略。API、SSE 仍需应用鉴权；订阅长连接应保留原有重连与游标逻辑。
+
+参考：[Cloudflare Tunnel 配置](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/configuration-file/)、[Langfuse 公开URL](https://langfuse.com/self-hosting/configuration)、[账号注册控制](https://langfuse.com/self-hosting/security/authentication-and-sso)。
 
 ## 正文采集与脱敏
 

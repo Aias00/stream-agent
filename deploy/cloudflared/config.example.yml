@@ -1,0 +1,11 @@
+# Substitute a dedicated tunnel UUID and private credentials path; never commit credentials.
+tunnel: YOUR_TUNNEL_UUID
+credentials-file: /absolute/private/path/YOUR_TUNNEL_UUID.json
+protocol: http2
+edge-ip-version: "4"
+ingress:
+  - hostname: agent.aias.eu.org
+    service: http://127.0.0.1:18080
+  - hostname: fuse.aias.eu.org
+    service: http://127.0.0.1:3100
+  - service: http_status:404

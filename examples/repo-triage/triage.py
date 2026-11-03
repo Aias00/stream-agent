@@ -88,7 +88,7 @@ class Http:
             raise ValueError("Expected HTTPS origin, or loopback HTTP for development")
         if any(not isinstance(v, str) or "\n" in v or "\r" in v for v in headers.values()):
             raise ValueError("Invalid credential or scope header")
-        self.origin, self.headers = origin.rstrip("/"), headers
+        self.origin, self.headers = origin.rstrip("/"), {"User-Agent": "stream-agent-repo-triage/1", **headers}
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def request(self, method, path, body=None, idem=None):
