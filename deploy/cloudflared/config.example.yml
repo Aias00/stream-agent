@@ -4,6 +4,10 @@ credentials-file: /absolute/private/path/YOUR_TUNNEL_UUID.json
 protocol: http2
 edge-ip-version: "4"
 ingress:
+  # Optional independent review business console; omit if not deployed.
+  - hostname: agent.aias.eu.org
+    path: ^/reviews(/.*)?$
+    service: http://127.0.0.1:18082
   - hostname: agent.aias.eu.org
     service: http://127.0.0.1:18080
   - hostname: fuse.aias.eu.org

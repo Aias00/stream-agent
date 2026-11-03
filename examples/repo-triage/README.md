@@ -4,6 +4,44 @@
 
 已覆盖：收集 Issue、PR、讨论、评审、行内评论、文件补丁片段和检查状态；持久去重；模型分类、优先级、证据、建议和回复草稿；人工澄清与续办；人工验收后结束工作项。默认只读 GitHub。可显式启用 PR Review 回写，将校验通过的建议提交为绑定 commit 的 `COMMENT` Review；不批准、请求变更、修改代码、打标签、关闭或合并。回写由业务适配器执行，中台模型不持有 GitHub 写凭证。
 
+## 审阅业务页面
+
+当前部署入口：**https://agent.aias.eu.org/reviews/**。它是独立的 Python 业务服务（本机18082），通过 Cloudflare 的路径路由发布，中台18080和 Langfuse3100保持各自职责；没有向中台执行内核增加 GitHub 业务实体。
+
+页面包括仓库 / 状态 / 标题筛选、PR / Issue 列表、历史分析记录、已校验结论与证据、建议、commit、Task ID、单次和累计 token、Review 状态及链接。实时执行过程由业务后端订阅标准 Task SSE 后转发，支持游标重连；未校验预览与最终结果分开显示。列表每15秒刷新，隐藏标签页暂停轮询。查看页面不创建任务，也不自动调用模型或发布 Review。
+
+这是一个与现有适配器固定应用、租户和服务用户绑定的**单运营工作空间**，尚不宣称多用户 RBAC。独立业务访问密钥在本机私有 `~/Library/Application Support/stream-agent/repo-triage/web-login.json` 中（0600），不是 `AGENT_ADMIN_KEY`，也不是应用 API Key；浏览器不会收到中台或 GitHub 凭证。登录建立1小时 HttpOnly / Secure / SameSite Cookie，修改操作校验精确 Origin 与 CSRF；退出会撤销服务器会话。对外部署必须使用 HTTPS，同一 origin 下的管理会话和业务会话相互独立。
+
+页面支持显式刷新所选分析的实际用量、确认后发布 GitHub `COMMENT` Review。发布沿用持久回执、commit 核验和不确定结果不重发的规则；旧事件不能覆盖最新建议。当前自动发布仍由原调度开关控制，不因部署页面而开启。失败、等待补充或未校验的结果不可发布；GitHub 写权限不足或适配器锁占用会显示错误，不绕过权限或创建重复任务。重新分析、补充回答和人工验收仍使用已有 CLI，本次没有增加页面上的自动修复能力。
+
+独立部署：
+
+```bash
+# 先完成适配器登记、收集与处理，生成并绑定 inbox.sqlite。
+# 生成独立业务访问密钥；不要将输出或文件提交到 Git。
+python3 - <<'PYKEY'
+import json, os, secrets
+from pathlib import Path
+p = Path('data/repo-triage/web-login.json')
+p.parent.mkdir(parents=True, exist_ok=True)
+fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, 'w') as out:
+    json.dump({'access_key': secrets.token_urlsafe(32)}, out)
+PYKEY
+
+python3 examples/repo-triage/web.py \
+  --db data/repo-triage/inbox.sqlite \
+  --env-file data/repo-triage/adapter-env.json \
+  --auth-file data/repo-triage/web-login.json \
+  --origin https://agent.aias.eu.org --port 18082
+```
+
+本机 LaunchAgent 为 `org.streamagent.repo-triage-web`；Linux 模板为 [repo-triage-web.service](deploy/repo-triage-web.service)。私有凭证、Cookie、任意异常正文和模型正文不写请求日志。保留 `web-login.sessions.sqlite` 才能跨进程重启保留登录会话；更换访问密钥并重启业务服务后，凭证指纹变化会自动撤销旧业务会话。
+
+列表和详情通过 SQLite 只读快照读取，不占用调度器的 fcntl 排他锁；用量缓存写入和 Review 发布复用既有非阻塞锁。业务服务最多32个处理线程，其中最多8个上游 SSE 订阅，每轮流有时间预算；资源限制不等同于生产容量验收。它只读取该适配器收集范围，不代表完整仓库历史。
+
+测试：`python3 -m unittest discover -s examples/repo-triage -p 'test_*.py'` 与 `node --test examples/repo-triage/test_web_browser.mjs`（浏览器测试需要根工程 Node 开发依赖）。测试使用本地模拟中台，不发布真实 GitHub 内容。
+
 ## 一键接入与验证
 
 先部署支持 V63 的中台并开启工作项入口。在私有环境中设置 `AGENT_API_URL`、`AGENT_ADMIN_KEY`，即可自动完成专用 Agent、能力、应用、租户策略和应用 Key 的登记：

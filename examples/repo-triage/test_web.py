@@ -1,0 +1,143 @@
+import contextlib
+import http.cookiejar
+import io
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+import triage
+import web
+
+TASK='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+ACCESS='fixture_access_key_'+'x'*32
+
+
+class Api:
+    origin='http://127.0.0.1:18080'
+    headers={'X-Agent-Tenant':'engineering','X-Agent-Subject':'bot','X-API-Key':'fixture-platform-key'}
+
+    def __init__(self):
+        self.opener=self
+        self.calls=[]
+
+    def request(self, method, path, body=None, idem=None):
+        self.calls.append((method,path))
+        if path.endswith('/usage'):
+            return {'task_id':TASK,'complete':True,'model_calls':1,'missing_usage_calls':0,
+                    'known_input_tokens':10,'known_output_tokens':20,'known_total_tokens':30,
+                    'input_tokens':10,'output_tokens':20,'total_tokens':30,'observed_at':1}
+        raise AssertionError('Unexpected upstream request')
+
+    def open(self, request, timeout=None):
+        self.calls.append(('SSE', request.full_url))
+        return io.BytesIO(('event: task.snapshot\nid: '+TASK+':1\ndata: {"status":"COMPLETED"}\n\n').encode())
+
+
+def fixture(directory):
+    directory=Path(directory)
+    auth=directory/'web-login.json';auth.write_text(json.dumps({'access_key':ACCESS}));auth.chmod(0o600)
+    api=Api();database=directory/'inbox.sqlite'
+    with contextlib.closing(triage.Store(database)) as store:
+        store.bind({'origin':api.origin,'tenant':'engineering','subject':'bot','capability':'repo.triage','version':'1'})
+        store.enqueue({'repository':'example/project','kind':'PR','number':12,'state':'open',
+                       'title':'Review <img src=x onerror=window.__injected=true>','head_sha':'a'*40,'coverage':['Bounded fixture evidence']})
+        store.update(1,state='DONE',task_id=TASK,result=triage.encoded({'summary':'Validated fixture recommendation','category':'BUG','priority':'P2',
+            'decision':'RECOMMENDATION','question':'','reply_draft':'','evidence':['Patch changed'],'next_steps':['Inspect behavior']}))
+        store.enqueue({'repository':'example/project','kind':'ISSUE','number':13,'state':'open','title':'Need reproduction'})
+    app=web.Application(database,auth,api,'http://127.0.0.1')
+    server=web.Server(('127.0.0.1',0),app);app.origin='http://127.0.0.1:'+str(server.server_port)
+    return app,server
+
+
+class WebTest(unittest.TestCase):
+    def setUp(self):
+        self.directory=tempfile.TemporaryDirectory();self.app,self.server=fixture(self.directory.name)
+        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
+        self.http=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.csrf=''
+
+    def tearDown(self):
+        self.server.shutdown();self.server.server_close();self.thread.join();self.directory.cleanup()
+
+    def call(self,path,body=None,origin=None,csrf=None):
+        headers={'Origin':origin or self.app.origin,'X-CSRF-Token':csrf if csrf is not None else self.csrf}
+        if body is not None:headers['Content-Type']='application/json'
+        req=urllib.request.Request(self.app.origin+'/reviews'+path,headers=headers,data=None if body is None else json.dumps(body).encode())
+        try:r=self.http.open(req,timeout=3)
+        except urllib.error.HTTPError as e:r=e
+        with r:
+            raw=r.read();return r.status,raw,r.headers
+
+    def login(self):
+        status,body,headers=self.call('/api/login',{'key':ACCESS});self.assertEqual(200,status)
+        self.csrf=json.loads(body)['csrf']
+        self.assertIn('HttpOnly',headers['Set-Cookie']);self.assertIn('SameSite=Strict',headers['Set-Cookie'])
+
+    def test_auth_data_minimization_and_logout(self):
+        self.assertEqual(401,self.call('/api/items')[0]);self.assertEqual(401,self.call('/api/login',{'key':'invalid'})[0])
+        self.login();status,raw,_=self.call('/api/items');self.assertEqual(200,status)
+        self.assertNotIn(b'fixture-platform-key',raw);self.assertNotIn(ACCESS.encode(),raw)
+        items=json.loads(raw)['items'];self.assertEqual(2,len(items));self.assertNotIn('history',items[0])
+        self.assertEqual(200,self.call('/api/items/1')[0])
+        self.assertEqual(200,self.call('/api/logout',{})[0]);self.assertEqual(401,self.call('/api/items')[0])
+        self.assertEqual([],self.app.api.calls,'Viewing the console never creates or submits tasks')
+
+    def test_origin_csrf_and_nonblocking_reads_during_scheduler_lock(self):
+        self.assertEqual(403,self.call('/api/login',{'key':ACCESS},origin='https://evil.example')[0])
+        self.login();self.assertEqual(403,self.call('/api/events/1/usage',{},csrf='wrong')[0])
+        with contextlib.closing(triage.Store(self.app.database)):
+            self.assertEqual(200,self.call('/api/items')[0])
+            self.assertEqual(409,self.call('/api/events/1/usage',{})[0])
+        self.assertEqual([],self.app.api.calls)
+
+    def test_usage_refresh_and_scoped_durable_stream(self):
+        self.login();self.assertEqual(200,self.call('/api/events/1/usage',{})[0])
+        data=json.loads(self.call('/api/items/1')[1]);self.assertEqual(30,data['latest']['usage']['total_tokens'])
+        self.assertEqual(30,data['latest']['item_usage']['total_tokens'])
+        status,raw,headers=self.call('/api/tasks/'+TASK+'/events');self.assertEqual(200,status)
+        self.assertIn('text/event-stream',headers['Content-Type']);self.assertIn(b'task.snapshot',raw)
+        self.assertEqual(404,self.call('/api/tasks/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/events')[0])
+        self.assertEqual(400,self.call('/api/tasks/'+TASK+'/events?cursor=foreign:1')[0])
+        self.assertTrue(all(method in ('GET','SSE') for method,_ in self.app.api.calls))
+
+    def test_publish_receipt_is_persisted_and_replayed_without_duplicate_write(self):
+        from test_reviews import GitHub
+        github=GitHub();self.app.github_factory=lambda:github
+        self.login()
+        status,raw,_=self.call('/api/events/1/publish',{})
+        self.assertEqual(200,status);self.assertEqual('PUBLISHED',json.loads(raw)['state'])
+        self.assertEqual(200,self.call('/api/events/1/publish',{})[0]);self.assertEqual(1,github.posts)
+        self.assertEqual(1,json.loads(self.call('/api/items/1')[1])['latest']['review']['review_id'])
+
+    def test_access_key_rotation_revokes_old_sessions(self):
+        self.login()
+        auth=Path(self.directory.name)/'web-login.json'
+        auth.write_text(json.dumps({'access_key':'new_fixture_key_'+'z'*35}))
+        web.Application(self.app.database,auth,self.app.api,self.app.origin)
+        self.assertEqual(401,self.call('/api/items')[0])
+
+    def test_static_csp_and_stale_publication_rejected(self):
+        status,_,headers=self.call('/');self.assertEqual(200,status)
+        self.assertIn("script-src 'self'",headers['Content-Security-Policy'])
+        self.login()
+        with contextlib.closing(triage.Store(self.app.database)) as store:
+            store.enqueue({'repository':'example/project','kind':'PR','number':12,'state':'open','title':'New revision','head_sha':'b'*40})
+        status,raw,_=self.call('/api/events/1/publish',{})
+        self.assertEqual(409,status);self.assertEqual('EVENT_SUPERSEDED',json.loads(raw)['code'])
+        self.assertEqual([],self.app.api.calls)
+
+
+if __name__=='__main__':
+    if '--serve-fixture' in sys.argv:
+        with tempfile.TemporaryDirectory() as directory:
+            app,server=fixture(directory)
+            print(json.dumps({'origin':app.origin,'key':ACCESS}),flush=True)
+            server.serve_forever()
+    else:
+        unittest.main()

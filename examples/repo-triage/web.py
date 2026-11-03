@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Independent, authenticated repository review console using standard Task APIs."""
+import argparse
+import contextlib
+import hashlib
+import hmac
+import http.cookies
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import triage
+import reviews
+import watch
+
+PREFIX = '/reviews'
+COOKIE = 'repo_triage_session'
+TERMINAL = {'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'}
+
+
+class Problem(Exception):
+    def __init__(self, status, code):
+        self.status, self.code = status, code
+
+
+class Application:
+    def __init__(self, database, auth_file, api, origin, github_factory=reviews.github_from_env):
+        self.database = Path(database).expanduser().absolute()
+        self.api, self.origin, self.github_factory = api, origin.rstrip('/'), github_factory
+        triage.Http(self.origin, {})  # Reject insecure non-loopback or ambiguous origins.
+        auth_file = Path(auth_file).expanduser().absolute()
+        self.auth = json.loads(auth_file.read_text())
+        if not re.fullmatch(r'[A-Za-z0-9_-]{40,100}', self.auth.get('access_key', '')):
+            raise ValueError('Expected a private generated business access key')
+        self.auth_db = auth_file.with_suffix('.sessions.sqlite')
+        self.lock, self.streams = threading.Lock(), threading.BoundedSemaphore(8)
+        self.attempts = []
+        self.assets = Path(__file__).with_name('web')
+        with self.session_db() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,csrf TEXT NOT NULL,expires REAL NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS auth_binding(id INTEGER PRIMARY KEY CHECK(id=1),fingerprint TEXT NOT NULL)')
+            prior = db.execute('SELECT fingerprint FROM auth_binding WHERE id=1').fetchone()
+            fingerprint = triage.digest(self.auth['access_key'])
+            if not prior or prior[0] != fingerprint:
+                db.execute('DELETE FROM sessions')
+                db.execute('INSERT OR REPLACE INTO auth_binding VALUES(1,?)', (fingerprint,))
+        self.auth_db.chmod(0o600)
+        with self.read_db() as db:
+            binding = db.execute('SELECT value FROM binding WHERE id=1').fetchone()
+            if not binding:
+                raise ValueError('Run the adapter before starting its console')
+            binding = json.loads(binding[0])
+            expected = {'origin': api.origin, 'tenant': api.headers['X-Agent-Tenant'], 'subject': api.headers['X-Agent-Subject']}
+            if any(binding[k] != v for k, v in expected.items()):
+                raise ValueError('Console application identity differs from the adapter database')
+
+    @contextlib.contextmanager
+    def session_db(self):
+        db = sqlite3.connect(self.auth_db, timeout=3)
+        try:
+            yield db
+            db.commit()
+        finally:
+            db.close()
+
+    @contextlib.contextmanager
+    def read_db(self):
+        db = sqlite3.connect(self.database.as_uri() + '?mode=ro', uri=True, timeout=3)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute('BEGIN')
+            yield db
+        finally:
+            db.close()
+
+    def login(self, key):
+        now = time.time()
+        with self.lock:
+            self.attempts = [x for x in self.attempts if now-x < 60]
+            if len(self.attempts) >= 30:
+                raise Problem(429, 'LOGIN_RATE_LIMITED')
+            self.attempts.append(now)
+        if not isinstance(key, str) or len(key) > 4096 or not hmac.compare_digest(hashlib.sha256(key.encode()).digest(), hashlib.sha256(self.auth['access_key'].encode()).digest()):
+            raise Problem(401, 'INVALID_ACCESS_KEY')
+        token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        with self.session_db() as db:
+            db.execute('DELETE FROM sessions WHERE expires<=?', (now,))
+            db.execute('INSERT INTO sessions VALUES(?,?,?)', (triage.digest(token), csrf, now+3600))
+        return token, csrf
+
+    def session(self, raw):
+        try:
+            cookie = http.cookies.SimpleCookie(raw)
+            token = cookie[COOKIE].value
+        except (KeyError, http.cookies.CookieError):
+            raise Problem(401, 'SESSION_REQUIRED') from None
+        if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+            raise Problem(401, 'SESSION_REQUIRED')
+        with self.session_db() as db:
+            row = db.execute('SELECT csrf,expires FROM sessions WHERE hash=? AND expires>?', (triage.digest(token), time.time())).fetchone()
+        if not row:
+            raise Problem(401, 'SESSION_REQUIRED')
+        return token, row[0]
+
+    def data(self, event_id=None):
+        with self.read_db() as db:
+            events = triage.status(type('ReadStore', (), {'db': db})())
+            snapshots = {r['id']: json.loads(r['payload']) for r in db.execute('SELECT id,payload FROM events')}
+        groups = {}
+        for event in events:
+            snapshot = snapshots[event['id']]
+            # Only business display fields are exposed, never local credentials or raw operations.
+            event['snapshot'] = {k: snapshot.get(k) for k in ('title', 'state', 'updated_at', 'author', 'head_sha', 'base_sha', 'coverage')}
+            groups.setdefault((event['repo'], event['number']), []).append(event)
+        result = []
+        for (repo, number), history in groups.items():
+            latest = history[-1]
+            publication = next((event['review'] for event in reversed(history) if event['review'] and event['snapshot'].get('head_sha') == latest['snapshot'].get('head_sha')), None)
+            result.append({'repo': repo, 'number': number, 'kind': latest['kind'],
+                           'title': latest['snapshot']['title'], 'state': latest['state'],
+                           'github_url': f'https://github.com/{repo}/{"pull" if latest["kind"] == "PR" else "issues"}/{number}',
+                           'event_count': len(history), 'latest': latest, 'history': history, 'review': publication})
+        if event_id is not None:
+            for item in result:
+                if any(event['id'] == event_id for event in item['history']):
+                    return item
+            raise Problem(404, 'EVENT_NOT_FOUND')
+        return [{k: v for k, v in item.items() if k != 'history'} for item in sorted(result, key=lambda x: x['latest']['id'], reverse=True)]
+
+    def known_task(self, task):
+        if not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', task):
+            raise Problem(404, 'TASK_NOT_FOUND')
+        with self.read_db() as db:
+            if not db.execute('SELECT 1 FROM events WHERE task_id=?', (task,)).fetchone():
+                raise Problem(404, 'TASK_NOT_FOUND')
+
+    def action(self, event_id, action):
+        # Existing nonblocking inbox lock serializes against CLI and scheduler mutations.
+        with contextlib.closing(triage.Store(self.database)) as store:
+            row = store.db.execute('SELECT * FROM events WHERE id=?', (event_id,)).fetchone()
+            if not row:
+                raise Problem(404, 'EVENT_NOT_FOUND')
+            if action == 'usage':
+                if not row['task_id']:
+                    raise Problem(409, 'TASK_NOT_READY')
+                value = self.api.request('GET', '/api/v1/tasks/'+row['task_id']+'/usage')
+                triage.validate_usage(value, row['task_id'])
+                with store.db:
+                    store.db.execute('INSERT OR REPLACE INTO task_usage VALUES(?,?)', (row['task_id'], triage.encoded(value)))
+                return value
+            latest = store.db.execute('SELECT MAX(id) FROM events WHERE repo=? AND number=?', (row['repo'], row['number'])).fetchone()[0]
+            if latest != event_id:
+                raise Problem(409, 'EVENT_SUPERSEDED')
+            return reviews.Publisher(store, self.github_factory()).publish(row['repo'], row['number'])
+
+
+def handler(application):
+    app = application
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(25)
+
+        def log_message(self, *unused):
+            pass  # Request logs must never include cookie, key, model text or arbitrary exceptions.
+
+        def reply(self, status, body, content='application/json; charset=utf-8', cookie=None):
+            data = body if isinstance(body, bytes) else triage.encoded(body).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', content)
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('X-Frame-Options', 'DENY')
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+            if cookie:
+                self.send_header('Set-Cookie', cookie)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def cookie(self, token, age=3600):
+            return f'{COOKIE}={token}; Path=/reviews; HttpOnly; SameSite=Strict; Max-Age={age}' + ('; Secure' if app.origin.startswith('https:') else '')
+
+        def dispatch(self):
+            try:
+                self.route()
+            except Problem as error:
+                self.reply(error.status, {'code': error.code})
+            except BlockingIOError:
+                self.reply(409, {'code': 'ADAPTER_BUSY'})
+            except triage.RemoteError as error:
+                self.reply(502 if error.status != 429 else 429, {'code': 'UPSTREAM_REJECTED', 'upstream_status': error.status})
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True
+            except (ValueError, RuntimeError, sqlite3.Error, OSError):
+                self.reply(503, {'code': 'OPERATOR_CHECK_REQUIRED'})
+
+        def do_GET(self):
+            self.dispatch()
+
+        def do_POST(self):
+            self.dispatch()
+
+        def route(self):
+            path = urllib.parse.urlsplit(self.path).path
+            if self.command == 'GET' and path in (PREFIX, PREFIX+'/'):
+                return self.reply(200, (app.assets/'index.html').read_bytes(), 'text/html; charset=utf-8')
+            if self.command == 'GET' and path in (PREFIX+'/assets/app.js', PREFIX+'/assets/style.css'):
+                name = path.rsplit('/', 1)[1]
+                return self.reply(200, (app.assets/name).read_bytes(), 'text/javascript; charset=utf-8' if name.endswith('.js') else 'text/css; charset=utf-8')
+            body = None
+            if self.command == 'POST':
+                if self.headers.get('Origin') != app.origin:
+                    raise Problem(403, 'INVALID_ORIGIN')
+                if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
+                    raise Problem(415, 'JSON_REQUIRED')
+                try:
+                    size = int(self.headers.get('Content-Length', '0'))
+                    if not 0 < size <= 8192 or self.headers.get('Transfer-Encoding'):
+                        raise ValueError()
+                    body = json.loads(self.rfile.read(size))
+                    if not isinstance(body, dict):
+                        raise ValueError()
+                except (ValueError, TypeError):
+                    self.close_connection = True
+                    raise Problem(400, 'INVALID_BODY') from None
+                if path == PREFIX+'/api/login':
+                    token, csrf = app.login(body.get('key'))
+                    return self.reply(200, {'csrf': csrf}, cookie=self.cookie(token))
+            token, csrf = app.session(self.headers.get('Cookie', ''))
+            if self.command == 'POST' and not hmac.compare_digest(self.headers.get('X-CSRF-Token', '').encode(), csrf.encode()):
+                raise Problem(403, 'INVALID_CSRF')
+            if self.command == 'GET' and path == PREFIX+'/api/session':
+                return self.reply(200, {'csrf': csrf})
+            if self.command == 'POST' and path == PREFIX+'/api/logout':
+                with app.session_db() as db:
+                    db.execute('DELETE FROM sessions WHERE hash=?', (triage.digest(token),))
+                return self.reply(200, {'ok': True}, cookie=self.cookie('', 0))
+            if self.command == 'GET' and path == PREFIX+'/api/items':
+                return self.reply(200, {'items': app.data()})
+            item_match = re.fullmatch(PREFIX+r'/api/items/([1-9][0-9]*)', path)
+            if self.command == 'GET' and item_match:
+                return self.reply(200, app.data(int(item_match[1])))
+            match = re.fullmatch(PREFIX+r'/api/events/([1-9][0-9]*)/(usage|publish)', path)
+            if self.command == 'POST' and match:
+                return self.reply(200, app.action(int(match[1]), match[2]))
+            match = re.fullmatch(PREFIX+r'/api/tasks/([^/]+)/events', path)
+            if self.command == 'GET' and match:
+                return self.stream(match[1])
+            raise Problem(404, 'NOT_FOUND')
+
+        def stream(self, task):
+            app.known_task(task)
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            if len(query.get('cursor', [])) > 1:
+                raise Problem(400, 'INVALID_CURSOR')
+            cursor = self.headers.get('Last-Event-ID') or query.get('cursor', [None])[0]
+            if cursor and not re.fullmatch(re.escape(task)+r':[1-9][0-9]*', cursor):
+                raise Problem(400, 'INVALID_CURSOR')
+            if not app.streams.acquire(blocking=False):
+                raise Problem(429, 'STREAM_LIMIT')
+            try:
+                headers = {**app.api.headers, 'Accept': 'text/event-stream'}
+                if cursor:
+                    headers['Last-Event-ID'] = cursor
+                request = urllib.request.Request(app.api.origin+'/api/v1/tasks/'+task+'/events?preview=true', headers=headers)
+                with app.api.opener.open(request, timeout=20) as upstream:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/event-stream')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('X-Accel-Buffering', 'no')
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    self.close_connection = True
+                    try:
+                        for event, event_id, value in watch.frames(upstream, time.monotonic()+25):
+                            if not re.fullmatch(r'[a-z][a-z.]{0,63}', event) or event_id and not re.fullmatch(re.escape(task)+r':[1-9][0-9]*', event_id):
+                                raise ValueError('Invalid upstream event identity')
+                            text = 'event: '+event+'\n'+('id: '+event_id+'\n' if event_id else '')+'data: '+triage.encoded(value)+'\n\n'
+                            self.wfile.write(text.encode());self.wfile.flush()
+                            data = value.get('data', value)
+                            if event in ('task.completed', 'task.failed', 'task.cancelled', 'task.expired') or event == 'task.snapshot' and data.get('status') in TERMINAL:
+                                break
+                    except (TimeoutError, ValueError, OSError):
+                        return  # Reconnect uses the durable original Task cursor, never creates another Task.
+            except urllib.error.HTTPError as error:
+                raise Problem(502, 'UPSTREAM_STREAM_REJECTED') from None
+            finally:
+                app.streams.release()
+
+    return Handler
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 32
+
+    def __init__(self, address, application):
+        self.slots = threading.BoundedSemaphore(32)
+        super().__init__(address, handler(application))
+
+    def handle_error(self, request, client_address):
+        pass  # Never emit arbitrary upstream/credential-bearing exception text.
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            request.close()
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--db', default='data/repo-triage/inbox.sqlite')
+    parser.add_argument('--env-file', required=True)
+    parser.add_argument('--auth-file', required=True, help='Private JSON with a generated access_key, never sent to the browser')
+    parser.add_argument('--origin', required=True)
+    parser.add_argument('--port', type=int, default=18082)
+    args = parser.parse_args()
+    triage.load_environment(args.env_file)
+    app = Application(args.db, args.auth_file, triage.api_from_env(), args.origin)
+    with Server(('127.0.0.1', args.port), app) as server:
+        print('Repository review console listening on loopback', flush=True)
+        server.serve_forever()
+
+
+if __name__ == '__main__':
+    main()

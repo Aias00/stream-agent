@@ -1,0 +1,24 @@
+[Unit]
+Description=Repository review business console
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=repo-triage
+Group=repo-triage
+WorkingDirectory=/opt/repo-triage
+ExecStart=/usr/bin/python3 /opt/repo-triage/web.py --db /var/lib/repo-triage/inbox.sqlite --env-file /etc/repo-triage/adapter-env.json --auth-file /var/lib/repo-triage/web-login.json --origin https://agent.aias.eu.org --port 18082
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+StateDirectory=repo-triage
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

@@ -160,6 +160,7 @@ colima start --profile otel --activate=false
 
 | 域名 | 本机服务 | 页面 |
 |---|---|---|
+| `agent.aias.eu.org/reviews/` | `http://127.0.0.1:18082` | 独立 PR / Issue 审阅业务页面 |
 | `agent.aias.eu.org` | `http://127.0.0.1:18080` | `https://agent.aias.eu.org/admin/` |
 | `fuse.aias.eu.org` | `http://127.0.0.1:3100` | `https://fuse.aias.eu.org` |
 

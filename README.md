@@ -375,3 +375,6 @@ export AGENT_REDIS_PORT=6379
 JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户上下文见 [身份与租户隔离](docs/security-tenancy.md)。
 
 数据库与本地音频可使用[加密备份和隔离恢复工具](docs/database-recovery.md)，支持内容指纹、音频引用、旧运行状态隔离与恢复缓存命名空间。当前不自动开放恢复库或执行生产切换。
+
+
+PR / Issue 审阅业务页面已独立部署在 [Review Desk](https://agent.aias.eu.org/reviews/)，支持查看分析、实时过程、token 用量和确认发布 Review。它使用独立业务登录，不使用中台管理密钥；部署、鉴权及能力边界见 [审阅业务说明](examples/repo-triage/README.md#审阅业务页面)。
