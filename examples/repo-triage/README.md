@@ -142,7 +142,7 @@ python3 examples/repo-triage/scheduler.py \
   --repo-latest-items apache/shenyu=5
 ```
 
-`collect --latest-items 5` 限定一次采集窗口；调度器 `--latest-items 5` 为所有仓库提供默认窗口，`--repo-latest-items OWNER/REPO=COUNT` 可分别覆盖。数量为 1–100。窗口是按 GitHub 更新时间排序的 Issue/PR 混合列表；快照会标注范围，CLI 返回 `collection_complete=false`，不把窗口当全量历史或无损变更流。窗口外条目可能漏过快速变化，但已入库任务仍继续推进；新条目累积后仍受 128 条本地容量和中台配额约束，不自动扩容或删除历史。改变窗口会改变证据范围，可能产生新输入。该模式适合有界演示，完整治理需增量游标与归档能力。
+`collect --latest-items 5` 限定一次采集窗口；调度器 `--latest-items 5` 为所有仓库提供默认窗口，`--repo-latest-items OWNER/REPO=COUNT` 可分别覆盖。数量为 1–100。窗口是按 GitHub 更新时间排序的 Issue/PR 混合列表；快照会标注范围，CLI 返回 `collection_complete=false`，不把窗口当全量历史或无损变更流。窗口外条目可能漏过快速变化，但已入库任务仍继续推进；新条目累积后仍受 128 条本地容量和中台配额约束，不自动扩容或删除历史。窗口范围说明不单独触发同一条目的重复分析；评论、正文等实际证据变化仍产生新输入。该模式适合有界演示，完整治理需增量游标与归档能力。
 
 `--repo` 可重复指定多个仓库，默认 `--state all`，因此也能感知关闭/合并后的变化。采集与处理是独立任务，某个仓库采集失败仍会推进已有队列。每轮串行执行，按本轮结束时间计算下一次，不补跑离线期间的每个时间点。单个子任务默认最多 120 秒，可用 `--job-timeout` 修改；超时终止子进程，未知命令结果依靠原持久幂等状态恢复。
 
@@ -348,3 +348,19 @@ PR 合并是业务完成信号，不必等待30天。适配器有界轮询已接
 确认合并后停止该 PR 的未完 WorkItem，核对未知派发并取消子任务，保留所有已受理 Task ID 用于消耗统计；新输入不再启动审阅。发布状态为 SUBMITTING 的 Review 只查询已有 GitHub 回执，不新增评审；无法确认时继续保留证据。归档释放正文后，业务调用中台 `DELETE /context-resources/{id}/history`，服务端独立检查终态、租约和待办保护。收到成功或确认资源已不存在后，才提前清除本地原文、hash 和操作记录。跨 PR 共享的归档必须所有所有者均满足清理条件，不能由一个已合并 PR 提前删除另一个 PR 的证据。
 
 合并判定保留在 GitHub 业务适配器，中台协议只提供“所有者显式结束证据历史”的通用动作。结论、发布链接和实际用量保留；普通未合并任务仍按原保留期限管理。
+
+
+## 全作者的新 Issue 定期检查
+
+调度器为每个 `--repo` 自动增加独立 `issues:new:<repo>` 任务，默认每300秒检查一次，不使用 creator / author / assignee 过滤，因此包括其他贡献者创建的 Issue。它不受 PR / Issue 混合 `--latest-items` 或 `--repo-latest-items` 窗口限制，也不把 PR 算进 Issue 数量。
+
+首次检查默认回溯24小时的新建 Issue（可用 `--new-issue-lookback-hours 1..168` 调整初始范围）。之后使用 SQLite `issue_watch_cursors` 持久记录每仓库的检查起点，按 GitHub `updated since` 分页检查；新建 Issue 入库，已纳管 Issue 的讨论 / 状态更新继续跟踪。查询重叠5分钟，重复结果按实际证据去重；与混合采集通道切换也不重复派发。所有页面和快照成功后才推进到本轮开始时刻，失败或分页到上限时保留原游标，下轮重试，不用当前时间跳过积压。
+
+GitHub REST 轮询并非无损事件流，重叠窗口用于容纳常见的索引延迟；大于窗口的异常迟到仍需后续对账。达到本地容量或中台资源限制会明确报错，不静默跳过。该通道只收集并进入既有独立 WorkItem / Task 流程，不自动向 Issue 发布评论。
+
+手动触发一次同一增量检查：
+
+```bash
+python3 examples/repo-triage/triage.py --db data/repo-triage/inbox.sqlite \
+  collect-new-issues --repo apache/shenyu --lookback-hours 24
+```

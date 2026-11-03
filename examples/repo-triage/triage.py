@@ -38,6 +38,13 @@ def digest(value):
     return hashlib.sha256(encoded(value).encode()).hexdigest()
 
 
+def source_evidence(snapshot):
+    value={k:v for k,v in snapshot.items() if k!='updated_at'}
+    if 'coverage' in value:
+        value['coverage']=[line for line in value['coverage'] if not line.startswith('Collection scope: latest ')]
+    return value
+
+
 def clip(value, size):
     # Server budgets use UTF-16 code units, including supplementary characters.
     value = str(value or "")
@@ -333,7 +340,7 @@ class Store:
             if not event_key and last:
                 previous = json.loads(last["payload"])
                 # Modification time alone is not new evidence, including our own Review delivery.
-                if digest({k:v for k,v in previous.items() if k != "updated_at"}) == digest({k:v for k,v in snapshot.items() if k != "updated_at"}):
+                if digest(source_evidence(previous)) == digest(source_evidence(snapshot)):
                     return False
             if not existing and self.db.execute("SELECT COUNT(*) FROM items").fetchone()[0] >= MAX_ITEMS:
                 raise ValueError("Local item capacity reached (128); plan a new explicitly managed scope/archive")
@@ -777,6 +784,10 @@ def main():
     parser.add_argument("--db", default="data/repo-triage/inbox.sqlite")
     parser.add_argument("--env-file", help="Private adapter-env.json produced by bootstrap")
     sub = parser.add_subparsers(dest="command", required=True)
+    new_issues = sub.add_parser("collect-new-issues",help="Discover new Issues from all authors and follow tracked Issue updates")
+    new_issues.add_argument("--repo",required=True,type=repository)
+    new_issues.add_argument("--max-pages",type=int,choices=range(1,101),default=10)
+    new_issues.add_argument("--lookback-hours",type=int,choices=range(1,169),default=24)
     collect = sub.add_parser("collect")
     collect.add_argument("--repo", required=True, type=repository)
     collect.add_argument("--state", choices=("open", "closed", "all"), default="open")
@@ -806,7 +817,7 @@ def main():
     args = parser.parse_args()
     load_environment(args.env_file)
     with contextlib.closing(Store(args.db)) as store:
-        if args.command == "collect":
+        if args.command in ("collect", "collect-new-issues"):
             token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
             if not token:
                 response = subprocess.run(["gh", "auth", "token", "--hostname", "github.com"], capture_output=True, text=True, timeout=10)
@@ -816,11 +827,15 @@ def main():
             from github_http import client
             ignored = ignored_review_ids(store)
             github = GitHub(client(token), ignored_reviews=ignored)
-            changed = 0
-            for snapshot in github.collect(args.repo, args.state, args.max_pages, args.latest_items):
-                changed += store.enqueue(snapshot)
-            print(encoded({"repository": args.repo, "new_events": changed, "collection_complete": args.latest_items is None,
-                           "scope": "FULL_LIST" if args.latest_items is None else "LATEST_ITEMS", "latest_items": args.latest_items}))
+            if args.command=="collect-new-issues":
+                import issue_watch
+                print(encoded(issue_watch.collect(store,github,args.repo,args.max_pages,args.lookback_hours)))
+            else:
+                changed = 0
+                for snapshot in github.collect(args.repo, args.state, args.max_pages, args.latest_items):
+                    changed += store.enqueue(snapshot)
+                print(encoded({"repository": args.repo, "new_events": changed, "collection_complete": args.latest_items is None,
+                               "scope": "FULL_LIST" if args.latest_items is None else "LATEST_ITEMS", "latest_items": args.latest_items}))
         elif args.command == "import":
             path = Path(args.file)
             if path.stat().st_size > 1024 * 1024:

@@ -32,6 +32,11 @@ class SchedulerTest(unittest.TestCase):
         self.assertNotIn("--latest-items", jobs[0][2])
         self.assertEqual("collect:apache/shenyu:all:latest=5", jobs[1][0])
         self.assertEqual(["--latest-items", "5"], jobs[1][2][-2:])
+        issue_jobs=[job for job in jobs if job[0].startswith('issues:new:')]
+        self.assertEqual(2,len(issue_jobs))
+        self.assertTrue(all('--latest-items' not in job[2] for job in issue_jobs))
+        self.assertTrue(all('collect-new-issues' in job[2] for job in issue_jobs))
+        self.assertTrue(all(job[1]==300 for job in issue_jobs))
         self.assertEqual("process", jobs[2][0])
 
     def test_schedule_survives_restart_and_does_not_replay_missed_ticks(self):

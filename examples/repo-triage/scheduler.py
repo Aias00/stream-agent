@@ -138,6 +138,7 @@ def main():
     parser.add_argument("--env-file", help="Private adapter-env.json produced by bootstrap")
     parser.add_argument("--repo", action="append", type=triage.repository, required=True)
     parser.add_argument("--state", choices=("open", "closed", "all"), default="all")
+    parser.add_argument("--new-issue-lookback-hours",type=int,choices=range(1,169),default=24,help="Initial all-author Issue discovery lookback; later polls resume a durable cursor")
     parser.add_argument("--collect-interval", type=int, default=300)
     parser.add_argument("--process-interval", type=int, default=30)
     parser.add_argument("--job-timeout", type=int, default=120)
@@ -195,6 +196,9 @@ def main():
             for repo in dict.fromkeys(args.repo):
                 jobs.append(("review:" + repo, args.process_interval,
                              [sys.executable, str(Path(__file__).with_name("reviews.py")), "--db", database, "--repo", repo]))
+        for repo in dict.fromkeys(args.repo):
+            jobs.append(("issues:new:"+repo,args.collect_interval,
+                         base+["collect-new-issues","--repo",repo,"--max-pages",str(args.max_pages),"--lookback-hours",str(args.new_issue_lookback_hours)]))
         while not stop.is_set():
             outcome = tick(schedule, jobs, stop, args.job_timeout)
             if args.once:
