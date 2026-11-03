@@ -333,6 +333,20 @@ public class ApiTasks {
         access.client(clientId);
         return db.query("SELECT t.*,r.status AS run_status,r.updated_at,r.finished_at FROM agent_api_task t JOIN agent_run r ON t.run_id=r.run_id WHERE t.client_id=? ORDER BY t.created_at DESC,t.task_id DESC LIMIT 50",(r,n)->viewRow(new org.springframework.jdbc.core.ColumnMapRowMapper().mapRow(r,n)),clientId);
     }
+    /** Actual reported usage for this task's run, including all recorded epochs and model calls. */
+    public Map<String,Object> taskUsage(ApiAccess.Principal caller,String taskId,int protocol) {
+        var row=owned(caller,taskId,protocol);
+        var totals=db.queryForMap("SELECT COUNT(*) AS calls,COALESCE(SUM(actual_input_tokens),0) AS input_tokens,COALESCE(SUM(actual_output_tokens),0) AS output_tokens,COALESCE(SUM(CASE WHEN actual_input_tokens IS NULL OR actual_output_tokens IS NULL THEN 1 ELSE 0 END),0) AS missing_usage_calls FROM agent_model_usage WHERE run_id=?",row.get("run_id"));
+        long calls=((Number)totals.get("calls")).longValue(),missing=((Number)totals.get("missing_usage_calls")).longValue();
+        long input=((Number)totals.get("input_tokens")).longValue(),output=((Number)totals.get("output_tokens")).longValue();
+        boolean terminal=!Set.of("CREATED","RUNNING").contains(row.get("run_status"));
+        boolean complete=terminal && missing==0;
+        var result=new LinkedHashMap<String,Object>();result.put("task_id",taskId);result.put("scope","task_run");result.put("observed_at",store.now());
+        result.put("model_calls",calls);result.put("missing_usage_calls",missing);result.put("complete",complete);
+        result.put("known_input_tokens",input);result.put("known_output_tokens",output);result.put("known_total_tokens",Math.addExact(input,output));
+        result.put("input_tokens",complete?input:null);result.put("output_tokens",complete?output:null);result.put("total_tokens",complete?Math.addExact(input,output):null);
+        result.put("billing",false);return result;
+    }
     public Map<String,Object> usage(String clientId) {
         access.client(clientId);
         var tasks=db.queryForMap("SELECT COUNT(*) AS tasks FROM agent_api_task WHERE client_id=?",clientId);

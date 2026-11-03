@@ -40,6 +40,7 @@ public class TaskApiController {
         });});
     }
     @GetMapping("/tasks/{id}") public Mono<Map<String,Object>> task(ServerHttpRequest request,@PathVariable String id){return database.call(()->tasks.view(caller(request,"tasks:read"),id));}
+    @GetMapping("/tasks/{id}/usage") public Mono<Map<String,Object>> usage(ServerHttpRequest request,@PathVariable String id){return database.call(()->tasks.taskUsage(caller(request,"tasks:read"),id,1));}
     @GetMapping("/tasks/{id}/result") public Mono<Map<String,Object>> result(ServerHttpRequest request,@PathVariable String id){return database.call(()->tasks.result(caller(request,"tasks:read"),id));}
     @GetMapping(value="/tasks/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
     public Mono<ResponseEntity<reactor.core.publisher.Flux<org.springframework.http.codec.ServerSentEvent<Map<String,Object>>>>> events(ServerHttpRequest request,@PathVariable String id,@RequestParam(defaultValue="false")boolean preview,@RequestParam(required=false)String consumer) {

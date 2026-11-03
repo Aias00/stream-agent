@@ -205,3 +205,24 @@ python3 examples/repo-triage/reviews.py \
 SQLite `github_reviews` 保存发布意图、GitHub 身份和回执。同一仓库/PR/commit 最多发布一次，讨论更新或采集自己的 Review 不会循环发布。提交响应丢失后先分页核对同一作者、正文及 commit 的远程记录；无法确认时停止，绝不直接重发。此时需人工核对远程状态和本地 SUBMITTING 记录，不应删库绕过去重。更换 GitHub 身份或改动已持久化意图会被拒绝。
 
 本地测试：`python3 -m unittest discover -s examples/repo-triage -p 'test_*.py'`。测试使用模拟 GitHub，不向真实仓库发布。
+
+
+## PR / Review token 统计
+
+升级中台后，通过业务应用身份拉取用量并缓存：
+
+```bash
+python3 examples/repo-triage/triage.py \
+  --env-file data/repo-triage/adapter-env.json \
+  --db data/repo-triage/inbox.sqlite status --refresh-usage
+```
+
+普通 `status` 仅读取缓存，无网络请求；首次未刷新时 `usage` 为 null。`usage.observed_at` 为服务端快照时间，运行中任务及延迟补记的实际用量需再次刷新。API 拒绝或不可达时刷新失败，不会用零覆盖原缓存。
+
+每条事件包含：
+
+- `usage`：该 Task 对应 Run 的调用数、缺失调用数、已知输入/输出/总 token。包括同一 Run 内的多轮、重试及不同执行 epoch 的持久化模型调用；不把预留额度当消耗，也不将其他 Workflow 节点的独立 Task 隐式算入。
+- `item_usage`：该 PR/Issue 的所有本地事件关联 Task 的累计用量，包含失败任务，按 task_id 去重。未刷新任务数为 `unavailable_tasks`；这是本地适配器收集范围的累计，不代表 GitHub 仓库全部历史。
+- `review`：该事件对应的发布状态、Review ID 和链接；向 GitHub 发布本身不消耗模型 token。单次 Review 的模型用量取其关联事件的 `usage`。
+
+任务尚未终止或有模型调用缺失 usage 时，`complete=false`，`input_tokens`、`output_tokens`、`total_tokens` 均为 null；`known_*` 仅表示已返回的实际用量。累计用量只在全部已关联任务快照完整时给出完整总量，否则保留已知合计和缺失计数。用量由上游报告，不是财务账单；Langfuse 导出丢失或采样不影响此处数据库统计。

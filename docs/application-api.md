@@ -77,6 +77,7 @@ Gateway、Runtime 和所有执行该类任务的 Worker 应一致启用 API；�
 | `GET /api/v1/tasks/{id}/events` | `tasks:read` | SSE 事件、断线续传及可选未校验预览 |
 | `GET /api/v1/tasks/{id}/consumers/{consumer}` | `tasks:read` | 查询已注册的持久消费进度 |
 | `POST /api/v1/tasks/{id}/consumers/{consumer}/ack` | `tasks:read` | 累计确认已提交的业务处理进度 |
+| `GET /api/v1/tasks/{id}/usage` | `tasks:read` | 当前任务 Run 的实际模型 token 用量快照 |
 | `GET /api/v1/tasks/{id}/result` | `tasks:read` | 校验成功的结果对象 |
 | `POST /api/v1/tasks/{id}/cancel` | `tasks:cancel` | 取消尚未终结的任务 |
 
@@ -529,3 +530,10 @@ Food 实际配置只切换 `STREAM_AGENT_URL`，原 API Key 保持不变；API �
 ## 结构化执行过程
 
 SSE / WebSocket 的既有事件增加 PROCESSING 组件、父子关系和 Plan 进度投影，原事件 ID、重放与 ACK 不变。应用 Key 不暴露给浏览器；后台试运行使用独立管理 Cookie SSE。详见[执行过程与运行保护](execution-progress.md)。
+
+
+### Task 用量快照
+
+`GET /api/v1/tasks/{id}/usage` 与 `/api/v2/tasks/{id}/usage` 使用对应版本 Task 的 `tasks:read` 权限和相同应用、业务租户及用户归属检查；不暴露 Run ID、会话 ID 或其他任务数据。
+
+响应包含 `task_id`、`scope=task_run`、`observed_at`、`model_calls`、`missing_usage_calls`、`complete`、`known_input_tokens`、`known_output_tokens`、`known_total_tokens` 和 `input_tokens` / `output_tokens` / `total_tokens`。以 `agent_model_usage` 已持久化记录为依据，包含同一 Run 所有 epoch 和调用种类，不将预留 token 当作实际消耗。任务未终止或任一调用缺少输入/输出 usage 时，`complete=false`，后三个完整用量字段为 null，已知部分保留在 `known_*` 中。任务结束后仍可刷新以观察延迟补记。终止且没有模型调用记录的任务计为零调用；接口无法还原上游未报告或尚未持久化的用量。`billing=false`，不代表费用结算。独立 Workflow 子 Task 需由调用方分别统计并去重。

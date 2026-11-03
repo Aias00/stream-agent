@@ -253,6 +253,7 @@ class Store:
                 state TEXT NOT NULL DEFAULT 'PENDING', source TEXT NOT NULL DEFAULT 'GITHUB', input_id TEXT, attempt_id TEXT, task_id TEXT,
                 result TEXT, report_body TEXT, attention_id TEXT,
                 FOREIGN KEY(repo,number) REFERENCES items(repo,number));
+              CREATE TABLE IF NOT EXISTS task_usage(task_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS operations(op_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
                 path TEXT NOT NULL, body TEXT NOT NULL, receipt TEXT);
             ''')
@@ -533,6 +534,59 @@ class Processor:
         return receipt
 
 
+def status(store, api=None):
+    rows = store.db.execute("SELECT e.id,e.repo,e.number,i.kind,i.work_id,e.state,e.task_id,e.attention_id,e.result FROM events e JOIN items i ON e.repo=i.repo AND e.number=i.number ORDER BY e.id").fetchall()
+    task_ids = {r["task_id"] for r in rows if r["task_id"]}
+    if api is not None:
+        # Do not overwrite a good cached snapshot with a fabricated zero on failure.
+        for task_id in sorted(task_ids):
+            value = api.request("GET", "/api/v1/tasks/" + task_id + "/usage")
+            validate_usage(value, task_id)
+            with store.db:
+                store.db.execute("INSERT OR REPLACE INTO task_usage VALUES(?,?)", (task_id, encoded(value)))
+    cached = {r["task_id"]: json.loads(r["payload"]) for r in store.db.execute("SELECT * FROM task_usage")}
+    reviews = {}
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_reviews'").fetchone():
+        reviews = {r["event_id"]: {"state": r["state"], "review_id": r["review_id"], "url": r["url"]}
+                   for r in store.db.execute("SELECT * FROM github_reviews")}
+    groups = {}
+    for row in rows:
+        groups.setdefault((row["repo"], row["number"]), set())
+        if row["task_id"]:
+            groups[(row["repo"], row["number"])].add(row["task_id"])
+    totals = {}
+    for item, ids in groups.items():
+        values = [cached[x] for x in ids if x in cached]
+        complete = bool(ids) and len(values) == len(ids) and all(x["complete"] for x in values)
+        total = {"tasks": len(ids), "unavailable_tasks": len(ids) - len(values), "complete": complete,
+                 "model_calls": sum(x["model_calls"] for x in values),
+                 "missing_usage_calls": sum(x["missing_usage_calls"] for x in values)}
+        for name in ("input_tokens", "output_tokens", "total_tokens"):
+            known = sum(x["known_" + name] for x in values)
+            total["known_" + name] = known
+            total[name] = known if complete else None
+        totals[item] = total
+    return [dict(row) | {"result": json.loads(row["result"]) if row["result"] else None,
+                         "usage": cached.get(row["task_id"]),
+                         "item_usage": totals[(row["repo"], row["number"])],
+                         "review": reviews.get(row["id"])} for row in rows]
+
+
+def validate_usage(value, task_id):
+    if not isinstance(value, dict) or value.get("task_id") != task_id or type(value.get("complete")) is not bool:
+        raise ValueError("Invalid task usage response")
+    for key in ("model_calls", "missing_usage_calls", "known_input_tokens", "known_output_tokens", "known_total_tokens"):
+        if type(value.get(key)) is not int or value[key] < 0:
+            raise ValueError("Invalid task usage counters")
+    if value["known_total_tokens"] != value["known_input_tokens"] + value["known_output_tokens"]:
+        raise ValueError("Inconsistent task usage total")
+    for key in ("input_tokens", "output_tokens", "total_tokens"):
+        if value.get(key) != (value["known_" + key] if value["complete"] else None):
+            raise ValueError("Inconsistent task usage completeness")
+    if value["missing_usage_calls"] > value["model_calls"] or value["complete"] and value["missing_usage_calls"]:
+        raise ValueError("Inconsistent missing usage count")
+
+
 def load_environment(path):
     if path is None:
         return
@@ -565,7 +619,7 @@ def main():
     collect.add_argument("--max-pages", type=int, choices=range(1, 101), default=10)
     collect.add_argument("--latest-items", type=int, choices=range(1, 101), help="Explicit recent-item window; does not collect full repository history")
     sub.add_parser("import").add_argument("file")
-    sub.add_parser("status")
+    sub.add_parser("status").add_argument("--refresh-usage", action="store_true", help="Refresh task token usage through the scoped task API; default reads cached usage")
     reanalyze = sub.add_parser("reanalyze", help="Explicit additional analysis of the last collected snapshot; never an automatic retry")
     reanalyze.add_argument("--repo", type=repository, required=True)
     reanalyze.add_argument("--number", type=int, required=True)
@@ -606,8 +660,15 @@ def main():
                 raise ValueError("Expected at most 128 snapshot objects")
             print(encoded({"new_events": sum(store.enqueue(item) for item in value)}))
         elif args.command == "status":
-            rows = store.db.execute("SELECT e.id,e.repo,e.number,i.kind,i.work_id,e.state,e.task_id,e.attention_id,e.result FROM events e JOIN items i ON e.repo=i.repo AND e.number=i.number ORDER BY e.id").fetchall()
-            print(encoded([dict(row) | {"result": json.loads(row["result"]) if row["result"] else None} for row in rows]))
+            api = api_from_env() if args.refresh_usage else None
+            if api is not None:
+                binding = store.db.execute("SELECT value FROM binding WHERE id=1").fetchone()
+                if not binding:
+                    raise ValueError("No application binding; process the imported events first")
+                bound = json.loads(binding["value"])
+                if any(bound[k] != v for k, v in {"origin": api.origin, "tenant": api.headers["X-Agent-Tenant"], "subject": api.headers["X-Agent-Subject"]}.items()):
+                    raise ValueError("Usage credential scope differs from database binding")
+            print(encoded(status(store, api)))
         elif args.command == "reanalyze":
             print(encoded(store.reanalyze(args.repo, args.number, args.key, args.reason)))
         else:
