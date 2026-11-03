@@ -29,6 +29,9 @@ public final class ContextResourcesController {
             return ResponseEntity.created(URI.create("/api/v1/context-resources/"+result.get("resource_id"))).body(result);
         });
     }
+    @GetMapping("/usage") public Mono<Map<String,Object>> usage(ServerHttpRequest request){return database.call(()->resources.usage(transport.authenticate(request,access,"context:read")));}
+    @GetMapping("/{id}/content") public Mono<Map<String,Object>> content(ServerHttpRequest request,@PathVariable String id){return database.call(()->resources.content(transport.authenticate(request,access,"context:read"),id));}
+    @PostMapping("/{id}/release") public Mono<Map<String,Object>> release(ServerHttpRequest request,@PathVariable String id){return database.call(()->resources.release(transport.authenticate(request,access,"context:write"),id));}
     @GetMapping("/{id}") public Mono<Map<String,Object>> metadata(ServerHttpRequest request,@PathVariable String id){return database.call(()->resources.metadata(transport.authenticate(request,access,"context:read"),id));}
     @DeleteMapping("/{id}") public Mono<Map<String,Object>> delete(ServerHttpRequest request,@PathVariable String id){return database.call(()->resources.delete(transport.authenticate(request,access,"context:write"),id));}
 }

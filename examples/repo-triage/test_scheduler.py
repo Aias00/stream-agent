@@ -53,6 +53,13 @@ class SchedulerTest(unittest.TestCase):
             self.assertEqual(790, schedule.finish("process", 30, {"ok": True}, 760))
             self.assertEqual(0, schedule.db.execute("SELECT failures FROM jobs").fetchone()[0])
 
+    def test_context_storage_pressure_does_not_exponentially_delay_every_item(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.closing(m.Schedule(Path(directory)/'inbox.sqlite')) as schedule:
+            for now in (100,130,160,190):
+                self.assertEqual(now+30,schedule.finish('process',30,{'ok':False,'code':'CONTEXT_STORAGE_LIMITED'},now,lambda:0))
+            self.assertEqual(0,schedule.db.execute('SELECT failures FROM jobs').fetchone()[0])
+            self.assertEqual(800,schedule.finish('process',30,{'ok':False,'code':'CONTEXT_STORAGE_LIMITED','retry_after':600},200,lambda:0))
+
     def test_long_and_http_date_retry_after_and_github_reset_are_honored(self):
         self.assertEqual(7200, m.triage.retry_delay({"Retry-After": "7200"}, 0))
         self.assertEqual(3600, m.triage.retry_delay({"Retry-After": "Thu, 01 Jan 1970 01:00:00 GMT"}, 0))

@@ -53,7 +53,7 @@ Java / TypeScript 业务后端可使用[独立 v1 SDK](sdk/README.md)，统一�
 
 业务后端通过 HTTPS + JSON + `X-API-Key` 调用版本化能力，提交任务取得 task ID，再领取通过 JSON Schema 校验的结构化结果。v3 根任务提供状态、结果、CAS 取消及持久父级进度事件；三种模式均可通过 SSE 或 WebSocket 观察节点派发与终态，并选择持久业务 ACK。v1/v2 事件保留生成预览与工具进度，父流只聚合状态、节点和结果链接，文本预览仍从子任务读取。所有版本均支持 `Last-Event-ID` 重放；只有校验成功的结果可进入业务处理。应用 WebSocket 位于 `/api/v{1,2,3}/tasks/{id}/events/ws`，使用业务后端保管的 API Key；原生 `/ws` 与 gRPC 继续提供独立的文字/语音 Session 协议。
 
-需要向任务提供简历、文档或业务状态时，先通过 `/api/v1/context-resources` 上传受控文本，再在 v1/v2/v3 创建请求携带 `context_refs`。最多 4 项、合计 64000 个 Unicode 码点 / 256 KiB，原 input 的 4000 个 UTF-16 代码单元限制不变；需显式授权 `context:write` / `context:read`。引用按应用与精确业务身份隔离，v3 子任务继承父绑定，不授予原生知识库、Skill 或工具权限。V59 增加默认关闭的正文保留策略：未绑定资源及全部引用已安全终态的资源可分批回收，先以 dry-run 查看候选；运行中、人工等待、待恢复及仍持租约的任务继续保留正文。元数据、引用与上传幂等回执不清理，元数据条数配额不回补。配置、预算与升级要求见[上下文资源协议](docs/context-resources.md)。
+需要向任务提供简历、文档或业务状态时，先通过 `/api/v1/context-resources` 上传受控文本，再在 v1/v2/v3 创建请求携带 `context_refs`。最多 4 项、合计 64000 个 Unicode 码点 / 256 KiB，原 input 的 4000 个 UTF-16 代码单元限制不变；需显式授权 `context:write` / `context:read`。引用按应用与精确业务身份隔离，v3 子任务继承父绑定，不授予原生知识库、Skill 或工具权限。V59 增加默认关闭的正文保留策略：未绑定资源及全部引用已安全终态的资源可分批回收，先以 dry-run 查看候选；运行中、人工等待、待恢复及仍持租约的任务继续保留正文。V65 支持原作用域导出归档及安全终态后的显式正文释放；元数据、引用与上传幂等回执保留审计，不再占用在线上传名额。配置、预算与升级要求见[上下文资源协议](docs/context-resources.md)。
 
 需要可靠业务消费时，v1/v2/v3 均可用 `GET /tasks/{id}/events?consumer=food` 注册固定消费组；业务事务与事件去重记录提交后，再 `POST /tasks/{id}/consumers/food/ack`，正文为 `{"event_id":"<task-id>:<seq>"}`。重连从数据库确认位置补推，`Last-Event-ID` 不会代替业务 ACK；已注册消费组的未确认事件会阻止过期清理。必须在历史裁剪前注册，消费者不会自动失效。重复交付需要业务端幂等处理，详见[持久业务消费与 ACK](docs/application-api.md#持久业务消费与-ack)及 [Python 示例](examples/api/README.md)。
 

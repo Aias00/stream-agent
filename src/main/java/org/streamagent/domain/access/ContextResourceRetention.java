@@ -115,6 +115,29 @@ public final class ContextResourceRetention {
         var resource=rows.getFirst();long at=store.now();
         if(number(resource,"has_body")==0 || number(resource,"next_cleanup_at")>at)return skipped();
 
+        var bindings=bindings(db,resource,client,at,id);
+        boolean unused=bindings.refs()==0;
+        long window=unused?unusedRetentionMs:terminalRetentionMs;
+        long anchor=Math.max(number(resource,"created_at"),bindings.latest());
+        boolean eligible=window>0 && bindings.blocked()==0
+            && anchor>0 && anchor<=at && at-anchor>=window;
+        // A fixed sweep cutoff ensures repeatedly due active rows cannot keep pushing the
+        // cursor forward forever and hide earlier rows that were busy during this sweep.
+        long next=Math.addExact(Math.max(at,sweepAt),cleanupDelayMs);
+        if(!eligible || dryRun) {
+            db.update("UPDATE agent_api_context_resource SET next_cleanup_at=? WHERE resource_id=?",next,id);
+            return new Result(1,eligible?1:0,0,0,0,0);
+        }
+        int changed=db.update("""
+            UPDATE agent_api_context_resource SET body=NULL,online_retained=FALSE,purged_at=?,next_cleanup_at=?,
+                deleted_at=CASE WHEN deleted_at=0 THEN ? ELSE deleted_at END
+            WHERE resource_id=? AND body IS NOT NULL
+            """,at,NEVER,at,id);
+        return new Result(1,1,changed,changed==0?0:number(resource,"byte_count"),0,0);
+    }
+    record Bindings(long refs,long blocked,long latest) {}
+    /** Caller holds the same application admission gate and resource lock as binding. */
+    static Bindings bindings(JdbcTemplate db,Map<String,Object> resource,String client,long at,String id) {
         var tasks=db.queryForMap("""
             SELECT COUNT(*) AS refs,COALESCE(MAX(r.finished_at),0) AS latest,
                 COALESCE(SUM(CASE WHEN t.task_id IS NULL OR t.client_id<>? OR r.run_id IS NULL
@@ -134,24 +157,7 @@ public final class ContextResourceRetention {
             FROM agent_api_workflow_context b LEFT JOIN agent_api_workflow w ON w.workflow_id=b.workflow_id
             WHERE b.resource_id=?
             """,client,number(resource,"revision"),resource.get("sha256"),id);
-        boolean unused=number(tasks,"refs")==0 && number(workflows,"refs")==0;
-        long window=unused?unusedRetentionMs:terminalRetentionMs;
-        long anchor=Math.max(number(resource,"created_at"),Math.max(number(tasks,"latest"),number(workflows,"latest")));
-        boolean eligible=window>0 && number(tasks,"blocked")==0 && number(workflows,"blocked")==0
-            && anchor>0 && anchor<=at && at-anchor>=window;
-        // A fixed sweep cutoff ensures repeatedly due active rows cannot keep pushing the
-        // cursor forward forever and hide earlier rows that were busy during this sweep.
-        long next=Math.addExact(Math.max(at,sweepAt),cleanupDelayMs);
-        if(!eligible || dryRun) {
-            db.update("UPDATE agent_api_context_resource SET next_cleanup_at=? WHERE resource_id=?",next,id);
-            return new Result(1,eligible?1:0,0,0,0,0);
-        }
-        int changed=db.update("""
-            UPDATE agent_api_context_resource SET body=NULL,purged_at=?,next_cleanup_at=?,
-                deleted_at=CASE WHEN deleted_at=0 THEN ? ELSE deleted_at END
-            WHERE resource_id=? AND body IS NOT NULL
-            """,at,NEVER,at,id);
-        return new Result(1,1,changed,changed==0?0:number(resource,"byte_count"),0,0);
+        return new Bindings(number(tasks,"refs")+number(workflows,"refs"),number(tasks,"blocked")+number(workflows,"blocked"),Math.max(number(tasks,"latest"),number(workflows,"latest")));
     }
     private static Result skipped(){return new Result(1,0,0,0,1,0);}
     private static long number(Map<String,Object> row,String key){return ((Number)row.get(key)).longValue();}

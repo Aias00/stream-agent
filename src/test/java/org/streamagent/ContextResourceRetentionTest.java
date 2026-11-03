@@ -197,7 +197,7 @@ class ContextResourceRetentionTest {
         }
     }
 
-    @ParameterizedTest @MethodSource("databases") void bodyQuotaIsReleasedButPermanentReceiptQuotaRemainsBounded(String backend)throws Exception {
+    @ParameterizedTest @MethodSource("databases") void bodyQuotaIsReleasedAndHistoricalReceiptsDoNotExhaustFutureCapacity(String backend)throws Exception {
         try(var f=new ApiPlatformTest.Fixture(backend)) {
             var caller=caller(f,"alpha");var resources=ContextResourcesTest.resources(f);ContextResources.Ref first=null;
             for(int i=0;i<ContextResources.SCOPE_BODIES;i++){var ref=upload(resources,caller,"quota"+i);if(i==0)first=ref;}
@@ -211,7 +211,7 @@ class ContextResourceRetentionTest {
             // Free every body to isolate the metadata ceiling from the body/byte ceilings.
             f.base.db.update("UPDATE agent_api_context_resource SET body=NULL WHERE client_id='alpha'");
             assertEquals(ContextResources.SCOPE_RECORDS,f.base.db.queryForObject("SELECT COUNT(*) FROM agent_api_context_resource",Integer.class));
-            assertEquals("CONTEXT_STORAGE_LIMITED",assertThrows(ApiProblem.class,()->upload(resources,caller,"metadata-full")).code);
+            assertDoesNotThrow(()->upload(resources,caller,"metadata-no-longer-blocks"));
             assertEquals(first.resource_id(),resources.upload(caller,"quota0",ContextResourcesTest.text("private quota0")).get("resource_id"));
         }
     }

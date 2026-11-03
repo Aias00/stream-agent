@@ -1513,7 +1513,7 @@
           }
         ],
         "x-required-scope": "context:write",
-        "description": "Requires context:write on both application and key. Ownership is exact application + case-sensitive business tenant + subject, including the separate unscoped namespace. Same upload Idempotency-Key and exact field values replay metadata across key rotation; changed fields conflict. A replay of a deleted or expired resource returns its original tombstone and never resurrects it. Retained text quotas: application <=256 bodies /16 MiB, exact business scope <=64 bodies /4 MiB. All metadata including deleted or purged rows: application <=4096, scope <=1024. V59 adds deployment-controlled body retention, disabled by default: never-bound resources may expire from created_at; bound resources may expire only after every referenced Run is COMPLETED, FAILED or CANCELLED, every referenced workflow is COMPLETED, FAILED, CANCELLED or EXPIRED, each has a recorded finished_at, and every Run lease has expired. The terminal retention anchor is the maximum of resource creation and all completion times. RECOVERY_REQUIRED, active/waiting/unknown states, missing references or missing completion times retain the body. Policies apply to existing resources and can automatically soft-delete eligible resources even without DELETE. Dry-run previews eligibility without purging bodies; maintenance scan cursors may advance. Purging releases only body-count and byte quotas, preserving metadata, reference rows and upload idempotency tombstones; metadata limits do not replenish.",
+        "description": "Requires context:write on both application and key. Ownership is exact application + case-sensitive business tenant + subject, including the separate unscoped namespace. Same upload Idempotency-Key and exact field values replay metadata across key rotation; changed fields conflict. A replay of a deleted or expired resource returns its original tombstone and never resurrects it. Retained text quotas: application <=256 bodies /16 MiB, exact business scope <=64 bodies /4 MiB. Historical metadata and idempotency receipts do not consume online capacity. V59 adds deployment-controlled body retention, disabled by default: never-bound resources may expire from created_at; bound resources may expire only after every referenced Run is COMPLETED, FAILED or CANCELLED, every referenced workflow is COMPLETED, FAILED, CANCELLED or EXPIRED, each has a recorded finished_at, and every Run lease has expired. The terminal retention anchor is the maximum of resource creation and all completion times. RECOVERY_REQUIRED, active/waiting/unknown states, missing references or missing completion times retain the body. Policies apply to existing resources and can automatically soft-delete eligible resources even without DELETE. Dry-run previews eligibility without purging bodies; maintenance scan cursors may advance. Purging releases only body-count and byte quotas, preserving metadata, reference rows and upload idempotency tombstones; there is no cumulative historical receipt admission ceiling. Online body/byte limits are deployment configurable.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -1634,7 +1634,7 @@
           }
         ],
         "x-required-scope": "context:write",
-        "description": "Idempotent soft delete, returns metadata. Never-bound text is cleared immediately, independently of the scheduled dry-run setting. Previously bound text remains available to accepted active/recoverable tasks and future children of active v3 roots; repeated DELETE does not release it. Does not cancel tasks or erase completed task results or audit. Retained text quotas: application <=256 bodies /16 MiB, exact business scope <=64 bodies /4 MiB. All metadata including deleted or purged rows: application <=4096, scope <=1024. V59 adds deployment-controlled body retention, disabled by default: never-bound resources may expire from created_at; bound resources may expire only after every referenced Run is COMPLETED, FAILED or CANCELLED, every referenced workflow is COMPLETED, FAILED, CANCELLED or EXPIRED, each has a recorded finished_at, and every Run lease has expired. The terminal retention anchor is the maximum of resource creation and all completion times. RECOVERY_REQUIRED, active/waiting/unknown states, missing references or missing completion times retain the body. Policies apply to existing resources and can automatically soft-delete eligible resources even without DELETE. Dry-run previews eligibility without purging bodies; maintenance scan cursors may advance. Purging releases only body-count and byte quotas, preserving metadata, reference rows and upload idempotency tombstones; metadata limits do not replenish.",
+        "description": "Idempotent soft delete, returns metadata. Never-bound text is cleared immediately, independently of the scheduled dry-run setting. Previously bound text remains available to accepted active/recoverable tasks and future children of active v3 roots; repeated DELETE does not release it. Does not cancel tasks or erase completed task results or audit. Retained text quotas: application <=256 bodies /16 MiB, exact business scope <=64 bodies /4 MiB. Historical metadata and idempotency receipts do not consume online capacity. V59 adds deployment-controlled body retention, disabled by default: never-bound resources may expire from created_at; bound resources may expire only after every referenced Run is COMPLETED, FAILED or CANCELLED, every referenced workflow is COMPLETED, FAILED, CANCELLED or EXPIRED, each has a recorded finished_at, and every Run lease has expired. The terminal retention anchor is the maximum of resource creation and all completion times. RECOVERY_REQUIRED, active/waiting/unknown states, missing references or missing completion times retain the body. Policies apply to existing resources and can automatically soft-delete eligible resources even without DELETE. Dry-run previews eligibility without purging bodies; maintenance scan cursors may advance. Purging releases only body-count and byte quotas, preserving metadata, reference rows and upload idempotency tombstones; there is no cumulative historical receipt admission ceiling. Online body/byte limits are deployment configurable.",
         "responses": {
           "200": {
             "description": "Metadata with deleted=true, including repeated deletion.",
@@ -1713,6 +1713,159 @@
           },
           "default": {
             "description": "400 invalid envelope; 401/403 authentication/scope; 404 source missing or unauthorized/disabled; 409 idempotency conflict; 413 input/snapshot too large; 422 unavailable version/file or unsupported content; 429 context storage quota; 503 preparation/source/database unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/context-resources/{resource_id}/content": {
+      "parameters": [
+        {
+          "name": "resource_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/BusinessTenant"
+        },
+        {
+          "$ref": "#/components/parameters/BusinessSubject"
+        }
+      ],
+      "get": {
+        "operationId": "exportContextResourceContent",
+        "summary": "Export immutable original text to its exact owner for archival",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scope": "context:read",
+        "responses": {
+          "200": {
+            "description": "Original text plus immutable metadata. Never shared across owners.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResourceContent"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "CONTEXT_RESOURCE_BODY_PURGED; immutable metadata remains available."
+          },
+          "default": {
+            "description": "Problem details. 400 invalid resource/ref; 401/403 authentication/scope; 404 missing or other owner; 409 IDEMPOTENCY_CONFLICT; 413 CONTEXT_RESOURCE_TOO_LARGE; 429 CONTEXT_STORAGE_LIMITED. No private body or credentials.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/context-resources/{resource_id}/release": {
+      "parameters": [
+        {
+          "name": "resource_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/BusinessTenant"
+        },
+        {
+          "$ref": "#/components/parameters/BusinessSubject"
+        }
+      ],
+      "post": {
+        "operationId": "releaseContextResourceBody",
+        "summary": "Idempotently retire archived context body after all bindings are safely terminal",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scope": "context:write",
+        "description": "Caller must archive and verify original UTF-8 SHA-256 before requesting retirement. Active, waiting, recoverable, incomplete or inconsistent bindings and unexpired Run leases block retirement. Server serializes against new binding admission. Immutable metadata, hashes, bindings, upload receipts and Task results are preserved. New bindings return 410; replay of an already accepted Task remains idempotent. No Idempotency-Key is required for this intrinsically idempotent transition.",
+        "responses": {
+          "200": {
+            "description": "Resource metadata; text is no longer available after retirement.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResource"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "CONTEXT_RESOURCE_IN_USE; body retained unchanged."
+          },
+          "default": {
+            "description": "Problem details. 400 invalid resource/ref; 401/403 authentication/scope; 404 missing or other owner; 409 IDEMPOTENCY_CONFLICT; 413 CONTEXT_RESOURCE_TOO_LARGE; 429 CONTEXT_STORAGE_LIMITED. No private body or credentials.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/context-resources/usage": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/BusinessTenant"
+        },
+        {
+          "$ref": "#/components/parameters/BusinessSubject"
+        }
+      ],
+      "get": {
+        "operationId": "getContextStorageUsage",
+        "summary": "Read exact-scope retained-body capacity and historical receipt count",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scope": "context:read",
+        "responses": {
+          "200": {
+            "description": "Scope records, retained_bodies, retained_bytes, configured retained-body limits, historical_receipts_consume_capacity=false. Counts only; never resource IDs or private text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Problem details. 400 invalid resource/ref; 401/403 authentication/scope; 404 missing or other owner; 409 IDEMPOTENCY_CONFLICT; 413 CONTEXT_RESOURCE_TOO_LARGE; 429 CONTEXT_STORAGE_LIMITED. No private body or credentials.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2489,6 +2642,89 @@
             "type": "boolean"
           }
         }
+      },
+      "ContextResourceContent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource_id",
+          "revision",
+          "sha256",
+          "name",
+          "media_type",
+          "characters",
+          "bytes",
+          "created_at",
+          "deleted",
+          "body_retained",
+          "purged_at",
+          "text"
+        ],
+        "properties": {
+          "resource_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+          },
+          "revision": {
+            "type": "integer",
+            "const": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "SHA-256 of the exact original UTF-8 text bytes; no normalization."
+          },
+          "name": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": "string",
+            "enum": [
+              "text/plain",
+              "text/markdown"
+            ]
+          },
+          "characters": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64000,
+            "description": "Unicode code point count of original text."
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 262144,
+            "description": "UTF-8 byte count of original text."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix epoch milliseconds."
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "New bindings are forbidden after explicit DELETE or automatic retention expiry; existing task/result replay remains valid."
+          },
+          "body_retained": {
+            "type": "boolean",
+            "description": "Whether the resource table still stores original text. A deleted resource can retain its body while referenced execution remains protected."
+          },
+          "purged_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 1,
+            "description": "Recorded body-clearing time in Unix epoch milliseconds; null means no recorded time. V59 backfills the original deleted_at for previously cleared rows when available."
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 64000
+          }
+        },
+        "description": "Metadata only, never includes original text. POST, GET and DELETE use this shape. GET and idempotent POST may return a deleted/expired tombstone. Original revision/hash/counts stay frozen after body purge. V59 adds deployment-controlled body retention, disabled by default: never-bound resources may expire from created_at; bound resources may expire only after every referenced Run is COMPLETED, FAILED or CANCELLED, every referenced workflow is COMPLETED, FAILED, CANCELLED or EXPIRED, each has a recorded finished_at, and every Run lease has expired. The terminal retention anchor is the maximum of resource creation and all completion times. RECOVERY_REQUIRED, active/waiting/unknown states, missing references or missing completion times retain the body. Policies apply to existing resources and can automatically soft-delete eligible resources even without DELETE. Dry-run previews eligibility without purging bodies; maintenance scan cursors may advance. Purging releases only body-count and byte quotas, preserving metadata, reference rows and upload idempotency tombstones; metadata limits do not replenish."
       }
     },
     "parameters": {

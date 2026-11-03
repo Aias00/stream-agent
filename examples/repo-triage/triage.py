@@ -500,6 +500,9 @@ class Processor:
 
     def process(self):
         outcomes = []
+        if self.version=='5':
+            import context_lifecycle
+            context_lifecycle.maintain(self)
         if self.coalesce:self.store.coalesce_pending()
         # At most one event per item per invocation, so a hot PR cannot starve all other items.
         rows = self.store.db.execute("SELECT i.*, e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number WHERE e.id=(SELECT x.id FROM events x WHERE x.repo=i.repo AND x.number=i.number AND x.state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED') ORDER BY (x.input_id IS NULL),x.id LIMIT 1) ORDER BY e.id").fetchall()
@@ -513,7 +516,7 @@ class Processor:
                 code = error.code if isinstance(error, (RemoteError, AdapterError)) else "INVALID_LOCAL_STATE" if isinstance(error, ValueError) else "PROCESSING_FAILED"
                 self.store.diagnose(row["id"], code)
                 outcomes.append({"error_code": code, "item": f"{row['repo']}#{row['number']}", "state": "OPERATOR_REQUIRED" if permanent else "RETRY_REQUIRED", "error": str(error), "retry_after": error.retry_after if isinstance(error, RemoteError) else None})
-                if isinstance(error, RemoteError) and error.status in (429, 503):
+                if isinstance(error, RemoteError) and error.status in (429, 503) and error.code != "CONTEXT_STORAGE_LIMITED":
                     break
         return outcomes
 

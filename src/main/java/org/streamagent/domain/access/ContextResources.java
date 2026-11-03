@@ -45,6 +45,7 @@ public final class ContextResources {
         public Map<String,Object> provenance(){return Map.of("resource_id",ref.resource_id(),"revision",ref.revision(),"sha256",ref.sha256(),"characters",characters,"bytes",bytes);}
     }
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.resources.ResourceSnapshots> versionedResources;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private ContextStoragePolicy storagePolicy;
     private final JdbcTemplate db;private final ApiAccess access;private final DurableStore store;private final TenantGovernance governance;
     public ContextResources(JdbcTemplate db,ApiAccess access,DurableStore store,TenantGovernance governance){this.db=db;this.access=access;this.store=store;this.governance=governance;}
     private static void unicode(String value) {
@@ -103,9 +104,37 @@ public final class ContextResources {
     private void quota(ApiAccess.Principal caller,int bytes,boolean scoped) {
         String where="client_id=?"+(scoped?" AND tenant_hash=? AND subject_hash=?":"");
         Object[] args=scoped?new Object[]{caller.clientId(),ApiAccess.hash(caller.businessTenant()),ApiAccess.hash(caller.businessSubject())}:new Object[]{caller.clientId()};
-        var usage=db.queryForMap("SELECT COUNT(*) AS records,COALESCE(SUM(CASE WHEN body IS NOT NULL THEN 1 ELSE 0 END),0) AS bodies,COALESCE(SUM(CASE WHEN body IS NOT NULL THEN byte_count ELSE 0 END),0) AS bytes FROM agent_api_context_resource WHERE "+where,args);
-        if(number(usage,"records")>=(scoped?SCOPE_RECORDS:CLIENT_RECORDS) || number(usage,"bodies")>=(scoped?SCOPE_BODIES:CLIENT_BODIES)
-            || number(usage,"bytes")+bytes>(scoped?SCOPE_BYTES:CLIENT_BYTES))throw new ApiProblem(429,"CONTEXT_STORAGE_LIMITED");
+        var usage=db.queryForMap("SELECT COUNT(*) AS bodies,COALESCE(SUM(byte_count),0) AS bytes FROM agent_api_context_resource WHERE online_retained=TRUE AND body IS NOT NULL AND "+where,args);
+        int bodies=storagePolicy==null?(scoped?SCOPE_BODIES:CLIENT_BODIES):(scoped?storagePolicy.scopeBodies:storagePolicy.clientBodies);
+        int capacity=storagePolicy==null?(scoped?SCOPE_BYTES:CLIENT_BYTES):(scoped?storagePolicy.scopeBytes:storagePolicy.clientBytes);
+        if(number(usage,"bodies")>=bodies || number(usage,"bytes")+bytes>capacity)throw new ApiProblem(429,"CONTEXT_STORAGE_LIMITED");
+    }
+    /** Export only to the resource owner so business archives can verify the immutable hash. */
+    public Map<String,Object> content(ApiAccess.Principal caller,String id) {
+        return governance.tenant(ApiAccess.tenant(caller.clientId()),()->{
+            access.requireKey(caller,"context:read");var row=resource(caller,id,false);
+            if(row.get("body")==null)throw new ApiProblem(410,"CONTEXT_RESOURCE_BODY_PURGED");
+            var result=new LinkedHashMap<String,Object>(metadata(row));result.put("text",row.get("body"));return result;
+        });
+    }
+    /** Explicit retirement after the owner archived its evidence; active bindings always pin it. */
+    public Map<String,Object> release(ApiAccess.Principal caller,String id) {
+        return governance.tenant(ApiAccess.tenant(caller.clientId()),()->{
+            access.requireKey(caller,"context:write");var row=resource(caller,id,true);
+            if(row.get("body")==null)return metadata(row);
+            long at=store.now();
+            if(ContextResourceRetention.bindings(db,row,caller.clientId(),at,id).blocked()>0)
+                throw new ApiProblem(409,"CONTEXT_RESOURCE_IN_USE");
+            db.update("UPDATE agent_api_context_resource SET body=NULL,online_retained=FALSE,purged_at=?,next_cleanup_at=?,deleted_at=CASE WHEN deleted_at=0 THEN ? ELSE deleted_at END WHERE resource_id=?",at,Long.MAX_VALUE,at,id);
+            return metadata(resource(caller,id,false));
+        });
+    }
+    public Map<String,Object> usage(ApiAccess.Principal caller) {
+        return governance.tenant(ApiAccess.tenant(caller.clientId()),()->{
+            access.requireKey(caller,"context:read");
+            var value=db.queryForMap("SELECT COUNT(*) AS records,COALESCE(SUM(CASE WHEN body IS NOT NULL THEN 1 ELSE 0 END),0) AS retained_bodies,COALESCE(SUM(CASE WHEN body IS NOT NULL THEN byte_count ELSE 0 END),0) AS retained_bytes FROM agent_api_context_resource WHERE client_id=? AND tenant_hash=? AND subject_hash=?",caller.clientId(),ApiAccess.hash(caller.businessTenant()),ApiAccess.hash(caller.businessSubject()));
+            return Map.of("scope",value,"limits",Map.of("retained_bodies",storagePolicy==null?SCOPE_BODIES:storagePolicy.scopeBodies,"retained_bytes",storagePolicy==null?SCOPE_BYTES:storagePolicy.scopeBytes),"historical_receipts_consume_capacity",false);
+        });
     }
     public Map<String,Object> metadata(ApiAccess.Principal caller,String id) {
         return governance.tenant(ApiAccess.tenant(caller.clientId()),()->{access.requireKey(caller,"context:read");return metadata(resource(caller,id,false));});
@@ -117,9 +146,9 @@ public final class ContextResources {
                 int bound=db.queryForObject("SELECT COUNT(*) FROM agent_api_task_context WHERE resource_id=?",Integer.class,id)
                     +db.queryForObject("SELECT COUNT(*) FROM agent_api_workflow_context WHERE resource_id=?",Integer.class,id);
                 long at=store.now();
-                db.update("UPDATE agent_api_context_resource SET deleted_at=?,body=CASE WHEN ?=0 THEN NULL ELSE body END,"
+                db.update("UPDATE agent_api_context_resource SET deleted_at=?,online_retained=CASE WHEN ?=0 THEN FALSE ELSE online_retained END,body=CASE WHEN ?=0 THEN NULL ELSE body END,"
                     +"purged_at=CASE WHEN ?=0 THEN ? ELSE purged_at END,next_cleanup_at=CASE WHEN ?=0 THEN ? ELSE next_cleanup_at END WHERE resource_id=?",
-                    at,bound,bound,at,bound,Long.MAX_VALUE,id);
+                    at,bound,bound,bound,at,bound,Long.MAX_VALUE,id);
             }
             return metadata(resource(caller,id,false));
         });

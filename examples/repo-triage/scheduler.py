@@ -62,6 +62,10 @@ class Schedule:
         old = self.db.execute("SELECT failures FROM jobs WHERE job=?", (job,)).fetchone()
         failures = 0 if result["ok"] else min(30, (old[0] if old else 0) + 1)
         delay = interval
+        if result.get('code') == 'CONTEXT_STORAGE_LIMITED':
+            # Per-scope capacity pressure must not stall every repository for half an hour.
+            failures = 0
+            delay = max(interval, result.get('retry_after') or 0)
         if failures:
             delay = max(interval, min(1800, 30 * 2 ** min(failures - 1, 6)), result.get("retry_after") or 0)
             delay += min(30, delay * .1) * jitter()
