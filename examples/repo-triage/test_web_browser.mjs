@@ -5,8 +5,8 @@ import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {chromium,expect} from '@playwright/test';
 
-async function fixture(run,{waiting=false}={}){
- const child=spawn('python3',[fileURLToPath(new URL('./test_web.py',import.meta.url)),'--serve-fixture',...(waiting?['--waiting-fixture']:[])],{stdio:['ignore','pipe','ignore']});
+async function fixture(run,{waiting=false,automatic=false}={}){
+ const child=spawn('python3',[fileURLToPath(new URL('./test_web.py',import.meta.url)),'--serve-fixture',...(waiting?['--waiting-fixture']:[]),...(automatic?['--automatic-fixture']:[])],{stdio:['ignore','pipe','ignore']});
  let browser;
  try{
   const lines=createInterface({input:child.stdout});
@@ -48,3 +48,11 @@ test('unanswered question can be answered without creating a model task in the p
  await expect(page.getByRole('textbox',{name:'人工补充回答'})).toHaveCount(0);
  await expect(page.locator('#detail')).toContainText('待调度');
 },{waiting:true}));
+
+
+test('automatic mode displays publication policy without a manual confirmation button',()=>fixture(async(page,config)=>{
+ await page.locator('#access-key').fill(config.key);await page.getByRole('button',{name:'进入审阅工作台 →'}).click();
+ await page.getByRole('button').filter({hasText:'Review <img'}).click();
+ await expect(page.locator('#detail')).toContainText('已启用自动提交');
+ await expect(page.getByRole('button',{name:'发布 COMMENT Review'})).toBeHidden();
+},{automatic:true}));

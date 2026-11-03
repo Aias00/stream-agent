@@ -32,9 +32,10 @@ class Problem(Exception):
 
 
 class Application:
-    def __init__(self, database, auth_file, api, origin, github_factory=reviews.github_from_env):
+    def __init__(self, database, auth_file, api, origin, github_factory=reviews.github_from_env, auto_publish=False):
         self.database = Path(database).expanduser().absolute()
         self.api, self.origin, self.github_factory = api, origin.rstrip('/'), github_factory
+        self.auto_publish = auto_publish
         triage.Http(self.origin, {})  # Reject insecure non-loopback or ambiguous origins.
         auth_file = Path(auth_file).expanduser().absolute()
         self.auth = json.loads(auth_file.read_text())
@@ -255,7 +256,7 @@ def handler(application):
                     db.execute('DELETE FROM sessions WHERE hash=?', (triage.digest(token),))
                 return self.reply(200, {'ok': True}, cookie=self.cookie('', 0))
             if self.command == 'GET' and path == PREFIX+'/api/items':
-                return self.reply(200, {'items': app.data()})
+                return self.reply(200, {'items': app.data(), 'automatic_reviews': app.auto_publish})
             item_match = re.fullmatch(PREFIX+r'/api/items/([1-9][0-9]*)', path)
             if self.command == 'GET' and item_match:
                 return self.reply(200, app.data(int(item_match[1])))
@@ -344,9 +345,10 @@ def main():
     parser.add_argument('--auth-file', required=True, help='Private JSON with a generated access_key, never sent to the browser')
     parser.add_argument('--origin', required=True)
     parser.add_argument('--port', type=int, default=18082)
+    parser.add_argument('--publish-reviews', action='store_true', help='Display automatic submission mode; must match the scheduler publication setting')
     args = parser.parse_args()
     triage.load_environment(args.env_file)
-    app = Application(args.db, args.auth_file, triage.api_from_env(), args.origin)
+    app = Application(args.db, args.auth_file, triage.api_from_env(), args.origin, auto_publish=args.publish_reviews)
     with Server(('127.0.0.1', args.port), app) as server:
         print('Repository review console listening on loopback', flush=True)
         server.serve_forever()

@@ -23,8 +23,9 @@ def github_from_env():
 
 
 class Publisher:
-    def __init__(self, store, github):
+    def __init__(self, store, github, refresh_on_change=False):
         self.store, self.github = store, github
+        self.refresh_on_change = refresh_on_change
         with store.db:
             store.db.execute('''CREATE TABLE IF NOT EXISTS github_reviews(
                 event_id INTEGER PRIMARY KEY REFERENCES events(id), body TEXT NOT NULL,
@@ -48,7 +49,15 @@ class Publisher:
         if prior and prior['state'] == 'PUBLISHED':
             return {'state': 'PUBLISHED', 'review_id': prior['review_id'], 'url': prior['url'], 'replayed': True}
         if prior and prior['event_id'] != row['id']:
-            raise ValueError('Earlier review for this commit is uncertain; reconcile that event first')
+            actor = self.github.request('GET', '/user')['id']
+            if actor != prior['author_id']:
+                raise ValueError('Uncertain review belongs to another GitHub identity')
+            found = self.find_review(f'/repos/{repo}/pulls/{number}', prior['body'], sha, actor)
+            if found:
+                return self.record(prior['event_id'], prior['body'], sha, actor, found) | {'replayed': True}
+            raise ValueError('Earlier review outcome is uncertain; no automatic resubmission')
+        if snapshot.get('state') == 'closed':
+            return {'state': 'SKIPPED', 'code': 'PR_CLOSED'}
         marker = '<!-- stream-agent-review:' + triage.digest([repo, number, row['event_key']]) + ' -->'
         body = '\n\n'.join(['## Stream Agent analysis', result['summary'],
             '### Evidence\n' + '\n'.join('- ' + x for x in result['evidence']),
@@ -63,23 +72,16 @@ class Publisher:
             raise ValueError('Review intent or GitHub identity changed; operator reconciliation required')
         path = f'/repos/{repo}/pulls/{number}'
         # Reconcile before creating; an uncertain POST is never blindly repeated.
-        for page in range(1, 101):
-            reviews = self.github.request('GET', path + f'/reviews?per_page=100&page={page}')
-            if not isinstance(reviews, list):
-                raise ValueError('Invalid GitHub reviews response')
-            for review in reviews:
-                if (review.get('body') == body and review.get('commit_id') == sha
-                        and (review.get('user') or {}).get('id') == actor and review.get('state') == 'COMMENTED'):
-                    return self.record(row['id'], body, sha, actor, review)
-            if len(reviews) < 100:
-                break
-        else:
-            raise ValueError('Review reconciliation budget exceeded; no write attempted')
+        found = self.find_review(path, body, sha, actor)
+        if found:
+            return self.record(row['id'], body, sha, actor, found)
         if saved:
             raise ValueError('Prior submission outcome is uncertain; no automatic resubmission')
         live = self.github.request('GET', path)
-        if live.get('state') != 'open' or live.get('merged') or (live.get('head') or {}).get('sha') != sha:
-            raise ValueError('PR closed or head changed; collect and analyze the current version first')
+        if live.get('state') != 'open' or live.get('merged'):
+            return {'state': 'SKIPPED', 'code': 'PR_CLOSED'}
+        if (live.get('head') or {}).get('sha') != sha:
+            return {'state': 'SKIPPED', 'code': 'HEAD_CHANGED'}
         with self.store.db:
             self.store.db.execute('INSERT INTO github_reviews VALUES(?,?,?,?,?,NULL,NULL)',
                                   (row['id'], body, sha, actor, 'SUBMITTING'))
@@ -87,6 +89,41 @@ class Publisher:
         if review.get('state') != 'COMMENTED' or review.get('commit_id') != sha:
             raise ValueError('Unexpected review receipt; reconcile before further publication')
         return self.record(row['id'], body, sha, actor, review)
+
+    def find_review(self, path, body, sha, actor):
+        for page in range(1, 101):
+            reviews = self.github.request('GET', path + f'/reviews?per_page=100&page={page}')
+            if not isinstance(reviews, list):
+                raise ValueError('Invalid GitHub reviews response')
+            for review in reviews:
+                if (review.get('body') == body and review.get('commit_id') == sha
+                        and (review.get('user') or {}).get('id') == actor and review.get('state') == 'COMMENTED'):
+                    return review
+            if len(reviews) < 100:
+                break
+        else:
+            raise ValueError('Review reconciliation budget exceeded; no write attempted')
+        return None
+
+    def publish_one(self, repo, number, expected_event=None):
+        latest = self.store.db.execute('SELECT id FROM events WHERE repo=? AND number=? ORDER BY id DESC LIMIT 1', (repo, number)).fetchone()
+        if expected_event is not None and (not latest or latest['id'] != expected_event):
+            return {'state': 'SKIPPED', 'code': 'EVENT_SUPERSEDED', 'number': number}
+        try:
+            result = self.publish(repo, number) | {'number': number}
+            if self.refresh_on_change and result.get('code') == 'HEAD_CHANGED':
+                ignored = {r['review_id']:r['author_id'] for r in self.store.db.execute("SELECT review_id,author_id FROM github_reviews WHERE state='PUBLISHED'")}
+                collector = triage.GitHub(self.github, ignored_reviews=ignored)
+                snapshot = collector.snapshot(repo, collector.get(f'/repos/{repo}/issues/{number}'))
+                self.store.enqueue(snapshot)
+                self.store.reanalyze(repo, number, 'review-current-head-'+snapshot['head_sha'],
+                                     'Refresh analysis for the observed current GitHub head before automatic Review publication. Preserve uncertainty and never claim unverified actions.')
+                result = {'number': number, 'state': 'REANALYSIS_QUEUED', 'code': 'HEAD_CHANGED'}
+            return result
+        except (ValueError, RuntimeError) as error:
+            code = error.code if isinstance(error, (triage.RemoteError, triage.AdapterError)) else 'REVIEW_CHECK_REQUIRED'
+            return {'number': number, 'state': 'OPERATOR_REQUIRED', 'error_code': code,
+                    'retry_after': error.retry_after if isinstance(error, triage.RemoteError) else None}
 
     def record(self, event_id, body, sha, actor, review):
         with self.store.db:
@@ -106,17 +143,17 @@ def main():
         raise ValueError('Positive PR number required')
     triage.load_environment(args.env_file)
     with contextlib.closing(triage.Store(args.db)) as store:
-        publisher = Publisher(store, github_from_env())
+        publisher = Publisher(store, github_from_env(), refresh_on_change=args.number is None)
         numbers = [args.number] if args.number else [r[0] for r in store.db.execute("SELECT number FROM items WHERE repo=? AND kind='PR'", (args.repo,))]
         outcomes = []
         for number in numbers:
             row = store.db.execute('SELECT state FROM events WHERE repo=? AND number=? ORDER BY id DESC LIMIT 1', (args.repo, number)).fetchone()
             if not args.number and (not row or row['state'] != 'DONE'):
                 continue
-            try:
-                outcomes.append(publisher.publish(args.repo, number) | {'number': number})
-            except (ValueError, RuntimeError) as error:
-                outcomes.append({'number': number, 'state': 'OPERATOR_REQUIRED', 'error': str(error)})
+            outcome = publisher.publish_one(args.repo, number)
+            outcomes.append(outcome)
+            # One stale/closed PR or uncertain receipt must not starve unrelated reviews.
+            if outcome.get('retry_after'):
                 break
         print(triage.encoded(outcomes))
         return 2 if any(x['state'] == 'OPERATOR_REQUIRED' for x in outcomes) else 0

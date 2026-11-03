@@ -2,7 +2,7 @@
 
 这是独立业务适配器示例：GitHub 快照、处理进度和去重记录保存在本地 SQLite，中台只接收标准 WorkItem/Input/Task 命令。不在执行内核新增 GitHub 实体。业务服务使用 Python 3 标准库；可选 `gh` 用于读取已有 GitHub 凭证及原生 REST 传输。安装 `gh` 时自动采用原生客户端，否则回退到标准库 HTTP。两者使用同一凭证和协议。
 
-已覆盖：收集 Issue、PR、讨论、评审、行内评论、文件补丁片段和检查状态；持久去重；模型分类、优先级、证据、建议和回复草稿；人工澄清与续办；人工验收后结束工作项。默认只读 GitHub。可显式启用 PR Review 回写，将校验通过的建议提交为绑定 commit 的 `COMMENT` Review；不批准、请求变更、修改代码、打标签、关闭或合并。回写由业务适配器执行，中台模型不持有 GitHub 写凭证。
+已覆盖：收集 Issue、PR、讨论、评审、行内评论、文件补丁片段和检查状态；持久去重；模型分类、优先级、证据、建议和回复草稿；人工澄清与续办；人工验收后结束工作项。当前本机已启用 PR Review 自动回写，将校验通过的建议提交为绑定 commit 的 `COMMENT` Review，无需人工点击；不批准、请求变更、修改代码、打标签、关闭或合并。回写由业务适配器执行，中台模型不持有 GitHub 写凭证。
 
 ## 审阅业务页面
 
@@ -12,7 +12,7 @@
 
 这是一个与现有适配器固定应用、租户和服务用户绑定的**单运营工作空间**，尚不宣称多用户 RBAC。独立业务访问密钥在本机私有 `~/Library/Application Support/stream-agent/repo-triage/web-login.json` 中（0600），不是 `AGENT_ADMIN_KEY`，也不是应用 API Key；浏览器不会收到中台或 GitHub 凭证。登录建立1小时 HttpOnly / Secure / SameSite Cookie，修改操作校验精确 Origin 与 CSRF；退出会撤销服务器会话。对外部署必须使用 HTTPS，同一 origin 下的管理会话和业务会话相互独立。
 
-页面支持显式刷新所选分析的实际用量、确认后发布 GitHub `COMMENT` Review。发布沿用持久回执、commit 核验和不确定结果不重发的规则；旧事件不能覆盖最新建议。当前自动发布仍由原调度开关控制，不因部署页面而开启。失败、等待补充或未校验的结果不可发布；GitHub 写权限不足或适配器锁占用会显示错误，不绕过权限或创建重复任务。页面会显示阻塞后续输入的未回答问题，可填写事实或决策后点击“提交回答并续办”。回答绑定原问题和稳定命令键，响应未知时保留草稿，绝不自动代答；重新分析及人工验收也可使用已有 CLI。
+页面支持显式刷新所选分析的实际用量，并展示自动提交的 GitHub `COMMENT` Review 状态及链接。发布沿用持久回执、commit 核验和不确定结果不重发的规则；旧事件不能覆盖最新建议。本机调度器和页面均已配置 `--publish-reviews`，页面不再显示发布确认按钮；未配置该开关的独立部署仍可保留手动模式。失败、等待补充或未校验的结果不可发布；GitHub 写权限不足或适配器锁占用会显示错误，不绕过权限或创建重复任务。页面会显示阻塞后续输入的未回答问题，可填写事实或决策后点击“提交回答并续办”。回答绑定原问题和稳定命令键，响应未知时保留草稿，绝不自动代答；重新分析及人工验收也可使用已有 CLI。
 
 独立部署：
 
@@ -33,7 +33,7 @@ python3 examples/repo-triage/web.py \
   --db data/repo-triage/inbox.sqlite \
   --env-file data/repo-triage/adapter-env.json \
   --auth-file data/repo-triage/web-login.json \
-  --origin https://agent.aias.eu.org --port 18082
+  --origin https://agent.aias.eu.org --port 18082 --publish-reviews
 ```
 
 本机 LaunchAgent 为 `org.streamagent.repo-triage-web`；Linux 模板为 [repo-triage-web.service](deploy/repo-triage-web.service)。私有凭证、Cookie、任意异常正文和模型正文不写请求日志。保留 `web-login.sessions.sqlite` 才能跨进程重启保留登录会话；更换访问密钥并重启业务服务后，凭证指纹变化会自动撤销旧业务会话。
@@ -236,11 +236,11 @@ python3 examples/repo-triage/reviews.py \
   --db data/repo-triage/inbox.sqlite --repo OWNER/REPOSITORY --number 123
 ```
 
-定时运行时，在原有 `scheduler.py` 参数后增加 `--publish-reviews`，即可在处理任务后扫描所有已配置仓库的最新完成 PR 结果并发布。不带该开关继续只读；启用时会包含已有完成结果，首次上线应先检查本地积压。Issue、未完成、失败、等待人工输入的任务不发布。
+定时运行时，在原有 `scheduler.py` 参数后增加 `--publish-reviews`。结果校验通过、业务报告与本地 DONE 状态提交后，处理器立即尝试发布；独立 review 周期任务兜底扫描已有完成结果、补发和核对回执。发布问题不把已完成的分析改成失败。`web.py --publish-reviews` 显示匹配的自动模式，不单独承担调度。未启用时保留兼容的只读 / 手动流程。启用会包含已有完成结果；Issue、未完成、失败、等待人工输入的任务不发布。
 
-发布前确认 PR 仍开放且 head SHA 与分析快照一致。Review 明确披露证据范围、任务 ID 和 commit；当前是汇总评审，不生成未经验证的行内定位，不宣称已执行测试。检查和提交之间如果发生新 push，Review 仍绑定原 commit，不会错误绑定新版本。
+发布前确认 PR 仍开放且 head SHA 与分析快照一致。已关闭的 PR 跳过；head 变化则收集新证据并创建带稳定命令键的重新分析意图，待新结果校验通过后提交，不把旧结论发到新版本。单条不符合条件或结果待核对的 PR 不会阻断其他 PR；限流仍按 Retry-After 退避。Review 明确披露证据范围、任务 ID 和 commit；当前是汇总评审，不生成未经验证的行内定位，不宣称已执行测试。检查和提交之间如果发生新 push，Review 仍绑定原 commit，不会错误绑定新版本。
 
-SQLite `github_reviews` 保存发布意图、GitHub 身份和回执。同一仓库/PR/commit 最多发布一次，讨论更新或采集自己的 Review 不会循环发布。提交响应丢失后先分页核对同一作者、正文及 commit 的远程记录；无法确认时停止，绝不直接重发。此时需人工核对远程状态和本地 SUBMITTING 记录，不应删库绕过去重。更换 GitHub 身份或改动已持久化意图会被拒绝。
+SQLite `github_reviews` 保存发布意图、GitHub 身份和回执。同一仓库/PR/commit 最多发布一次，讨论更新或采集自己的 Review 不会循环发布。采集器只忽略能同时匹配本地发布回执 ID 和作者 ID 的自身 Review，不依据正文标记过滤他人反馈；只有 updated_at 改变、其余已收集证据未变时不创建新分析，避免自身提交形成反馈任务。提交响应丢失后先分页核对同一作者、正文及 commit 的远程记录；无法确认时停止，绝不直接重发。此时需人工核对远程状态和本地 SUBMITTING 记录，不应删库绕过去重。更换 GitHub 身份或改动已持久化意图会被拒绝。
 
 本地测试：`python3 -m unittest discover -s examples/repo-triage -p 'test_*.py'`。测试使用模拟 GitHub，不向真实仓库发布。
 
@@ -278,7 +278,7 @@ python3 examples/repo-triage/triage.py \
   --db data/repo-triage/inbox.sqlite use-version --version 3
 
 python3 examples/repo-triage/scheduler.py \
-  --env-file data/repo-triage/adapter-env.json --version 3 \
+  --env-file data/repo-triage/adapter-env.json --version 3 --publish-reviews \
   --repo apache/shenyu --repo-latest-items apache/shenyu=5 \
   --resource-source apache/shenyu=shenyu-source \
   --source-cache apache/shenyu=/absolute/bare/cache/shenyu.git \

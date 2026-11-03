@@ -95,6 +95,46 @@ class RecoveryTest(unittest.TestCase):
             self.assertEqual('SOURCE_CACHE_UNAVAILABLE',error.exception.code)
             self.assertNotIn('private path',str(error.exception))
 
+    def test_automatic_review_runs_only_after_successful_report_commit(self):
+        with tempfile.TemporaryDirectory() as directory,contextlib.closing(triage.Store(Path(directory)/'db')) as store:
+            store.enqueue({'repository':'example/project','number':12,'kind':'PR','state':'open','title':'Change','head_sha':'a'*40})
+            store.update(1,input_id='input',task_id='task',state='RUNNING')
+            with store.db:store.db.execute("UPDATE items SET work_id='work'")
+            row=store.db.execute('SELECT i.*,e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number').fetchone()
+            result={'summary':'Review','category':'BUG','priority':'P2','decision':'RECOMMENDATION','question':'','reply_draft':'','evidence':['Patch'],'next_steps':['Inspect']}
+            calls=[]
+            class Api:
+                def request(self,method,path,body=None,idem=None):
+                    if path.endswith('/result'):return {'validation':'VALIDATED','data':result}
+                    if path=='/api/v1/tasks/task':return {'status':'COMPLETED'}
+                    if method=='GET':return {'status':'OPEN','stage':'IDLE','revision':1,'attention':[]}
+                    return {'report_id':'report'}
+            class Publisher:
+                def publish_one(self,repo,number,expected_event):
+                    assert store.db.execute('SELECT state FROM events WHERE id=1').fetchone()[0]=='DONE'
+                    assert not store.db.in_transaction
+                    calls.append((repo,number,expected_event))
+                    return {'state':'PUBLISHED','review_id':7}
+            value=triage.Processor(store,Api(),publisher=Publisher()).one(row)
+            self.assertEqual([('example/project',12,1)],calls)
+            self.assertEqual(7,value['review']['review_id']);self.assertEqual('DONE',value['state'])
+
+    def test_timestamp_only_update_does_not_create_a_new_analysis(self):
+        with tempfile.TemporaryDirectory() as directory,contextlib.closing(triage.Store(Path(directory)/'db')) as store:
+            value={'repository':'example/project','number':12,'kind':'PR','state':'open','title':'Change','updated_at':'before'}
+            self.assertTrue(store.enqueue(value));self.assertFalse(store.enqueue(value|{'updated_at':'after'}))
+            self.assertTrue(store.enqueue(value|{'updated_at':'after','body':'meaningful new evidence'}))
+
+    def test_collector_ignores_only_receipted_own_review_ids_and_authors(self):
+        class Http:
+            def request(self,method,path):
+                if '/check-runs' in path:return {'check_runs':[]}
+                if '/reviews?' in path:return [{'id':7,'body':'own delivery','user':{'id':10,'login':'bot'}},{'id':8,'body':'foreign comment','user':{'id':11,'login':'other'}},{'id':9,'body':'copied marker','user':{'id':11,'login':'other'}}]
+                if '?' in path:return []
+                return {'head':{'sha':'a'*40},'base':{'sha':'b'*40}}
+        snapshot=triage.GitHub(Http(),ignored_reviews={7:10,9:10}).snapshot('example/project',{'number':12,'title':'Change','state':'open','pull_request':{}})
+        self.assertEqual(['foreign comment','copied marker'],[r['text'] for r in snapshot['reviews']])
+
     def test_scheduler_preserves_safe_error_code_without_logging_exception_text(self):
         import sys,threading
         result=scheduler.run_child([sys.executable,'-c','import json,sys; print(json.dumps({"error":"REMOTE_TRANSPORT_FAILED"}),file=sys.stderr);sys.exit(1)'],threading.Event(),5)

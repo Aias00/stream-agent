@@ -39,7 +39,7 @@ class Api:
         return io.BytesIO(('event: task.snapshot\nid: '+TASK+':1\ndata: {"status":"COMPLETED"}\n\n').encode())
 
 
-def fixture(directory, waiting=False):
+def fixture(directory, waiting=False, automatic=False):
     directory=Path(directory)
     auth=directory/'web-login.json';auth.write_text(json.dumps({'access_key':ACCESS}));auth.chmod(0o600)
     api=Api();database=directory/'inbox.sqlite'
@@ -62,7 +62,7 @@ def fixture(directory, waiting=False):
             if path.endswith('/answer'):return {'attention_id':attention,'input_id':'fixture-human-input'}
             raise AssertionError('Unexpected workflow mutation')
         api.request=request
-    app=web.Application(database,auth,api,'http://127.0.0.1')
+    app=web.Application(database,auth,api,'http://127.0.0.1',auto_publish=automatic)
     server=web.Server(('127.0.0.1',0),app);app.origin='http://127.0.0.1:'+str(server.server_port)
     return app,server
 
@@ -177,7 +177,7 @@ class WebTest(unittest.TestCase):
 if __name__=='__main__':
     if '--serve-fixture' in sys.argv:
         with tempfile.TemporaryDirectory() as directory:
-            app,server=fixture(directory, waiting="--waiting-fixture" in sys.argv)
+            app,server=fixture(directory, waiting="--waiting-fixture" in sys.argv, automatic="--automatic-fixture" in sys.argv)
             print(json.dumps({'origin':app.origin,'key':ACCESS}),flush=True)
             server.serve_forever()
     else:

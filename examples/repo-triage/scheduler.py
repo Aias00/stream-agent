@@ -185,7 +185,7 @@ def main():
                          base + ["collect", "--repo", repo, "--state", args.state, "--max-pages", str(args.max_pages)] + window))
         source_flags = [argument for repo, source in args.resource_source for argument in ("--resource-source", repo + "=" + source)]
         cache_flags = [argument for repo, path in args.source_cache for argument in ("--source-cache", repo + "=" + path)]
-        process_flags = ["--coalesce-pending"] if args.coalesce_pending else []
+        process_flags = (["--coalesce-pending"] if args.coalesce_pending else []) + (["--publish-reviews"] if args.publish_reviews else [])
         jobs.append(("process", args.process_interval, base + ["process", "--capability", args.capability, "--version", args.version] + source_flags + cache_flags + process_flags))
         if args.publish_reviews:
             for repo in dict.fromkeys(args.repo):

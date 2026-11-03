@@ -147,8 +147,9 @@ class Http:
 
 
 class GitHub:
-    def __init__(self, http):
+    def __init__(self, http, ignored_reviews=None):
         self.http = http
+        self.ignored_reviews = dict(ignored_reviews or {})
 
     def get(self, path):
         return self.http.request("GET", path)
@@ -183,6 +184,7 @@ class GitHub:
                 raise ValueError("Invalid PR head SHA")
             files, files_cut = self.page(f"{base}/pulls/{number}/files")
             reviews, reviews_cut = self.page(f"{base}/pulls/{number}/reviews")
+            reviews = [r for r in reviews if r.get('id') not in self.ignored_reviews or (r.get('user') or {}).get('id') != self.ignored_reviews[r['id']]]
             inline, inline_cut = self.page(f"{base}/pulls/{number}/comments")
             item.update(head_sha=head, base_sha=pull.get("base", {}).get("sha"), draft=bool(pull.get("draft")),
                         merged=bool(pull.get("merged")),
@@ -327,9 +329,12 @@ class Store:
                     if prior["digest"] != digest(snapshot):
                         raise ValueError("Event identity reused with changed payload")
                     return False
-            last = self.db.execute("SELECT digest FROM events WHERE repo=? AND number=? AND source='GITHUB' ORDER BY id DESC LIMIT 1", (repo, number)).fetchone()
-            if not event_key and last and last["digest"] == digest(snapshot):
-                return False
+            last = self.db.execute("SELECT digest,payload FROM events WHERE repo=? AND number=? AND source='GITHUB' ORDER BY id DESC LIMIT 1", (repo, number)).fetchone()
+            if not event_key and last:
+                previous = json.loads(last["payload"])
+                # Modification time alone is not new evidence, including our own Review delivery.
+                if digest({k:v for k,v in previous.items() if k != "updated_at"}) == digest({k:v for k,v in snapshot.items() if k != "updated_at"}):
+                    return False
             if not existing and self.db.execute("SELECT COUNT(*) FROM items").fetchone()[0] >= MAX_ITEMS:
                 raise ValueError("Local item capacity reached (128); plan a new explicitly managed scope/archive")
             if self.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] >= MAX_EVENTS:
@@ -423,11 +428,12 @@ def validate_result(value):
 
 
 class Processor:
-    def __init__(self, store, api, capability="repo.triage", version="1", resource_sources=None, source_caches=None, coalesce_pending=False):
+    def __init__(self, store, api, capability="repo.triage", version="1", resource_sources=None, source_caches=None, coalesce_pending=False, publisher=None):
         self.store, self.api, self.capability, self.version = store, api, capability, version
         self.resource_sources = dict(resource_sources or {})
         self.source_caches = dict(source_caches or {})
         self.coalesce = coalesce_pending
+        self.publisher = publisher
 
     def source_refs(self, row):
         source = self.resource_sources.get(row["repo"])
@@ -504,7 +510,7 @@ class Processor:
         item = f"{row['repo']}#{row['number']}"
         work_id = row["work_id"]
         if not work_id:
-            created = self.api.request("POST", ROOT, {"goal": f"Triage and follow up {row['kind']} {item}; produce evidence-based recommendations and questions, never apply GitHub writes.", "deadline_seconds": 2592000}, row["create_key"])
+            created = self.api.request("POST", ROOT, {"goal": f"Triage and follow up {row['kind']} {item}; produce evidence-based recommendations and questions. The model never writes GitHub; the business adapter may publish validated COMMENT reviews when enabled.", "deadline_seconds": 2592000}, row["create_key"])
             work_id = created["id"]
             with self.store.db:
                 self.store.db.execute("UPDATE items SET work_id=? WHERE repo=? AND number=?", (work_id, row["repo"], row["number"]))
@@ -561,7 +567,10 @@ class Processor:
         receipt = self.mutation(row["event_key"] + ".report", path + "/reports", report_body)
         state = "WAITING" if report_body["kind"] == "WAITING_INPUT" else "FAILED" if report_body["kind"] == "FAILED" else "DONE"
         self.store.update(row["id"], state=state, attention_id=receipt.get("attention_id") or None)
-        return {"item": item, "state": state, "task_id": task_id, "work_id": work_id, "result": result}
+        outcome = {"item": item, "state": state, "task_id": task_id, "work_id": work_id, "result": result}
+        if self.publisher is not None and state == "DONE" and row["kind"] == "PR":
+            outcome["review"] = self.publisher.publish_one(row["repo"], row["number"], row["id"])
+        return outcome
 
     def operator(self, repo, number, action, text, key, expected_attention=None):
         if not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,80}", key) or not text.strip() or len(text.encode("utf-16-le")) // 2 > 700:
@@ -703,6 +712,7 @@ def main():
     reanalyze.add_argument("--key", required=True)
     reanalyze.add_argument("--reason", required=True)
     process = sub.add_parser("process")
+    process.add_argument("--publish-reviews", action="store_true", help="Automatically submit validated PR recommendations after the business report commits")
     process.add_argument("--coalesce-pending", action="store_true", help="Supersede older unexecuted GitHub snapshots; preserve history and human commands")
     process.add_argument("--source-cache", action="append", type=lambda value: __import__("sources").binding(value), default=[], help="Opt-in exact-commit preparation: OWNER/REPOSITORY=/absolute/bare/cache.git")
     process.add_argument("--capability", default="repo.triage")
@@ -725,7 +735,8 @@ def main():
                     raise ValueError("Set GITHUB_TOKEN/GH_TOKEN or authenticate gh for github.com")
                 token = response.stdout.strip()
             from github_http import client
-            github = GitHub(client(token))
+            ignored = {r['review_id']:r['author_id'] for r in store.db.execute("SELECT review_id,author_id FROM github_reviews WHERE state='PUBLISHED'")} if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_reviews'").fetchone() else {}
+            github = GitHub(client(token), ignored_reviews=ignored)
             changed = 0
             for snapshot in github.collect(args.repo, args.state, args.max_pages, args.latest_items):
                 changed += store.enqueue(snapshot)
@@ -775,7 +786,11 @@ def main():
             caches = dict(args.source_cache) if args.command == "process" else {}
             if args.command == "process" and (len(caches) != len(args.source_cache) or not set(caches) <= set(dict(sources))):
                 raise ValueError("Source caches must be unique and refer to configured resource sources")
-            processor = Processor(store, api, cap, version, sources, caches, args.coalesce_pending if args.command == "process" else False)
+            publisher = None
+            if args.command == "process" and args.publish_reviews:
+                import reviews
+                publisher = reviews.Publisher(store, reviews.github_from_env(), refresh_on_change=True)
+            processor = Processor(store, api, cap, version, sources, caches, args.coalesce_pending if args.command == "process" else False, publisher)
             result = processor.process() if args.command == "process" else processor.operator(args.repo, args.number, args.command, args.text, args.key)
             print(encoded(result))
             if isinstance(result, list) and any(x["state"] in ("RETRY_REQUIRED", "OPERATOR_REQUIRED") for x in result):

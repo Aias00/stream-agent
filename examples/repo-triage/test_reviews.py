@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import triage
 from reviews import Publisher
 
@@ -75,8 +76,9 @@ class ReviewTest(unittest.TestCase):
 
     def test_stale_head_rejected(self):
         self.github.sha = 'b' * 40
-        with self.assertRaisesRegex(ValueError, 'head changed'):
-            self.publisher.publish('example/project', 12)
+        result = self.publisher.publish('example/project', 12)
+        self.assertEqual('HEAD_CHANGED', result['code'])
+        self.assertEqual('SKIPPED', result['state'])
         self.assertEqual(0, self.github.posts)
 
     def test_collected_own_review_does_not_trigger_review_loop(self):
@@ -85,6 +87,36 @@ class ReviewTest(unittest.TestCase):
         self.add_event()
         self.publisher.publish('example/project', 12)
         self.assertEqual(1, self.github.posts)
+
+    def test_closed_snapshot_is_skipped_without_a_write(self):
+        self.payload['state']='closed'
+        self.store.db.execute('UPDATE events SET payload=? WHERE id=1',(triage.encoded(self.payload),))
+        result=self.publisher.publish_one('example/project',12)
+        self.assertEqual('SKIPPED',result['state']);self.assertEqual('PR_CLOSED',result['code']);self.assertEqual(0,self.github.posts)
+
+    def test_commit_guard_and_uncertainty_do_not_abort_other_publications(self):
+        self.github.sha='b'*40
+        result=self.publisher.publish_one('example/project',12)
+        self.assertEqual('HEAD_CHANGED',result['code'])
+        self.github.sha='a'*40
+        self.assertEqual('PUBLISHED',self.publisher.publish_one('example/project',12)['state'])
+        self.assertEqual('EVENT_SUPERSEDED',self.publisher.publish_one('example/project',12,expected_event=999)['code'])
+        self.assertEqual(1,self.github.posts)
+
+    def test_changed_head_queues_fresh_analysis_without_posting_stale_text(self):
+        self.github.sha='b'*40;self.publisher.refresh_on_change=True
+        snapshot=self.payload|{'head_sha':'b'*40}
+        with patch('triage.GitHub.snapshot',return_value=snapshot):
+            value=self.publisher.publish_one('example/project',12)
+        self.assertEqual('REANALYSIS_QUEUED',value['state']);self.assertEqual(0,self.github.posts)
+        self.assertEqual(1,self.store.db.execute("SELECT COUNT(*) FROM events WHERE source='OPERATOR'").fetchone()[0])
+
+    def test_lost_receipt_reconciles_even_after_a_newer_analysis_of_same_commit(self):
+        self.github.lose_receipt=True
+        with self.assertRaises(RuntimeError):self.publisher.publish('example/project',12)
+        self.payload['body']='New discussion';self.add_event()
+        value=self.publisher.publish('example/project',12)
+        self.assertEqual('PUBLISHED',value['state']);self.assertEqual(1,self.github.posts)
 
     def test_new_unfinished_event_blocks_old_recommendation(self):
         self.payload['body'] = 'New input'
