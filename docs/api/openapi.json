@@ -1601,7 +1601,7 @@
           }
         ],
         "x-required-scope": "context:read",
-        "description": "Returns metadata only, never original text. Deleted or expired resource tombstones remain readable by their original owner. V59 body_retained indicates whether text remains in the resource table; purged_at is the recorded clearing time, or null when unrecorded. Original revision, hash, character count and byte count remain unchanged after purge.",
+        "description": "Returns metadata only, never original text. Deleted or expired resource tombstones remain readable by their original owner. V59 body_retained indicates whether text remains in the resource table; purged_at is the recorded clearing time, or null when unrecorded. Original revision, hash, character count and byte count remain unchanged after purge. For applications with finite evidence retention, purged metadata/hash/upload receipts and bindings expire after the configured window. After expiry metadata returns404; reusing an old upload key can create a new resource. Accepted Task idempotency, results and usage remain independent.",
         "responses": {
           "200": {
             "description": "Current metadata, possibly deleted=true.",
@@ -2098,6 +2098,10 @@
               "events",
               "websocket_events"
             ]
+          },
+          "context_history_expired": {
+            "type": "boolean",
+            "description": "Original context evidence has passed retention; results and token usage remain available. Re-execution must supply fresh evidence."
           }
         }
       },

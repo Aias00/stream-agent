@@ -118,6 +118,7 @@ public class ApiWorkflows {
     Map<String,Object> viewRow(Map<String,Object> row) {
         String id=(String)row.get("workflow_id");var value=new LinkedHashMap<String,Object>();
         value.put("id",id);for(String field:List.of("status","revision","result_node","max_parallel","max_tokens","allocated_tokens","deadline","created_at","updated_at","finished_at"))value.put(field,row.get(field));
+        value.put("context_history_expired",row.get("context_history_expired_at") instanceof Number expiredAt && expiredAt.longValue()>0);
         value.put("error",row.get("error_code"));value.put("business_reference",access.decode((String)row.get("business_reference_json"),JsonNode.class));
         if(row.get("delegation_id")!=null)value.put("delegation_id",row.get("delegation_id"));
         if(number(row,"execution_deadline")>0) {

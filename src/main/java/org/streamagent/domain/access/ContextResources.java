@@ -46,6 +46,7 @@ public final class ContextResources {
     }
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.resources.ResourceSnapshots> versionedResources;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private ContextStoragePolicy storagePolicy;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private ContextHistoryRetention historyRetention;
     private final JdbcTemplate db;private final ApiAccess access;private final DurableStore store;private final TenantGovernance governance;
     public ContextResources(JdbcTemplate db,ApiAccess access,DurableStore store,TenantGovernance governance){this.db=db;this.access=access;this.store=store;this.governance=governance;}
     private static void unicode(String value) {
@@ -133,7 +134,7 @@ public final class ContextResources {
         return governance.tenant(ApiAccess.tenant(caller.clientId()),()->{
             access.requireKey(caller,"context:read");
             var value=db.queryForMap("SELECT COUNT(*) AS records,COALESCE(SUM(CASE WHEN body IS NOT NULL THEN 1 ELSE 0 END),0) AS retained_bodies,COALESCE(SUM(CASE WHEN body IS NOT NULL THEN byte_count ELSE 0 END),0) AS retained_bytes FROM agent_api_context_resource WHERE client_id=? AND tenant_hash=? AND subject_hash=?",caller.clientId(),ApiAccess.hash(caller.businessTenant()),ApiAccess.hash(caller.businessSubject()));
-            return Map.of("scope",value,"limits",Map.of("retained_bodies",storagePolicy==null?SCOPE_BODIES:storagePolicy.scopeBodies,"retained_bytes",storagePolicy==null?SCOPE_BYTES:storagePolicy.scopeBytes),"historical_receipts_consume_capacity",false);
+            return Map.of("scope",value,"limits",Map.of("retained_bodies",storagePolicy==null?SCOPE_BODIES:storagePolicy.scopeBodies,"retained_bytes",storagePolicy==null?SCOPE_BYTES:storagePolicy.scopeBytes),"historical_receipts_consume_capacity",false,"history_retention_ms",historyRetention!=null && historyRetention.applies(caller.clientId())?historyRetention.retentionMs():0);
         });
     }
     public Map<String,Object> metadata(ApiAccess.Principal caller,String id) {
@@ -184,13 +185,15 @@ public final class ContextResources {
         return refs(db.query("SELECT resource_id,revision,sha256 FROM agent_api_workflow_context WHERE workflow_id=? ORDER BY ordinal",(r,i)->new Ref(r.getString(1),r.getLong(2),r.getString(3)),workflow));
     }
     private void requireWorkflow(ApiAccess.Principal caller,String id) {
-        var rows=db.queryForList("SELECT client_id,business_tenant,business_subject FROM agent_api_workflow WHERE workflow_id=?",id);
+        var rows=db.queryForList("SELECT client_id,business_tenant,business_subject,context_history_expired_at FROM agent_api_workflow WHERE workflow_id=?",id);
         if(rows.isEmpty())throw new ApiProblem(404,"WORKFLOW_NOT_FOUND");access.requireWorkflowScope(caller,rows.getFirst(),"WORKFLOW_NOT_FOUND");
+        if(number(rows.getFirst(),"context_history_expired_at")>0)throw new ApiProblem(410,"CONTEXT_HISTORY_EXPIRED");
     }
     /** Called only for a known Run; never resolves user-provided IDs and never writes resource state. */
     public List<Attachment> forRun(DurableStore.Run run) {
-        var owners=db.queryForList("SELECT t.task_id,t.client_id,COALESCE(s.business_tenant,'') AS business_tenant,COALESCE(s.business_subject,'') AS business_subject FROM agent_api_task t LEFT JOIN agent_api_session_scope s ON s.session_id=t.session_id WHERE t.run_id=? AND t.session_id=?",run.id(),run.sessionId());
+        var owners=db.queryForList("SELECT t.task_id,t.client_id,COALESCE(s.business_tenant,'') AS business_tenant,COALESCE(s.business_subject,'') AS business_subject,t.context_history_expired_at FROM agent_api_task t LEFT JOIN agent_api_session_scope s ON s.session_id=t.session_id WHERE t.run_id=? AND t.session_id=?",run.id(),run.sessionId());
         if(owners.isEmpty())return List.of();var owner=owners.getFirst();
+        if(number(owner,"context_history_expired_at")>0)throw new ApiProblem(410,"CONTEXT_HISTORY_EXPIRED");
         var caller=new ApiAccess.Principal((String)owner.get("client_id"),"",Set.of(),(String)owner.get("business_tenant"),(String)owner.get("business_subject"));
         var result=db.query("SELECT r.*,b.revision AS frozen_revision,b.sha256 AS frozen_sha256 FROM agent_api_task_context b JOIN agent_api_context_resource r ON r.resource_id=b.resource_id WHERE b.task_id=? ORDER BY b.ordinal LIMIT 5",(r,i)->{
             if(!caller.clientId().equals(r.getString("client_id")) || !caller.businessTenant().equals(r.getString("business_tenant")) || !caller.businessSubject().equals(r.getString("business_subject")))throw new IllegalStateException("context resource ownership mismatch");

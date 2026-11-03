@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/** Optional body retention. References and immutable upload receipts are never removed. */
+/** Optional body retirement. Finite metadata expiry is handled by ContextHistoryRetention. */
 @Component
 @ConditionalOnProperty(name="agent.api.enabled",havingValue="true")
 public final class ContextResourceRetention {

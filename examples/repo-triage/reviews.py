@@ -45,6 +45,8 @@ class Publisher:
             ORDER BY id DESC LIMIT 1''', (repo, number)).fetchone()
         if not row or row['state'] != 'DONE' or not row['result']:
             raise ValueError('Latest event must have a validated completed recommendation')
+        import review_history
+        if review_history.expired(self.store,row['id']):return {'state':'SKIPPED','code':'EVIDENCE_HISTORY_EXPIRED'}
         snapshot = json.loads(row['payload'])
         result = triage.validate_result(json.loads(row['result']))
         sha = snapshot.get('head_sha', '')

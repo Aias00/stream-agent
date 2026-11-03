@@ -322,6 +322,7 @@ public class ApiTasks {
         boolean expired="TASK_DEADLINE_EXCEEDED".equals(row.get("error_code"));
         String state=switch(run){case "CREATED"->"QUEUED";case "RUNNING"->"RUNNING";case "COMPLETED"->validation.equals("VALIDATED")?"COMPLETED":"FAILED";case "CANCELLED"->expired?"EXPIRED":"CANCELLED";default->"FAILED";};
         var result=new LinkedHashMap<String,Object>();result.put("id",taskId);result.put("status",state);result.put("capability_id",row.get("capability_id"));result.put("capability_version",row.get("capability_version"));
+        result.put("context_history_expired",row.get("context_history_expired_at") instanceof Number expiredAt && expiredAt.longValue()>0);
         result.put("created_at",row.get("created_at"));result.put("deadline",row.get("deadline"));result.put("business_reference",access.decode((String)row.get("business_reference_json"),JsonNode.class));
         result.put("result_status",validation);result.put("error",state.equals("EXPIRED")?"TASK_DEADLINE_EXCEEDED":row.get("error_code")!=null?row.get("error_code"):state.equals("FAILED")?"EXECUTION_FAILED":null);
         int protocol=((Number)row.get("protocol_version")).intValue();String path="/api/v"+protocol+"/tasks/"+taskId;

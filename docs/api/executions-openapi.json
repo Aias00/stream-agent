@@ -3020,6 +3020,10 @@
             "type": "string",
             "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
             "description": "Optional application-owned delegation reference. Delegated human replies must supply the original ID. This is not a bearer credential; application API key remains required."
+          },
+          "context_history_expired": {
+            "type": "boolean",
+            "description": "Original context evidence has passed retention; results and token usage remain available. Re-execution must supply fresh evidence."
           }
         },
         "required": [
@@ -3538,6 +3542,10 @@
           },
           "processing": {
             "$ref": "#/components/schemas/ProcessingMessage"
+          },
+          "context_history_expired": {
+            "type": "boolean",
+            "description": "Original context evidence has passed retention; results and token usage remain available. Re-execution must supply fresh evidence."
           }
         },
         "required": [

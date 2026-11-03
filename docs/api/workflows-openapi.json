@@ -620,6 +620,10 @@
           },
           "links": {
             "$ref": "#/components/schemas/WorkflowLinks"
+          },
+          "context_history_expired": {
+            "type": "boolean",
+            "description": "Original context evidence has passed retention; results and token usage remain available. Re-execution must supply fresh evidence."
           }
         },
         "required": [

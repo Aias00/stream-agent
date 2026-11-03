@@ -503,6 +503,8 @@ class Processor:
         if self.version=='5':
             import context_lifecycle
             context_lifecycle.maintain(self)
+            import review_history
+            review_history.cleanup(self.store)
         if self.coalesce:self.store.coalesce_pending()
         # At most one event per item per invocation, so a hot PR cannot starve all other items.
         rows = self.store.db.execute("SELECT i.*, e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number WHERE e.id=(SELECT x.id FROM events x WHERE x.repo=i.repo AND x.number=i.number AND x.state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED') ORDER BY (x.input_id IS NULL),x.id LIMIT 1) ORDER BY e.id").fetchall()
@@ -714,7 +716,8 @@ def status(store, api=None):
         groups.setdefault((row["repo"], row["number"]), set())
         groups[(row["repo"], row["number"])].update(event_tasks[row["id"]])
     totals={item:aggregate_usage(ids,cached) for item,ids in groups.items()}
-    return [dict(row) | {"result": json.loads(row["result"]) if row["result"] else None,
+    import review_history
+    return [dict(row) | {"evidence_expired_at":review_history.expired(store,row["id"]), "result": json.loads(row["result"]) if row["result"] else None,
                          "usage": cached.get(row["task_id"]),
                          "review_execution": executions.get(row["id"]),
                          "review_usage": aggregate_usage(event_tasks[row["id"]],cached) if row["id"] in executions else None,
@@ -745,7 +748,7 @@ def load_environment(path):
     if file.stat().st_size > 16384:
         raise ValueError("Adapter environment file too large")
     value = json.loads(file.read_text())
-    allowed = {"AGENT_API_URL", "AGENT_API_KEY", "AGENT_BUSINESS_TENANT", "AGENT_BUSINESS_SUBJECT", "GITHUB_TOKEN", "GH_TOKEN"}
+    allowed = {"AGENT_API_URL", "AGENT_API_KEY", "AGENT_BUSINESS_TENANT", "AGENT_BUSINESS_SUBJECT", "GITHUB_TOKEN", "GH_TOKEN", "REPO_TRIAGE_EVIDENCE_RETENTION_DAYS"}
     if not isinstance(value, dict) or not set(value) <= allowed or any(not isinstance(v, str) for v in value.values()):
         raise ValueError("Invalid adapter environment file")
     os.environ.update(value)

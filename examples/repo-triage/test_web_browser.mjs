@@ -71,3 +71,16 @@ test('partitioned review displays child progress, verdicts and aggregate usage',
  await expect(page.getByRole('button',{name:'查看执行过程'})).toBeVisible();
  await expect(page.locator('#detail .usage-cell strong').nth(2)).toHaveText('12,500');
 }));
+
+
+test('expired evidence is visible and cannot be manually republished',()=>fixture(async(page,config)=>{
+ await page.route('**/reviews/api/items/*',async route=>{
+  const response=await route.fetch();const item=await response.json();
+  for(const event of [...item.history,item.latest])event.evidence_expired_at=1;
+  await route.fulfill({response,json:item});
+ });
+ await page.locator('#access-key').fill(config.key);await page.getByRole('button',{name:'进入审阅工作台 →'}).click();
+ await page.getByRole('button').filter({hasText:'Review <img'}).click();
+ await expect(page.locator('#detail')).toContainText('原始审阅证据已超过保留期限并清理');
+ await expect(page.getByRole('button',{name:'发布 Review'})).toBeDisabled();
+}));
