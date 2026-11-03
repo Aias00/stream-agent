@@ -142,6 +142,7 @@ def main():
     parser.add_argument("--capability", default="repo.triage")
     parser.add_argument("--version", default="1")
     parser.add_argument("--once", action="store_true", help="Run due jobs once, for cron/systemd timers")
+    parser.add_argument("--publish-reviews", action="store_true", help="Publish validated PR results as GitHub COMMENT reviews (requires write permission)")
     args = parser.parse_args()
     windows = dict(args.repo_latest_items)
     if len(windows) != len(args.repo_latest_items) or not set(windows) <= set(args.repo):
@@ -177,6 +178,10 @@ def main():
                          base + ["collect", "--repo", repo, "--state", args.state, "--max-pages", str(args.max_pages)] + window))
         source_flags = [argument for repo, source in args.resource_source for argument in ("--resource-source", repo + "=" + source)]
         jobs.append(("process", args.process_interval, base + ["process", "--capability", args.capability, "--version", args.version] + source_flags))
+        if args.publish_reviews:
+            for repo in dict.fromkeys(args.repo):
+                jobs.append(("review:" + repo, args.process_interval,
+                             [sys.executable, str(Path(__file__).with_name("reviews.py")), "--db", database, "--repo", repo]))
         while not stop.is_set():
             outcome = tick(schedule, jobs, stop, args.job_timeout)
             if args.once:

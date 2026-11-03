@@ -2,7 +2,7 @@
 
 这是独立业务适配器示例：GitHub 快照、处理进度和去重记录保存在本地 SQLite，中台只接收标准 WorkItem/Input/Task 命令。不在执行内核新增 GitHub 实体。Python 3 标准库即可运行，`gh` 仅用于可选读取已有 GitHub 登录凭证。
 
-已覆盖：收集 Issue、PR、讨论、评审、行内评论、文件补丁片段和检查状态；持久去重；模型分类、优先级、证据、建议和回复草稿；人工澄清与续办；人工验收后结束工作项。GitHub 请求全部为 GET。这里的“处理”指分析、分诊、澄清和建议验收，不包含自动修改代码、发评论、打标签、关 Issue、批准或合并 PR；后续写操作应接入独立审批与动作回执。
+已覆盖：收集 Issue、PR、讨论、评审、行内评论、文件补丁片段和检查状态；持久去重；模型分类、优先级、证据、建议和回复草稿；人工澄清与续办；人工验收后结束工作项。默认只读 GitHub。可显式启用 PR Review 回写，将校验通过的建议提交为绑定 commit 的 `COMMENT` Review；不批准、请求变更、修改代码、打标签、关闭或合并。回写由业务适配器执行，中台模型不持有 GitHub 写凭证。
 
 ## 一键接入与验证
 
@@ -184,3 +184,24 @@ Python 回归使用本地 HTTP fixture 验证 GET 采集、PR 区分、检查权
 `reanalyze --repo OWNER/REPO --number N --key STABLE_KEY --reason TEXT` 以最后一次已采集的GitHub快照创建明确的追加分析意图，随后由process/scheduler在原工作项下执行。重复同一key和原因不产生新输入；相同key改变原因拒绝。该操作记为OPERATOR，不伪造GitHub更新、不改变采集去重基线，不自动重跑失败任务，也不能越过人工待办门禁。适用于明确要求换用源码证据复核等场景。
 
 首次登记源码模式可用 `bootstrap.py --resource-access` 显式申请context:read/write；现有应用漂移或已保存Key缺少范围时仍拒绝自动扩权/重签发，需要受信管理员处理。源码接入之后重复bootstrap也应保留此参数。
+
+
+## PR Review 回写
+
+分析结果可通过 GitHub Reviews API 提交为正式的 `COMMENT` Review。凭证需要目标仓库的 **Pull requests: write** 权限；能读取公开仓库并不代表能提交 Review。API 依据：[创建 Review](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)。
+
+先对指定 PR 发布最新已校验建议：
+
+```bash
+python3 examples/repo-triage/reviews.py \
+  --env-file data/repo-triage/adapter-env.json \
+  --db data/repo-triage/inbox.sqlite --repo OWNER/REPOSITORY --number 123
+```
+
+定时运行时，在原有 `scheduler.py` 参数后增加 `--publish-reviews`，即可在处理任务后扫描所有已配置仓库的最新完成 PR 结果并发布。不带该开关继续只读；启用时会包含已有完成结果，首次上线应先检查本地积压。Issue、未完成、失败、等待人工输入的任务不发布。
+
+发布前确认 PR 仍开放且 head SHA 与分析快照一致。Review 明确披露证据范围、任务 ID 和 commit；当前是汇总评审，不生成未经验证的行内定位，不宣称已执行测试。检查和提交之间如果发生新 push，Review 仍绑定原 commit，不会错误绑定新版本。
+
+SQLite `github_reviews` 保存发布意图、GitHub 身份和回执。同一仓库/PR/commit 最多发布一次，讨论更新或采集自己的 Review 不会循环发布。提交响应丢失后先分页核对同一作者、正文及 commit 的远程记录；无法确认时停止，绝不直接重发。此时需人工核对远程状态和本地 SUBMITTING 记录，不应删库绕过去重。更换 GitHub 身份或改动已持久化意图会被拒绝。
+
+本地测试：`python3 -m unittest discover -s examples/repo-triage -p 'test_*.py'`。测试使用模拟 GitHub，不向真实仓库发布。
