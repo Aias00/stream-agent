@@ -796,6 +796,7 @@ def main():
     sub.add_parser("import").add_argument("file")
     sub.add_parser("use-version").add_argument("--version", required=True)
     sub.add_parser("status").add_argument("--refresh-usage", action="store_true", help="Refresh task token usage through the scoped task API; default reads cached usage")
+    sub.add_parser("sync-usage", help="Refresh a bounded batch of task usage without executing tasks").add_argument("--limit", type=int, choices=range(1,129), default=32)
     reanalyze = sub.add_parser("reanalyze", help="Explicit additional analysis of the last collected snapshot; never an automatic retry")
     reanalyze.add_argument("--repo", type=repository, required=True)
     reanalyze.add_argument("--number", type=int, required=True)
@@ -844,6 +845,12 @@ def main():
             if not isinstance(value, list) or len(value) > 128:
                 raise ValueError("Expected at most 128 snapshot objects")
             print(encoded({"new_events": sum(store.enqueue(item) for item in value)}))
+        elif args.command == "sync-usage":
+            import usage_sync
+            counts = usage_sync.refresh(store, api_from_env(), args.limit)
+            print(encoded({"usage_sync": counts, **({"error_code": "USAGE_REFRESH_INCOMPLETE"} if counts["failed"] else {})}))
+            if counts["failed"]:
+                return 2
         elif args.command == "status":
             api = api_from_env() if args.refresh_usage else None
             if api is not None:

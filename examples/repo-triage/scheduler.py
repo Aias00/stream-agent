@@ -105,7 +105,7 @@ def run_child(command, stop, timeout):
     except (ValueError, UnicodeError):
         return {"ok": False, "code": "CHILD_FAILED"}  # Never log arbitrary child output or model drafts.
     if child.returncode == 0:
-        counts = dict(collections.Counter(x.get("state", "UNKNOWN") for x in value)) if isinstance(value, list) else {"new_events": value.get("new_events", 0)}
+        counts = dict(collections.Counter(x.get("state", "UNKNOWN") for x in value)) if isinstance(value, list) else (value["usage_sync"] if "usage_sync" in value else {"new_events": value.get("new_events", 0)})
         return {"ok": True, "code": "OK", "counts": counts}
     errors = value if isinstance(value, list) else [value]
     retries = [x.get("retry_after") for x in errors if isinstance(x, dict)]
@@ -199,6 +199,7 @@ def main():
         for repo in dict.fromkeys(args.repo):
             jobs.append(("issues:new:"+repo,args.collect_interval,
                          base+["collect-new-issues","--repo",repo,"--max-pages",str(args.max_pages),"--lookback-hours",str(args.new_issue_lookback_hours)]))
+        jobs.append(("usage:sync", 60, base + ["sync-usage", "--limit", "32"]))
         while not stop.is_set():
             outcome = tick(schedule, jobs, stop, args.job_timeout)
             if args.once:

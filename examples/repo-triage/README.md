@@ -364,3 +364,9 @@ GitHub REST 轮询并非无损事件流，重叠窗口用于容纳常见的索�
 python3 examples/repo-triage/triage.py --db data/repo-triage/inbox.sqlite \
   collect-new-issues --repo apache/shenyu --lookback-hours 24
 ```
+
+### 自动同步实际用量
+
+调度器每 60 秒运行 `sync-usage --limit 32`，分批同步主任务、分片及重试任务的 provider 用量。终态且用量完整的 Task 不再重复拉取；未完成和缺失用量会继续轮转。请求限流立即停止当前批次，随后退避重试，不放宽业务限流。首次历史回填可能需要多个周期。
+
+手动执行：`python3 triage.py --db /path/to/inbox.sqlite --env-file /path/to/adapter-env.json sync-usage --limit 32`。该命令不调用模型、不写 GitHub；失败保留上次有效缓存。完整性不足时，只能展示已知消耗，不能将其当作全量成本。

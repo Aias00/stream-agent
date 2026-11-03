@@ -38,6 +38,10 @@ class SchedulerTest(unittest.TestCase):
         self.assertTrue(all('collect-new-issues' in job[2] for job in issue_jobs))
         self.assertTrue(all(job[1]==300 for job in issue_jobs))
         self.assertEqual("process", jobs[2][0])
+        usage_jobs=[job for job in jobs if job[0]=="usage:sync"]
+        self.assertEqual(1,len(usage_jobs))
+        self.assertEqual(60,usage_jobs[0][1])
+        self.assertEqual(["sync-usage","--limit","32"],usage_jobs[0][2][-3:])
 
     def test_schedule_survives_restart_and_does_not_replay_missed_ticks(self):
         with tempfile.TemporaryDirectory() as directory:
