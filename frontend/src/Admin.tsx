@@ -32,6 +32,7 @@ import {
   AdminApiError,
   adminError,
   createAdminApi,
+  loginAdmin,
   tenantPath,
   userPath,
   type AdminApi,
@@ -1832,10 +1833,7 @@ export default function Admin() {
     setBusy(true);
     setError("");
     try {
-      const value = await createAdminApi()<AdminSession>("/login", {
-        method: "POST",
-        body: JSON.stringify({ key: submitted }),
-      });
+      const value = await loginAdmin(submitted);
       setSession(value);
     } catch (reason) {
       setError(

@@ -187,7 +187,20 @@ export class AdminApiError extends Error {
   }
 }
 
+export class AdminConnectionError extends Error {
+  constructor(public kind: "network" | "proxy_response" | "invalid_response", public status?: number, public ray?: string) {
+    super(kind);
+    this.name = "AdminConnectionError";
+  }
+}
+
 export function adminError(error: unknown): string {
+  if (error instanceof AdminConnectionError) {
+    const reference = error.ray ? `（Cloudflare Ray: ${error.ray}）` : "";
+    if (error.kind === "proxy_response") return `代理返回了非 JSON 响应（HTTP ${error.status}），请检查 Cloudflare 拦截或代理状态。${reference}`;
+    if (error.kind === "invalid_response") return `管理服务响应格式异常，请刷新页面后重试。${reference}`;
+    return "浏览器未能收到管理服务响应，请检查代理、VPN 或浏览器网络拦截后重试（network）。";
+  }
   if (error instanceof AdminApiError) {
     if (error.status === 401) return "管理会话已过期，请重新登录。";
     if (error.code === "secure_admin_transport_required")
@@ -223,25 +236,33 @@ export function createAdminApi(csrfToken = "", onExpired?: () => void) {
     if (options.body) headers.set("Content-Type", "application/json");
     if (method !== "GET" && method !== "HEAD" && csrfToken)
       headers.set("X-CSRF-Token", csrfToken);
-    const response = await fetch(`/api/admin/console${path}`, {
-      ...options,
-      headers,
-      credentials: "same-origin",
-      cache: "no-store",
-    });
+    let response: Response;
+    try {
+      response = await fetch(`/api/admin/console${path}`, {
+        ...options,
+        headers,
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      throw new AdminConnectionError("network");
+    }
+    const rawRay = response.headers.get("cf-ray");
+    const ray = rawRay && /^[a-zA-Z0-9-]{1,80}$/.test(rawRay) ? rawRay : undefined;
+    if (response.status === 204) return undefined as T;
+    let body: unknown;
+    try { body = await response.json(); }
+    catch {
+      throw new AdminConnectionError(response.ok ? "invalid_response" : "proxy_response", response.status, ray);
+    }
     if (!response.ok) {
       if (response.status === 401 && onExpired) onExpired();
-      const body = (await response.json().catch(() => ({}))) as {
-        error?: string;
-        code?: string;
-      };
-      throw new AdminApiError(
-        response.status,
-        body.code || body.error || "request_failed",
-      );
+      const problem = body as { error?: string; code?: string } | null;
+      const code = problem && typeof problem === "object" ? problem.code || problem.error : undefined;
+      throw new AdminApiError(response.status, typeof code === "string" ? code : "request_failed");
     }
-    if (response.status === 204) return undefined as T;
-    return response.json() as Promise<T>;
+    return body as T;
   };
 }
 
@@ -250,3 +271,22 @@ export const tenantPath = (tenant: string) =>
   `/tenants/${encodeURIComponent(tenant)}`;
 export const userPath = (tenant: string, user: string) =>
   `${tenantPath(tenant)}/users/${encodeURIComponent(user)}`;
+
+
+function adminSession(value: AdminSession): AdminSession {
+  if (!value || value.authenticated !== true || typeof value.csrfToken !== "string" || !value.csrfToken
+      || !["number", "string"].includes(typeof value.expiresAt)) throw new AdminConnectionError("invalid_response");
+  return value;
+}
+
+/** Reconcile a lost login response without resending the credential-bearing POST. */
+export async function loginAdmin(key: string): Promise<AdminSession> {
+  const api = createAdminApi();
+  try {
+    return adminSession(await api<AdminSession>("/login", {method: "POST", body: JSON.stringify({key})}));
+  } catch (error) {
+    if (!(error instanceof AdminConnectionError)) throw error;
+    try { return adminSession(await api<AdminSession>("/session")); }
+    catch { throw error; }
+  }
+}
