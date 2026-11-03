@@ -18,7 +18,8 @@ def github_from_env():
         if value.returncode:
             raise ValueError('Configure a GitHub credential with Pull requests: write permission')
         token = value.stdout.strip()
-    return triage.Http('https://api.github.com', {'Authorization': 'Bearer ' + token, 'X-GitHub-Api-Version': '2026-03-10'})
+    from github_http import client
+    return client(token)
 
 
 class Publisher:

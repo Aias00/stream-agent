@@ -6,6 +6,7 @@ import email.utils
 import math
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+
+# Optional transports/providers must share these exception types when this file is a CLI.
+if __name__ == "__main__":
+    sys.modules["triage"] = sys.modules[__name__]
 
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
 ROOT = "/api/v1/work-items"
@@ -68,6 +73,14 @@ def retry_delay(headers, now=None):
     return None
 
 
+class AdapterError(RuntimeError):
+    def __init__(self, code):
+        if not re.fullmatch(r"[A-Z_]{1,100}", code):
+            raise ValueError("Invalid adapter diagnostic")
+        self.code = code
+        super().__init__(code)
+
+
 class RemoteError(RuntimeError):
     def __init__(self, status, code, retry_after=None):
         self.status, self.code, self.retry_after = status, code, retry_after
@@ -92,6 +105,15 @@ class Http:
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def request(self, method, path, body=None, idem=None):
+        for attempt in range(2):
+            try:
+                return self._request(method, path, body, idem)
+            except AdapterError as error:
+                if method != "GET" or error.code != "REMOTE_TRANSPORT_FAILED" or attempt:
+                    raise
+                time.sleep(.25)
+
+    def _request(self, method, path, body=None, idem=None):
         if not path.startswith("/") or path.startswith("//"):
             raise ValueError("Relative API path required")
         headers = {**self.headers, "Accept": "application/json"}
@@ -105,8 +127,9 @@ class Http:
             with self.opener.open(request, timeout=20) as response:
                 raw = response.read(2 * 1024 * 1024 + 1)
                 if len(raw) > 2 * 1024 * 1024:
-                    raise RuntimeError("Remote response budget exceeded")
-                return json.loads(raw)
+                    raise AdapterError("REMOTE_RESPONSE_LIMIT")
+                try:return json.loads(raw)
+                except ValueError:raise AdapterError("REMOTE_INVALID_JSON") from None
         except urllib.error.HTTPError as error:
             retry_after = retry_delay(error.headers)
             try:
@@ -119,8 +142,8 @@ class Http:
             finally:
                 error.close()
             raise RemoteError(error.code, code, retry_after) from None
-        except (urllib.error.URLError, TimeoutError):
-            raise RuntimeError("Transport failed; outcome may be unknown. Retain the database and rerun") from None
+        except (OSError, http.client.HTTPException):
+            raise AdapterError("REMOTE_TRANSPORT_FAILED") from None
 
 
 class GitHub:
@@ -183,7 +206,7 @@ class GitHub:
                 item["checks"] = []
                 item["coverage"].append("Checks unavailable (permission denied), not equivalent to passing CI.")
             if self.get(f"{base}/pulls/{number}").get("head", {}).get("sha") != head:
-                raise RuntimeError("PR head changed while collecting; rerun collection before analysis")
+                raise AdapterError("COLLECTION_HEAD_MOVED")
         return validate_snapshot(item)
 
     def collect(self, repo, state="open", max_pages=10, latest_items=None):
@@ -204,7 +227,7 @@ class GitHub:
                     return
             if len(rows) < 100:
                 return
-        raise RuntimeError("Collection page budget reached; increase --max-pages. Stored items are retained; collection is incomplete")
+        raise AdapterError("COLLECTION_PAGE_LIMIT")
 
 
 def validate_snapshot(item):
@@ -246,6 +269,7 @@ class Store:
             self.db.execute("PRAGMA synchronous=FULL")
             self.db.executescript('''
               CREATE TABLE IF NOT EXISTS binding(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
+              CREATE TABLE IF NOT EXISTS binding_history(id INTEGER PRIMARY KEY AUTOINCREMENT,previous TEXT NOT NULL,current TEXT NOT NULL,changed_at REAL NOT NULL);
               CREATE TABLE IF NOT EXISTS items(repo TEXT NOT NULL, number INTEGER NOT NULL, kind TEXT NOT NULL,
                 create_key TEXT NOT NULL, work_id TEXT, PRIMARY KEY(repo,number));
               CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL UNIQUE,
@@ -253,6 +277,7 @@ class Store:
                 state TEXT NOT NULL DEFAULT 'PENDING', source TEXT NOT NULL DEFAULT 'GITHUB', input_id TEXT, attempt_id TEXT, task_id TEXT,
                 result TEXT, report_body TEXT, attention_id TEXT,
                 FOREIGN KEY(repo,number) REFERENCES items(repo,number));
+              CREATE TABLE IF NOT EXISTS event_diagnostics(event_id INTEGER PRIMARY KEY,code TEXT NOT NULL,checked_at REAL NOT NULL);
               CREATE TABLE IF NOT EXISTS task_usage(task_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS operations(op_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
                 path TEXT NOT NULL, body TEXT NOT NULL, receipt TEXT);
@@ -271,6 +296,20 @@ class Store:
             raise ValueError("Database belongs to another API origin, business scope or capability; do not reuse it")
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO binding VALUES(1,?)", (encoded(value),))
+
+    def use_version(self, version):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", version):raise ValueError("Invalid capability version")
+        old = self.db.execute("SELECT value FROM binding WHERE id=1").fetchone()
+        if not old:raise ValueError("Missing application binding")
+        value = json.loads(old["value"])
+        if value["version"] == version:return value
+        if self.db.execute("SELECT 1 FROM events WHERE state='DISPATCHING' OR (task_id IS NOT NULL AND state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED')) LIMIT 1").fetchone():
+            raise ValueError("Finish accepted tasks before switching capability version")
+        value["version"] = version
+        with self.db:
+            self.db.execute("INSERT INTO binding_history(previous,current,changed_at) VALUES(?,?,?)",(old["value"],encoded(value),time.time()))
+            self.db.execute("UPDATE binding SET value=? WHERE id=1",(encoded(value),))
+        return value
 
     def enqueue(self, snapshot, event_key=None, input_id=None, source=None):
         snapshot = validate_snapshot(snapshot)
@@ -299,6 +338,22 @@ class Store:
             self.db.execute("INSERT INTO events(event_key,repo,number,digest,payload,input_id,source) VALUES(?,?,?,?,?,?,?)",
                             (event_key or str(uuid.uuid4()), repo, number, digest(snapshot), encoded(snapshot), input_id, source))
         return True
+
+    def coalesce_pending(self):
+        # Keep every historical row, every accepted Task and every explicit human/operator command.
+        with self.db:
+            count = self.db.execute("UPDATE events SET state='SUPERSEDED' WHERE source='GITHUB' AND state='PENDING' AND task_id IS NULL AND report_body IS NULL AND EXISTS (SELECT 1 FROM events newer WHERE newer.repo=events.repo AND newer.number=events.number AND newer.source='GITHUB' AND newer.state='PENDING' AND newer.task_id IS NULL AND newer.id>events.id)").rowcount
+            for command in self.db.execute("SELECT id,repo,number,payload FROM events WHERE source='OPERATOR'").fetchall():
+                baseline = json.loads(command["payload"])
+                if "analysis_request" not in baseline:continue
+                baseline.pop("analysis_request")
+                count += self.db.execute("UPDATE events SET state='SUPERSEDED' WHERE repo=? AND number=? AND digest=? AND id<? AND source='GITHUB' AND state='PENDING' AND task_id IS NULL AND report_body IS NULL", (command["repo"],command["number"],digest(baseline),command["id"])).rowcount
+            return count
+
+    def diagnose(self, event_id, code):
+        if not re.fullmatch(r"[A-Z_]{1,100}", code):raise ValueError("Invalid diagnostic code")
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO event_diagnostics VALUES(?,?,?)", (event_id, code, time.time()))
 
     def reanalyze(self, repo, number, key, reason):
         if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", key) or not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-16-le")) // 2 > 500:
@@ -368,9 +423,11 @@ def validate_result(value):
 
 
 class Processor:
-    def __init__(self, store, api, capability="repo.triage", version="1", resource_sources=None):
+    def __init__(self, store, api, capability="repo.triage", version="1", resource_sources=None, source_caches=None, coalesce_pending=False):
         self.store, self.api, self.capability, self.version = store, api, capability, version
         self.resource_sources = dict(resource_sources or {})
+        self.source_caches = dict(source_caches or {})
+        self.coalesce = coalesce_pending
 
     def source_refs(self, row):
         source = self.resource_sources.get(row["repo"])
@@ -379,6 +436,9 @@ class Processor:
         snapshot = json.loads(row["payload"])
         if snapshot["kind"] != "PR":
             return []  # Issues have no authoritative code revision in the current collector.
+        if row["repo"] in self.source_caches:
+            import sources
+            sources.ensure(row["repo"], self.source_caches[row["repo"]], [snapshot.get("base_sha"), snapshot.get("head_sha")])
         refs = []
         for side, field in (("base", "base_sha"), ("head", "head_sha")):
             revision = snapshot.get(field, "")
@@ -423,14 +483,19 @@ class Processor:
 
     def process(self):
         outcomes = []
+        if self.coalesce:self.store.coalesce_pending()
         # At most one event per item per invocation, so a hot PR cannot starve all other items.
-        rows = self.store.db.execute("SELECT i.*, e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number WHERE e.id=(SELECT x.id FROM events x WHERE x.repo=i.repo AND x.number=i.number AND x.state NOT IN ('DONE','WAITING','FAILED','ANSWERED') ORDER BY (x.input_id IS NULL),x.id LIMIT 1) ORDER BY e.id").fetchall()
+        rows = self.store.db.execute("SELECT i.*, e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number WHERE e.id=(SELECT x.id FROM events x WHERE x.repo=i.repo AND x.number=i.number AND x.state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED') ORDER BY (x.input_id IS NULL),x.id LIMIT 1) ORDER BY e.id").fetchall()
         for row in rows:
             try:
-                outcomes.append(self.one(row))
+                outcome = self.one(row)
+                self.store.diagnose(row["id"], "WAITING_INPUT" if outcome["state"] in ("WAITING_INPUT", "WAITING") else "TASK_FAILED" if outcome["state"] == "FAILED" else "OK")
+                outcomes.append(outcome)
             except (RuntimeError, ValueError) as error:
                 permanent = isinstance(error, ValueError) or isinstance(error, RemoteError) and (error.status in (401, 403, 404, 422) or error.code in {"WORK_INPUT_LIMITED", "WORK_ATTEMPT_LIMITED", "WORK_REPORT_LIMITED", "WORK_COMMAND_LIMITED", "WORK_STORAGE_LIMITED", "WORK_DEADLINE_EXCEEDED", "WORK_NOT_OPEN", "WORK_REVISION_EXHAUSTED"})
-                outcomes.append({"item": f"{row['repo']}#{row['number']}", "state": "OPERATOR_REQUIRED" if permanent else "RETRY_REQUIRED", "error": str(error), "retry_after": error.retry_after if isinstance(error, RemoteError) else None})
+                code = error.code if isinstance(error, (RemoteError, AdapterError)) else "INVALID_LOCAL_STATE" if isinstance(error, ValueError) else "PROCESSING_FAILED"
+                self.store.diagnose(row["id"], code)
+                outcomes.append({"error_code": code, "item": f"{row['repo']}#{row['number']}", "state": "OPERATOR_REQUIRED" if permanent else "RETRY_REQUIRED", "error": str(error), "retry_after": error.retry_after if isinstance(error, RemoteError) else None})
                 if isinstance(error, RemoteError) and error.status in (429, 503):
                     break
         return outcomes
@@ -466,6 +531,9 @@ class Processor:
             refs = self.source_refs(row)
             if refs:
                 task["context_refs"] = refs
+            # The POST may commit even if its response is lost. Persist the boundary first;
+            # such an input must never be coalesced or switched to a new capability version.
+            self.store.update(row["id"], state="DISPATCHING")
             dispatched = self.api.request("POST", path + f"/inputs/{input_id}/execute", {"expected_revision": view["revision"], "task": task})
             task_id, attempt = dispatched["task"]["id"], dispatched["attempt_id"]
             self.store.update(row["id"], task_id=task_id, attempt_id=attempt, state="RUNNING")
@@ -495,7 +563,7 @@ class Processor:
         self.store.update(row["id"], state=state, attention_id=receipt.get("attention_id") or None)
         return {"item": item, "state": state, "task_id": task_id, "work_id": work_id, "result": result}
 
-    def operator(self, repo, number, action, text, key):
+    def operator(self, repo, number, action, text, key, expected_attention=None):
         if not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,80}", key) or not text.strip() or len(text.encode("utf-16-le")) // 2 > 700:
             raise ValueError("Operator key/text invalid (text maximum 700 UTF-16 units)")
         item = self.store.db.execute("SELECT * FROM items WHERE repo=? AND number=?", (repo, number)).fetchone()
@@ -506,17 +574,19 @@ class Processor:
         op_key = digest([repo, number, action, key])
         old = self.store.db.execute("SELECT * FROM operations WHERE op_key=?", (op_key,)).fetchone()
         if old:
+            if expected_attention and f"/attention/{expected_attention}/answer" not in old["path"]:
+                raise ValueError("Answer key belongs to a different question")
             body = json.loads(old["body"])
             if body.get("text", body.get("reason")) != text:
                 raise ValueError("Operator key reused with changed text")
             receipt = self.mutation(op_key, old["path"], body)
         elif action == "answer":
             attention = [a for a in view["attention"] if a["state"] == "OPEN"]
-            if len(attention) != 1:
-                raise ValueError("Exactly one open attention is required")
+            if len(attention) != 1 or expected_attention and attention[0]["attention_id"] != expected_attention:
+                raise ValueError("Expected open attention changed; refresh before answering")
             receipt = self.mutation(op_key, path + f"/attention/{attention[0]['attention_id']}/answer", {"expected_revision": view["revision"], "text": text})
         else:
-            if self.store.db.execute("SELECT COUNT(*) FROM events WHERE repo=? AND number=? AND state NOT IN ('DONE','WAITING','FAILED','ANSWERED')", (repo, number)).fetchone()[0]:
+            if self.store.db.execute("SELECT COUNT(*) FROM events WHERE repo=? AND number=? AND state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED')", (repo, number)).fetchone()[0]:
                 raise ValueError("Unprocessed collected events remain")
             latest = self.store.db.execute("SELECT state FROM events WHERE repo=? AND number=? ORDER BY id DESC LIMIT 1", (repo, number)).fetchone()
             if not latest or latest["state"] != "DONE":
@@ -544,6 +614,11 @@ def status(store, api=None):
             validate_usage(value, task_id)
             with store.db:
                 store.db.execute("INSERT OR REPLACE INTO task_usage VALUES(?,?)", (task_id, encoded(value)))
+    diagnostics = {r["event_id"]: {"code": r["code"], "checked_at": r["checked_at"]} for r in store.db.execute("SELECT * FROM event_diagnostics")} if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_diagnostics'").fetchone() else {}
+    waiting = {}
+    for row in rows:
+        if row["state"] == "WAITING" and row["result"]:
+            waiting[(row["repo"], row["number"])] = {"attention_id": row["attention_id"], "question": json.loads(row["result"])["question"]}
     cached = {r["task_id"]: json.loads(r["payload"]) for r in store.db.execute("SELECT * FROM task_usage")}
     reviews = {}
     if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_reviews'").fetchone():
@@ -569,7 +644,8 @@ def status(store, api=None):
     return [dict(row) | {"result": json.loads(row["result"]) if row["result"] else None,
                          "usage": cached.get(row["task_id"]),
                          "item_usage": totals[(row["repo"], row["number"])],
-                         "review": reviews.get(row["id"])} for row in rows]
+                         "review": reviews.get(row["id"]), "diagnostic": diagnostics.get(row["id"]),
+                         "blocking_question": waiting.get((row["repo"], row["number"]))} for row in rows]
 
 
 def validate_usage(value, task_id):
@@ -619,6 +695,7 @@ def main():
     collect.add_argument("--max-pages", type=int, choices=range(1, 101), default=10)
     collect.add_argument("--latest-items", type=int, choices=range(1, 101), help="Explicit recent-item window; does not collect full repository history")
     sub.add_parser("import").add_argument("file")
+    sub.add_parser("use-version").add_argument("--version", required=True)
     sub.add_parser("status").add_argument("--refresh-usage", action="store_true", help="Refresh task token usage through the scoped task API; default reads cached usage")
     reanalyze = sub.add_parser("reanalyze", help="Explicit additional analysis of the last collected snapshot; never an automatic retry")
     reanalyze.add_argument("--repo", type=repository, required=True)
@@ -626,6 +703,8 @@ def main():
     reanalyze.add_argument("--key", required=True)
     reanalyze.add_argument("--reason", required=True)
     process = sub.add_parser("process")
+    process.add_argument("--coalesce-pending", action="store_true", help="Supersede older unexecuted GitHub snapshots; preserve history and human commands")
+    process.add_argument("--source-cache", action="append", type=lambda value: __import__("sources").binding(value), default=[], help="Opt-in exact-commit preparation: OWNER/REPOSITORY=/absolute/bare/cache.git")
     process.add_argument("--capability", default="repo.triage")
     process.add_argument("--version", default="1")
     process.add_argument("--resource-source", action="append", type=resource_source, default=[], help="Optional repository-to-platform-source binding")
@@ -645,7 +724,8 @@ def main():
                 if response.returncode:
                     raise ValueError("Set GITHUB_TOKEN/GH_TOKEN or authenticate gh for github.com")
                 token = response.stdout.strip()
-            github = GitHub(Http("https://api.github.com", {"Authorization": "Bearer " + token, "X-GitHub-Api-Version": "2026-03-10"}))
+            from github_http import client
+            github = GitHub(client(token))
             changed = 0
             for snapshot in github.collect(args.repo, args.state, args.max_pages, args.latest_items):
                 changed += store.enqueue(snapshot)
@@ -669,6 +749,17 @@ def main():
                 if any(bound[k] != v for k, v in {"origin": api.origin, "tenant": api.headers["X-Agent-Tenant"], "subject": api.headers["X-Agent-Subject"]}.items()):
                     raise ValueError("Usage credential scope differs from database binding")
             print(encoded(status(store, api)))
+        elif args.command == "use-version":
+            api = api_from_env()
+            old = store.db.execute("SELECT value FROM binding WHERE id=1").fetchone()
+            if not old:raise ValueError("Missing application binding")
+            value = json.loads(old["value"])
+            if any(value[k] != v for k, v in {"origin": api.origin, "tenant": api.headers["X-Agent-Tenant"], "subject": api.headers["X-Agent-Subject"]}.items()):
+                raise ValueError("Credential scope differs from database binding")
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", args.version):raise ValueError("Invalid capability version")
+            definition = api.request("GET", "/api/v1/capabilities/"+value["capability"]+"?version="+args.version)
+            if not isinstance(definition, dict) or definition.get("id") != value["capability"] or definition.get("version") != args.version:raise ValueError("Capability version mismatch")
+            print(encoded({"state":"READY","binding":store.use_version(args.version)}))
         elif args.command == "reanalyze":
             print(encoded(store.reanalyze(args.repo, args.number, args.key, args.reason)))
         else:
@@ -681,7 +772,10 @@ def main():
             sources = args.resource_source if args.command == "process" else []
             if len(dict(sources)) != len(sources):
                 raise ValueError("Duplicate resource source binding")
-            processor = Processor(store, api, cap, version, sources)
+            caches = dict(args.source_cache) if args.command == "process" else {}
+            if args.command == "process" and (len(caches) != len(args.source_cache) or not set(caches) <= set(dict(sources))):
+                raise ValueError("Source caches must be unique and refer to configured resource sources")
+            processor = Processor(store, api, cap, version, sources, caches, args.coalesce_pending if args.command == "process" else False)
             result = processor.process() if args.command == "process" else processor.operator(args.repo, args.number, args.command, args.text, args.key)
             print(encoded(result))
             if isinstance(result, list) and any(x["state"] in ("RETRY_REQUIRED", "OPERATOR_REQUIRED") for x in result):
@@ -696,5 +790,6 @@ if __name__ == "__main__":
         print(encoded({"error": error.code, "status": error.status, "retry_after": error.retry_after}), file=sys.stderr)
         sys.exit(1)
     except (RuntimeError, ValueError, OSError, sqlite3.Error) as error:
-        print(str(error), file=sys.stderr)
+        code = error.code if isinstance(error, AdapterError) else "LOCAL_COMMAND_FAILED"
+        print(encoded({"error": code}), file=sys.stderr)
         sys.exit(1)

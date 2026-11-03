@@ -48,6 +48,29 @@ class BootstrapTest(unittest.TestCase):
                 m.provision(Admin(),Path(directory),state,lambda _:None,'engineering','bot',True)
         self.assertTrue(all(method=='GET' for method,_ in calls),'No implicit grant or credential rotation')
 
+    def test_v3_registers_bounded_profile_before_freezing_capability(self):
+        root=Path(__file__).parent
+        agent=json.loads((root/'agent-v2.json').read_text());agent['revision']=2
+        client=json.loads((root/'client.json').read_text());client['grants']=['repo.triage@3']
+        policy=json.loads((root/'business-tenants.json').read_text());policy['revision']=1
+        calls=[]
+        class Admin:
+            def call(self,method,path,body=None):
+                calls.append((method,path,body))
+                if path=='/agents':return {'items':[agent]}
+                if path.endswith('/business-tenant-policy'):return policy
+                return body or {}
+            def pages(self,path):
+                if path.endswith('/clients'):return [client]
+                if path.endswith('/keys'):return [{'id':'existing','revoked':False,'expiresAt':int(time.time()*1000)+60000,'scopes':client['scopes']}]
+                return []
+        with tempfile.TemporaryDirectory() as directory:
+            state={'origin':'http://127.0.0.1:18080','phase':'READY','credential':{'id':'existing'},'api_key':'fixture-only'}
+            m.provision(Admin(),Path(directory),state,lambda _:None,'engineering','bot',publication_version='3')
+        profile=next(i for i,x in enumerate(calls) if x[0]=='PUT' and '/execution-profiles/' in x[1])
+        cap=next(i for i,x in enumerate(calls) if x[0]=='POST' and '/capabilities?' in x[1])
+        self.assertLess(profile,cap);self.assertEqual(60,calls[profile][2]['firstResponseSeconds']);self.assertEqual('repo-triage',calls[cap][2]['executionProfileId'])
+
     def test_private_state_is_atomic_and_environment_rejects_process_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
             file=Path(directory)/'private.json';m.private_json(file,{'phase':'ISSUING'})

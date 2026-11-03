@@ -125,7 +125,7 @@ class Application:
             latest = history[-1]
             publication = next((event['review'] for event in reversed(history) if event['review'] and event['snapshot'].get('head_sha') == latest['snapshot'].get('head_sha')), None)
             result.append({'repo': repo, 'number': number, 'kind': latest['kind'],
-                           'title': latest['snapshot']['title'], 'state': latest['state'],
+                           'title': latest['snapshot']['title'], 'state': 'WAITING' if latest.get('blocking_question') and latest['state'] in ('PENDING','WAITING') else latest['state'], 'queue_state': latest['state'],
                            'github_url': f'https://github.com/{repo}/{"pull" if latest["kind"] == "PR" else "issues"}/{number}',
                            'event_count': len(history), 'latest': latest, 'history': history, 'review': publication})
         if event_id is not None:
@@ -142,7 +142,7 @@ class Application:
             if not db.execute('SELECT 1 FROM events WHERE task_id=?', (task,)).fetchone():
                 raise Problem(404, 'TASK_NOT_FOUND')
 
-    def action(self, event_id, action):
+    def action(self, event_id, action, body=None):
         # Existing nonblocking inbox lock serializes against CLI and scheduler mutations.
         with contextlib.closing(triage.Store(self.database)) as store:
             row = store.db.execute('SELECT * FROM events WHERE id=?', (event_id,)).fetchone()
@@ -156,6 +156,12 @@ class Application:
                 with store.db:
                     store.db.execute('INSERT OR REPLACE INTO task_usage VALUES(?,?)', (row['task_id'], triage.encoded(value)))
                 return value
+            if action == 'answer':
+                body = body or {}
+                if set(body) != {'text', 'key', 'attention_id'} or not all(isinstance(value, str) for value in body.values()):
+                    raise Problem(400, 'INVALID_ANSWER')
+                binding = json.loads(store.db.execute('SELECT value FROM binding WHERE id=1').fetchone()[0])
+                return triage.Processor(store, self.api, binding['capability'], binding['version']).operator(row['repo'], row['number'], 'answer', body['text'], body['key'], body['attention_id'])
             latest = store.db.execute('SELECT MAX(id) FROM events WHERE repo=? AND number=?', (row['repo'], row['number'])).fetchone()[0]
             if latest != event_id:
                 raise Problem(409, 'EVENT_SUPERSEDED')
@@ -217,7 +223,7 @@ def handler(application):
             path = urllib.parse.urlsplit(self.path).path
             if self.command == 'GET' and path in (PREFIX, PREFIX+'/'):
                 return self.reply(200, (app.assets/'index.html').read_bytes(), 'text/html; charset=utf-8')
-            if self.command == 'GET' and path in (PREFIX+'/assets/app.js', PREFIX+'/assets/style.css'):
+            if self.command == 'GET' and path in (PREFIX+'/assets/app.js', PREFIX+'/assets/answer.js', PREFIX+'/assets/style.css'):
                 name = path.rsplit('/', 1)[1]
                 return self.reply(200, (app.assets/name).read_bytes(), 'text/javascript; charset=utf-8' if name.endswith('.js') else 'text/css; charset=utf-8')
             body = None
@@ -253,9 +259,9 @@ def handler(application):
             item_match = re.fullmatch(PREFIX+r'/api/items/([1-9][0-9]*)', path)
             if self.command == 'GET' and item_match:
                 return self.reply(200, app.data(int(item_match[1])))
-            match = re.fullmatch(PREFIX+r'/api/events/([1-9][0-9]*)/(usage|publish)', path)
+            match = re.fullmatch(PREFIX+r'/api/events/([1-9][0-9]*)/(usage|publish|answer)', path)
             if self.command == 'POST' and match:
-                return self.reply(200, app.action(int(match[1]), match[2]))
+                return self.reply(200, app.action(int(match[1]), match[2], body))
             match = re.fullmatch(PREFIX+r'/api/tasks/([^/]+)/events', path)
             if self.command == 'GET' and match:
                 return self.stream(match[1])

@@ -5,8 +5,8 @@ import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {chromium,expect} from '@playwright/test';
 
-async function fixture(run){
- const child=spawn('python3',[fileURLToPath(new URL('./test_web.py',import.meta.url)),'--serve-fixture'],{stdio:['ignore','pipe','ignore']});
+async function fixture(run,{waiting=false}={}){
+ const child=spawn('python3',[fileURLToPath(new URL('./test_web.py',import.meta.url)),'--serve-fixture',...(waiting?['--waiting-fixture']:[])],{stdio:['ignore','pipe','ignore']});
  let browser;
  try{
   const lines=createInterface({input:child.stdout});
@@ -37,3 +37,14 @@ test('mobile console stays within viewport',()=>fixture(async(page,config)=>{
  await page.setViewportSize({width:390,height:844});await page.locator('#access-key').fill(config.key);await page.getByRole('button',{name:'进入审阅工作台 →'}).click();await expect(page.locator('.item')).toHaveCount(2);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
 }));
+
+
+test('unanswered question can be answered without creating a model task in the page',()=>fixture(async(page,config)=>{
+ await page.locator('#access-key').fill(config.key);await page.getByRole('button',{name:'进入审阅工作台 →'}).click();
+ await page.getByRole('button').filter({hasText:'Need reproduction'}).click();
+ await expect(page.locator('#detail')).toContainText('Which version?');
+ await page.getByRole('textbox',{name:'人工补充回答'}).fill('Confirmed version 2.1');
+ await page.getByRole('button',{name:'提交回答并续办'}).click();
+ await expect(page.getByRole('textbox',{name:'人工补充回答'})).toHaveCount(0);
+ await expect(page.locator('#detail')).toContainText('待调度');
+},{waiting:true}));

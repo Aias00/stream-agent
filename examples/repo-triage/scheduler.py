@@ -106,7 +106,9 @@ def run_child(command, stop, timeout):
     errors = value if isinstance(value, list) else [value]
     retries = [x.get("retry_after") for x in errors if isinstance(x, dict)]
     retries = [x for x in retries if type(x) is int and 0 <= x <= 10 ** 12]
-    return {"ok": False, "code": "ITEMS_REQUIRE_ATTENTION" if child.returncode == 2 else "REMOTE_REJECTED", "retry_after": max(retries, default=0)}
+    codes = [x.get("error_code", x.get("error")) for x in errors if isinstance(x, dict)]
+    code = next((x for x in codes if isinstance(x, str) and re.fullmatch(r"[A-Z_]{1,100}", x)), None)
+    return {"ok": False, "code": code or ("ITEMS_REQUIRE_ATTENTION" if child.returncode == 2 else "REMOTE_REJECTED"), "retry_after": max(retries, default=0)}
 
 
 def tick(schedule, jobs, stop, timeout, runner=run_child, clock=time.time, log=print):
@@ -143,12 +145,17 @@ def main():
     parser.add_argument("--version", default="1")
     parser.add_argument("--once", action="store_true", help="Run due jobs once, for cron/systemd timers")
     parser.add_argument("--publish-reviews", action="store_true", help="Publish validated PR results as GitHub COMMENT reviews (requires write permission)")
+    parser.add_argument("--source-cache", action="append", type=lambda value: __import__("sources").binding(value), default=[])
+    parser.add_argument("--coalesce-pending", action="store_true", help="Keep only latest unexecuted GitHub snapshot per item, retaining history")
     args = parser.parse_args()
     windows = dict(args.repo_latest_items)
     if len(windows) != len(args.repo_latest_items) or not set(windows) <= set(args.repo):
         parser.error("Repository windows must be unique and refer to a configured --repo")
     if len(dict(args.resource_source)) != len(args.resource_source) or not set(dict(args.resource_source)) <= set(args.repo):
         parser.error("Resource sources must be unique and refer to a configured --repo")
+    caches = dict(args.source_cache)
+    if len(caches) != len(args.source_cache) or not set(caches) <= set(dict(args.resource_source)):
+        parser.error("Source caches must be unique and refer to resource sources")
     triage.load_environment(args.env_file)
     if min(args.collect_interval, args.process_interval, args.job_timeout) < 1:
         parser.error("Intervals and timeout must be positive seconds")
@@ -177,7 +184,9 @@ def main():
             jobs.append(("collect:" + repo + ":" + args.state + suffix, args.collect_interval,
                          base + ["collect", "--repo", repo, "--state", args.state, "--max-pages", str(args.max_pages)] + window))
         source_flags = [argument for repo, source in args.resource_source for argument in ("--resource-source", repo + "=" + source)]
-        jobs.append(("process", args.process_interval, base + ["process", "--capability", args.capability, "--version", args.version] + source_flags))
+        cache_flags = [argument for repo, path in args.source_cache for argument in ("--source-cache", repo + "=" + path)]
+        process_flags = ["--coalesce-pending"] if args.coalesce_pending else []
+        jobs.append(("process", args.process_interval, base + ["process", "--capability", args.capability, "--version", args.version] + source_flags + cache_flags + process_flags))
         if args.publish_reviews:
             for repo in dict.fromkeys(args.repo):
                 jobs.append(("review:" + repo, args.process_interval,

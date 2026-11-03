@@ -1,0 +1,13 @@
+{
+  "id": "repo-triage",
+  "revision": 0,
+  "name": "Repository triage bounded model execution",
+  "enabled": true,
+  "maxTaskSeconds": 120,
+  "generationSeconds": 90,
+  "firstResponseSeconds": 60,
+  "idleSeconds": 60,
+  "maxInputTokens": 16000,
+  "maxOutputTokens": 8000,
+  "maxRunTokens": 24000
+}

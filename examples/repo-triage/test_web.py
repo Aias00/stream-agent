@@ -39,7 +39,7 @@ class Api:
         return io.BytesIO(('event: task.snapshot\nid: '+TASK+':1\ndata: {"status":"COMPLETED"}\n\n').encode())
 
 
-def fixture(directory):
+def fixture(directory, waiting=False):
     directory=Path(directory)
     auth=directory/'web-login.json';auth.write_text(json.dumps({'access_key':ACCESS}));auth.chmod(0o600)
     api=Api();database=directory/'inbox.sqlite'
@@ -50,6 +50,18 @@ def fixture(directory):
         store.update(1,state='DONE',task_id=TASK,result=triage.encoded({'summary':'Validated fixture recommendation','category':'BUG','priority':'P2',
             'decision':'RECOMMENDATION','question':'','reply_draft':'','evidence':['Patch changed'],'next_steps':['Inspect behavior']}))
         store.enqueue({'repository':'example/project','kind':'ISSUE','number':13,'state':'open','title':'Need reproduction'})
+    if waiting:
+        attention='cccccccc-cccc-cccc-cccc-cccccccccccc';work='dddddddd-dddd-dddd-dddd-dddddddddddd'
+        with contextlib.closing(triage.Store(database)) as store:
+            store.update(2,state='WAITING',attention_id=attention,result=triage.encoded({'summary':'Need version','category':'BUG','priority':'P2','decision':'NEEDS_INPUT','question':'Which version?','reply_draft':'','next_steps':[],'evidence':[]}),report_body=triage.encoded({'summary':'Which version?'}))
+            with store.db:store.db.execute('UPDATE items SET work_id=? WHERE number=13',(work,))
+        original=api.request
+        def request(method,path,body=None,idem=None):
+            if '/work-items/' not in path:return original(method,path,body,idem)
+            if method=='GET':return {'revision':1,'attention':[{'state':'OPEN','attention_id':attention}]}
+            if path.endswith('/answer'):return {'attention_id':attention,'input_id':'fixture-human-input'}
+            raise AssertionError('Unexpected workflow mutation')
+        api.request=request
     app=web.Application(database,auth,api,'http://127.0.0.1')
     server=web.Server(('127.0.0.1',0),app);app.origin='http://127.0.0.1:'+str(server.server_port)
     return app,server
@@ -122,6 +134,35 @@ class WebTest(unittest.TestCase):
         web.Application(self.app.database,auth,self.app.api,self.app.origin)
         self.assertEqual(401,self.call('/api/items')[0])
 
+    def test_question_answer_is_authorized_idempotent_and_queues_human_input(self):
+        attention='cccccccc-cccc-cccc-cccc-cccccccccccc';work='dddddddd-dddd-dddd-dddd-dddddddddddd'
+        with contextlib.closing(triage.Store(self.app.database)) as store:
+            result={'summary':'Need version','category':'BUG','priority':'P2','decision':'NEEDS_INPUT','question':'Which version?','reply_draft':'','evidence':[],'next_steps':[]}
+            store.update(2,state='WAITING',attention_id=attention,result=triage.encoded(result),report_body=triage.encoded({'summary':'Which version?'}))
+            with store.db:store.db.execute('UPDATE items SET work_id=? WHERE number=13',(work,))
+        calls=[]
+        def request(method,path,body=None,idem=None):
+            calls.append((method,path))
+            if method=='GET':return {'id':work,'revision':1,'attention':[{'state':'OPEN','attention_id':attention}]}
+            return {'attention_id':attention,'input_id':'human-input'}
+        self.app.api.request=request;self.login()
+        body={'text':'Version 2.1','key':'answer-once','attention_id':attention}
+        self.assertEqual(200,self.call('/api/events/2/answer',body)[0])
+        self.assertEqual(200,self.call('/api/events/2/answer',body)[0])
+        self.assertEqual(1,len([x for x in calls if x[0]=='POST']))
+        with self.app.read_db() as db:
+            self.assertEqual(1,db.execute("SELECT COUNT(*) FROM events WHERE source='HUMAN'").fetchone()[0])
+        self.assertTrue(all('/execute' not in path for _,path in calls))
+
+    def test_later_pending_input_displays_earlier_unanswered_question(self):
+        with contextlib.closing(triage.Store(self.app.database)) as store:
+            result={'summary':'Need version','category':'BUG','priority':'P2','decision':'NEEDS_INPUT','question':'Which version?','reply_draft':'','next_steps':[],'evidence':[]}
+            store.update(2,state='WAITING',attention_id='attention',result=triage.encoded(result))
+            store.enqueue({'repository':'example/project','kind':'ISSUE','number':13,'state':'open','title':'Updated issue'})
+        self.login();item=next(x for x in json.loads(self.call('/api/items')[1])['items'] if x['number']==13)
+        self.assertEqual('WAITING',item['state']);self.assertEqual('PENDING',item['queue_state'])
+        self.assertEqual('Which version?',item['latest']['blocking_question']['question'])
+
     def test_static_csp_and_stale_publication_rejected(self):
         status,_,headers=self.call('/');self.assertEqual(200,status)
         self.assertIn("script-src 'self'",headers['Content-Security-Policy'])
@@ -136,7 +177,7 @@ class WebTest(unittest.TestCase):
 if __name__=='__main__':
     if '--serve-fixture' in sys.argv:
         with tempfile.TemporaryDirectory() as directory:
-            app,server=fixture(directory)
+            app,server=fixture(directory, waiting="--waiting-fixture" in sys.argv)
             print(json.dumps({'origin':app.origin,'key':ACCESS}),flush=True)
             server.serve_forever()
     else:

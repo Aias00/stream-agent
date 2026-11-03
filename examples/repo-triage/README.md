@@ -1,6 +1,6 @@
 # PR / Issue 收集与处理场景
 
-这是独立业务适配器示例：GitHub 快照、处理进度和去重记录保存在本地 SQLite，中台只接收标准 WorkItem/Input/Task 命令。不在执行内核新增 GitHub 实体。Python 3 标准库即可运行，`gh` 仅用于可选读取已有 GitHub 登录凭证。
+这是独立业务适配器示例：GitHub 快照、处理进度和去重记录保存在本地 SQLite，中台只接收标准 WorkItem/Input/Task 命令。不在执行内核新增 GitHub 实体。业务服务使用 Python 3 标准库；可选 `gh` 用于读取已有 GitHub 凭证及原生 REST 传输。安装 `gh` 时自动采用原生客户端，否则回退到标准库 HTTP。两者使用同一凭证和协议。
 
 已覆盖：收集 Issue、PR、讨论、评审、行内评论、文件补丁片段和检查状态；持久去重；模型分类、优先级、证据、建议和回复草稿；人工澄清与续办；人工验收后结束工作项。默认只读 GitHub。可显式启用 PR Review 回写，将校验通过的建议提交为绑定 commit 的 `COMMENT` Review；不批准、请求变更、修改代码、打标签、关闭或合并。回写由业务适配器执行，中台模型不持有 GitHub 写凭证。
 
@@ -12,7 +12,7 @@
 
 这是一个与现有适配器固定应用、租户和服务用户绑定的**单运营工作空间**，尚不宣称多用户 RBAC。独立业务访问密钥在本机私有 `~/Library/Application Support/stream-agent/repo-triage/web-login.json` 中（0600），不是 `AGENT_ADMIN_KEY`，也不是应用 API Key；浏览器不会收到中台或 GitHub 凭证。登录建立1小时 HttpOnly / Secure / SameSite Cookie，修改操作校验精确 Origin 与 CSRF；退出会撤销服务器会话。对外部署必须使用 HTTPS，同一 origin 下的管理会话和业务会话相互独立。
 
-页面支持显式刷新所选分析的实际用量、确认后发布 GitHub `COMMENT` Review。发布沿用持久回执、commit 核验和不确定结果不重发的规则；旧事件不能覆盖最新建议。当前自动发布仍由原调度开关控制，不因部署页面而开启。失败、等待补充或未校验的结果不可发布；GitHub 写权限不足或适配器锁占用会显示错误，不绕过权限或创建重复任务。重新分析、补充回答和人工验收仍使用已有 CLI，本次没有增加页面上的自动修复能力。
+页面支持显式刷新所选分析的实际用量、确认后发布 GitHub `COMMENT` Review。发布沿用持久回执、commit 核验和不确定结果不重发的规则；旧事件不能覆盖最新建议。当前自动发布仍由原调度开关控制，不因部署页面而开启。失败、等待补充或未校验的结果不可发布；GitHub 写权限不足或适配器锁占用会显示错误，不绕过权限或创建重复任务。页面会显示阻塞后续输入的未回答问题，可填写事实或决策后点击“提交回答并续办”。回答绑定原问题和稳定命令键，响应未知时保留草稿，绝不自动代答；重新分析及人工验收也可使用已有 CLI。
 
 独立部署：
 
@@ -264,3 +264,40 @@ python3 examples/repo-triage/triage.py \
 - `review`：该事件对应的发布状态、Review ID 和链接；向 GitHub 发布本身不消耗模型 token。单次 Review 的模型用量取其关联事件的 `usage`。
 
 任务尚未终止或有模型调用缺失 usage 时，`complete=false`，`input_tokens`、`output_tokens`、`total_tokens` 均为 null；`known_*` 仅表示已返回的实际用量。累计用量只在全部已关联任务快照完整时给出完整总量，否则保留已知合计和缺失计数。用量由上游报告，不是财务账单；Langfuse 导出丢失或采样不影响此处数据库统计。
+
+
+## 执行阻塞修复与版本策略
+
+推荐新部署通过 `bootstrap.py --version 3` 注册 `agent-v2.json`、`execution-profile.json` 和 `capability-v3.json`。v1 的3000输出 token 容易被推理模型耗尽；v2 将上限设为8000，保留每 Run 24000 token 的总预算，并要求简短摘要、回复及最多3条证据 / 建议。不会放宽模型完成和结果Schema校验，也不会把被截断的输出当成成功。这里的版本号是 `repo.triage` 业务能力版本，仍使用 `/api/v1` Task 协议，不是切换到另一套协议。v3在同一简洁输出策略上绑定专用执行配置：首帧等待60秒、帧间空闲60秒、生成总期限90秒、Task期限120秒，避免免费模型路由偶发停顿被默认15秒等待提前终止。它不影响 Food / Interview 的执行配置。v1 / v2模板用于旧版兼容，已发布版本不会原地覆盖。
+
+已有部署需明确执行：备份业务 SQLite 和 Agent 配置 → 在管理端按 revision 更新专用 Agent → 登记专用执行配置并发布不可变 `repo.triage@3` → 为现有应用增加新版本 grant、保留旧版本 → 等待已接受任务结束后切换适配器。应用 Key 不需要轮换，旧 Task 和结果仍绑定原定义。`bootstrap` 仍拒绝静默覆盖已有漂移配置，不把它当作自动升级器。
+
+```bash
+python3 examples/repo-triage/triage.py \
+  --env-file data/repo-triage/adapter-env.json \
+  --db data/repo-triage/inbox.sqlite use-version --version 3
+
+python3 examples/repo-triage/scheduler.py \
+  --env-file data/repo-triage/adapter-env.json --version 3 \
+  --repo apache/shenyu --repo-latest-items apache/shenyu=5 \
+  --resource-source apache/shenyu=shenyu-source \
+  --source-cache apache/shenyu=/absolute/bare/cache/shenyu.git \
+  --coalesce-pending
+```
+
+`use-version` 验证目标能力当前可访问、应用身份未变且没有本地未结束的已接受 Task，并把切换记录写入 `binding_history`。此命令不修改历史 Task。切换前仍应确认执行器没有尚未同步到本地状态的活跃任务。
+
+启用 `--source-cache` 需要本机安装 Git。`--source-cache` 是显式授权的**业务适配器能力**：仅为已配置的 repository/resource-source 映射准备 base/head 精确 commit；版本已缓存就复用，否则从规范 `https://github.com/OWNER/REPOSITORY.git` 有界拉取。只接受绝对 bare 缓存目录及不可变 SHA，禁止交互认证、外部 / file 协议和 HTTP 重定向，缓存写入持非阻塞锁，每次准备最多45秒。不执行源码、不建立每任务完整副本、不将网络拉取权限交给模型；中台通用资源 Provider 继续只读已配置本地源。私有 Git 仓库的受控凭证和其他托管服务不在此实现范围内，不能通过 task 输入指定任意远端或本地目录。
+
+`--coalesce-pending` 只把尚未进入派发阶段的旧 GITHUB 快照标记为 `SUPERSEDED`，保留原始行、版本和已接受 Input；不会取消已创建 Task，不合并 HUMAN 或 OPERATOR 命令。派发 POST 前会先持久化 `DISPATCHING`；响应丢失或进程重启后，这类输入不会被合并，也禁止切换定义版本，必须沿用原输入核对执行回执。同一快照已有显式重新分析意图时，不再额外执行其原始待分析 GitHub 输入。新快照到来仍可形成新的分析，不能据此宣称全局每 commit 只执行一次。此策略避免阻塞恢复后把旧快照积压逐条转为付费模型任务。
+
+GitHub / 中台 GET 遇到连接中断时最多重试一次；POST 没有新增传输自动重试。GitHub 在可用时采用 `gh api` 原生 HTTP/TLS，明确固定 GitHub 主机，token 仅通过子进程环境传递，Review 正文通过 stdin 传递，不写入 argv 或请求日志；标准库客户端作为未安装 gh 时的兼容路径。原生调用有20秒超时和响应预算，保留限流状态及 Retry-After，不能因超时就盲目重发 Review。采集和处理错误输出结构化诊断码，调度日志保留错误码与退避，不记录模型草稿或任意异常正文。`event_diagnostics` 保存业务事件最后检查状态，页面区分网络 / 源缓存问题和人工等待；不是把进程存活当作业务成功。
+
+失败恢复使用 `reanalyze` 创建带原因的新输入和稳定命令键，保留原失败 Task；应只选择最新失败项进行有界回归，不批量重做所有历史失败。已有人工问题不会自动填答案，也不会因为有新快照就被静默清除，可在页面查看并回答后由原调度器续办。
+
+
+### macOS 后台源码缓存
+
+本机共享 bare 镜像现位于 `~/Library/Application Support/stream-agent/resource-cache/shenyu.git`，中台注册源和调度器 `--source-cache` 指向同一位置。实际验证发现，终端能读外置盘时，launchd 仍可能在列目录或读取内容时返回 EPERM；`is_dir` / `is_file` 成功不足以证明后台可读。迁移时完整保留 Git 对象和 commit，备份源配置、旧缓存不删除；修改中台本地源位置需要重启以加载配置，持久快照的源身份与原有版本不会改写。
+
+缓存不可读会产生单项 `SOURCE_CACHE_UNAVAILABLE` 诊断，避免整个处理批次只留下不明的命令失败。后台上线验收必须使用实际 launchd 启动链验证内容读取，并观察定时采集、精确版本准备、派发与结果回报，不能仅以手工命令成功代替。

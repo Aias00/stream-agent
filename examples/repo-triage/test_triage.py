@@ -193,7 +193,7 @@ class GitHubTest(unittest.TestCase):
                 if "/check-runs" in path:
                     return {"check_runs": []}
                 return []
-        with self.assertRaisesRegex(RuntimeError, "head changed"):
+        with self.assertRaisesRegex(RuntimeError, "COLLECTION_HEAD_MOVED"):
             m.GitHub(Api()).snapshot("example/project", {"number": 34, "title": "PR", "state": "open", "pull_request": {}})
 
     def test_page_budget_is_not_reported_as_complete(self):
@@ -202,7 +202,7 @@ class GitHubTest(unittest.TestCase):
             def snapshot(self, repo, issue): return issue
         rows = Github(None).collect("example/project", max_pages=1)
         self.assertEqual(100, sum(1 for _ in (next(rows) for _ in range(100))))
-        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+        with self.assertRaisesRegex(RuntimeError, "COLLECTION_PAGE_LIMIT"):
             next(rows)
 
     def test_rate_limit_preserves_retry_after_for_operator_backoff(self):
