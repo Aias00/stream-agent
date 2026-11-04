@@ -130,28 +130,28 @@ tests:
   - name: replicas reporting the same shared backlog are not summed
     interval: 1m
     input_series:
-      - series: 'agent_delivery_unreceived{instance="gateway-a"}'
+      - series: 'agent_outbox_pending{instance="gateway-a"}'
         values: '6000+0x8'
-      - series: 'agent_delivery_unreceived{instance="runtime-a"}'
+      - series: 'agent_outbox_pending{instance="runtime-a"}'
         values: '6000+0x8'
     alert_rule_test:
       - eval_time: 7m
-        alertname: AgentDeliveryBacklog
+        alertname: AgentOutputOutboxBacklog
         exp_alerts: []
   - name: shared backlog above the threshold fires after its hold period
     interval: 1m
     input_series:
-      - series: 'agent_delivery_unreceived{instance="gateway-a"}'
+      - series: 'agent_outbox_pending{instance="gateway-a"}'
         values: '10001+0x8'
     alert_rule_test:
       - eval_time: 4m
-        alertname: AgentDeliveryBacklog
+        alertname: AgentOutputOutboxBacklog
         exp_alerts: []
       - eval_time: 6m
-        alertname: AgentDeliveryBacklog
+        alertname: AgentOutputOutboxBacklog
         exp_alerts:
           - exp_labels: {severity: warning}
-            exp_annotations: {summary: "Unreceived durable output exceeds 10000 events"}
+            exp_annotations: {summary: "Unpublished durable outbox exceeds 10000 events"}
   - name: release errors and deferred work alert separately by instance and recover
     interval: 1m
     input_series:
@@ -429,4 +429,66 @@ tests:
         exp_alerts: []
       - eval_time: 10m
         alertname: AgentDatabasePoolWaiting
+        exp_alerts: []
+  - name: collector queue saturation is scoped and clears after draining
+    interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_queue_size{job="otel-collector",instance="collector-a",exporter="otlphttp/langfuse"}'
+        values: '200+0x6 0+0x4'
+      - series: 'otelcol_exporter_queue_capacity{job="otel-collector",instance="collector-a",exporter="otlphttp/langfuse"}'
+        values: '256+0x11'
+      - series: 'otelcol_exporter_queue_size{job="otel-collector",instance="collector-b",exporter="otlphttp/langfuse"}'
+        values: '0+0x11'
+      - series: 'otelcol_exporter_queue_capacity{job="otel-collector",instance="collector-b",exporter="otlphttp/langfuse"}'
+        values: '256+0x11'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: OtelCollectorQueueHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, job: otel-collector, instance: collector-a, exporter: otlphttp/langfuse, alertname: OtelCollectorQueueHigh}
+            exp_annotations: {summary: "Collector persistent export queue is above 70 percent capacity"}
+      - eval_time: 8m
+        alertname: OtelCollectorQueueHigh
+        exp_alerts: []
+  - name: stalled collector is detected before its first successful export
+    interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_queue_size{job="otel-collector",instance="collector-a",exporter="otlphttp/langfuse"}'
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: OtelCollectorExportStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: otel-collector, instance: collector-a, exporter: otlphttp/langfuse}
+            exp_annotations: {summary: "Collector has queued spans but no successful exports for five minutes"}
+  - name: slow provider alert needs samples and clears on fast responses
+    interval: 1m
+    input_series:
+      - series: 'agent_model_response_latency_seconds_bucket{job="stream-agent",instance="worker-a",stage="first_text",le="20"}'
+        values: '0+0x7 0+10x8'
+      - series: 'agent_model_response_latency_seconds_bucket{job="stream-agent",instance="worker-a",stage="first_text",le="40"}'
+        values: '0+10x16'
+      - series: 'agent_model_response_latency_seconds_bucket{job="stream-agent",instance="worker-a",stage="first_text",le="+Inf"}'
+        values: '0+10x16'
+      - series: 'agent_model_response_latency_seconds_count{job="stream-agent",instance="worker-a",stage="first_text"}'
+        values: '0+10x16'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AgentModelFirstTextSlow
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a}
+            exp_annotations: {summary: "Provider first-text P95 exceeds 20 seconds; inspect response headers and first-frame timings"}
+      - eval_time: 16m
+        alertname: AgentModelFirstTextSlow
+        exp_alerts: []
+  - name: optional acknowledgements do not imply an infrastructure publishing backlog
+    interval: 1m
+    input_series:
+      - series: 'agent_delivery_unreceived{instance="gateway-a"}'
+        values: '100000+0x8'
+      - series: 'agent_outbox_pending{instance="gateway-a"}'
+        values: '0+0x8'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: AgentOutputOutboxBacklog
         exp_alerts: []

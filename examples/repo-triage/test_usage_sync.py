@@ -61,3 +61,25 @@ class UsageSyncTest(unittest.TestCase):
             self.assertEqual(1,result['failed'])
             self.assertEqual(300,result['retry_after'])
             self.assertEqual('RATE_LIMITED',store.db.execute('SELECT error_code FROM usage_sync').fetchone()[0])
+
+    def test_missing_provider_usage_is_backed_off_persistently_and_can_recover(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.closing(triage.Store(Path(directory)/'inbox.sqlite')) as store:
+            store.bind({'origin':'http://test','tenant':'team','subject':'bot'})
+            store.enqueue({'repository':'example/project','number':1,'kind':'ISSUE','title':'test','body':'test','state':'open'})
+            with store.db:store.db.execute("UPDATE events SET task_id='1'")
+            complete=[False];calls=[]
+            def request(method,path):
+                calls.append(path)
+                if not path.endswith('/usage'):return {'id':'1','status':'FAILED'}
+                value={'task_id':'1','complete':complete[0],'model_calls':1,'missing_usage_calls':0 if complete[0] else 1,
+                       'known_input_tokens':2,'known_output_tokens':3,'known_total_tokens':5}
+                value.update({key:value['known_'+key] if complete[0] else None for key in ['input_tokens','output_tokens','total_tokens']})
+                return value
+            api=SimpleNamespace(origin='http://test',headers={'X-Agent-Tenant':'team','X-Agent-Subject':'bot'},request=request)
+            first=usage_sync.refresh(store,api,clock=lambda:100)
+            self.assertEqual(1,first['waiting_usage']);self.assertEqual(1,first['remaining'])
+            self.assertEqual('PROVIDER_USAGE_MISSING',store.db.execute('SELECT error_code FROM usage_sync').fetchone()[0])
+            self.assertEqual(1,usage_sync.refresh(store,api,clock=lambda:399)['deferred']);self.assertEqual(2,len(calls))
+            complete[0]=True
+            self.assertEqual(1,usage_sync.refresh(store,api,clock=lambda:400)['finalized'])
+            self.assertEqual(0,usage_sync.refresh(store,api,clock=lambda:1000)['remaining'])

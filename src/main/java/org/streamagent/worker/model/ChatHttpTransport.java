@@ -4,7 +4,6 @@ import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.core.io.buffer.DataBufferUtils;
-import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -35,6 +34,9 @@ final class ChatHttpTransport {
     }
 
     Flux<ServerSentEvent<String>> stream(ChatProtocol.Prepared request, int firstSeconds, int idleSeconds) {
+        return stream(request,firstSeconds,idleSeconds,null);
+    }
+    Flux<ServerSentEvent<String>> stream(ChatProtocol.Prepared request, int firstSeconds, int idleSeconds,ModelObservations.Generation generation) {
         return Flux.defer(() -> {
             int[] events = {0};
             // Prepared paths are already encoded. Passing a URI prevents WebClient's
@@ -43,10 +45,13 @@ final class ChatHttpTransport {
                 .accept(MediaType.TEXT_EVENT_STREAM)
                 .headers(headers -> request.headers().forEach(headers::set))
                 .bodyValue(request.body())
-                .retrieve().onStatus(HttpStatusCode::isError, response -> response.releaseBody()
-                    .thenReturn(new IllegalStateException("chat upstream HTTP " + response.statusCode().value())))
-                .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {})
+                .exchangeToFlux(response -> {
+                    if(generation!=null)generation.headers();
+                    if(response.statusCode().isError())return response.releaseBody().thenMany(Flux.error(new IllegalStateException("chat upstream HTTP " + response.statusCode().value())));
+                    return response.bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {});
+                })
                 .doOnNext(frame -> {
+                    if(generation!=null)generation.frame();
                     if (++events[0] > eventLimit) throw new DataBufferLimitException("model stream event budget exceeded");
                 })
                 // Complete frames, including comments/role/usage, advance these clocks.

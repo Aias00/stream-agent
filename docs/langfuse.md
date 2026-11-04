@@ -238,3 +238,42 @@ Repo Triage 在新审阅事件的各分片和最终任务中使用同一关联 I
 两个 Langfuse Collector 模板新增 `filter/langfuse_maintenance`，仅过滤 `stream-agent` 服务中明确列出的成功调度 wrapper，例如 `task run-worker.poll` 和 `task output-log.project`。必须同时满足 outcome=SUCCESS、exception=none、非 ERROR 且无 `api.task_id`，才会被丢弃。错误、显式 `agent.*` 阶段、带任务标识、其他服务和未知名称均保留。
 
 使用 Tempo + Langfuse 的模板已拆为独立出口 pipeline：Tempo 保留完整 Trace，只有 Langfuse 出口应用过滤。Prometheus 的采集和指标不受影响。过滤使用[Collector 0.123.0 官方 filter processor](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.123.0/processor/filterprocessor/README.md)；配置经过同版本镜像 validate，并以 6 条合成 span 实际投递验证（过滤 1 条，保留 5 条）。过滤只作用于后续写入，不删除 Langfuse 已有数据，也不提供可靠事件账本或持久导出队列。
+
+## 导出持久队列与本地告警
+
+三个 Collector 模板均配置 `file_storage/exports`、`fsync: true` 和独立 `collector-queue` 卷。Compose 的一次性 `collector-init` 为非 root Collector 初始化卷权限。可重试的导出错误采用无固定截止时间的退避重试；队列上限仍为 256 个请求批次，填满后拒绝入队，不能据此承诺零丢失。双出口模板分别保存 Tempo、Langfuse 的队列。实现依据 [file storage](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.123.0/extension/storage/filestorage/README.md) 与 [exporter persistent queue](https://github.com/open-telemetry/opentelemetry-collector/blob/v0.123.0/exporter/exporterhelper/README.md)。
+
+保证边界是已写入 Collector 持久队列的记录可跨 Collector 重启恢复。SDK 内存队列、Collector batch processor 中尚未入队的记录、磁盘损坏、永久 HTTP 拒绝、队列满及人工删除卷仍会造成缺失。重试可能重复交付同一 span ID，不是业务 exactly-once 或用量账本。`docker compose down -v` 会删除队列卷，应避免把它当作常规重启。
+
+自包含 Langfuse 模板在 `127.0.0.1:18888/metrics` 暴露 Collector 指标；基础 Compose 中 Prometheus 通过 `collector:8888` 访问。平台绑定宿主 loopback 时，使用 `prometheus-host.yml` 原生运行：
+
+```sh
+prometheus --config.file=deploy/observability/prometheus-host.yml \
+  --web.listen-address=127.0.0.1:9095 \
+  --storage.tsdb.path=/path/to/prometheus-data \
+  --storage.tsdb.retention.time=7d --storage.tsdb.retention.size=512MB
+```
+
+本机已通过独立 `org.streamagent.prometheus` launchd 服务运行，配置和数据位于用户 Application Support 的 `stream-agent/prometheus`，入口 `http://127.0.0.1:9095`。已加载 21 条规则，包含 Collector 抓取不可用、队列超过 70%、入队失败、导出停滞、模型首正文 P95 超过 20 秒和新发生的缺失 usage。告警可在本机 Prometheus 的 Alerts 页面查看；没有配置外部 Alertmanager 或消息接收人，不会自动发送邮件或聊天消息。
+
+规则验证：
+
+```sh
+promtool check rules deploy/observability/alerts.yml
+promtool test rules deploy/observability/alerts.test.yml
+```
+
+隔离故障回归使用单独容器与卷，模拟接收端不可达、队列有数据时 SIGKILL、重建 Collector，然后核对 Langfuse 实际收妥记录。设置 `LANGFUSE_AUTH` 环境变量后运行；该测试只产生合成 span，不调用模型、不写 GitHub，测试完成清理自己的临时容器和卷：
+
+```sh
+python3 deploy/observability/verify_queue.py \
+  --docker-context colima-otel --network stream-agent-langfuse_default
+```
+
+实际验证 4 条 span 全部在强制终止后补发成功。这个测试不覆盖磁盘故障或 SDK 在发送前崩溃。
+
+## 模型等待阶段
+
+模型请求新增只记录时间的 metadata：`response_headers_ms`、`response_first_frame_ms`、`response_first_text_ms`；Prometheus 对应 `agent_model_response_latency_seconds_{bucket,count,sum}`，标签 `stage=headers|first_frame|first_text`。每次请求每个边界最多记录一次，空文本、仅工具输出及未发生的边界不伪造首正文样本。时间从请求观测开始计，采用单调时钟；首帧指解码出的完整 SSE 帧，不是 TCP 首字节，也不是客户端收到正文。
+
+先看响应头是否迟到，再看首帧与首正文之间的间隔；首正文之后继续使用 `first_text_to_commit` 和 SSE Publisher 交付指标检查中台写入与下游交付。2026-11-03 对 Issue #8174 的实际恢复调用分别约为 3.51、4.45、15.49 秒，说明上游已开始发帧后，正文仍需等待。它是单次样本，不证明整体 P95 已改善，也没有调整 free 路由分组或启用付费模型。

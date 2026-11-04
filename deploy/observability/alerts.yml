@@ -71,8 +71,38 @@ groups:
         for: 2m
         labels: {severity: warning}
         annotations: {summary: "Durable task metric snapshot is stale"}
-      - alert: AgentDeliveryBacklog
-        expr: max(agent_delivery_unreceived) > 10000
+      - alert: AgentOutputOutboxBacklog
+        expr: max(agent_outbox_pending) > 10000
         for: 5m
         labels: {severity: warning}
-        annotations: {summary: "Unreceived durable output exceeds 10000 events"}
+        annotations: {summary: "Unpublished durable outbox exceeds 10000 events"}
+      - alert: AgentModelFirstTextSlow
+        expr: histogram_quantile(0.95, sum by (job, instance, le) (rate(agent_model_response_latency_seconds_bucket{stage="first_text"}[5m]))) > 20 and on (job, instance) sum by (job, instance) (increase(agent_model_response_latency_seconds_count{stage="first_text"}[5m])) >= 5
+        for: 3m
+        labels: {severity: warning}
+        annotations: {summary: "Provider first-text P95 exceeds 20 seconds; inspect response headers and first-frame timings"}
+      - alert: AgentModelUsageMissing
+        expr: sum by (job, instance) (increase(agent_model_usage_missing_total[15m])) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Provider calls are missing actual token usage; known consumption is incomplete"}
+      - alert: OtelCollectorScrapeUnavailable
+        expr: up{job="otel-collector"} == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Collector metrics scrape unavailable"}
+      - alert: OtelCollectorQueueHigh
+        expr: otelcol_exporter_queue_size / otelcol_exporter_queue_capacity > 0.7
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Collector persistent export queue is above 70 percent capacity"}
+      - alert: OtelCollectorQueueRejected
+        expr: sum by (job, instance, exporter) (increase(otelcol_exporter_enqueue_failed_spans[5m])) > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "Collector could not enqueue spans; trace loss is possible"}
+      - alert: OtelCollectorExportStalled
+        expr: otelcol_exporter_queue_size > 0 and on (job, instance, exporter) (rate(otelcol_exporter_sent_spans[5m]) or on (job, instance, exporter) 0 * otelcol_exporter_queue_size) == 0
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Collector has queued spans but no successful exports for five minutes"}

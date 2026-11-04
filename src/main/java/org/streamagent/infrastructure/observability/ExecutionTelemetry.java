@@ -48,6 +48,13 @@ public class ExecutionTelemetry {
         if(span==null)return "";var c=span.context();
         return "00-"+c.traceId()+"-"+c.spanId()+"-"+(Boolean.TRUE.equals(c.sampled())?"01":"00");
     }
+    public enum ModelResponseStage { HEADERS, FIRST_FRAME, FIRST_TEXT }
+    public void modelResponse(ModelResponseStage stage,long elapsedNanos) {
+        Timer.builder("agent.model.response.latency").tag("stage",stage.name().toLowerCase(java.util.Locale.ROOT))
+            .description("Provider response boundaries from request start; first_frame is a complete SSE frame")
+            .minimumExpectedValue(java.time.Duration.ofMillis(1)).maximumExpectedValue(java.time.Duration.ofSeconds(90))
+            .publishPercentileHistogram().register(meters).record(Math.max(0,elapsedNanos),TimeUnit.NANOSECONDS);
+    }
     public void event(String type,String outcome){meters.counter("agent.operations", "operation",type,"outcome",outcome).increment();}
     public void gauge(String name,java.util.function.ToDoubleFunction<Object> read,Object state){Gauge.builder(name,state,read).register(meters);}
     public final class Scope implements AutoCloseable {

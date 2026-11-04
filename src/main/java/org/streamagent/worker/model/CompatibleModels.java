@@ -74,7 +74,7 @@ public final class CompatibleModels implements Models {
             Flux<ChatChunk> stream=Flux.defer(() -> {
                 var prepared = protocol.prepare(request.body(), mapper);
                 var turn = new ChatStreamValidator(!tools.isEmpty());
-                return transport.stream(prepared, first, idle)
+                return transport.stream(prepared, first, idle,generation)
                     .concatMapIterable(frame -> {
                         try { return prepared.decoder().accept(frame); }
                         finally {

@@ -378,3 +378,11 @@ python3 examples/repo-triage/triage.py --db data/repo-triage/inbox.sqlite \
 新事件的标准 Task 请求通过 `business_reference.correlation_id` 关联整个审阅事件，通过 `step_id` 区分分片、汇总和 final。在 Langfuse 的 observation metadata 中按 `business_correlation_id` 查找，再按 `business_step_id` 区分步骤；各 Task 是独立 Trace，归入同一隔离的业务 session。复用节点保留原 Task 的链路。旧派发请求不改写，不会为补充埋点重跑模型。
 
 调度日志中 `ALREADY_PUBLISHED` 表示已存在或刚核对成功的回执，`PUBLISHED` 才表示本轮新提交成功。用量同步会将平台 Retry-After 传给调度器，避免在长限流窗口内反复请求。
+
+### 缺失 diff、CI 更新与用量未知
+
+配置了 `--source-cache` 的仓库，如果 GitHub 文件 API 省略或截断文本 patch，适配器会使用该仓库绑定的 bare 镜像，从精确 merge-base 到 head 生成完整 diff。浅镜像先通过 GitHub 的固定 base/head 比较确定 merge-base，再获取对应不可变对象；不会直接拿当前 base-tip 与 head 比较来冒充 PR diff。禁用外部 diff、textconv 和 hooks，路径按字面量处理。GitHub 与恢复 diff 的行数可能因算法不同而变化，原始计数保留为来源信息。恢复前后核对 PR head/base；真实二进制、非 UTF-8 或无法获取的证据仍不伪装成完整。单文件恢复读取上限 8MiB，超出时返回显式恢复错误，保留任务等待处理。
+
+新冻结计划使用 `whole-file-v3`：代码分片只携带不可变代码及必要业务上下文，CI 由汇总与最终发布检查。仅 CI 状态改变、代码和其他上下文不变时，可复用同一 PR 的已验证 PASS 分片，不重复执行模型。最终任务仍使用当前 CI，发布前再次实时检查。旧 v1/v2 分片策略和已接受计划按原定义恢复，不改写历史任务。中间 SYNTHESIS 的完整性只覆盖本组子节点，FINAL 仍使用全局完整性，避免某个缺失文件让所有无关分组都变成不确定。
+
+终态任务若缺少 provider usage，会明确记录 `PROVIDER_USAGE_MISSING`，先等 5 分钟再查，逐步退避到最长 6 小时；仍允许后续补齐，但不伪造零消耗、不把任务说成仍在执行。新任务和正在执行的任务不受这些旧记录阻塞。调度摘要的 `deferred / waiting_usage` 区分尚未到重查时间与本轮观察到的缺失记录。

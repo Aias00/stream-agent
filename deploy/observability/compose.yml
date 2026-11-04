@@ -1,10 +1,17 @@
 services:
+  collector-init:
+    image: busybox:1.37
+    user: "0:0"
+    command: ["sh", "-c", "mkdir -p /var/lib/otelcol/queue && chown -R 10001:10001 /var/lib/otelcol && chmod 700 /var/lib/otelcol/queue"]
+    volumes: ["collector-queue:/var/lib/otelcol"]
   collector:
     image: otel/opentelemetry-collector-contrib:0.123.0
     command: ["--config=/etc/otelcol/config.yml"]
-    volumes: ["./collector.yml:/etc/otelcol/config.yml:ro"]
+    volumes: ["./collector.yml:/etc/otelcol/config.yml:ro", "collector-queue:/var/lib/otelcol"]
     ports: ["127.0.0.1:4318:4318"]
-    depends_on: [tempo]
+    depends_on:
+      tempo: {condition: service_started}
+      collector-init: {condition: service_completed_successfully}
   tempo-init:
     image: busybox:1.37
     user: "0:0"
@@ -36,6 +43,7 @@ services:
       - grafana-data:/var/lib/grafana
     depends_on: [prometheus, tempo]
 volumes:
+  collector-queue:
   tempo-data:
   prometheus-data:
   grafana-data:

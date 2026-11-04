@@ -344,3 +344,11 @@ python3 "$observer_ctl" stop
 ```sh
 python3 scripts/volume-access-observer.test.py
 ```
+
+## 可选 ACK 与发布积压告警
+
+`agent_delivery_unreceived` 继续展示会话累计未确认输出，跨共享数据库副本取 max。外部 Task 可以通过 REST 读取结果，也可以选择不发送业务 ACK；因此该数值不能单独判定执行或交付系统故障。
+
+默认 `AgentDeliveryBacklog` 已替换为 `AgentOutputOutboxBacklog`：依据 `max(agent_outbox_pending) > 10000` 持续 5 分钟告警，检查真正尚未发布的持久 outbox。可选 ACK 造成的历史未确认水位保留在仪表盘，不再自动触发基础设施积压告警。强制业务 ACK 的应用应依据自己配置的 consumer、处理时限与持久 ACK 水位制定规则。
+
+模型响应三个阶段、Collector 持久导出队列和告警部署见 [Langfuse 文档](langfuse.md#导出持久队列与本地告警)。

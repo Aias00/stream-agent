@@ -37,6 +37,11 @@ x-dependencies: &dependencies
   clickhouse: {condition: service_healthy}
   minio: {condition: service_healthy}
 services:
+  collector-init:
+    image: busybox:1.37
+    user: "0:0"
+    command: ["sh", "-c", "mkdir -p /var/lib/otelcol/queue && chown -R 10001:10001 /var/lib/otelcol && chmod 700 /var/lib/otelcol/queue"]
+    volumes: ["collector-queue:/var/lib/otelcol"]
   web:
     image: ${LANGFUSE_WEB_IMAGE:-docker.langfuse.com/langfuse/langfuse:4}
     restart: unless-stopped
@@ -132,10 +137,13 @@ services:
     command: ["--config=/etc/otelcol/config.yml"]
     environment:
       LANGFUSE_AUTH: ${LANGFUSE_AUTH:?Set base64 project key pair}
-    volumes: ["./collector.langfuse-local.yml:/etc/otelcol/config.yml:ro"]
-    ports: ["127.0.0.1:4318:4318"]
-    depends_on: [web]
+    volumes: ["./collector.langfuse-local.yml:/etc/otelcol/config.yml:ro", "collector-queue:/var/lib/otelcol"]
+    ports: ["127.0.0.1:4318:4318", "127.0.0.1:18888:8888"]
+    depends_on:
+      web: {condition: service_started}
+      collector-init: {condition: service_completed_successfully}
 volumes:
+  collector-queue:
   postgres-data:
   redis-data:
   clickhouse-data:

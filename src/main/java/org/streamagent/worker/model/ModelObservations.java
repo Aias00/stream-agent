@@ -70,7 +70,18 @@ public class ModelObservations {
         private final ExecutionTelemetry.Scope span;
         private final org.streamagent.infrastructure.observability.FirstOutputTelemetry.Request firstOutput;
         private final StringBuilder output=new StringBuilder();
+        private final long startedNanos=System.nanoTime();
+        private final EnumSet<ExecutionTelemetry.ModelResponseStage> boundaries=EnumSet.noneOf(ExecutionTelemetry.ModelResponseStage.class);
         private boolean first,ended,failed,completed;
+        private void boundary(ExecutionTelemetry.ModelResponseStage stage) {
+            if(ended || !boundaries.add(stage))return;
+            long elapsed=Math.max(0,System.nanoTime()-startedNanos);
+            String name=stage.name().toLowerCase(java.util.Locale.ROOT);
+            tag("langfuse.observation.metadata.response_"+name+"_ms",Double.toString(elapsed/1_000_000.0));
+            try{telemetry.modelResponse(stage,elapsed);}catch(RuntimeException ignored){}
+        }
+        public synchronized void headers(){boundary(ExecutionTelemetry.ModelResponseStage.HEADERS);}
+        public synchronized void frame(){boundary(ExecutionTelemetry.ModelResponseStage.FIRST_FRAME);}
         Generation(ExecutionTelemetry.Scope span,org.streamagent.infrastructure.observability.FirstOutputTelemetry.Request firstOutput){this.span=span;this.firstOutput=firstOutput;}
         private void tag(String key,String value){try{if(span!=null)span.tag(key,value);}catch(RuntimeException ignored){}}
         void content(String direction,Object value) {
@@ -88,6 +99,7 @@ public class ModelObservations {
         }
         public synchronized void chunk(String text) {
             if(ended || text.isEmpty())return;
+            boundary(ExecutionTelemetry.ModelResponseStage.FIRST_TEXT);
             if(firstOutput!=null)firstOutput.text();
             first();
             // Bound raw accumulation; discard the whole content if it overflows, rather than redact a partial secret.

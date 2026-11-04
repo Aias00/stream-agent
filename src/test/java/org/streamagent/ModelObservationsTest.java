@@ -27,6 +27,17 @@ class ModelObservationsTest {
     ModelObservations.Generation start(ModelObservations observations) {
         return observations.start(new ModelObservations.Context("run","session",3,""),"chat","fixture","fixture-provider","PRIVATE_INPUT",Map.of("max_completion_tokens",100));
     }
+    @Test void responseBoundariesAreOncePerRequestAndLateOrEmptyTextDoesNotInventTtft() {
+        var generation=start(observations("off",null));
+        generation.headers();generation.headers();generation.frame();generation.frame();generation.chunk("");
+        verify(telemetry,never()).modelResponse(eq(ExecutionTelemetry.ModelResponseStage.FIRST_TEXT),anyLong());
+        generation.chunk("first");generation.chunk("second");generation.end(SignalType.ON_COMPLETE);
+        generation.headers();generation.frame();generation.chunk("late");
+        for(var stage:ExecutionTelemetry.ModelResponseStage.values())verify(telemetry,times(1)).modelResponse(eq(stage),longThat(n->n>=0));
+        verify(span,times(1)).tag(eq("langfuse.observation.metadata.response_headers_ms"),anyString());
+        verify(span,times(1)).tag(eq("langfuse.observation.metadata.response_first_frame_ms"),anyString());
+        verify(span,times(1)).tag(eq("langfuse.observation.metadata.response_first_text_ms"),anyString());
+    }
     @Test void asynchronousRequestsRetainTheirOwnImmutableTaskMetadata()throws Exception {
         var observations=observations("off",null);
         ModelObservations.Context first,second;

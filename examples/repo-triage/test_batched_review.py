@@ -59,6 +59,29 @@ class BatchTest(unittest.TestCase):
         self.fail('Review did not converge')
     def freeze(self,doc):
         self.processor.mutation(self.row['event_key']+'.review-evidence','/api/v1/context-resources',{'text':triage.encoded(doc)})
+    def test_new_strategy_reuses_code_reviews_on_ci_only_changes_but_approval_stays_gated(self):
+        frozen=plan()|{'partition_strategy':'whole-file-v3'}
+        with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=frozen):self.advance()
+        self.complete();before=self.api.calls
+        self.store.reanalyze('example/project',1,'ci-only-update','CI status changed; source remains identical')
+        self.row=self.store.db.execute('SELECT e.*,i.kind,i.work_id,i.create_key FROM events e JOIN items i ON i.repo=e.repo AND i.number=e.number ORDER BY e.id DESC LIMIT 1').fetchone()
+        with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=frozen|{'ci':{'passed':False}}):document=self.advance()
+        self.assertIsNotNone(document);self.assertEqual(before,self.api.calls)
+        self.assertFalse(document['ci']['passed'])
+        self.assertTrue(all(n[0] for n in self.store.db.execute('SELECT reused_from FROM review_nodes WHERE event_id=?',(self.row['id'],))))
+        self.freeze(document)
+        evidence=batch.verified(self.store,self.row,document)
+        self.assertEqual(('COMMENT','CI_NOT_PASSED'),approval.proposed(result(),{'head_sha':'a'*40},evidence))
+
+    def test_reduction_uses_its_own_coverage_but_final_keeps_global_gate(self):
+        raw=plan()|{'complete_diff':False}
+        children=[{'node':'part-0','task_id':'task-0','result':triage.encoded(result()),'document':triage.encoded({'complete_diff':True})}]
+        group=batch.summary_document(raw,children,'SYNTHESIS')
+        self.assertTrue(group['complete_diff']);self.assertFalse(group['global_complete_diff'])
+        self.assertFalse(batch.summary_document(raw,children,'FINAL')['complete_diff'])
+        children[0]['document']=triage.encoded({'complete_diff':False})
+        self.assertFalse(batch.summary_document(raw,children,'SYNTHESIS')['complete_diff'])
+
     def test_large_diff_lossless_and_each_attachment_bounded(self):
         raw=plan(12,400)
         for file in raw['files']:
