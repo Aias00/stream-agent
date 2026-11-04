@@ -139,7 +139,8 @@ def main():
     parser.add_argument("--repo", action="append", type=triage.repository, required=True)
     parser.add_argument("--state", choices=("open", "closed", "all"), default="all")
     parser.add_argument("--new-issue-lookback-hours",type=int,choices=range(1,169),default=24,help="Initial all-author Issue discovery lookback; later polls resume a durable cursor")
-    parser.add_argument("--collect-interval", type=int, default=300)
+    parser.add_argument("--collect-interval", type=int, default=3600)
+    parser.add_argument("--review-interval", type=int, default=3600, help="Review receipt reconciliation interval; immediate publication after completion remains enabled")
     parser.add_argument("--process-interval", type=int, default=30)
     parser.add_argument("--job-timeout", type=int, default=120)
     parser.add_argument("--max-pages", type=int, choices=range(1, 101), default=10)
@@ -163,7 +164,7 @@ def main():
     if len(caches) != len(args.source_cache) or not set(caches) <= set(dict(args.resource_source)):
         parser.error("Source caches must be unique and refer to resource sources")
     triage.load_environment(args.env_file)
-    if min(args.collect_interval, args.process_interval, args.job_timeout) < 1:
+    if min(args.collect_interval, args.review_interval, args.process_interval, args.job_timeout) < 1:
         parser.error("Intervals and timeout must be positive seconds")
     if args.followup_ci_seconds and (not 60 <= args.followup_ci_seconds <= 86400 or args.version not in ("4", "5", "6")):
         parser.error("CI followups require v4/v5/v6 and delay 60..86400 seconds")
@@ -197,7 +198,7 @@ def main():
         jobs.append(("process", args.process_interval, base + ["process", "--capability", args.capability, "--version", args.version] + source_flags + cache_flags + process_flags))
         if args.publish_reviews:
             for repo in dict.fromkeys(args.repo):
-                jobs.append(("review:" + repo, args.process_interval,
+                jobs.append(("review:" + repo, args.review_interval,
                              [sys.executable, str(Path(__file__).with_name("reviews.py")), "--db", database, "--repo", repo]))
         for repo in dict.fromkeys(args.repo):
             jobs.append(("issues:new:"+repo,args.collect_interval,

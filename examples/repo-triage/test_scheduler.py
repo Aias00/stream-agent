@@ -36,7 +36,7 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(2,len(issue_jobs))
         self.assertTrue(all('--latest-items' not in job[2] for job in issue_jobs))
         self.assertTrue(all('collect-new-issues' in job[2] for job in issue_jobs))
-        self.assertTrue(all(job[1]==300 for job in issue_jobs))
+        self.assertTrue(all(job[1]==3600 for job in issue_jobs))
         self.assertEqual("process", jobs[2][0])
         usage_jobs=[job for job in jobs if job[0]=="usage:sync"]
         self.assertEqual(1,len(usage_jobs))

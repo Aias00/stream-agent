@@ -100,7 +100,7 @@ def one(processor, row, github):
     return 'ENQUEUED'
 
 
-def maintain(processor, github, delay_seconds=300):
+def maintain(processor, github, delay_seconds=3600):
     if processor.version not in ('4', '5', '6') or type(delay_seconds) is not int or not 60 <= delay_seconds <= 86400:
         raise ValueError('CI followups require capability v4/v5/v6 and delay between 60 and 86400 seconds')
     store = processor.store

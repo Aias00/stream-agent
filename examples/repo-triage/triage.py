@@ -814,7 +814,7 @@ def main():
     reanalyze.add_argument("--number", type=int, required=True)
     reanalyze.add_argument("--key", required=True)
     reanalyze.add_argument("--reason", required=True)
-    sub.add_parser("followups", help="Refresh pending-CI PR evidence through persistent WorkItem wakeups").add_argument("--delay-seconds", type=int, choices=range(60,86401), default=300)
+    sub.add_parser("followups", help="Refresh pending-CI PR evidence through persistent WorkItem wakeups").add_argument("--delay-seconds", type=int, choices=range(60,86401), default=3600)
     process = sub.add_parser("process")
     process.add_argument("--publish-reviews", action="store_true", help="Automatically submit validated PR recommendations after the business report commits")
     process.add_argument("--coalesce-pending", action="store_true", help="Supersede older unexecuted GitHub snapshots; preserve history and human commands")

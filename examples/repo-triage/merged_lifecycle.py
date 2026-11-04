@@ -3,7 +3,7 @@ import json
 import time
 import triage
 
-CHECK_INTERVAL = 300
+CHECK_INTERVAL = 3600
 CHECK_BATCH = 4
 
 

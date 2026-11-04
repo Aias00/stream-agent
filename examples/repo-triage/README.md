@@ -124,13 +124,13 @@ python3 examples/repo-triage/triage.py accept --repo example/project --number 12
 
 ## 定时调度
 
-持续运行（默认每 300 秒采集、每 30 秒处理/查询一次）：
+持续运行（默认每 3600 秒采集、每 30 秒处理/查询一次）：
 
 ```bash
 python3 examples/repo-triage/scheduler.py \
   --db /absolute/private/path/inbox.sqlite \
   --repo Aias00/stream-agent \
-  --collect-interval 300 --process-interval 30
+  --collect-interval 3600 --review-interval 3600 --process-interval 30
 ```
 
 大仓库可显式限定最近更新窗口，避免首次接入就耗尽本地条目和模型预算。例如保留原仓库范围，只为 Shenyu 配置最近 5 条：
@@ -164,7 +164,7 @@ Linux 持续服务模板见 [repo-triage.service](deploy/repo-triage.service)。
 
 ## 本机 macOS 常驻运行
 
-本机已安装用户级 LaunchAgent `org.streamagent.repo-triage`，300 秒采集一次 `Aias00/stream-agent` 和 `apache/shenyu`，30 秒推进一次任务；Shenyu 显式限定最近更新的 5 条，原仓库范围不变。当前用户登录后自动运行，退出登录或关机时不保证持续执行；生产长期运行使用上面的 Linux 服务。
+本机已安装用户级 LaunchAgent `org.streamagent.repo-triage`，3600 秒采集一次 `Aias00/stream-agent` 和 `apache/shenyu`，30 秒推进一次任务；Shenyu 显式限定最近更新的 5 条，原仓库范围不变。当前用户登录后自动运行，退出登录或关机时不保证持续执行；生产长期运行使用上面的 Linux 服务。
 
 launchd 不能读取本机外置卷，因此当前活动运行目录为 `~/Library/Application Support/stream-agent/repo-triage/`：其中包含 Python 运行副本、0600 `adapter-env.json` 和唯一活动 `inbox.sqlite`。原外置卷收件箱是迁移前备份，不要与新目录同时启动。这里的副本不会随 `git pull` 自动升级；升级前停服务、备份 SQLite 和私有配置，再同步经过验证的 Python 文件，核对 `deployment.json` 的提交与散列后启动。不要输出凭证或将私有运行目录提交 Git。
 
@@ -352,7 +352,7 @@ PR 合并是业务完成信号，不必等待30天。适配器有界轮询已接
 
 ## 全作者的新 Issue 定期检查
 
-调度器为每个 `--repo` 自动增加独立 `issues:new:<repo>` 任务，默认每300秒检查一次，不使用 creator / author / assignee 过滤，因此包括其他贡献者创建的 Issue。它不受 PR / Issue 混合 `--latest-items` 或 `--repo-latest-items` 窗口限制，也不把 PR 算进 Issue 数量。
+调度器为每个 `--repo` 自动增加独立 `issues:new:<repo>` 任务，默认每3600秒检查一次，不使用 creator / author / assignee 过滤，因此包括其他贡献者创建的 Issue。它不受 PR / Issue 混合 `--latest-items` 或 `--repo-latest-items` 窗口限制，也不把 PR 算进 Issue 数量。
 
 首次检查默认回溯24小时的新建 Issue（可用 `--new-issue-lookback-hours 1..168` 调整初始范围）。之后使用 SQLite `issue_watch_cursors` 持久记录每仓库的检查起点，按 GitHub `updated since` 分页检查；新建 Issue 入库，已纳管 Issue 的讨论 / 状态更新继续跟踪。查询重叠5分钟，重复结果按实际证据去重；与混合采集通道切换也不重复派发。所有页面和快照成功后才推进到本轮开始时刻，失败或分页到上限时保留原游标，下轮重试，不用当前时间跳过积压。
 
@@ -389,13 +389,13 @@ python3 examples/repo-triage/triage.py --db data/repo-triage/inbox.sqlite \
 
 ## 持久 CI 预约复查
 
-v4/v5 适配器可显式开启 `scheduler.py --followup-ci-seconds 300`；默认 0 关闭，可选 60～86400 秒。开启后新增独立 `followups:ci` 作业，按 process 周期运行，原有采集、Issue 发现、Review 回写和用量同步作业保留。也可手动执行：
+v4/v5/v6 适配器可显式开启 `scheduler.py --followup-ci-seconds 3600`；默认 0 关闭，可选 60～86400 秒。开启后新增独立 `followups:ci` 作业，按 process 周期运行，原有采集、Issue 发现、Review 回写和用量同步作业保留。也可手动执行：
 
 ```bash
 python3 examples/repo-triage/triage.py \
   --db data/repo-triage/inbox.sqlite \
   --env-file data/repo-triage/adapter-env.json \
-  followups --delay-seconds 300
+  followups --delay-seconds 3600
 ```
 
 首次启用只建立历史基线，不为已有终态记录追补预约。此后仅为最新、完成且确有 CI 尚未结束的开放 PR 事件安排一次持久预约；没有 CI、CI 状态未知、人工待答、失败任务、已关闭或合并的 PR 不会因此自动重试。
@@ -423,3 +423,5 @@ python3 examples/repo-triage/triage.py \
 业务页面对超过 600 字符的摘要、理由和正文默认折叠，展开显示全文，使用纯文本渲染。GitHub Review 同时包含摘要、理由、完整 reply_draft、证据及建议。工作项 READY 报告仅保存执行完成说明，完整正文保留在 Task result 与业务记录，避免把业务正文塞进工作项报告的 2000 字符元数据字段。
 
 不会自动重跑历史失败或重新发布已有同 commit / 类型 Review；旧响应未知时仍先核对回执。模型路由、OBSERVE_ONLY 与应用费用策略不变。
+
+自动触发频率统一为每小时：仓库采集、新 Issue 发现、Review 定期核对及合并状态检查为 3600 秒，CI 预约复查延迟为 3600 秒。已接受任务仍每 30 秒推进，完成后可立即提交 Review；用量同步仍每 60 秒执行，均不会因此重跑模型。
