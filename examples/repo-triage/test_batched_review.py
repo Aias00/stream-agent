@@ -164,10 +164,57 @@ class BatchTest(unittest.TestCase):
         self.api.request=request
         doc=self.complete();self.assertTrue(doc['all_parts_passed'])
         self.assertGreater(self.store.db.execute('SELECT MAX(level) FROM review_nodes').fetchone()[0],0)
+    def test_retry_is_durable_delayed_and_output_limit_changes_only_retry_prompt(self):
+        self.api.failed=True
+        original=self.api.request
+        def request(method,path,body=None,key=None):
+            value=original(method,path,body,key)
+            if method=='GET' and not path.endswith(('/usage','/result')):value['error']='MODEL_OUTPUT_LIMIT'
+            return value
+        self.api.request=request
+        with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=plan(1,1)),patch('batched_review.time.time',return_value=1000):
+            self.advance();self.advance();self.advance()
+        self.assertEqual(1,self.api.calls)
+        node=self.store.db.execute('SELECT * FROM review_nodes').fetchone()
+        self.assertEqual('MODEL_OUTPUT_LIMIT',node['failure_code']);self.assertGreaterEqual(node['retry_at'],1030)
+        with patch('batched_review.time.time',return_value=1061):self.advance()
+        self.assertEqual(2,self.api.calls)
+        bodies=[json.loads(r[0]) for r in self.store.db.execute("SELECT body FROM operations WHERE path='/api/v1/tasks' ORDER BY op_key")]
+        self.assertNotIn('Previous attempt',bodies[0]['input']['text'])
+        self.assertIn('Previous attempt',bodies[1]['input']['text'])
+        self.assertEqual(bodies[0]['context_refs'],bodies[1]['context_refs'])
+
+    def test_v7_publication_preserves_schema_and_adds_reasoning_headroom(self):
+        root=Path(__file__).parent
+        previous=json.loads((root/'capability-v6.json').read_text())
+        capability=json.loads((root/'capability-v7.json').read_text())
+        agent=json.loads((root/'agent-v7.json').read_text())
+        profile=json.loads((root/'execution-profile-v7.json').read_text())
+        self.assertEqual(previous['resultSchema'],capability['resultSchema'])
+        self.assertEqual(profile['id'],capability['executionProfileId'])
+        self.assertEqual(profile['id'],agent['executionProfileId'])
+        self.assertEqual(12000,agent['maxOutputTokens'])
+        self.assertEqual(agent['maxOutputTokens'],profile['maxOutputTokens'])
+        self.assertLess(profile['generationSeconds'],capability['deadlineSeconds'])
+
+
+        original=self.api.request
+        self.api.failed=True
+        def request(method,path,body=None,key=None):
+            value=original(method,path,body,key)
+            if method=='GET' and not path.endswith(('/usage','/result')):value['error']='MODEL_AUTH_REJECTED'
+            return value
+        self.api.request=request
+        with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=plan(1,1)):
+            self.advance();document=self.advance()
+        self.assertEqual(1,self.api.calls);self.assertFalse(document['all_parts_passed'])
+
     def test_execution_failure_retries_once_and_preserves_all_usage(self):
         self.api.failed=True
         with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=plan(1,1)):self.advance()
-        doc=self.complete();self.assertFalse(doc['all_parts_passed'])
+        with patch('batched_review.time.time',side_effect=range(2000000000,2000100000,61)):
+            doc=self.complete()
+        self.assertFalse(doc['all_parts_passed'])
         self.assertEqual(2,self.api.calls)
         rows=triage.status(self.store,self.api)
         self.assertEqual(2,rows[0]['review_usage']['tasks']);self.assertEqual(10,rows[0]['review_usage']['total_tokens'])

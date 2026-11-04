@@ -297,6 +297,10 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                 persist(work,"agent.task.fail",()->{
                     if(ex instanceof org.streamagent.worker.model.ModelCapacity.Limited limited)
                         store.fail(run,limited.code().toUpperCase(Locale.ROOT),limited.code()+": shared model capacity rejected or expired; inspect model route limits.");
+                    else if(org.streamagent.domain.model.ModelFailure.find(ex)!=null) {
+                        var model=org.streamagent.domain.model.ModelFailure.find(ex);
+                        store.fail(run,model.code(),model.code()+": inspect model route health or completion limits; no partial result was accepted.");
+                    }
                     else store.fail(run,ex instanceof org.streamagent.domain.security.TenantGovernance.Limited?"Tenant token quota exceeded; inspect tenant usage and limits.":ex instanceof ModelBudget.Exceeded?"Token budget exceeded; reduce context or adjust model token limits.":ex instanceof org.streamagent.domain.context.ContextBudget.Exceeded?"Context budget exceeded; shorten the input or increase the configured context limit.":ex instanceof org.streamagent.infrastructure.persistence.ToolLedger.UncertainOutcome?"A tool outcome is uncertain. Check tool history before retrying to avoid duplicate external effects.":"Model or tool execution failed or timed out; inspect task history and configuration.");
                 });
             }catch(RuntimeException persistenceFailure){report("worker.failure_persistence",run,persistenceFailure);}

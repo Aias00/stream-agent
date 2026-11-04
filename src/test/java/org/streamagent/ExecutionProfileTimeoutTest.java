@@ -33,6 +33,13 @@ class ExecutionProfileTimeoutTest {
         assertThrows(JsonMappingException.class,()->JSON.treeToValue(body,ExecutionProfile.class));
     }
 
+    @Test void longerReasoningGenerationMustFitInsideTheTaskDeadline() {
+        var profile=new ExecutionProfile("reasoning",0,"Reasoning",true,240,180,60,60,64000,12000,76000);
+        assertEquals(180,profile.generationSeconds());
+        assertThrows(IllegalArgumentException.class,()->new ExecutionProfile("bad",0,"Bad",true,120,180,60,60,64000,12000,76000));
+        assertThrows(IllegalArgumentException.class,()->new ExecutionProfile("bad",0,"Bad",true,300,301,60,60,64000,12000,76000));
+    }
+
     @ParameterizedTest @MethodSource("databases") void catalogAndFrozenLegacyCapabilitiesRetainCompatibleIndependentTimeouts(String backend)throws Exception {
         try(var f=new ApiPlatformTest.Fixture(backend)) {
             var profile=f.catalog.save(legacyProfile(),"admin");

@@ -91,7 +91,7 @@ public final class CompatibleModels implements Models {
                     .<ChatChunk>handle((node, sink) -> {
                         request.ticket().usage(node.path("usage"));
                         if (generation != null) generation.usage(node.path("usage"));
-                        if (node.has("error")) throw new IllegalStateException("chat upstream returned an error");
+                        if (node.hasNonNull("error")) throw org.streamagent.domain.model.ModelFailure.upstream(node.path("error"));
                         var choices = node.path("choices");
                         if (!choices.isMissingNode() && (!choices.isArray() || choices.size() > 1))
                             throw new IllegalStateException("invalid model choices");

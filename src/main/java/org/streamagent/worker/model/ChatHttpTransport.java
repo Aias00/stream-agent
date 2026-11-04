@@ -47,7 +47,7 @@ final class ChatHttpTransport {
                 .bodyValue(request.body())
                 .exchangeToFlux(response -> {
                     if(generation!=null)generation.headers();
-                    if(response.statusCode().isError())return response.releaseBody().thenMany(Flux.error(new IllegalStateException("chat upstream HTTP " + response.statusCode().value())));
+                    if(response.statusCode().isError())return response.releaseBody().thenMany(Flux.error(org.streamagent.domain.model.ModelFailure.http(response.statusCode().value())));
                     return response.bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {});
                 })
                 .doOnNext(frame -> {

@@ -26,7 +26,7 @@ public record ExecutionSelection(ModelBinding model,ExecutionProfile profile,Str
             // Boxed input distinguishes an omitted legacy field from an explicit
             // zero. Store the effective value so new snapshots are unambiguous.
             firstResponseSeconds=firstResponseSeconds==null?idleSeconds:firstResponseSeconds;
-            if(maxTaskSeconds<10 || maxTaskSeconds>300 || generationSeconds<1 || generationSeconds>90 || generationSeconds>maxTaskSeconds || idleSeconds<1 || idleSeconds>60 || idleSeconds>generationSeconds
+            if(maxTaskSeconds<10 || maxTaskSeconds>300 || generationSeconds<1 || generationSeconds>300 || generationSeconds>maxTaskSeconds || idleSeconds<1 || idleSeconds>60 || idleSeconds>generationSeconds
                 || firstResponseSeconds<1 || firstResponseSeconds>generationSeconds
                 || maxInputTokens<64 || maxInputTokens>1000000 || maxOutputTokens<1 || maxOutputTokens>128000 || maxRunTokens<maxOutputTokens || maxRunTokens>10000000)throw new IllegalArgumentException("invalid execution profile");
         }

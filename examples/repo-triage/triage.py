@@ -448,7 +448,7 @@ class Processor:
         self.publisher = publisher
 
     def source_refs(self, row):
-        if self.version in ("4", "5", "6") and row["kind"] == "PR":
+        if self.version in ("4", "5", "6", "7") and row["kind"] == "PR":
             import approval
             from reviews import github_from_env
             key = row["event_key"] + ".review-evidence"
@@ -509,7 +509,7 @@ class Processor:
 
     def process(self):
         outcomes = []
-        if self.version in ('5','6'):
+        if self.version in ('5','6','7'):
             import context_lifecycle,review_history,merged_lifecycle
             merged_pairs=merged_lifecycle.maintain(self)
             context_lifecycle.maintain(self)
@@ -534,7 +534,7 @@ class Processor:
 
     def one(self, row):
         item = f"{row['repo']}#{row['number']}"
-        if self.version in ('5','6') and row['kind']=='PR':
+        if self.version in ('5','6','7') and row['kind']=='PR':
             import merged_lifecycle
             if merged_lifecycle.merged(self.store,row['repo'],row['number']):
                 return {'item':item,'state':'MERGE_CLEANUP_PENDING'}
@@ -549,7 +549,7 @@ class Processor:
         path = ROOT + "/" + work_id
         view = self.api.request("GET", path)
         if view["stage"] == "EXPIRED" or view["status"] == "STOPPED":
-            if self.version in ('5','6') and row['kind']=='PR':
+            if self.version in ('5','6','7') and row['kind']=='PR':
                 import batched_review
                 batched_review.cancel(self,row)
             return {"item": item, "state": "OPERATOR_REQUIRED", "work_id": work_id, "reason": view["stage"]}
@@ -558,7 +558,7 @@ class Processor:
         if view["status"] == "ENDED":
             self.mutation(row["event_key"] + ".resume", path + "/transitions", {"expected_revision": view["revision"], "action": "RESUME", "reason": "New collected repository update"})
             view = self.api.request("GET", path)
-        if self.version in ("5","6") and row['kind'] == "PR" and not row['task_id']:
+        if self.version in ("5","6","7") and row['kind'] == "PR" and not row['task_id']:
             import batched_review
             try:
                 document = batched_review.advance(self,row)
@@ -577,7 +577,7 @@ class Processor:
             body=json.loads(previous['body']) if previous else {'name':'PR cross-file review','media_type':'text/plain','text':encoded(document)}
             self.mutation(key,'/api/v1/context-resources',body)
         snapshot = json.loads(row["payload"])
-        text = ("Review " + row["repo"] + "#" + str(row["number"]) + " at " + snapshot.get("head_sha", "") + ". Inspect the frozen review evidence attachment and its scope. Return an explicit verdict; incomplete evidence must be INCONCLUSIVE.") if self.version in ("4", "5", "6") and row["kind"] == "PR" else task_text(snapshot)
+        text = ("Review " + row["repo"] + "#" + str(row["number"]) + " at " + snapshot.get("head_sha", "") + ". Inspect the frozen review evidence attachment and its scope. Return an explicit verdict; incomplete evidence must be INCONCLUSIVE.") if self.version in ("4", "5", "6", "7") and row["kind"] == "PR" else task_text(snapshot)
         input_id = row["input_id"]
         if not input_id:
             receipt = self.api.request("POST", path + "/inputs", {"expected_revision": view["revision"], "text": text}, row["event_key"])

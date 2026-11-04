@@ -17,6 +17,18 @@ spec.loader.exec_module(m)
 
 
 class SchedulerTest(unittest.TestCase):
+    def test_v7_starts_with_hourly_ci_followups(self):
+        jobs=[]
+        api=SimpleNamespace(origin="https://agent.test",headers={"X-Agent-Tenant":"team","X-Agent-Subject":"bot"})
+        with tempfile.TemporaryDirectory() as directory:
+            argv=["scheduler.py","--db",str(Path(directory)/"inbox.sqlite"),"--repo","apache/shenyu","--version","7","--followup-ci-seconds","3600","--once"]
+            def tick(schedule,scheduled,stop,timeout):jobs.extend(scheduled);return 0
+            with patch.object(sys,"argv",argv),patch.object(m.triage,"api_from_env",return_value=api),patch.object(m,"tick",side_effect=tick):
+                self.assertEqual(0,m.main())
+        followup=next(j for j in jobs if j[0]=='followups:ci')
+        self.assertEqual(['followups','--delay-seconds','3600'],followup[2][-3:])
+        self.assertEqual(3600,next(j[1] for j in jobs if j[0].startswith('collect:')))
+
     def test_repository_window_only_changes_the_selected_repository_job(self):
         jobs = []
         api = SimpleNamespace(origin="https://agent.test", headers={"X-Agent-Tenant": "team", "X-Agent-Subject": "bot"})

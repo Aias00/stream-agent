@@ -19,7 +19,7 @@ class MergeTest(unittest.TestCase):
         github=GitHub();merged.refresh(self.store,github,now=1000)
         self.assertFalse(merged.merged(self.store,'example/project',1))
         github.value={'number':1,'state':'closed','merged':True,'merged_at':'2026-11-03T00:00:00Z'}
-        merged.refresh(self.store,github,now=1400);self.assertTrue(merged.merged(self.store,'example/project',1))
+        merged.refresh(self.store,github,now=1000+merged.CHECK_INTERVAL+1);self.assertTrue(merged.merged(self.store,'example/project',1))
     def test_confirmed_merge_is_not_repolled_and_work_stop_is_not_repeated(self):
         class GitHub:
             calls=0

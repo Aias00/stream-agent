@@ -137,7 +137,7 @@ final class ConnectChatProtocol implements ChatProtocol {
                 if ((format == Format.CLAUDE || format == Format.OPENAI_RESPONSES) && eventType != null
                     && !eventType.equals("message") && !eventType.equals(text(node, "type")))
                     throw invalid("mismatched SSE event type");
-                if (node.hasNonNull("error")) throw invalid("upstream model failure");
+                if (node.hasNonNull("error")) throw org.streamagent.domain.model.ModelFailure.upstream(node.path("error"));
                 var extra = new ArrayList<JsonNode>();
                 switch (format) {
                     case OPENAI_CHAT -> chat(node);
@@ -201,6 +201,7 @@ final class ConnectChatProtocol implements ChatProtocol {
                 for (JsonNode call : calls) index(call, "index", -1, 3);
             }
             String reason = text(choice, "finish_reason");
+            if (reason.equals("length")) throw new org.streamagent.domain.model.ModelFailure(org.streamagent.domain.model.ModelFailure.Kind.MODEL_OUTPUT_LIMIT);
             if (!reason.isEmpty()) {
                 if (!stopReason.isEmpty() || !Set.of("stop", "tool_calls").contains(reason)) throw invalid("incomplete chat turn");
                 stopReason = reason;

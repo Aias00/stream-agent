@@ -35,6 +35,8 @@ final class ChatStreamValidator {
         }
         String reason=choice.path("finish_reason").asText("");
         if(!reason.isEmpty()) {
+            if(reason.equals("length"))throw new org.streamagent.domain.model.ModelFailure(org.streamagent.domain.model.ModelFailure.Kind.MODEL_OUTPUT_LIMIT);
+            if(reason.equals("content_filter"))throw new org.streamagent.domain.model.ModelFailure(org.streamagent.domain.model.ModelFailure.Kind.MODEL_CONTENT_FILTERED);
             if(!finishReason.isEmpty() || !Set.of("stop","tool_calls").contains(reason))throw new IllegalStateException("incomplete model turn");
             finishReason=reason;
         }

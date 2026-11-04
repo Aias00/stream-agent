@@ -48,6 +48,10 @@ class GitHub:
 
 
 class FollowupTest(unittest.TestCase):
+    def test_v7_accepts_the_persistent_ci_followup_policy(self):
+        self.processor.version='7'
+        followups.maintain(self.processor,self.github,3600)
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.path=Path(self.temp.name)/'inbox.sqlite'
         self.store=triage.Store(self.path);self.api=Api();self.github=GitHub()
