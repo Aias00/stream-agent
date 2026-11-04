@@ -902,7 +902,7 @@
                   "summary": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 2000
+                    "maxLength": 65536
                   }
                 },
                 "required": [
@@ -914,7 +914,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Report body limited to 512 KiB to accommodate JSON escaping; summary is retained in full within the technical 65536 UTF-16 unit bound. Other work controls keep their original limits."
       }
     },
     "/api/v1/work-items/{id}/attention/{attention}/answer": {

@@ -67,6 +67,17 @@ class WorkItemsHttpTest {
   ok("POST",path+"/transitions","end",Map.of("expected_revision",revision(path),"action","END","reason","backend accepted"));assertEquals("ENDED",ok("GET",path,null,null).path("status").asText());
   assertEquals(200,call("GET","/api/v1/tasks/"+task+"/result",key,"family:A","Alice",null,null).statusCode());assertEquals(baseline+2,CALLS.get());
  }
+ @Test void longClarificationSurvivesReportTransportAndCreatesFullAttention()throws Exception {
+  var created=ok("POST","/api/v1/work-items","long-question-work",Map.of("goal","clarify a detailed request"));String path="/api/v1/work-items/"+created.path("id").asText();
+  var input=ok("POST",path+"/inputs","long-question-input",Map.of("expected_revision",revision(path),"text","prepare answer"));
+  var dispatch=ok("POST",path+"/inputs/"+input.path("input_id").asText()+"/execute",null,Map.of("expected_revision",revision(path),"task",Map.of("capability_id","work-fixture","capability_version","1","input",Map.of("text","prepare answer"))));
+  await().pollInterval(Duration.ofMillis(250)).atMost(Duration.ofSeconds(15)).untilAsserted(()->assertEquals("COMPLETED",ok("GET",path,null,null).path("executions").get(0).path("run_status").asText()));
+  String question="🙂".repeat(12000);var body=Map.of("expected_revision",revision(path),"attempt_id",dispatch.path("attempt_id").asText(),"kind","WAITING_INPUT","summary",question);
+  assertTrue(JSON.writeValueAsBytes(body).length>32768);
+  var receipt=ok("POST",path+"/reports","long-question-report",body);assertEquals(receipt,ok("POST",path+"/reports","long-question-report",body));
+  var view=ok("GET",path,null,null);assertEquals("WAITING_INPUT",view.path("stage").asText());assertEquals(question,view.path("attention").get(0).path("question").asText());
+  ok("POST",path+"/transitions","long-question-stop",Map.of("expected_revision",revision(path),"action","STOP","reason","fixture complete"));
+ }
  @Test void recoveryEndpointReportsTechnicalWaitWithoutDispatchOrHumanAttention()throws Exception {
   int before=CALLS.get();var item=ok("POST","/api/v1/work-items","recovery-http",Map.of("goal","recover execution"));String path="/api/v1/work-items/"+item.path("id").asText();
   var body=Map.of("expected_revision",revision(path),"status","RECOVERING","error_code","MODEL_UPSTREAM_ERROR","retry_at",System.currentTimeMillis()+60000,"attempt_count",1);

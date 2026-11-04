@@ -38,7 +38,9 @@ def publish(processor,row,status,error,retry_at,attempt):
     values={'status':status,'error_code':error,'retry_at':int(retry_at*1000),'attempt_count':attempt}
     identity=triage.digest(values)
     # Same intent is replayed after response loss; no new report or attention per poll.
-    processor.mutation(row['event_key']+'.recovery.'+identity,path+'/recovery',{'expected_revision':view['revision'],**values})
+    legacy=row['event_key']+'.recovery.'+identity
+    operation=legacy if len(legacy)<=128 and processor.store.db.execute('SELECT 1 FROM operations WHERE op_key=?',(legacy,)).fetchone() else 'recovery.'+triage.digest([row['event_key'],identity])
+    processor.mutation(operation,path+'/recovery',{'expected_revision':view['revision'],**values})
 
 
 def partition_state(processor,row):
@@ -103,14 +105,18 @@ def clear(processor,row):
         processor.store.db.execute("UPDATE event_recovery SET status='RESOLVED',error_code='NONE',retry_at=0 WHERE event_id=?",(row['id'],))
 
 
-def resume(processor,repo,number,key):
+def resume(processor,repo,number,key,event_id=None):
     """Explicit operations action after configuration repair; one additional attempt, idempotent."""
     initialize(processor.store);store=processor.store
     if not isinstance(key,str) or not __import__('re').fullmatch(r'[A-Za-z0-9_.:-]{1,80}',key):raise ValueError('Invalid recovery command key')
-    command=triage.digest([repo,number,key])
+    if event_id is not None and (type(event_id) is not int or event_id<1):raise ValueError('Invalid recovery event id')
+    command=triage.digest([repo,number,key] if event_id is None else [repo,number,key,event_id])
     prior=store.db.execute('SELECT event_id FROM recovery_commands WHERE command_key=?',(command,)).fetchone()
     if prior:return {'state':'ACCEPTED','event_id':prior['event_id'],'replayed':True}
-    row=store.db.execute("SELECT e.*,i.work_id FROM events e JOIN items i USING(repo,number) WHERE repo=? AND number=? ORDER BY e.id DESC LIMIT 1",(repo,number)).fetchone()
+    if event_id is None:
+        row=store.db.execute("SELECT e.*,i.work_id FROM events e JOIN items i USING(repo,number) WHERE repo=? AND number=? AND e.state='RECOVERY_BLOCKED' ORDER BY e.id DESC LIMIT 1",(repo,number)).fetchone()
+    else:
+        row=store.db.execute("SELECT e.*,i.work_id FROM events e JOIN items i USING(repo,number) WHERE repo=? AND number=? AND e.id=?",(repo,number,event_id)).fetchone()
     if not row or row['state']!='RECOVERY_BLOCKED':raise ValueError('No blocked technical execution to resume')
     view=processor.api.request('GET',triage.ROOT+'/'+row['work_id'])
     if view['status']!='OPEN' or view['stage']=='EXPIRED' or any(a['state']=='OPEN' for a in view['attention']):raise ValueError('Work stopped, expired or requires real business input')
@@ -134,8 +140,8 @@ def resume(processor,repo,number,key):
 if __name__=='__main__':
     import argparse,contextlib
     parser=argparse.ArgumentParser(description='Resume one blocked read-only review execution after operational repair; no human answers or direct GitHub writes.')
-    parser.add_argument('--db',required=True);parser.add_argument('--env-file');parser.add_argument('--repo',required=True);parser.add_argument('--number',type=int,required=True);parser.add_argument('--key',required=True)
+    parser.add_argument('--db',required=True);parser.add_argument('--env-file');parser.add_argument('--repo',required=True);parser.add_argument('--number',type=int,required=True);parser.add_argument('--key',required=True);parser.add_argument('--event-id',type=int,help='Exact blocked event to resume; defaults to latest blocked event')
     args=parser.parse_args();triage.load_environment(args.env_file)
     with contextlib.closing(triage.Store(args.db)) as store:
         binding=json.loads(store.db.execute('SELECT value FROM binding WHERE id=1').fetchone()['value'])
-        print(triage.encoded(resume(triage.Processor(store,triage.api_from_env(),version=binding['version']),args.repo,args.number,args.key)))
+        print(triage.encoded(resume(triage.Processor(store,triage.api_from_env(),version=binding['version']),args.repo,args.number,args.key,args.event_id)))

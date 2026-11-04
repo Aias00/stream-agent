@@ -1,0 +1,2 @@
+ALTER TABLE agent_work_report MODIFY COLUMN summary LONGTEXT NOT NULL;
+ALTER TABLE agent_work_attention MODIFY COLUMN question LONGTEXT NOT NULL;

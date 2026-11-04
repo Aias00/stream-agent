@@ -72,3 +72,47 @@ class ContinuousRecoveryTest(unittest.TestCase):
         p=triage.Processor(self.store,Backend(),version='8');self.assertEqual('DONE',p.one(row)['state'])
         saved=self.store.db.execute('SELECT * FROM event_execution_attempts').fetchone()
         self.assertEqual(('task','input','attempt'),(saved['task_id'],saved['input_id'],saved['attempt_id']))
+    def test_operator_recovery_key_is_bounded_and_legacy_pending_receipt_is_reused(self):
+        self.store.reanalyze('example/project',1,'again','Review again')
+        row=dict(self.store.db.execute('SELECT * FROM events ORDER BY id DESC LIMIT 1').fetchone())|{'work_id':'work'}
+        keys=[]
+        class API:
+            def request(inner,method,path,body=None,key=None):
+                if method=='GET':return {'revision':1}
+                self.assertLessEqual(len(key),128);keys.append(key);return {'status':'BLOCKED'}
+        p=triage.Processor(self.store,API())
+        recovery.publish(p,row,'BLOCKED','MODEL_AUTH_REJECTED',0,0)
+        recovery.publish(p,row,'BLOCKED','MODEL_AUTH_REJECTED',0,0)
+        self.assertEqual(1,len(keys));self.assertEqual(73,len(keys[0]))
+        ordinary=dict(self.row);values={'status':'BLOCKED','error_code':'EXECUTION_FAILED','retry_at':0,'attempt_count':0}
+        legacy=ordinary['event_key']+'.recovery.'+triage.digest(values)
+        body={'expected_revision':1,**values}
+        with self.store.db:self.store.db.execute('INSERT INTO operations VALUES(?,?,?,?,NULL)',(legacy,triage.digest(values),triage.ROOT+'/work/recovery',triage.encoded(body)))
+        recovery.publish(p,ordinary,'BLOCKED','EXECUTION_FAILED',0,0)
+        self.assertEqual(legacy,keys[-1])
+
+    def test_blocked_old_snapshot_does_not_starve_new_event_and_remains_resumable(self):
+        batch.initialize(self.store)
+        with self.store.db:
+            self.store.db.execute("UPDATE events SET state='RECOVERY_BLOCKED'")
+            self.store.db.execute("INSERT INTO review_nodes(event_id,node,level,document,state,task_id,retry,failure_code) VALUES(1,'bad',0,'{}','RECOVERY_BLOCKED','failed',4,'MODEL_UPSTREAM_ERROR')")
+        self.store.enqueue({'repository':'example/project','number':1,'kind':'PR','state':'open','head_sha':'b'*40,'title':'new code','body':''})
+        class API:
+            def request(inner,*args):return {'status':'OPEN','stage':'BLOCKED','revision':1,'attention':[]}
+        p=triage.Processor(self.store,API(),version='1');selected=[]
+        with patch.object(p,'one',side_effect=lambda row:selected.append(row['id']) or {'state':'RUNNING'}):p.process()
+        self.assertEqual([2],selected)
+        value=recovery.resume(p,'example/project',1,'repaired',event_id=1)
+        self.assertEqual(1,value['event_id']);self.assertFalse(value['replayed'])
+        self.assertTrue(recovery.resume(p,'example/project',1,'repaired',event_id=1)['replayed'])
+        self.assertEqual('PENDING',self.store.db.execute('SELECT state FROM events WHERE id=2').fetchone()['state'])
+
+    def test_default_resume_finds_blocked_event_even_when_a_newer_event_exists(self):
+        batch.initialize(self.store)
+        with self.store.db:
+            self.store.db.execute("UPDATE events SET state='RECOVERY_BLOCKED'")
+            self.store.db.execute("INSERT INTO review_nodes(event_id,node,level,document,state,task_id,retry,failure_code) VALUES(1,'bad',0,'{}','RECOVERY_BLOCKED','failed',4,'MODEL_UPSTREAM_ERROR')")
+        self.store.enqueue({'repository':'example/project','number':1,'kind':'PR','state':'open','head_sha':'b'*40,'title':'new code','body':''})
+        api=Api();api.request=lambda *args:{'status':'OPEN','stage':'BLOCKED','revision':1,'attention':[]}
+        receipt=recovery.resume(triage.Processor(self.store,api),'example/project',1,'fix')
+        self.assertEqual(1,receipt['event_id'])

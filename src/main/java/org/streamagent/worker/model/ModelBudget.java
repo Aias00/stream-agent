@@ -63,6 +63,7 @@ public class ModelBudget {
     public static final class Ticket {
         final String id;
         private volatile Usage reported;
+        private final ModelUsageDetails usageDetails=new ModelUsageDetails();
         private Usage persisted;
         private boolean sealed,subscribed,terminated,retired;
         private ModelCapacity.Permit permit;
@@ -91,7 +92,7 @@ public class ModelBudget {
             if(sealed)return;
             if(usage.path("prompt_tokens").isIntegralNumber() && usage.path("completion_tokens").isIntegralNumber() && usage.path("prompt_tokens").canConvertToLong() && usage.path("completion_tokens").canConvertToLong()) {
                 long in=usage.path("prompt_tokens").asLong(),out=usage.path("completion_tokens").asLong();
-                if(in>=0 && out>=0)reported=new Usage(in,out);
+                if(in>=0 && out>=0){usageDetails.merge(usage);reported=new Usage(in,out);}
             }
         }
         private synchronized void seal(){sealed=true;}

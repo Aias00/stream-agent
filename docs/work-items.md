@@ -129,3 +129,5 @@ GET 工作项新增 `wakeups` 元数据；没有其他待处理输入时，等�
 `POST /{id}/inputs/{input}/retry` 为最后一次失败 Task 创建一个带 lineage 的后继输入，保留旧 Task 和执行历史；请求仅含 `expected_revision`，要求 `work:write` 和幂等键，后续 `/execute` 仍单独校验 `work:execute`、Task 权限、发布版本、配额及截止时间。只允许失败终态，拒绝活动执行、已有后继输入、真实人工待办、已完成写操作或结果未知的工具操作，避免重放外部副作用。创建恢复输入本身不会调用模型。技术恢复计划由接入方的持久调度推进，中台不会因收到 recovery 元数据自动执行。
 
 参考 OpenSuperAgent 的 Task/Run 分层、持久 Inbox 和恢复输入；保留本工程多租户、CAS、lineage、租约、fencing 以及显式授权边界，不引入它的单实例锁或任意 shell 执行。
+
+V69 调整：报告和人工待办的问题字段使用 LONGTEXT。`POST /{id}/reports` 的完整请求体技术上限为 512 KiB（包含 JSON 转义和信封），summary 最多 65536 UTF-16 单元；这是传输/存储边界，不是回答篇幅策略。其他工作项接口的 32 KiB 请求体及原字段校验不变。完整澄清问题持久保存并进入 attention，不进行静默裁剪。

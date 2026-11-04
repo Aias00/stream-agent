@@ -21,10 +21,11 @@ public final class WorkItemsController {
     public WorkItemsController(WorkItems work,ApiAccess access,ApiTasks tasks,ApiTransport transport,DatabaseTasks database,WorkWakeups wakeups){this.wakeups=wakeups;this.work=work;this.access=access;this.tasks=tasks;this.transport=transport;this.database=database;}
     @ModelAttribute void headers(ServerHttpResponse response){response.getHeaders().setCacheControl("no-store");response.getHeaders().set("X-Content-Type-Options","nosniff");}
     private String key(ServerHttpRequest request){var values=request.getHeaders().get("Idempotency-Key");if(values==null||values.size()!=1)throw new ApiProblem(400,"INVALID_IDEMPOTENCY_KEY");return values.getFirst();}
-    private JsonNode parse(byte[] raw,Set<String> fields){
-        if(raw==null||raw.length>32768)throw new ApiProblem(413,"INPUT_TOO_LARGE");final String text;
+    private JsonNode parse(byte[] raw,Set<String> fields){return parse(raw,fields,32768);}
+    private JsonNode parse(byte[] raw,Set<String> fields,int limit){
+        if(raw==null||raw.length>limit)throw new ApiProblem(413,"INPUT_TOO_LARGE");final String text;
         try{text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(raw)).toString();}catch(CharacterCodingException invalid){throw new ApiProblem(400,"INVALID_REQUEST");}
-        var body=ExecutionApiJson.parse(text,32768);body.fieldNames().forEachRemaining(name->{if(!fields.contains(name))throw new ApiProblem(400,"UNKNOWN_FIELD");});return body;
+        var body=ExecutionApiJson.parse(text,limit);body.fieldNames().forEachRemaining(name->{if(!fields.contains(name))throw new ApiProblem(400,"UNKNOWN_FIELD");});return body;
     }
     private long revision(JsonNode body){return positive(body,"expected_revision");}
     private long positive(JsonNode body,String name){var value=body.path(name);if(!value.isIntegralNumber()||!value.canConvertToLong()||value.longValue()<1||value.longValue()>9007199254740991L)throw new ApiProblem(400,"INVALID_REQUEST");return value.longValue();}
@@ -60,7 +61,7 @@ public final class WorkItemsController {
         var caller=transport.authenticate(request,access,"work:write");var body=parse(raw,Set.of("expected_revision"));return work.retry(caller,id,input,key(request),revision(body));
     });}
     @PostMapping("/{id}/reports") public Mono<Map<String,Object>> report(ServerHttpRequest request,@PathVariable String id,@RequestBody byte[] raw){return database.call(()->{
-        var caller=transport.authenticate(request,access,"work:report");var body=parse(raw,Set.of("expected_revision","attempt_id","kind","summary"));return work.report(caller,id,key(request),revision(body),text(body,"attempt_id"),text(body,"kind"),text(body,"summary"));
+        var caller=transport.authenticate(request,access,"work:report");var body=parse(raw,Set.of("expected_revision","attempt_id","kind","summary"),524288);return work.report(caller,id,key(request),revision(body),text(body,"attempt_id"),text(body,"kind"),text(body,"summary"));
     });}
     @PostMapping("/{id}/attention/{attention}/answer") public Mono<Map<String,Object>> answer(ServerHttpRequest request,@PathVariable String id,@PathVariable String attention,@RequestBody byte[] raw){return database.call(()->{
         var caller=transport.authenticate(request,access,"work:write");var body=parse(raw,Set.of("expected_revision","text"));return work.answer(caller,id,attention,key(request),revision(body),text(body,"text"));

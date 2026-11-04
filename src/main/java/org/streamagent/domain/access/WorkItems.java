@@ -221,7 +221,7 @@ public final class WorkItems {
         });
     }
     public Map<String,Object> report(ApiAccess.Principal caller,String work,String idem,long expected,String attempt,String kind,String summary) {
-        text(summary,2000);if(!Set.of("PROGRESS","WAITING_INPUT","READY","BLOCKED","FAILED","DROPPED").contains(kind))throw new ApiProblem(400,"INVALID_WORK_REPORT");
+        text(summary,65536);if(!Set.of("PROGRESS","WAITING_INPUT","READY","BLOCKED","FAILED","DROPPED").contains(kind))throw new ApiProblem(400,"INVALID_WORK_REPORT");
         return command(caller,"work:report",()->{
             var parent=owned(caller,work);return journal(work,idem,List.of("report",expected,attempt,kind,summary),()->{
                 revision(parent,expected);open(parent);var attempts=executions(work).stream().filter(a->a.get("attempt_id").equals(attempt)).toList();
