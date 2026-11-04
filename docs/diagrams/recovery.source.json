@@ -1,0 +1,294 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "审阅业务 · 技术恢复与业务等待",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/Aias00/stream-agent.git",
+      "revision": "8653fb8f8e9cd1e9cb4658aab00d9cfe0fbebbeb"
+    },
+    "output": ".archify/architecture-stream-agent-20261104-054214/recovery/recovery.html"
+  },
+  "mainPath": [
+    "queued",
+    "running",
+    "validated",
+    "delivered"
+  ],
+  "states": [
+    {
+      "id": "queued",
+      "type": "start",
+      "label": "已接纳",
+      "sublabel": "待领取执行",
+      "tag": "QUEUED",
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/domain/access/ApiTasks.java",
+          "line": 187,
+          "end_line": 204
+        }
+      ]
+    },
+    {
+      "id": "running",
+      "type": "active",
+      "label": "执行中",
+      "sublabel": "分片或最终 Task",
+      "tag": "RUNNING",
+      "sources": [
+        {
+          "path": "examples/repo-triage/triage.py",
+          "line": 609,
+          "end_line": 636
+        }
+      ]
+    },
+    {
+      "id": "validated",
+      "type": "decision",
+      "label": "结果有效",
+      "sublabel": "合同与业务校验",
+      "tag": "VALIDATED",
+      "sources": [
+        {
+          "path": "examples/repo-triage/triage.py",
+          "line": 639,
+          "end_line": 661
+        }
+      ]
+    },
+    {
+      "id": "delivered",
+      "type": "success",
+      "label": "交付完成",
+      "sublabel": "绑定提交的有效回执",
+      "tag": "PUBLISHED",
+      "sources": [
+        {
+          "path": "examples/repo-triage/reviews.py",
+          "line": 108,
+          "end_line": 124
+        }
+      ]
+    },
+    {
+      "id": "retry",
+      "type": "waiting",
+      "label": "技术恢复中",
+      "sublabel": "仅恢复失败部分",
+      "tag": "RECOVERING",
+      "sources": [
+        {
+          "path": "examples/repo-triage/recovery.py",
+          "line": 70,
+          "end_line": 91
+        },
+        {
+          "path": "examples/repo-triage/batched_review.py",
+          "line": 232,
+          "end_line": 256
+        }
+      ]
+    },
+    {
+      "id": "blocked",
+      "type": "failure",
+      "label": "技术执行受阻",
+      "sublabel": "修复后显式续办",
+      "tag": "RECOVERY_BLOCKED",
+      "sources": [
+        {
+          "path": "examples/repo-triage/recovery.py",
+          "line": 70,
+          "end_line": 91
+        },
+        {
+          "path": "examples/repo-triage/recovery.py",
+          "line": 108,
+          "end_line": 135
+        }
+      ]
+    },
+    {
+      "id": "human",
+      "type": "waiting",
+      "label": "等待业务输入",
+      "sublabel": "真实缺失业务信息",
+      "tag": "WAITING_INPUT",
+      "sources": [
+        {
+          "path": "examples/repo-triage/triage.py",
+          "line": 639,
+          "end_line": 661
+        },
+        {
+          "path": "src/main/java/org/streamagent/domain/access/WorkItems.java",
+          "line": 224,
+          "end_line": 239
+        }
+      ]
+    },
+    {
+      "id": "uncertain",
+      "type": "waiting",
+      "label": "交付待核对",
+      "sublabel": "远端可能已经接受",
+      "tag": "SUBMITTING",
+      "sources": [
+        {
+          "path": "examples/repo-triage/reviews.py",
+          "line": 79,
+          "end_line": 87
+        },
+        {
+          "path": "examples/repo-triage/reviews.py",
+          "line": 116,
+          "end_line": 124
+        }
+      ]
+    },
+    {
+      "id": "stopped",
+      "type": "neutral",
+      "label": "停止或到期",
+      "sublabel": "不自动继续执行",
+      "tag": "STOPPED / EXPIRED",
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/domain/access/WorkItems.java",
+          "line": 256,
+          "end_line": 277
+        },
+        {
+          "path": "src/main/java/org/streamagent/domain/access/WorkItems.java",
+          "line": 53,
+          "end_line": 72
+        }
+      ]
+    }
+  ],
+  "transitions": [
+    {
+      "id": "queued-running",
+      "from": "queued",
+      "to": "running",
+      "label": "领取",
+      "variant": "default"
+    },
+    {
+      "id": "running-validated",
+      "from": "running",
+      "to": "validated",
+      "label": "成功",
+      "variant": "default"
+    },
+    {
+      "id": "validated-delivered",
+      "from": "validated",
+      "to": "delivered",
+      "label": "回执确认",
+      "variant": "emphasis"
+    },
+    {
+      "id": "running-retry",
+      "from": "running",
+      "to": "retry",
+      "label": "可恢复失败",
+      "variant": "dashed"
+    },
+    {
+      "id": "retry-running",
+      "from": "retry",
+      "to": "running",
+      "label": "到期续办",
+      "variant": "default"
+    },
+    {
+      "id": "retry-blocked",
+      "from": "retry",
+      "to": "blocked",
+      "label": "重试耗尽",
+      "variant": "security"
+    },
+    {
+      "id": "running-blocked",
+      "from": "running",
+      "to": "blocked",
+      "label": "永久错误",
+      "variant": "security"
+    },
+    {
+      "id": "blocked-running",
+      "from": "blocked",
+      "to": "running",
+      "label": "运维续办",
+      "variant": "default"
+    },
+    {
+      "id": "validated-human",
+      "from": "validated",
+      "to": "human",
+      "label": "缺业务信息",
+      "variant": "default"
+    },
+    {
+      "id": "human-running",
+      "from": "human",
+      "to": "running",
+      "label": "授权回答",
+      "variant": "default"
+    },
+    {
+      "id": "validated-uncertain",
+      "from": "validated",
+      "to": "uncertain",
+      "label": "提交结果未知",
+      "variant": "dashed"
+    },
+    {
+      "id": "uncertain-delivered",
+      "from": "uncertain",
+      "to": "delivered",
+      "label": "对账确认",
+      "variant": "default"
+    },
+    {
+      "id": "running-stopped",
+      "from": "running",
+      "to": "stopped",
+      "label": "停止或超期",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "此图的状态层级",
+      "items": [
+        "这是审阅业务的复合状态投影，不是把 Task、Run、WorkItem 和 Delivery 合并成一个数据库枚举。",
+        "READY / DONE 只表示分析与报告完成，不能自动等同 GitHub 已批准或已交付。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "技术恢复规则",
+      "items": [
+        "自动退避：30 / 120 / 600 / 1800 秒，加稳定错峰；最多四次自动重试。",
+        "认证、请求拒绝、内容过滤等永久错误进入技术受阻；成功分片和历史用量保留。",
+        "续办仍受身份、期限、人工待办、lineage 和副作用检查约束。"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "人工与外部动作",
+      "items": [
+        "只有真实缺少业务事实才创建人工待办；技术故障不生成业务提问。",
+        "交付结果未知时保留 SUBMITTING 并对账，不用自动重发来猜测远端结果。",
+        "旧受阻事件不占住新快照的自动调度；按事件 ID 可定位恢复。"
+      ]
+    }
+  ]
+}

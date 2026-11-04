@@ -1,0 +1,362 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "stream-agent · 一次任务的完整链路",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/Aias00/stream-agent.git",
+      "revision": "8653fb8f8e9cd1e9cb4658aab00d9cfe0fbebbeb"
+    },
+    "output": ".archify/architecture-stream-agent-20261104-054214/workflow/workflow.html"
+  },
+  "lanes": [
+    {
+      "id": "business",
+      "label": "业务后端"
+    },
+    {
+      "id": "gateway",
+      "label": "接入与持久化"
+    },
+    {
+      "id": "execution",
+      "label": "Worker 执行"
+    },
+    {
+      "id": "branches",
+      "label": "可选调用与异常",
+      "variant": "exception"
+    }
+  ],
+  "mainPath": [
+    "request",
+    "authorize",
+    "accepted",
+    "claim",
+    "context",
+    "generate",
+    "validate",
+    "stream",
+    "consume"
+  ],
+  "nodes": [
+    {
+      "id": "request",
+      "lane": "business",
+      "col": 0,
+      "type": "external",
+      "label": "提交任务",
+      "sublabel": "能力版本与幂等键",
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/gateway/api/TaskApiController.java",
+          "line": 35,
+          "end_line": 39
+        }
+      ]
+    },
+    {
+      "id": "authorize",
+      "lane": "gateway",
+      "col": 0,
+      "type": "security",
+      "label": "鉴权与授权",
+      "sublabel": "应用和业务作用域",
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/domain/access/ApiTasks.java",
+          "line": 128,
+          "end_line": 149
+        }
+      ]
+    },
+    {
+      "id": "accepted",
+      "lane": "gateway",
+      "col": 1,
+      "type": "database",
+      "label": "事务接纳",
+      "sublabel": "冻结定义与 Task / Run",
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/domain/access/ApiTasks.java",
+          "line": 187,
+          "end_line": 204
+        }
+      ]
+    },
+    {
+      "id": "claim",
+      "lane": "execution",
+      "col": 1,
+      "type": "backend",
+      "label": "领取执行",
+      "sublabel": "租约与并发门禁",
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/worker/execution/RunWorker.java",
+          "line": 143,
+          "end_line": 176
+        }
+      ]
+    },
+    {
+      "id": "context",
+      "lane": "execution",
+      "col": 2,
+      "type": "backend",
+      "label": "构建上下文",
+      "sublabel": "按配置引用证据",
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/domain/context/ContextService.java",
+          "line": 47,
+          "end_line": 78
+        }
+      ]
+    },
+    {
+      "id": "generate",
+      "lane": "execution",
+      "col": 3,
+      "type": "backend",
+      "label": "模型生成",
+      "sublabel": "流式预览与推理循环",
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/worker/execution/RunWorker.java",
+          "line": 468,
+          "end_line": 498
+        }
+      ]
+    },
+    {
+      "id": "tool",
+      "lane": "branches",
+      "col": 3,
+      "type": "security",
+      "label": "受控工具",
+      "sublabel": "允许时执行并返回",
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/worker/tools/ToolEngine.java",
+          "line": 72,
+          "end_line": 100
+        }
+      ]
+    },
+    {
+      "id": "validate",
+      "lane": "gateway",
+      "col": 4,
+      "type": "security",
+      "label": "校验并提交",
+      "sublabel": "完整结果与合同",
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/worker/execution/RunWorker.java",
+          "line": 526,
+          "end_line": 535
+        },
+        {
+          "path": "src/main/java/org/streamagent/domain/access/ApiTasks.java",
+          "line": 419,
+          "end_line": 425
+        }
+      ]
+    },
+    {
+      "id": "stream",
+      "lane": "gateway",
+      "col": 5,
+      "type": "messagebus",
+      "label": "持久事件流",
+      "sublabel": "预览及最终状态",
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/domain/access/ApiTaskEvents.java",
+          "line": 60,
+          "end_line": 104
+        },
+        {
+          "path": "src/main/java/org/streamagent/gateway/api/TaskApiController.java",
+          "line": 42,
+          "end_line": 51
+        }
+      ]
+    },
+    {
+      "id": "consume",
+      "lane": "business",
+      "col": 5,
+      "type": "external",
+      "label": "业务消费",
+      "sublabel": "验收与外部回执",
+      "sources": [
+        {
+          "path": "examples/repo-triage/triage.py",
+          "line": 639,
+          "end_line": 664
+        },
+        {
+          "path": "examples/repo-triage/reviews.py",
+          "line": 108,
+          "end_line": 124
+        }
+      ]
+    },
+    {
+      "id": "failure",
+      "lane": "branches",
+      "col": 4,
+      "type": "backend",
+      "label": "技术失败",
+      "sublabel": "保留失败执行记录",
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/worker/execution/RunWorker.java",
+          "line": 289,
+          "end_line": 305
+        }
+      ]
+    },
+    {
+      "id": "recover",
+      "lane": "branches",
+      "col": 5,
+      "type": "messagebus",
+      "label": "恢复调度",
+      "sublabel": "业务持久退避与续办",
+      "sources": [
+        {
+          "path": "examples/repo-triage/recovery.py",
+          "line": 70,
+          "end_line": 91
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "request-authorize",
+      "from": "request",
+      "to": "authorize",
+      "label": "提交",
+      "variant": "default"
+    },
+    {
+      "id": "authorize-accepted",
+      "from": "authorize",
+      "to": "accepted",
+      "label": "授权通过",
+      "variant": "security"
+    },
+    {
+      "id": "accepted-claim",
+      "from": "accepted",
+      "to": "claim",
+      "label": "通知与扫描",
+      "variant": "dashed"
+    },
+    {
+      "id": "claim-context",
+      "from": "claim",
+      "to": "context",
+      "label": "领取成功",
+      "variant": "default"
+    },
+    {
+      "id": "context-generate",
+      "from": "context",
+      "to": "generate",
+      "label": "准备完成",
+      "variant": "default"
+    },
+    {
+      "id": "generate-validate",
+      "from": "generate",
+      "to": "validate",
+      "label": "完整终态",
+      "variant": "default"
+    },
+    {
+      "id": "validate-stream",
+      "from": "validate",
+      "to": "stream",
+      "label": "持久状态",
+      "variant": "default"
+    },
+    {
+      "id": "stream-consume",
+      "from": "stream",
+      "to": "consume",
+      "label": "SSE / WS",
+      "variant": "dashed"
+    },
+    {
+      "id": "generate-tool",
+      "from": "generate",
+      "to": "tool",
+      "label": "工具调用",
+      "variant": "security"
+    },
+    {
+      "id": "tool-generate",
+      "from": "tool",
+      "to": "generate",
+      "label": "结果返回",
+      "variant": "default"
+    },
+    {
+      "id": "generate-failure",
+      "from": "generate",
+      "to": "failure",
+      "label": "调用异常",
+      "variant": "security"
+    },
+    {
+      "id": "failure-recover",
+      "from": "failure",
+      "to": "recover",
+      "label": "按策略处理",
+      "variant": "dashed"
+    },
+    {
+      "id": "generate-preview",
+      "from": "generate",
+      "to": "stream",
+      "label": "未校验预览",
+      "variant": "dashed",
+      "role": "async"
+    },
+    {
+      "id": "schema-failure",
+      "from": "validate",
+      "to": "failure",
+      "label": "合同无效",
+      "variant": "security",
+      "role": "error"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "流式与最终结果",
+      "items": [
+        "图中的 stream 节点承载预览和终态：运行期间已可订阅预览，不需要等到完整结果完成。",
+        "终态和游标从持久事件恢复；业务消费需要核对结果校验状态。"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "失败不会被当作业务完成",
+      "items": [
+        "失败 Task 保留原记录；需要恢复时创建后继输入并重新授权执行。",
+        "恢复由接入方持久调度推进，中台收到恢复元数据不会自动调用模型。",
+        "写操作结果未知时先对账，禁止盲目重跑。"
+      ]
+    }
+  ]
+}

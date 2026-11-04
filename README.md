@@ -12,27 +12,10 @@
 
 业务提交目标和资料，中台负责执行并持续返回进度；业务拿到校验后的结果，再按自己的规则落库或执行外部动作。
 
-```mermaid
-flowchart LR
-    subgraph Apps[业务应用]
-        F[Food 菜单管理]
-        I[Interview 面试助手]
-        P[GitHub PR / Issue 审阅]
-    end
-    API[标准接入\nAPI Key · 业务身份 · 能力版本]
-    subgraph Platform[Stream Agent 中台]
-        T[持久任务与工作项]
-        E[单 Agent / 工作流 / 多 Agent]
-        C[模型 · 工具 · RAG · Sandbox]
-        R[结果校验与持久事件]
-        T --> E --> C --> R
-    end
-    UI[业务页面\nSSE / WebSocket 进度与结果]
-    Action[业务落库 / 人工验收 / 外部动作]
-    Apps --> API --> T
-    R --> UI --> Action
-    UI -.补充信息与后续输入.-> API
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-dark.svg" />
+  <img src="docs/diagrams/architecture-light.svg" alt="Stream Agent 业务接入与中台架构" width="100%" />
+</picture>
 
 | 场景 | Agent 做什么 | 业务保留什么 |
 |---|---|---|
@@ -44,23 +27,16 @@ flowchart LR
 
 ## 从发现 PR 到交付审阅
 
-已提供独立的 [GitHub 业务适配器与审阅页面](examples/repo-triage/README.md)。它通过标准工作项和任务协议使用中台，验证持续跟进、失败续办与结果交付。
+已提供独立的 [GitHub 业务适配器与审阅页面](examples/repo-triage/README.md)：采集 PR / Issue、冻结证据、提交分片审阅、核验结论并发布 Review。下图为审阅任务复用的通用执行链路。
 
-```mermaid
-flowchart LR
-    Scan[业务适配器\n定期检查 PR / Issue] --> Evidence[采集快照与版本证据]
-    Evidence --> Work[登记工作项\n提交独立审阅任务]
-    Work --> Review[中台执行\n分片分析与进度推送]
-    Review --> Check{业务侧判断}
-    Check -->|可发布结论| Publish[核验当前 commit\n发布 GitHub Review]
-    Check -->|缺少业务信息| Human[人工补充与续办]
-    Check -->|技术失败| Retry[持久退避与受控重试]
-    Human --> Work
-    Retry --> Work
-    Publish --> Receipt[保存回执\n页面查看结论与用量]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/workflow-dark.svg" />
+  <img src="docs/diagrams/workflow-light.svg" alt="任务执行、流式交付与技术恢复" width="100%" />
+</picture>
 
 明确通过可发布 `APPROVE`，确认阻断问题可发布 `REQUEST_CHANGES`，证据不足发布 `COMMENT`；技术错误进入恢复流程。自动发布须显式开启并具备仓库权限，GitHub 写凭证留在业务侧。详见[完整业务流程图](docs/repo-triage-business-flow.md)。
+
+图由 Archify 生成。更多图、技术恢复状态及可下载交互版见[架构图集](docs/diagrams/README.md)；图的源码依据为 `8653fb8`，当前新增能力及配置边界见[中台总览](docs/platform-capabilities.md)。
 
 ## 核心能力
 
