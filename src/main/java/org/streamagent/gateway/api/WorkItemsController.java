@@ -50,6 +50,15 @@ public final class WorkItemsController {
         if(!action.equals("ROUTE")&&(body.has("target_work_id")||body.has("target_revision")))throw new ApiProblem(400,"INVALID_REQUEST");
         return work.disposition(caller,id,input,key(request),revision(body),action,action.equals("ROUTE")?text(body,"target_work_id"):null,action.equals("ROUTE")?positive(body,"target_revision"):0,text(body,"reason"));
     });}
+    @PostMapping("/{id}/recovery") public Mono<Map<String,Object>> recovery(ServerHttpRequest request,@PathVariable String id,@RequestBody byte[] raw){return database.call(()->{
+        var caller=transport.authenticate(request,access,"work:write");var body=parse(raw,Set.of("expected_revision","status","error_code","retry_at","attempt_count"));
+        var retry=body.path("retry_at");var attempts=body.path("attempt_count");
+        if(!retry.isIntegralNumber() || !retry.canConvertToLong() || !attempts.isIntegralNumber() || !attempts.canConvertToInt())throw new ApiProblem(400,"INVALID_REQUEST");
+        return work.recovery(caller,id,key(request),revision(body),text(body,"status"),text(body,"error_code"),retry.longValue(),attempts.intValue());
+    });}
+    @PostMapping("/{id}/inputs/{input}/retry") public Mono<Map<String,Object>> retry(ServerHttpRequest request,@PathVariable String id,@PathVariable String input,@RequestBody byte[] raw){return database.call(()->{
+        var caller=transport.authenticate(request,access,"work:write");var body=parse(raw,Set.of("expected_revision"));return work.retry(caller,id,input,key(request),revision(body));
+    });}
     @PostMapping("/{id}/reports") public Mono<Map<String,Object>> report(ServerHttpRequest request,@PathVariable String id,@RequestBody byte[] raw){return database.call(()->{
         var caller=transport.authenticate(request,access,"work:report");var body=parse(raw,Set.of("expected_revision","attempt_id","kind","summary"));return work.report(caller,id,key(request),revision(body),text(body,"attempt_id"),text(body,"kind"),text(body,"summary"));
     });}

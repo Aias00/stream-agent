@@ -9,6 +9,7 @@ import re
 import time
 import triage
 import approval
+import recovery
 
 BUDGET = 10000  # Dedicated 16000-character profile; leaves room for frozen prompt/schema/envelope.
 LONG_REVIEW_BUDGET = 48000  # v6 has a dedicated 64000-character context.
@@ -228,7 +229,7 @@ def advance(processor,row):
     else:plan=json.loads(saved['document'])
     nodes=store.db.execute('SELECT * FROM review_nodes WHERE event_id=? ORDER BY level,node',(row['id'],)).fetchall()
     for node in nodes:
-        if not node['task_id'] or node['state'] in ('DONE','FAILED'):continue
+        if not node['task_id'] or node['state'] in ('DONE','FAILED','RECOVERY_BLOCKED'):continue
         task=processor.api.request('GET','/api/v1/tasks/'+node['task_id'])
         if task['status'] in ('QUEUED','RUNNING'):continue
         result=None
@@ -241,16 +242,14 @@ def advance(processor,row):
                 if result.get('reviewed_head')!=plan['head_sha']:raise ValueError('Review head mismatch')
             except ValueError:result=None
         failure=task.get('error') if task.get('error') in {'MODEL_OUTPUT_LIMIT','MODEL_RATE_LIMITED','MODEL_UPSTREAM_UNAVAILABLE','MODEL_UPSTREAM_ERROR','MODEL_AUTH_REJECTED','MODEL_REQUEST_REJECTED','MODEL_CONTENT_FILTERED','RESULT_SCHEMA_INVALID'} else 'EXECUTION_FAILED'
-        if result is None and node['retry']<1 and failure not in {'MODEL_AUTH_REJECTED','MODEL_REQUEST_REJECTED','MODEL_CONTENT_FILTERED'}:
+        if result is None and node['retry']<len(recovery.DELAYS) and failure not in recovery.PERMANENT and task['status'] not in ('CANCELLED','EXPIRED'):
             with store.db:
-                store.db.execute("UPDATE review_nodes SET task_id=NULL,state='PENDING',retry=retry+1,retry_at=?,failure_code=? WHERE event_id=? AND node=?",(time.time()+30+int(hashlib.sha256((row['event_key']+node['node']).encode()).hexdigest()[:4],16)%31,failure,row['id'],node['node']))
+                store.db.execute("UPDATE review_nodes SET task_id=NULL,state='PENDING',retry=retry+1,retry_at=?,failure_code=? WHERE event_id=? AND node=?",(recovery.due(row['event_key'],node['node'],node['retry']),failure,row['id'],node['node']))
             continue
         if result is None:
-            result={'summary':'Review task did not produce a validated result within the bounded retry policy.','category':'MAINTENANCE','priority':'P2',
-                    'decision':'RECOMMENDATION','question':'','reply_draft':'','next_steps':['Inspect failed partition task.'],
-                    'evidence':['Task '+node['task_id']+' ended '+task['status']],
-                    'review_verdict':'INCONCLUSIVE','review_reason':'Partition execution failed; no passing review inferred.',
-                    'reviewed_head':plan['head_sha'],'blocking_findings':[]}
+            with store.db:
+                store.db.execute("UPDATE review_nodes SET state='RECOVERY_BLOCKED',failure_code=? WHERE event_id=? AND node=?",(failure,row['id'],node['node']))
+            continue
         with store.db:
             store.db.execute('UPDATE review_nodes SET state=?,result=? WHERE event_id=? AND node=?',
                              ('DONE' if result else 'FAILED',triage.encoded(result) if result else None,row['id'],node['node']))
@@ -261,7 +260,7 @@ def advance(processor,row):
         raise triage.AdapterError('REVIEW_PART_FAILED')
     active=sum(n['task_id'] is not None and n['state']!='DONE' for n in nodes)
     for node in nodes:
-        if node['task_id'] or active>=PARALLEL or node['retry_at']>time.time():continue
+        if node['state']=='RECOVERY_BLOCKED' or node['task_id'] or active>=PARALLEL or node['retry_at']>time.time():continue
         key=row['event_key']+'.review.'+node['node'];doc=json.loads(node['document'])
         receipt=processor.mutation(key+'.evidence','/api/v1/context-resources',{'name':'PR '+node['node'],'media_type':'text/plain','text':render(doc)})
         body={'capability_id':processor.capability,'capability_version':processor.version,

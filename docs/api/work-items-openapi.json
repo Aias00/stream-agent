@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "stream-agent Persistent Work API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Persistent work coordination, bounded lineage and durable wakeups. Default off. Wakeups produce inputs only; execution and business acceptance remain explicit."
   },
   "paths": {
@@ -1538,6 +1538,298 @@
           }
         }
       }
+    },
+    "/api/v1/work-items/{id}/inputs/{input}/retry": {
+      "post": {
+        "summary": "Create one explicit successor input for a failed read-only attempt; does not dispatch a model",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:write"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "input",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9_.:-]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Idempotent successor input receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "input_id",
+                    "owner_work_id",
+                    "parent_input_id"
+                  ],
+                  "properties": {
+                    "input_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "owner_work_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "parent_input_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expected_revision"
+                ],
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/work-items/{id}/recovery": {
+      "post": {
+        "summary": "Record backend-owned technical recovery state; never creates human attention or dispatches execution",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:write"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9_.:-]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Idempotent technical recovery metadata receipt"
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expected_revision",
+                  "status",
+                  "error_code",
+                  "retry_at",
+                  "attempt_count"
+                ],
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "status": {
+                    "enum": [
+                      "RECOVERING",
+                      "BLOCKED",
+                      "RESOLVED"
+                    ]
+                  },
+                  "error_code": {
+                    "enum": [
+                      "NONE",
+                      "EXECUTION_FAILED",
+                      "MODEL_UPSTREAM_ERROR",
+                      "MODEL_RATE_LIMITED",
+                      "MODEL_UPSTREAM_UNAVAILABLE",
+                      "MODEL_OUTPUT_LIMIT",
+                      "MODEL_AUTH_REJECTED",
+                      "MODEL_REQUEST_REJECTED",
+                      "MODEL_CONTENT_FILTERED",
+                      "RESULT_SCHEMA_INVALID",
+                      "TASK_DEADLINE_EXCEEDED",
+                      "CONTEXT_RESOURCE_DELETED"
+                    ]
+                  },
+                  "retry_at": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Epoch milliseconds; future and before work deadline for RECOVERING, otherwise zero"
+                  },
+                  "attempt_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 32
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1834,7 +2126,8 @@
               "ENDED",
               "STOPPED",
               "WAITING_EVENT",
-              "BLOCKED"
+              "BLOCKED",
+              "RECOVERING"
             ]
           },
           "inputs": {
@@ -1872,6 +2165,13 @@
             "items": {
               "$ref": "#/components/schemas/Wakeup"
             }
+          },
+          "recovery": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Backend orchestration metadata: status, error_code, retry_at, attempt_count, updated_at. Not model or tool authority."
           }
         },
         "required": [

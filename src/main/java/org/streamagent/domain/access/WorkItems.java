@@ -52,10 +52,14 @@ public final class WorkItems {
         for(String field:List.of("goal","status","revision","created_at","deadline"))result.put(field,work.get(field));result.put("id",id);
         var attempts=executions(id);var inputs=rows("SELECT input_id,origin_work_id,state,task_id,route_count,lineage_root,parent_input_id,lineage_depth,created_at FROM agent_work_input WHERE work_id=? ORDER BY created_at,input_id",id);
         var attentions=rows("SELECT attention_id,report_id,question,state,response_input_id,created_at FROM agent_work_attention WHERE work_id=? ORDER BY created_at,attention_id",id);
+        var recovery=rows("SELECT status,error_code,retry_at,attempt_count,updated_at FROM agent_work_recovery WHERE work_id=?",id);
+        result.put("recovery",recovery.isEmpty()?null:recovery.getFirst());
         String stage=(String)work.get("status");
         if(stage.equals("OPEN")) {
             if(attentions.stream().anyMatch(a->a.get("state").equals("OPEN")))stage="WAITING_INPUT";
             else if(active(id))stage="WORKING";
+            else if(!recovery.isEmpty() && recovery.getFirst().get("status").equals("BLOCKED"))stage="BLOCKED";
+            else if(!recovery.isEmpty() && recovery.getFirst().get("status").equals("RECOVERING"))stage="RECOVERING";
             else if(inputs.stream().anyMatch(i->i.get("state").equals("RETURNED")))stage="ROUTING";
             else if(inputs.stream().anyMatch(i->i.get("state").equals("PENDING")))stage="IDLE";
             else if(db.queryForObject("SELECT COUNT(*) FROM agent_work_wakeup WHERE work_id=? AND status='SCHEDULED'",Integer.class,id)>0)stage="WAITING_EVENT";
@@ -159,6 +163,44 @@ public final class WorkItems {
         });
     }
     /** A routing hand-back is not execution or new authority; transfer requires the same exact business scope. */
+    /** Backend orchestration metadata; never grants model or tool authority or answers attention. */
+    public Map<String,Object> recovery(ApiAccess.Principal caller,String work,String idem,long expected,String status,String code,long retryAt,int attempts) {
+        if(!Set.of("RECOVERING","BLOCKED","RESOLVED").contains(status) || !Set.of("NONE","EXECUTION_FAILED","MODEL_UPSTREAM_ERROR","MODEL_RATE_LIMITED","MODEL_UPSTREAM_UNAVAILABLE","MODEL_OUTPUT_LIMIT","MODEL_AUTH_REJECTED","MODEL_REQUEST_REJECTED","MODEL_CONTENT_FILTERED","RESULT_SCHEMA_INVALID","TASK_DEADLINE_EXCEEDED","CONTEXT_RESOURCE_DELETED").contains(code)
+            || attempts<0 || attempts>32 || retryAt<0 || status.equals("RESOLVED")!=code.equals("NONE") || !status.equals("RECOVERING") && retryAt!=0)throw new ApiProblem(400,"INVALID_WORK_RECOVERY");
+        return command(caller,"work:write",()->{
+            var parent=owned(caller,work);return journal(work,idem,List.of("recovery",expected,status,code,retryAt,attempts),()->{
+                revision(parent,expected);open(parent);
+                if(status.equals("RECOVERING") && (retryAt<=store.now() || retryAt>=number(parent,"deadline")))throw new ApiProblem(400,"INVALID_WORK_RECOVERY_TIME");
+                db.update("DELETE FROM agent_work_recovery WHERE work_id=?",work);
+                db.update("INSERT INTO agent_work_recovery(work_id,status,error_code,retry_at,attempt_count,updated_at) VALUES(?,?,?,?,?,?)",work,status,code,retryAt,attempts,store.now());
+                history(work,null,"RECOVERY_SET",null,status+": "+code);advance(work);
+                return Map.of("status",status,"error_code",code,"retry_at",retryAt,"attempt_count",attempts);
+            });
+        });
+    }
+
+    /** Explicit successor input: preserve immutable failed Task and input ownership/lineage. */
+    public Map<String,Object> retry(ApiAccess.Principal caller,String work,String input,String idem,long expected) {
+        return command(caller,"work:write",()->{
+            var parent=owned(caller,work);return journal(work,idem,List.of("retry-input",expected,input),()->{
+                revision(parent,expected);open(parent);var source=inputLocked(work,input);
+                if(!Set.of("DISPATCHED","PROCESSED").contains(source.get("state")))throw new ApiProblem(409,"WORK_RETRY_STATE_MISMATCH");
+                var attempts=executions(work);
+                if(attempts.isEmpty() || !attempts.getLast().get("input_id").equals(input))throw new ApiProblem(409,"WORK_STALE_ATTEMPT");
+                var last=attempts.getLast();
+                if(!tasks.view(caller,(String)last.get("task_id")).get("status").equals("FAILED") || active(work))throw new ApiProblem(409,"WORK_RETRY_STATE_MISMATCH");
+                if(db.queryForObject("SELECT COUNT(*) FROM agent_tool_call c JOIN agent_api_task t ON c.run_id=t.run_id WHERE t.task_id=? AND (c.status='UNKNOWN' OR c.is_write=1 AND c.status IN ('STARTED','COMPLETED'))",Integer.class,last.get("task_id"))>0)throw new ApiProblem(409,"WORK_RETRY_OUTCOME_UNKNOWN");
+                if(db.queryForObject("SELECT COUNT(*) FROM agent_work_input WHERE work_id=? AND parent_input_id=?",Integer.class,work,input)>0)throw new ApiProblem(409,"WORK_RETRY_ALREADY_CREATED");
+                if(db.queryForObject("SELECT COUNT(*) FROM agent_work_attention WHERE work_id=? AND state='OPEN'",Integer.class,work)>0)throw new ApiProblem(409,"WORK_AWAITING_INPUT");
+                inputQuota(work);
+                String body=(String)source.get("body");String next=insertLinkedInput(work,ApiAccess.hash("retry:"+key(idem)),ApiAccess.hash(body),body,input,true);
+                db.update("UPDATE agent_work_input SET state='PROCESSED' WHERE input_id=?",input);
+                history(work,next,"RETRY_INPUT",null,"Technical retry of failed attempt");advance(work);
+                return Map.of("input_id",next,"owner_work_id",work,"parent_input_id",input);
+            });
+        });
+    }
+
     public Map<String,Object> disposition(ApiAccess.Principal caller,String work,String input,String idem,long expected,String action,String target,long targetRevision,String reason) {
         text(reason,1000);if(!Set.of("RETURN","ROUTE","IGNORE").contains(action))throw new ApiProblem(400,"INVALID_WORK_DISPOSITION");
         return command(caller,"work:write",()->{
@@ -225,7 +267,8 @@ public final class WorkItems {
                         db.update("UPDATE agent_work_input SET state='IGNORED' WHERE work_id=? AND state IN ('PENDING','RETURNED')",work);
                         db.update("UPDATE agent_work_wakeup SET status='CANCELLED',last_error='WORK_STOPPED',finished_at=? WHERE work_id=? AND status='SCHEDULED'",store.now(),work);
                         db.update("UPDATE agent_work_attention SET state='CANCELLED' WHERE work_id=? AND state='OPEN'",work);
-                    }else if(db.queryForObject("SELECT COUNT(*) FROM agent_work_wakeup WHERE work_id=? AND status='SCHEDULED'",Integer.class,work)>0 || active(work) || db.queryForObject("SELECT COUNT(*) FROM agent_work_input WHERE work_id=? AND state IN ('PENDING','RETURNED','DISPATCHED')",Integer.class,work)>0 || db.queryForObject("SELECT COUNT(*) FROM agent_work_attention WHERE work_id=? AND state='OPEN'",Integer.class,work)>0)throw new ApiProblem(409,"WORK_UNFINISHED");
+                        db.update("UPDATE agent_work_recovery SET status='RESOLVED',error_code='NONE',retry_at=0,updated_at=? WHERE work_id=?",store.now(),work);
+                    }else if(db.queryForObject("SELECT COUNT(*) FROM agent_work_recovery WHERE work_id=? AND status IN ('RECOVERING','BLOCKED')",Integer.class,work)>0 || db.queryForObject("SELECT COUNT(*) FROM agent_work_wakeup WHERE work_id=? AND status='SCHEDULED'",Integer.class,work)>0 || active(work) || db.queryForObject("SELECT COUNT(*) FROM agent_work_input WHERE work_id=? AND state IN ('PENDING','RETURNED','DISPATCHED')",Integer.class,work)>0 || db.queryForObject("SELECT COUNT(*) FROM agent_work_attention WHERE work_id=? AND state='OPEN'",Integer.class,work)>0)throw new ApiProblem(409,"WORK_UNFINISHED");
                 }
                 String status=action.equals("RESUME")?"OPEN":action.equals("STOP")?"STOPPED":"ENDED";
                 db.update("UPDATE agent_work_item SET status=? WHERE work_id=?",status,work);history(work,null,action,null,reason);advance(work);return Map.of("id",work,"status",status);

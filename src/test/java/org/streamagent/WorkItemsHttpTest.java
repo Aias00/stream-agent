@@ -67,6 +67,15 @@ class WorkItemsHttpTest {
   ok("POST",path+"/transitions","end",Map.of("expected_revision",revision(path),"action","END","reason","backend accepted"));assertEquals("ENDED",ok("GET",path,null,null).path("status").asText());
   assertEquals(200,call("GET","/api/v1/tasks/"+task+"/result",key,"family:A","Alice",null,null).statusCode());assertEquals(baseline+2,CALLS.get());
  }
+ @Test void recoveryEndpointReportsTechnicalWaitWithoutDispatchOrHumanAttention()throws Exception {
+  int before=CALLS.get();var item=ok("POST","/api/v1/work-items","recovery-http",Map.of("goal","recover execution"));String path="/api/v1/work-items/"+item.path("id").asText();
+  var body=Map.of("expected_revision",revision(path),"status","RECOVERING","error_code","MODEL_UPSTREAM_ERROR","retry_at",System.currentTimeMillis()+60000,"attempt_count",1);
+  var receipt=ok("POST",path+"/recovery","recovery-state",body);assertEquals(receipt,ok("POST",path+"/recovery","recovery-state",body));
+  var view=ok("GET",path,null,null);assertEquals("RECOVERING",view.path("stage").asText());assertEquals(0,view.path("attention").size());assertEquals(before,CALLS.get());
+  assertEquals(404,call("GET",path,key,"family:B","Alice",null,null).statusCode());
+  ok("POST",path+"/recovery","clear-recovery",Map.of("expected_revision",revision(path),"status","RESOLVED","error_code","NONE","retry_at",0,"attempt_count",1));
+  assertEquals("IDLE",ok("GET",path,null,null).path("stage").asText());
+ }
  @Test void scheduledFollowUpCreatesInputWithoutModelAndCancellationIsIdempotent()throws Exception {
   int before=CALLS.get();var item=ok("POST","/api/v1/work-items","timer-work",Map.of("goal","wait for a business event"));String path="/api/v1/work-items/"+item.path("id").asText();
   var input=ok("POST",path+"/inputs","timer-root",Map.of("expected_revision",revision(path),"text","initial request"));

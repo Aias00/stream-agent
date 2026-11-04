@@ -197,7 +197,7 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(agent['maxOutputTokens'],profile['maxOutputTokens'])
         self.assertLess(profile['generationSeconds'],capability['deadlineSeconds'])
 
-
+    def test_auth_failure_blocks_without_manufacturing_a_review(self):
         original=self.api.request
         self.api.failed=True
         def request(method,path,body=None,key=None):
@@ -207,18 +207,19 @@ class BatchTest(unittest.TestCase):
         self.api.request=request
         with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=plan(1,1)):
             self.advance();document=self.advance()
-        self.assertEqual(1,self.api.calls);self.assertFalse(document['all_parts_passed'])
+        self.assertEqual(1,self.api.calls);self.assertIsNone(document)
+        self.assertEqual('RECOVERY_BLOCKED',self.store.db.execute('SELECT state FROM review_nodes').fetchone()['state'])
 
-    def test_execution_failure_retries_once_and_preserves_all_usage(self):
+    def test_execution_failure_has_bounded_delayed_retries_and_preserves_all_usage(self):
         self.api.failed=True
         with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=plan(1,1)):self.advance()
-        with patch('batched_review.time.time',side_effect=range(2000000000,2000100000,61)):
-            doc=self.complete()
-        self.assertFalse(doc['all_parts_passed'])
-        self.assertEqual(2,self.api.calls)
+        with patch('batched_review.time.time',side_effect=range(2000000000,2001000000,2000)):
+            for _ in range(20):doc=self.advance()
+        self.assertIsNone(doc)
+        self.assertEqual(5,self.api.calls)
         rows=triage.status(self.store,self.api)
-        self.assertEqual(2,rows[0]['review_usage']['tasks']);self.assertEqual(10,rows[0]['review_usage']['total_tokens'])
-        self.assertEqual(10,rows[0]['item_usage']['total_tokens'])
+        self.assertEqual(5,rows[0]['review_usage']['tasks']);self.assertEqual(25,rows[0]['review_usage']['total_tokens'])
+        self.assertEqual(25,rows[0]['item_usage']['total_tokens'])
     def test_final_review_approves_only_after_complete_partition_ledger(self):
         from reviews import Publisher
         with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=plan()):self.advance()

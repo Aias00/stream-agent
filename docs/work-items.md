@@ -121,3 +121,11 @@ Idempotency-Key: schedule-check-1
 GET 工作项新增 `wakeups` 元数据；没有其他待处理输入时，等待预约显示 WAITING_EVENT，达到续办限制显示 BLOCKED。应用/身份暂时停用会保存原因、延后复查；到期唤醒不绕过后来派发时的撤权和准入检查。等待期间不占模型执行槽，也不持续生成 token。Worker 扫描默认 1000ms，通过 `AGENT_API_WORK_WAKEUP_SCAN_MS` 配置。
 
 结果修复与验证边界见 [Agent Autoloop 参考改造](agent-autoloop-adoption.md)。
+
+## 技术恢复与业务等待分离
+
+`POST /{id}/recovery` 记录受信业务后端的恢复状态：`RECOVERING / BLOCKED / RESOLVED`、有限错误分类、下次重试时间（毫秒）、尝试次数。要求 `work:write`、幂等键和 `expected_revision`。恢复状态持久保存并进入 WorkItem 视图；它不调用模型、不授予工具权限、不创建或回答人工 attention。真实人工待办优先展示；工作停止、到期和活动 Run 状态仍以原状态机为准。未解决的技术恢复阻止 END；STOP 取消执行并清除恢复状态。
+
+`POST /{id}/inputs/{input}/retry` 为最后一次失败 Task 创建一个带 lineage 的后继输入，保留旧 Task 和执行历史；请求仅含 `expected_revision`，要求 `work:write` 和幂等键，后续 `/execute` 仍单独校验 `work:execute`、Task 权限、发布版本、配额及截止时间。只允许失败终态，拒绝活动执行、已有后继输入、真实人工待办、已完成写操作或结果未知的工具操作，避免重放外部副作用。创建恢复输入本身不会调用模型。技术恢复计划由接入方的持久调度推进，中台不会因收到 recovery 元数据自动执行。
+
+参考 OpenSuperAgent 的 Task/Run 分层、持久 Inbox 和恢复输入；保留本工程多租户、CAS、lineage、租约、fencing 以及显式授权边界，不引入它的单实例锁或任意 shell 执行。

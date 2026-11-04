@@ -26,6 +26,7 @@ if __name__ == "__main__":
 
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
 ROOT = "/api/v1/work-items"
+PARTITIONED_REVIEW_VERSIONS=frozenset({"5","6","7","8"})
 MAX_EVENTS = 4096
 MAX_ITEMS = 128
 
@@ -519,7 +520,7 @@ class Processor:
         except RemoteError as error:
             if error.code == "WORK_REVISION_CONFLICT":
                 # Known rejection: no receipt was committed. Preserve intent/key, refresh only CAS.
-                work_path = path.split("/inputs")[0].split("/reports")[0].split("/attention")[0].split("/transitions")[0].split("/wakeups")[0]
+                work_path = path.split("/recovery")[0].split("/inputs")[0].split("/reports")[0].split("/attention")[0].split("/transitions")[0].split("/wakeups")[0]
                 body["expected_revision"] = self.api.request("GET", work_path)["revision"]
                 with self.store.db:
                     self.store.db.execute("UPDATE operations SET body=? WHERE op_key=?", (encoded(body), key))
@@ -530,7 +531,7 @@ class Processor:
 
     def process(self):
         outcomes = []
-        if self.version in ('5','6','7','8'):
+        if self.version in PARTITIONED_REVIEW_VERSIONS:
             import context_lifecycle,review_history,merged_lifecycle
             merged_pairs=merged_lifecycle.maintain(self)
             context_lifecycle.maintain(self)
@@ -555,7 +556,7 @@ class Processor:
 
     def one(self, row):
         item = f"{row['repo']}#{row['number']}"
-        if self.version in ('5','6','7','8') and row['kind']=='PR':
+        if self.version in PARTITIONED_REVIEW_VERSIONS and row['kind']=='PR':
             import merged_lifecycle
             if merged_lifecycle.merged(self.store,row['repo'],row['number']):
                 return {'item':item,'state':'MERGE_CLEANUP_PENDING'}
@@ -567,10 +568,11 @@ class Processor:
             work_id = created["id"]
             with self.store.db:
                 self.store.db.execute("UPDATE items SET work_id=? WHERE repo=? AND number=?", (work_id, row["repo"], row["number"]))
+        row=dict(row)|{"work_id":work_id}
         path = ROOT + "/" + work_id
         view = self.api.request("GET", path)
         if view["stage"] == "EXPIRED" or view["status"] == "STOPPED":
-            if self.version in ('5','6','7','8') and row['kind']=='PR':
+            if self.version in PARTITIONED_REVIEW_VERSIONS and row['kind']=='PR':
                 import batched_review
                 batched_review.cancel(self,row)
             return {"item": item, "state": "OPERATOR_REQUIRED", "work_id": work_id, "reason": view["stage"]}
@@ -579,7 +581,7 @@ class Processor:
         if view["status"] == "ENDED":
             self.mutation(row["event_key"] + ".resume", path + "/transitions", {"expected_revision": view["revision"], "action": "RESUME", "reason": "New collected repository update"})
             view = self.api.request("GET", path)
-        if self.version in ("5","6","7") and row['kind'] == "PR" and not row['task_id']:
+        if self.version in PARTITIONED_REVIEW_VERSIONS and row['kind'] == "PR" and not row['task_id']:
             import batched_review
             try:
                 document = batched_review.advance(self,row)
@@ -592,6 +594,9 @@ class Processor:
                 self.store.update(row['id'],state='SUPERSEDED')
                 return {'item':item,'state':'REANALYSIS_QUEUED','reason':'HEAD_CHANGED'}
             if document is None:
+                import recovery
+                recovery_state=recovery.partition_state(self,row)
+                if recovery_state:return recovery_state
                 return {'item':item,'state':'RUNNING','work_id':row['work_id'],'review_phase':'PARTITIONS'}
             key=row['event_key']+'.review-evidence'
             previous=self.store.db.execute('SELECT body FROM operations WHERE op_key=?',(key,)).fetchone()
@@ -614,15 +619,21 @@ class Processor:
             refs = self.source_refs(row)
             if refs:
                 task["context_refs"] = refs
+            import recovery
+            task=recovery.freeze_task(self.store,row,task)
             # The POST may commit even if its response is lost. Persist the boundary first;
             # such an input must never be coalesced or switched to a new capability version.
             self.store.update(row["id"], state="DISPATCHING")
             dispatched = self.api.request("POST", path + f"/inputs/{input_id}/execute", {"expected_revision": view["revision"], "task": task})
             task_id, attempt = dispatched["task"]["id"], dispatched["attempt_id"]
             self.store.update(row["id"], task_id=task_id, attempt_id=attempt, state="RUNNING")
+        row=dict(row)|{"task_id":task_id,"attempt_id":attempt,"input_id":input_id}
         task = self.api.request("GET", "/api/v1/tasks/" + task_id)
         if task["status"] in ("QUEUED", "RUNNING"):
             return {"item": item, "state": "RUNNING", "task_id": task_id, "work_id": work_id}
+        if not row['report_body'] and task['status']=='FAILED':
+            import recovery
+            return recovery.root(self,row,task)
         report_body = json.loads(row["report_body"]) if row["report_body"] else None
         result = json.loads(row["result"]) if row["result"] else None
         if not report_body:
@@ -632,10 +643,14 @@ class Processor:
                     if response.get("validation") != "VALIDATED":
                         raise ValueError("Result is not schema validated")
                     result = validate_result(response.get("data"))
+                    import recovery
+                    recovery.remember(self,row)
+                    recovery.clear(self,row)
                     kind = "WAITING_INPUT" if result["decision"] == "NEEDS_INPUT" else "READY"
                     summary = result["question"] if kind == "WAITING_INPUT" else "Validated triage result for "+item+"; full review retained in the task result and business record."
                 except ValueError:
-                    result, kind, summary = None, "FAILED", "Business validation of triage result failed; inspect task output before retrying."
+                    import recovery
+                    return recovery.root(self,row,{"status":"COMPLETED","error":"RESULT_SCHEMA_INVALID"})
             else:
                 kind, summary = "FAILED", f"Execution ended {task['status']}; no validated recommendation."
             view = self.api.request("GET", path)
@@ -700,6 +715,8 @@ def event_task_ids(store, event_id):
     tasks={r['task_id'] for r in store.db.execute('SELECT task_id FROM events WHERE id=?',(event_id,)) if r['task_id']}
     if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='review_node_attempts' AND type='table'").fetchone():
         tasks.update(r['task_id'] for r in store.db.execute('SELECT task_id FROM review_node_attempts WHERE event_id=?',(event_id,)))
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='event_execution_attempts' AND type='table'").fetchone():
+        tasks.update(r['task_id'] for r in store.db.execute('SELECT task_id FROM event_execution_attempts WHERE event_id=?',(event_id,)))
     return tasks
 
 
@@ -734,6 +751,9 @@ def status(store, api=None):
             with store.db:
                 store.db.execute("INSERT OR REPLACE INTO task_usage VALUES(?,?)", (task_id, encoded(value)))
     diagnostics = {r["event_id"]: {"code": r["code"], "checked_at": r["checked_at"]} for r in store.db.execute("SELECT * FROM event_diagnostics")} if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_diagnostics'").fetchone() else {}
+    recoveries={}
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='event_recovery' AND type='table'").fetchone():
+        recoveries={r['event_id']:{k:r[k] for k in ('status','error_code','retry_at','attempt')} for r in store.db.execute('SELECT * FROM event_recovery')}
     merged_pairs=set()
     if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_pr_lifecycle'").fetchone():
         merged_pairs={(r['repo'],r['number']) for r in store.db.execute('SELECT repo,number FROM github_pr_lifecycle WHERE merged=1')}
@@ -757,10 +777,12 @@ def status(store, api=None):
             if r['event_id'] in reviews:reviews[r['event_id']]['policy']=policies[r['event_id']]
     executions={}
     if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_nodes'").fetchone():
-        for node in store.db.execute('SELECT event_id,node,level,task_id,state,result,reused_from FROM review_nodes ORDER BY level,node'):
+        columns={r['name'] for r in store.db.execute('PRAGMA table_info(review_nodes)')}
+        extra=',retry,retry_at,failure_code' if 'failure_code' in columns else ''
+        for node in store.db.execute('SELECT event_id,node,level,task_id,state,result,reused_from'+extra+' FROM review_nodes ORDER BY level,node'):
             value=executions.setdefault(node['event_id'],{'total':0,'completed':0,'tasks':[]})
             value['total']+=1;value['completed']+=int(node['state']=='DONE')
-            value['tasks'].append({k:node[k] for k in ('node','level','task_id','state','reused_from')} | {'verdict':json.loads(node['result']).get('review_verdict') if node['result'] else None})
+            value['tasks'].append({k:node[k] for k in ('node','level','task_id','state','reused_from')} | ({k:node[k] for k in ('retry','retry_at','failure_code')} if extra else {}) | {'verdict':json.loads(node['result']).get('review_verdict') if node['result'] else None})
     groups = {}
     for row in rows:
         groups.setdefault((row["repo"], row["number"]), set())
@@ -769,7 +791,7 @@ def status(store, api=None):
     import review_history
     return [dict(row) | {"merged":(row["repo"],row["number"]) in merged_pairs, "evidence_expired_at":review_history.expired(store,row["id"]), "result": json.loads(row["result"]) if row["result"] else None,
                          "usage": cached.get(row["task_id"]),
-                         "review_execution": executions.get(row["id"]),
+                         "review_execution": executions.get(row["id"]), "recovery":recoveries.get(row["id"]),
                          "review_usage": aggregate_usage(event_tasks[row["id"]],cached) if row["id"] in executions else None,
                          "item_usage": totals[(row["repo"], row["number"])],
                          "review": reviews.get(row["id"]), "review_policy": policies.get(row["id"]), "diagnostic": diagnostics.get(row["id"]),

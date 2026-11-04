@@ -98,7 +98,7 @@ class RecoveryTest(unittest.TestCase):
     def test_automatic_review_runs_only_after_successful_report_commit(self):
         with tempfile.TemporaryDirectory() as directory,contextlib.closing(triage.Store(Path(directory)/'db')) as store:
             store.enqueue({'repository':'example/project','number':12,'kind':'PR','state':'open','title':'Change','head_sha':'a'*40})
-            store.update(1,input_id='input',task_id='task',state='RUNNING')
+            store.update(1,input_id='input',task_id='task',attempt_id='attempt',state='RUNNING')
             with store.db:store.db.execute("UPDATE items SET work_id='work'")
             row=store.db.execute('SELECT i.*,e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number').fetchone()
             result={'summary':'Review','category':'BUG','priority':'P2','decision':'RECOMMENDATION','question':'','reply_draft':'','evidence':['Patch'],'next_steps':['Inspect']}
