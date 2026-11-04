@@ -6,6 +6,8 @@
 
 ## 当前能力与架构
 
+完整能力清单、总体架构、任务执行与持续工作三张图，以及已实现/配置启用/待增强的边界，见[Agent 中台能力总览](docs/platform-capabilities.md)（2026-11-04 更新）。
+
 多任务的上下文、输出和重连游标隔离，以及共享插件的并发要求，见[并发隔离与回归](docs/concurrency-isolation.md)。
 
 应用 API 支持[业务租户与用户分层配额](docs/application-business-tenants.md)：受信后端声明通用身份，任务、流重放及工作流派生保持同一归属，应用总配额之下分别控制排队、执行、请求和 Token。Food 已有按家庭及用户适配的代码；启用需协调升级中台与 Food。

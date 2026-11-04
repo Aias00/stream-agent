@@ -1,6 +1,6 @@
 # 实时语音文字 Agent 架构方案
 
-V53 增加[应用后端委派与连接登记](application-delegations.md)：按应用固定用户声明及授权范围，执行 / 人工回复复核失效；连接仅引用部署目录，尚未增加业务 HTTP / 写入适配器。V54 增加[应用内业务租户](application-business-tenants.md)，后续源码增加 V55 [模型共享容量](model-capacity.md)、V56 [会话摘要](conversation-summaries.md)与 V57 [知识索引版本](knowledge-indexing.md)。最近确认运行实例仍为 V54，本轮未重启或迁移服务。能力实现和部署启用分别记录；当前部署及开关以[README 的部署状态](../README.md#标准应用-api-接入)和[最近部署验收](validation.md#2026-10-28-v54-与-food-业务租户接入部署)为准。
+当前能力与三张总体图见[Agent 中台能力总览](platform-capabilities.md)（2026-11-04）。本文保留角色和内部协议设计；第 3–9 节含目标方案，不应当作已发布接口。V68 已增加工作项技术恢复，V69 扩展报告存储；近期已补 Langfuse 任务名称及任务级输入输出引用。部署开关和历史验收分别以专项文档与[验收记录](validation.md)为准，不能以本文早期 V54 快照判断当前版本。
 
 ## 1. 目标与设计依据
 

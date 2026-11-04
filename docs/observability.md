@@ -2,6 +2,10 @@
 
 AI 专用观测包括逐次 Provider 请求的 generation、Agent / tool / retriever 类型和可选正文脱敏；应用 API 另已关联受理、排队、输出持久化、SSE 订阅与可选业务 ACK，通过 OTLP 接入 Langfuse。完整任务 metadata、各交付边界、配置和验收限制见 [Langfuse 接入](langfuse.md#应用任务的工程内追踪契约)。
 
+## 任务名称与输入输出
+
+2026-11-04：Langfuse v4 events_only 的运行 Observation 已适配显式业务任务名；`agent.operation.name=agent.run` 保留固定阶段标识，指标 operation 不变。任务级 Input/Output 是引用与持久结果状态，模型 generation 正文仍默认关闭。开启需提供 `AiContentSanitizer` 并配置 `redacted`；长正文有省略上限，不代表完整原文归档。具体字段及边界见[Langfuse](langfuse.md#任务名称和输入输出展示)。已知用量、缺失用量、估算成本和实际费用必须区分；未提交的核算实现不计入已发布能力。全局能力边界见[中台总览](platform-capabilities.md)。
+
 ## Worker 领取唤醒
 
 `agent_worker_wakeup_total{source="local|redis",outcome="..."}` 来自 `WorkerNotifications` 的 `agent.worker.wakeup` counter。`local/received` 表示本进程提交或名额释放产生提示，不保证本机有 Worker、已领取或已经开始执行；`local/signal_error` 表示本地通知回调失败。Redis 的 `published/received/subscribed` 分别表示发布完成、收到合法 ready 提示和订阅建立；`publish_error/subscription_error/dropped` 记录故障或有界发布器拒绝。它们都不是业务任务计数，不应相加当作吞吐量。
