@@ -148,6 +148,7 @@ def main():
     parser.add_argument("--resource-source", action="append", type=triage.resource_source, default=[], help="Repository-to-platform-source binding, e.g. apache/shenyu=source-1")
     parser.add_argument("--capability", default="repo.triage")
     parser.add_argument("--version", default="1")
+    parser.add_argument("--followup-ci-seconds", type=int, default=0, help="Opt-in persistent pending-CI followups; 0 disables, otherwise 60..86400 seconds, v4/v5 only")
     parser.add_argument("--once", action="store_true", help="Run due jobs once, for cron/systemd timers")
     parser.add_argument("--publish-reviews", action="store_true", help="Publish validated PR results as GitHub COMMENT reviews (requires write permission)")
     parser.add_argument("--source-cache", action="append", type=lambda value: __import__("sources").binding(value), default=[])
@@ -164,6 +165,8 @@ def main():
     triage.load_environment(args.env_file)
     if min(args.collect_interval, args.process_interval, args.job_timeout) < 1:
         parser.error("Intervals and timeout must be positive seconds")
+    if args.followup_ci_seconds and (not 60 <= args.followup_ci_seconds <= 86400 or args.version not in ("4", "5")):
+        parser.error("CI followups require v4/v5 and delay 60..86400 seconds")
     database = str(Path(args.db).expanduser().absolute())
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -199,6 +202,8 @@ def main():
         for repo in dict.fromkeys(args.repo):
             jobs.append(("issues:new:"+repo,args.collect_interval,
                          base+["collect-new-issues","--repo",repo,"--max-pages",str(args.max_pages),"--lookback-hours",str(args.new_issue_lookback_hours)]))
+        if args.followup_ci_seconds:
+            jobs.append(("followups:ci", args.process_interval, base + ["followups", "--delay-seconds", str(args.followup_ci_seconds)]))
         jobs.append(("usage:sync", 60, base + ["sync-usage", "--limit", "32"]))
         while not stop.is_set():
             outcome = tick(schedule, jobs, stop, args.job_timeout)

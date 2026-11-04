@@ -43,6 +43,17 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(60,usage_jobs[0][1])
         self.assertEqual(["sync-usage","--limit","32"],usage_jobs[0][2][-3:])
 
+    def test_ci_followups_are_explicit_and_keep_original_collection_jobs(self):
+        jobs=[]
+        api=SimpleNamespace(origin="https://agent.test",headers={"X-Agent-Tenant":"team","X-Agent-Subject":"bot"})
+        with tempfile.TemporaryDirectory() as directory:
+            argv=["scheduler.py","--db",str(Path(directory)/"inbox.sqlite"),"--repo","apache/shenyu","--version","5","--followup-ci-seconds","300","--once"]
+            with patch.object(sys,"argv",argv),patch.object(m.triage,"api_from_env",return_value=api),patch.object(m,"tick",side_effect=lambda s,j,*_:jobs.extend(j) or 0):
+                self.assertEqual(0,m.main())
+        followup=[j for j in jobs if j[0]=="followups:ci"]
+        self.assertEqual(1,len(followup));self.assertEqual(["followups","--delay-seconds","300"],followup[0][2][-3:])
+        self.assertTrue(any(j[0].startswith("issues:new:") for j in jobs))
+
     def test_schedule_survives_restart_and_does_not_replay_missed_ticks(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "inbox.sqlite"

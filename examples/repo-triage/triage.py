@@ -323,7 +323,7 @@ class Store:
     def enqueue(self, snapshot, event_key=None, input_id=None, source=None):
         snapshot = validate_snapshot(snapshot)
         source = source or ("HUMAN" if input_id else "GITHUB")
-        if source not in ("GITHUB", "HUMAN", "OPERATOR"):
+        if source not in ("GITHUB", "HUMAN", "OPERATOR", "WAKEUP"):
             raise ValueError("Invalid input source")
         repo, number, kind = snapshot["repository"], snapshot["number"], snapshot["kind"]
         with self.db:
@@ -336,7 +336,7 @@ class Store:
                     if prior["digest"] != digest(snapshot):
                         raise ValueError("Event identity reused with changed payload")
                     return False
-            last = self.db.execute("SELECT digest,payload FROM events WHERE repo=? AND number=? AND source='GITHUB' ORDER BY id DESC LIMIT 1", (repo, number)).fetchone()
+            last = self.db.execute("SELECT digest,payload FROM events WHERE repo=? AND number=? AND source IN ('GITHUB','WAKEUP') ORDER BY id DESC LIMIT 1", (repo, number)).fetchone()
             if not event_key and last:
                 previous = json.loads(last["payload"])
                 # Modification time alone is not new evidence, including our own Review delivery.
@@ -376,7 +376,7 @@ class Store:
             if json.loads(previous["payload"]).get("analysis_request") != reason:
                 raise ValueError("Analysis command key conflicts with earlier reason")
             return {"state": "ACCEPTED", "event": event_key, "replayed": True}
-        current = self.db.execute("SELECT payload FROM events WHERE repo=? AND number=? AND source='GITHUB' ORDER BY id DESC LIMIT 1", (repo, number)).fetchone()
+        current = self.db.execute("SELECT payload FROM events WHERE repo=? AND number=? AND source IN ('GITHUB','WAKEUP') ORDER BY id DESC LIMIT 1", (repo, number)).fetchone()
         if not current:
             raise ValueError("No collected repository snapshot; collect first")
         payload = json.loads(current["payload"])
@@ -496,7 +496,7 @@ class Processor:
         except RemoteError as error:
             if error.code == "WORK_REVISION_CONFLICT":
                 # Known rejection: no receipt was committed. Preserve intent/key, refresh only CAS.
-                work_path = path.split("/inputs")[0].split("/reports")[0].split("/attention")[0].split("/transitions")[0]
+                work_path = path.split("/inputs")[0].split("/reports")[0].split("/attention")[0].split("/transitions")[0].split("/wakeups")[0]
                 body["expected_revision"] = self.api.request("GET", work_path)["revision"]
                 with self.store.db:
                     self.store.db.execute("UPDATE operations SET body=? WHERE op_key=?", (encoded(body), key))
@@ -812,6 +812,7 @@ def main():
     reanalyze.add_argument("--number", type=int, required=True)
     reanalyze.add_argument("--key", required=True)
     reanalyze.add_argument("--reason", required=True)
+    sub.add_parser("followups", help="Refresh pending-CI PR evidence through persistent WorkItem wakeups").add_argument("--delay-seconds", type=int, choices=range(60,86401), default=300)
     process = sub.add_parser("process")
     process.add_argument("--publish-reviews", action="store_true", help="Automatically submit validated PR recommendations after the business report commits")
     process.add_argument("--coalesce-pending", action="store_true", help="Supersede older unexecuted GitHub snapshots; preserve history and human commands")
@@ -902,7 +903,11 @@ def main():
                 import reviews
                 publisher = reviews.Publisher(store, reviews.github_from_env(), refresh_on_change=True)
             processor = Processor(store, api, cap, version, sources, caches, args.coalesce_pending if args.command == "process" else False, publisher)
-            result = processor.process() if args.command == "process" else processor.operator(args.repo, args.number, args.command, args.text, args.key)
+            if args.command == "followups":
+                import followups, reviews
+                result = followups.maintain(processor, GitHub(reviews.github_from_env(), ignored_reviews=ignored_review_ids(store)), args.delay_seconds)
+            else:
+                result = processor.process() if args.command == "process" else processor.operator(args.repo, args.number, args.command, args.text, args.key)
             print(encoded(result))
             if isinstance(result, list) and any(x["state"] in ("RETRY_REQUIRED", "OPERATOR_REQUIRED") for x in result):
                 return 2

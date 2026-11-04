@@ -382,3 +382,5 @@ PR / Issue 审阅业务页面已独立部署在 [Review Desk](https://agent.aias
 持久预约复查、事件谱系与结果回执修复见 [Agent Autoloop 参考改造](docs/agent-autoloop-adoption.md)。
 
 端到端业务链路与职责划分见 [PR / Issue Agent 完整业务流程图](docs/repo-triage-business-flow.md)。
+
+CI 持久预约接入见 [业务适配器说明](examples/repo-triage/README.md#持久-ci-预约复查)；近期真实执行、修复效果与统计边界见 [执行审查记录](docs/repo-triage-execution-audit-2026-11-03.md)。
