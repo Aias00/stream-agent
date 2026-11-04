@@ -131,7 +131,7 @@ flowchart TD
 
 ## 仍需增强和验收的内容
 
-按优先级、实现差距和建议验收整理的完整分析见[中台定位与能力缺口](platform-gap-analysis.md)。尤其需要补齐 WorkItem 到 v2/v3 的执行覆盖、SDK、结果与动作治理，以及观测和目标环境验证。
+按优先级、实现差距和建议验收整理的完整分析见[中台定位与能力缺口](platform-gap-analysis.md)。当前交付主线按[六工作包](conversation-platform-work-packages.md)推进应用持久会话与显式语音配置，再做流式 ASR 和受控业务连接；这些新增能力尚未实现。WorkItem 到 v2/v3 的覆盖保留为独立增强，不是首期前置。
 
 | 事项 | 当前结论 |
 |---|---|

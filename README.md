@@ -4,7 +4,7 @@
 
 提供标准接入、统一执行、可靠流式交付及多租户治理，支持单 Agent、工作流和多 Agent 协作。Food、面试应用、PR / Issue 审阅等业务通过独立后端接入，共用模型、工具和知识库；持久工作项支持后续输入、人工回答与受控续办。
 
-[快速启动](#快速启动) · [业务流程](#业务如何接入) · [能力总览](docs/platform-capabilities.md) · [建设重点](docs/platform-gap-analysis.md) · [接入协议](docs/application-api.md) · [PR 审阅示例](examples/repo-triage/README.md)
+[快速启动](#快速启动) · [业务流程](#业务如何接入) · [能力总览](docs/platform-capabilities.md) · [建设重点](docs/conversation-platform-work-packages.md) · [接入协议](docs/application-api.md) · [PR 审阅示例](examples/repo-triage/README.md)
 
 ![Stream Agent 浏览器工作空间](docs/images/frontend-workspace.png)
 
