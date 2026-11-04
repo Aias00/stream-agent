@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "stream-agent Persistent Work API",
-    "version": "1.0.0",
-    "description": "Experimental P1 explicit coordination; default off. HTTPS and existing transport policy apply. No implicit model execution or business approval."
+    "version": "1.1.0",
+    "description": "Persistent work coordination, bounded lineage and durable wakeups. Default off. Wakeups produce inputs only; execution and business acceptance remain explicit."
   },
   "paths": {
     "/api/v1/work-items": {
@@ -1270,6 +1270,274 @@
           }
         }
       }
+    },
+    "/api/v1/work-items/{id}/wakeups": {
+      "post": {
+        "summary": "Schedule or replace a durable follow-up",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:write"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON projection or persistent command receipt. See work-items.md for returned fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expected_revision",
+                  "key",
+                  "source_input_id",
+                  "due_at",
+                  "about"
+                ],
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "key": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+                  },
+                  "source_input_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "due_at": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991,
+                    "description": "UTC Unix milliseconds, strictly in the future and before the WorkItem deadline."
+                  },
+                  "about": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/work-items/{id}/wakeups/{wakeupKey}/cancel": {
+      "post": {
+        "summary": "Cancel the current scheduled wakeup without cancelling an already delivered input",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scopes": [
+          "work:write"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "wakeupKey",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Must be supplied as a pair; exact case-sensitive business identity."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON projection or persistent command receipt. See work-items.md for returned fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or identity"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Missing authority"
+          },
+          "404": {
+            "description": "Resource outside scope or absent"
+          },
+          "409": {
+            "description": "Revision, idempotency or state conflict"
+          },
+          "429": {
+            "description": "Quota exceeded"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "Task capability or schema validation rejected"
+          },
+          "503": {
+            "description": "Database or admission unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expected_revision",
+                  "reason"
+                ],
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1353,6 +1621,23 @@
           },
           "created_at": {
             "type": "integer"
+          },
+          "lineage_root": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_input_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lineage_depth": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8
           }
         },
         "required": [
@@ -1547,7 +1832,9 @@
               "ROUTING",
               "EXPIRED",
               "ENDED",
-              "STOPPED"
+              "STOPPED",
+              "WAITING_EVENT",
+              "BLOCKED"
             ]
           },
           "inputs": {
@@ -1578,6 +1865,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/History"
+            }
+          },
+          "wakeups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Wakeup"
             }
           }
         },
@@ -1616,6 +1909,62 @@
           "items",
           "next_cursor"
         ]
+      },
+      "Wakeup": {
+        "type": "object",
+        "properties": {
+          "wakeup_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "wakeup_key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "source_input_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "about": {
+            "type": "string"
+          },
+          "due_at": {
+            "type": "integer"
+          },
+          "next_check_at": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "SCHEDULED",
+              "SUPERSEDED",
+              "FIRED",
+              "CANCELLED",
+              "BLOCKED"
+            ]
+          },
+          "input_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "finished_at": {
+            "type": "integer"
+          }
+        }
       }
     }
   }

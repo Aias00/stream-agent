@@ -492,3 +492,16 @@ tests:
       - eval_time: 7m
         alertname: AgentOutputOutboxBacklog
         exp_alerts: []
+  - name: failed wakeups alert while expected policy blocks do not
+    interval: 1m
+    input_series:
+      - series: 'agent_work_wakeup_total{job="stream-agent",instance="worker-a",outcome="failed"}'
+        values: '0+1x8'
+      - series: 'agent_work_wakeup_total{job="stream-agent",instance="worker-b",outcome="blocked"}'
+        values: '0+1x8'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentWorkWakeupFailures
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a}
+            exp_annotations: {summary: "Persistent work wakeups are failing; inspect database and worker health"}

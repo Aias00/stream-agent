@@ -2166,6 +2166,37 @@
           "context_history_expired": {
             "type": "boolean",
             "description": "Original context evidence has passed retention; results and token usage remain available. Re-execution must supply fresh evidence."
+          },
+          "result_repair": {
+            "type": "object",
+            "description": "Optional result-only repair audit; original facts and live task authority remain mandatory. Preview text may differ from the final validated result.",
+            "properties": {
+              "attempts": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2
+              },
+              "status": {
+                "enum": [
+                  "STARTED",
+                  "VALIDATED",
+                  "INVALID",
+                  "FAILED",
+                  "CANCELLED",
+                  "UNKNOWN"
+                ]
+              },
+              "mode": {
+                "enum": [
+                  "NORMALIZE",
+                  "MODEL",
+                  "UNREPAIRABLE"
+                ]
+              },
+              "error_code": {
+                "type": "string"
+              }
+            }
           }
         }
       },

@@ -378,3 +378,5 @@ JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户�
 
 
 PR / Issue 审阅业务页面已独立部署在 [Review Desk](https://agent.aias.eu.org/reviews/)，支持查看分析、实时过程、token 用量和自动提交 Review。它使用独立业务登录，不使用中台管理密钥；部署、鉴权及能力边界见 [审阅业务说明](examples/repo-triage/README.md#审阅业务页面)。
+
+持久预约复查、事件谱系与结果回执修复见 [Agent Autoloop 参考改造](docs/agent-autoloop-adoption.md)。

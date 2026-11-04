@@ -65,7 +65,7 @@ class ApiTaskTracingTest {
         when(work.dispatch(eq(caller),eq("work"),eq("input"),eq(1L),eq(parsed),anyString())).thenAnswer(call->{assertTrue(Thread.currentThread().isVirtual());assertEquals(SERVER_PARENT,call.getArgument(5));return Map.of("attempt_id","attempt");});
         var request=MockServerHttpRequest.post("/api/v1/work-items/work/inputs/input/execute").header("traceparent",HEADER_PARENT).build();
         try {
-            var response=new WorkItemsController(work,access,tasks,transport,database).execute(request,"work","input","{\"expected_revision\":1,\"task\":{}}".getBytes(java.nio.charset.StandardCharsets.UTF_8)).contextWrite(Context.of(ObservationThreadLocalAccessor.KEY,serverObservation())).block(java.time.Duration.ofSeconds(3));
+            var response=new WorkItemsController(work,access,tasks,transport,database,org.mockito.Mockito.mock(org.streamagent.domain.access.WorkWakeups.class)).execute(request,"work","input","{\"expected_revision\":1,\"task\":{}}".getBytes(java.nio.charset.StandardCharsets.UTF_8)).contextWrite(Context.of(ObservationThreadLocalAccessor.KEY,serverObservation())).block(java.time.Duration.ofSeconds(3));
             assertEquals("attempt",response.get("attempt_id"));
         }finally{database.close();}
     }

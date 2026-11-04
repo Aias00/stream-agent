@@ -17,8 +17,8 @@ import java.util.*;
 @ConditionalOnProperty(name={"agent.api.enabled","agent.api.work-items-enabled"},havingValue="true")
 @RequestMapping("/api/v1/work-items")
 public final class WorkItemsController {
-    private final WorkItems work;private final ApiAccess access;private final ApiTasks tasks;private final ApiTransport transport;private final DatabaseTasks database;
-    public WorkItemsController(WorkItems work,ApiAccess access,ApiTasks tasks,ApiTransport transport,DatabaseTasks database){this.work=work;this.access=access;this.tasks=tasks;this.transport=transport;this.database=database;}
+    private final WorkItems work;private final WorkWakeups wakeups;private final ApiAccess access;private final ApiTasks tasks;private final ApiTransport transport;private final DatabaseTasks database;
+    public WorkItemsController(WorkItems work,ApiAccess access,ApiTasks tasks,ApiTransport transport,DatabaseTasks database,WorkWakeups wakeups){this.wakeups=wakeups;this.work=work;this.access=access;this.tasks=tasks;this.transport=transport;this.database=database;}
     @ModelAttribute void headers(ServerHttpResponse response){response.getHeaders().setCacheControl("no-store");response.getHeaders().set("X-Content-Type-Options","nosniff");}
     private String key(ServerHttpRequest request){var values=request.getHeaders().get("Idempotency-Key");if(values==null||values.size()!=1)throw new ApiProblem(400,"INVALID_IDEMPOTENCY_KEY");return values.getFirst();}
     private JsonNode parse(byte[] raw,Set<String> fields){
@@ -59,4 +59,13 @@ public final class WorkItemsController {
     @PostMapping("/{id}/transitions") public Mono<Map<String,Object>> transition(ServerHttpRequest request,@PathVariable String id,@RequestBody byte[] raw){return database.call(()->{
         var caller=transport.authenticate(request,access,"work:write");var body=parse(raw,Set.of("expected_revision","action","reason"));return work.transition(caller,id,key(request),revision(body),text(body,"action"),text(body,"reason"));
     });}
+    @PostMapping("/{id}/wakeups") public Mono<Map<String,Object>> schedule(ServerHttpRequest request,@PathVariable String id,@RequestBody byte[] raw){return database.call(()->{
+        var caller=transport.authenticate(request,access,"work:write");var body=parse(raw,Set.of("expected_revision","key","source_input_id","due_at","about"));
+        return wakeups.schedule(caller,id,key(request),revision(body),text(body,"key"),text(body,"source_input_id"),positive(body,"due_at"),text(body,"about"));
+    });}
+    @PostMapping("/{id}/wakeups/{wakeupKey}/cancel") public Mono<Map<String,Object>> cancelWakeup(ServerHttpRequest request,@PathVariable String id,@PathVariable String wakeupKey,@RequestBody byte[] raw){return database.call(()->{
+        var caller=transport.authenticate(request,access,"work:write");var body=parse(raw,Set.of("expected_revision","reason"));
+        return wakeups.cancel(caller,id,key(request),revision(body),wakeupKey,text(body,"reason"));
+    });}
+
 }

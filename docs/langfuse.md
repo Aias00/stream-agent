@@ -254,7 +254,7 @@ prometheus --config.file=deploy/observability/prometheus-host.yml \
   --storage.tsdb.retention.time=7d --storage.tsdb.retention.size=512MB
 ```
 
-本机已通过独立 `org.streamagent.prometheus` launchd 服务运行，配置和数据位于用户 Application Support 的 `stream-agent/prometheus`，入口 `http://127.0.0.1:9095`。已加载 21 条规则，包含 Collector 抓取不可用、队列超过 70%、入队失败、导出停滞、模型首正文 P95 超过 20 秒和新发生的缺失 usage。告警可在本机 Prometheus 的 Alerts 页面查看；没有配置外部 Alertmanager 或消息接收人，不会自动发送邮件或聊天消息。
+本机已通过独立 `org.streamagent.prometheus` launchd 服务运行，配置和数据位于用户 Application Support 的 `stream-agent/prometheus`，入口 `http://127.0.0.1:9095`。已加载 23 条规则，包含 Collector 抓取不可用、队列超过 70%、入队失败、导出停滞、模型首正文 P95 超过 20 秒和新发生的缺失 usage。告警可在本机 Prometheus 的 Alerts 页面查看；没有配置外部 Alertmanager 或消息接收人，不会自动发送邮件或聊天消息。
 
 规则验证：
 
@@ -277,3 +277,10 @@ python3 deploy/observability/verify_queue.py \
 模型请求新增只记录时间的 metadata：`response_headers_ms`、`response_first_frame_ms`、`response_first_text_ms`；Prometheus 对应 `agent_model_response_latency_seconds_{bucket,count,sum}`，标签 `stage=headers|first_frame|first_text`。每次请求每个边界最多记录一次，空文本、仅工具输出及未发生的边界不伪造首正文样本。时间从请求观测开始计，采用单调时钟；首帧指解码出的完整 SSE 帧，不是 TCP 首字节，也不是客户端收到正文。
 
 先看响应头是否迟到，再看首帧与首正文之间的间隔；首正文之后继续使用 `first_text_to_commit` 和 SSE Publisher 交付指标检查中台写入与下游交付。2026-11-03 对 Issue #8174 的实际恢复调用分别约为 3.51、4.45、15.49 秒，说明上游已开始发帧后，正文仍需等待。它是单次样本，不证明整体 P95 已改善，也没有调整 free 路由分组或启用付费模型。
+
+
+## 结果修复与预约复查观测
+
+V67 的结果修复使用 `agent.result.repair` span，模型子调用带 `model_purpose=result_repair`。候选原文仅存在受控数据库，不加入 Trace metadata；`repair.mode / repair.attempt / repair.status` 区分规范化、模型修复和拒绝。业务 Task 的既有完成/失败及用量事实仍是依据。
+
+`agent_work_wakeup_total{outcome=fired|blocked|failed}` 记录到期处理；预期的身份/期限/深度阻塞和数据库等运行失败分开统计。成功的 `task work-wakeup-maintenance.scan` wrapper 进入维护降噪规则，显式执行观测仍保留。新增 `AgentWorkWakeupFailures` 与 `AgentResultRepairFailed` 告警，详见 [参考改造](agent-autoloop-adoption.md)。

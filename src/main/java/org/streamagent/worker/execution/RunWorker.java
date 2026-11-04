@@ -25,6 +25,7 @@ import static org.streamagent.infrastructure.observability.WorkerObservations.St
 public class RunWorker implements org.springframework.context.SmartLifecycle {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RunWorker.class);
     private final ModelBudget modelBudget;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private StructuredResultRepair resultRepair;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.infrastructure.observability.WorkerObservations observations;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.infrastructure.observability.FirstOutputTelemetry firstOutputTelemetry;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private TaskTelemetry taskTelemetry;
@@ -519,11 +520,14 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                     generationRemaining(generationDeadline);
                 }while(more);
                 if(answer.isEmpty())throw new IllegalStateException("empty answer");
-                if(processorScope!=null)processorScope.accept(answer.toString());
+                String finalCandidate=answer.toString();
+                if(resultRepair!=null && runtime instanceof NativeAgentRuntime)finalCandidate=resultRepair.repair(run,executionContext,published,finalCandidate,budget);
+                final String finalAnswer=finalCandidate;
+                if(processorScope!=null)processorScope.accept(finalAnswer);
                 executionContext.checkActive();
                 budget.finish();
                 measure(observations,COMPLETE,()->{
-                    var state=persist(work,"agent.task.complete",()->store.complete(run,answer.toString()));
+                    var state=persist(work,"agent.task.complete",()->store.complete(run,finalAnswer));
                     if(state!=null && state.epochMatches() && "INVALID".equals(state.resultValidation()))try{execution.error("result_validation_failed");}catch(RuntimeException ignored){}
                     return null;
                 });

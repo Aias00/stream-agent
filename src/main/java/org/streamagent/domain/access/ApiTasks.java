@@ -322,6 +322,13 @@ public class ApiTasks {
         boolean expired="TASK_DEADLINE_EXCEEDED".equals(row.get("error_code"));
         String state=switch(run){case "CREATED"->"QUEUED";case "RUNNING"->"RUNNING";case "COMPLETED"->validation.equals("VALIDATED")?"COMPLETED":"FAILED";case "CANCELLED"->expired?"EXPIRED":"CANCELLED";default->"FAILED";};
         var result=new LinkedHashMap<String,Object>();result.put("id",taskId);result.put("status",state);result.put("capability_id",row.get("capability_id"));result.put("capability_version",row.get("capability_version"));
+        var repairs=db.queryForList("SELECT mode,status,error_code,attempt_no,execution_epoch FROM agent_result_repair WHERE run_id=? ORDER BY execution_epoch DESC,attempt_no DESC LIMIT 2",row.get("run_id"));
+        if(!repairs.isEmpty()) {
+            var repair=new LinkedHashMap<String,Object>();repair.put("attempts",repairs.size());
+            repair.put("status","STARTED".equals(repairs.getFirst().get("status")) && !"RUNNING".equals(run)?"UNKNOWN":repairs.getFirst().get("status"));
+            repair.put("mode",repairs.getFirst().get("mode"));if(repairs.getFirst().get("error_code")!=null)repair.put("error_code",repairs.getFirst().get("error_code"));
+            result.put("result_repair",repair);
+        }
         result.put("context_history_expired",row.get("context_history_expired_at") instanceof Number expiredAt && expiredAt.longValue()>0);
         result.put("created_at",row.get("created_at"));result.put("deadline",row.get("deadline"));result.put("business_reference",access.decode((String)row.get("business_reference_json"),JsonNode.class));
         result.put("result_status",validation);result.put("error",state.equals("EXPIRED")?"TASK_DEADLINE_EXCEEDED":row.get("error_code")!=null?row.get("error_code"):state.equals("FAILED")?"EXECUTION_FAILED":null);

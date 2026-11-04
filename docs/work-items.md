@@ -2,7 +2,7 @@
 
 这是持续 Agent 路线 P1 的后端显式协调实现。WorkItem 保存业务目标和续办状态，Input 保存持久输入及唯一当前归属，Attempt 关联既有 Task/Run，Report 表达执行后的业务判断，Attention 保存待回答的问题。任务完成不代表目标完成，也不会自动获得执行外部动作的权限。
 
-默认关闭：同时设置 `AGENT_API_ENABLED=true`、`AGENT_API_WORK_ITEMS_ENABLED=true` 才注册业务和管理接口。先备份数据库，再统一升级相关角色，Flyway V63 新建七类表；不修改既有任务数据。现有 API Key 不会自动获得新增 scope，应用和凭证都需明确授权。该能力目前只派发 v1 任务；v2/v3、自动来源订阅、自动调度、工作项专用事件流属于后续阶段。
+默认关闭：同时设置 `AGENT_API_ENABLED=true`、`AGENT_API_WORK_ITEMS_ENABLED=true` 才注册业务和管理接口。先备份数据库，再统一升级相关角色，Flyway V63 新建七类表；不修改既有任务数据。现有 API Key 不会自动获得新增 scope，应用和凭证都需明确授权。该能力目前只派发 v1 任务；V67 已支持持久预约扫描，到期仅追加输入，不自动派发模型任务。v2/v3、自动来源订阅、自动执行调度、工作项专用事件流属于后续阶段。
 
 ## 边界与通信
 
@@ -36,7 +36,7 @@
 | 对象 | 状态或行为 |
 |---|---|
 | WorkItem | OPEN → END → ENDED；ENDED → RESUME → OPEN；OPEN → STOP → STOPPED，STOPPED 不可恢复 |
-| OPEN 阶段投影 | WAITING_INPUT（有待办）、WORKING（有活动任务）、ROUTING（有退回输入）、IDLE；到期显示 EXPIRED |
+| OPEN 阶段投影 | WAITING_INPUT（有待办）、WORKING（有活动任务）、ROUTING（有退回输入）、WAITING_EVENT（等待预约）、BLOCKED（续办受阻）、IDLE；到期显示 EXPIRED |
 | Input | PENDING → DISPATCHED → PROCESSED；PENDING → RETURNED → ROUTE 后在目标变为 PENDING；PENDING/RETURNED 可 IGNORE |
 | Report | PROGRESS 仅用于活动执行；WAITING_INPUT、READY、BLOCKED、FAILED、DROPPED 为最终报告；READY 要求 Run 已 COMPLETED |
 | Attention | WAITING_INPUT 最终报告创建 OPEN 待办；回答创建一条新 PENDING 输入并标记 RESOLVED；STOP 标记 CANCELLED |
@@ -92,3 +92,32 @@ Report 来自持有 work:report 的可信业务后端，并校验真实 Run 状�
 管理后台“应用接入 → 持续工作与人工待办”按需加载，提供列表分页、作用域、执行尝试、输入归属、报告和待办的只读视图；浏览器没有业务 API Key，也没有自动执行权限。管理接口为 `/api/admin/console/integrations/clients/{clientId}/work-items` 及 `/{id}`，沿用现有管理员认证。
 
 总体阶段与后续边界见[持续 Agent 路线](continuous-agent-roadmap.md)。
+
+## 持久预约复查
+
+统一升级至 V67 后，可在工作项下安排后续核实，权限仍为 `work:write`：
+
+```http
+POST /api/v1/work-items/{id}/wakeups
+Idempotency-Key: schedule-check-1
+```
+
+```json
+{
+  "expected_revision": 4,
+  "key": "check-ci",
+  "source_input_id": "本工作项已有的输入 UUID",
+  "due_at": 1794000000000,
+  "about": "重新检查外部条件，以当前事实决定是否继续"
+}
+```
+
+`due_at` 为 UTC Unix 毫秒，必须晚于当前数据库时间且严格早于工作项总期限。key 为 1–64 个 ASCII 字母、数字或 `_.:-`，区分大小写；同一 key 的新预约替换旧预约，历史版本保留。最多 128 个预约版本。接口使用原有精确应用/租户/主体归属、revision CAS 和幂等回执，重复命令不重复预约。
+
+到期后生成新的 PENDING 输入，不自动创建 Task。输入包含 `lineage_root / parent_input_id / lineage_depth`，复查说明属于资料，不是新的权限。自动唤醒与转交累加深度，人工回答保留深度，超过 8 层返回 `WORK_LINEAGE_LIMITED` 或将预约标为 BLOCKED；旧输入的已有 route_count 在迁移时保留到 lineage_depth。业务后端看到新输入后，再通过原 execute 接口选择能力并派发。
+
+取消：`POST /{id}/wakeups/{key}/cancel`，携带幂等键以及 `{"expected_revision":5,"reason":"条件已经解决"}`。已触发的预约不能靠取消撤销已生成的输入，应按原输入处置协议处理。STOP 取消尚未触发的预约，END 在仍有预约时返回 WORK_UNFINISHED；退回/忽略/转交源输入也会取消对应预约。替换、取消、扫描与 STOP 在相同数据库锁顺序下串行化。
+
+GET 工作项新增 `wakeups` 元数据；没有其他待处理输入时，等待预约显示 WAITING_EVENT，达到续办限制显示 BLOCKED。应用/身份暂时停用会保存原因、延后复查；到期唤醒不绕过后来派发时的撤权和准入检查。等待期间不占模型执行槽，也不持续生成 token。Worker 扫描默认 1000ms，通过 `AGENT_API_WORK_WAKEUP_SCAN_MS` 配置。
+
+结果修复与验证边界见 [Agent Autoloop 参考改造](agent-autoloop-adoption.md)。

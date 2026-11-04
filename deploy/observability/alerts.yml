@@ -106,3 +106,13 @@ groups:
         for: 5m
         labels: {severity: warning}
         annotations: {summary: "Collector has queued spans but no successful exports for five minutes"}
+      - alert: AgentWorkWakeupFailures
+        expr: sum by (job, instance) (increase(agent_work_wakeup_total{outcome="failed"}[5m])) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Persistent work wakeups are failing; inspect database and worker health"}
+      - alert: AgentResultRepairFailed
+        expr: sum by (job, instance) (increase(agent_operations_total{operation="agent.result.repair",outcome=~"failed|invalid|unrepairable"}[5m])) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Result-only repairs were rejected or failed; original candidates remain preserved"}
