@@ -49,6 +49,13 @@ public class ExecutionTelemetry {
         return "00-"+c.traceId()+"-"+c.spanId()+"-"+(Boolean.TRUE.equals(c.sampled())?"01":"00");
     }
     public enum ModelResponseStage { HEADERS, FIRST_FRAME, FIRST_TEXT }
+    public enum ModelGenerationOutcome { SUCCESS, ERROR, CANCELLED }
+    public void modelGeneration(ModelGenerationOutcome outcome,long elapsedNanos) {
+        Timer.builder("agent.model.generation.duration").tag("outcome",outcome.name().toLowerCase(java.util.Locale.ROOT))
+            .description("Provider stream interval from first nonempty content to terminal signal; includes final usage frames, excludes pre-content wait")
+            .minimumExpectedValue(java.time.Duration.ofMillis(1)).maximumExpectedValue(java.time.Duration.ofMinutes(5))
+            .publishPercentileHistogram().register(meters).record(Math.max(0,elapsedNanos),TimeUnit.NANOSECONDS);
+    }
     public void modelResponse(ModelResponseStage stage,long elapsedNanos) {
         Timer.builder("agent.model.response.latency").tag("stage",stage.name().toLowerCase(java.util.Locale.ROOT))
             .description("Provider response boundaries from request start; first_frame is a complete SSE frame")
@@ -82,7 +89,9 @@ public class ExecutionTelemetry {
             long elapsed=finishedAt==null?Math.max(0,System.nanoTime()-started):TimeUnit.MILLISECONDS.toNanos(finishedAt-startedAtMillis);
             try {
                 span.tag("outcome",outcome);
-                Timer.builder("agent.operation.duration").tags("operation",operation,"outcome",outcome).publishPercentileHistogram().register(meters).record(elapsed,TimeUnit.NANOSECONDS);
+                Timer.builder("agent.operation.duration").tags("operation",operation,"outcome",outcome)
+                    .minimumExpectedValue(java.time.Duration.ofMillis(1)).maximumExpectedValue(java.time.Duration.ofMinutes(5))
+                    .publishPercentileHistogram().register(meters).record(elapsed,TimeUnit.NANOSECONDS);
                 event(operation,outcome);
                 var entry=outcome.equals("error")?LOG.atWarn():LOG.atInfo();
                 entry.log("operation={} outcome={} trace_id={} span_id={} duration_ms={} run_id={} session_id={} error_detail={}",operation,outcome,span.context().traceId(),span.context().spanId(),TimeUnit.NANOSECONDS.toMillis(elapsed),attributes.getOrDefault("run.id",""),attributes.getOrDefault("session.id",""),errorDetails);

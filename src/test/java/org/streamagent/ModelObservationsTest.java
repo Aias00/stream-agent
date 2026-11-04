@@ -38,6 +38,16 @@ class ModelObservationsTest {
         verify(span,times(1)).tag(eq("langfuse.observation.metadata.response_first_frame_ms"),anyString());
         verify(span,times(1)).tag(eq("langfuse.observation.metadata.response_first_text_ms"),anyString());
     }
+    @Test void postTextGenerationSeparatesOutcomesAndDoesNotInventSamplesForEmptyResponses() {
+        var generation=start(observations("off",null));generation.chunk("");generation.end(SignalType.ON_COMPLETE);
+        verify(telemetry,never()).modelGeneration(any(),anyLong());
+        generation=start(observations("off",null));generation.chunk("text");generation.completed();generation.end(SignalType.CANCEL);generation.end(SignalType.ON_COMPLETE);
+        verify(telemetry,times(1)).modelGeneration(eq(ExecutionTelemetry.ModelGenerationOutcome.SUCCESS),longThat(n->n>=0));
+        generation=start(observations("off",null));generation.chunk("partial");generation.end(SignalType.CANCEL);
+        verify(telemetry,times(1)).modelGeneration(eq(ExecutionTelemetry.ModelGenerationOutcome.CANCELLED),longThat(n->n>=0));
+        generation=start(observations("off",null));generation.chunk("partial");generation.error(new IllegalStateException("private failure"));generation.end(SignalType.CANCEL);
+        verify(telemetry,times(1)).modelGeneration(eq(ExecutionTelemetry.ModelGenerationOutcome.ERROR),longThat(n->n>=0));
+    }
     @Test void asynchronousRequestsRetainTheirOwnImmutableTaskMetadata()throws Exception {
         var observations=observations("off",null);
         ModelObservations.Context first,second;

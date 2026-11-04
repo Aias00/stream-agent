@@ -505,3 +505,18 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, job: stream-agent, instance: worker-a}
             exp_annotations: {summary: "Persistent work wakeups are failing; inspect database and worker health"}
+  - name: repair outcome counters stay distinct from generic span completion
+    interval: 1m
+    input_series:
+      - series: 'agent_operations_total{job="stream-agent",instance="worker-a",operation="agent.result.repair.attempt",outcome="invalid"}'
+        values: '0+1x8'
+      - series: 'agent_operations_total{job="stream-agent",instance="worker-a",operation="agent.result.repair",outcome="error"}'
+        values: '0+1x8'
+      - series: 'agent_operations_total{job="stream-agent",instance="worker-b",operation="agent.result.repair",outcome="error"}'
+        values: '0+1x8'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentResultRepairFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a}
+            exp_annotations: {summary: "Result-only repairs were rejected or failed; original candidates remain preserved"}

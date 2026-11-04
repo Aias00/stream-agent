@@ -17,6 +17,17 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SseWriteGuardTest {
+    @Test void transportTimingEndsOnWritePromiseAndIncludesFailures(){
+        try(var f=new Fixture(32)){
+            var success=f.meters.get("agent.api.stream.transport.write.duration").tags("part","body","outcome","success").timer();
+            f.channel.writeAndFlush(Unpooled.buffer().writeLong(1));f.advance(40);
+            assertEquals(0,success.count(),"Enqueue is not write completion");f.holder.complete();
+            assertEquals(1,success.count());assertEquals(40,success.totalTime(TimeUnit.MILLISECONDS),.001);
+            f.channel.writeAndFlush(Unpooled.buffer().writeLong(2));f.advance(20);f.holder.fail();
+            var error=f.meters.get("agent.api.stream.transport.write.duration").tags("part","body","outcome","error").timer();
+            assertEquals(1,error.count());assertEquals(20,error.totalTime(TimeUnit.MILLISECONDS),.001);
+        }
+    }
     @Test void byteBudgetRejectsWithoutRetainingRejectedBufferAndDoesNotAffectAnotherStream(){
         try(var first=new Fixture(8);var second=new Fixture(8)){
             var held=Unpooled.buffer().writeLong(1);first.channel.writeAndFlush(held);

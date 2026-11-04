@@ -55,10 +55,13 @@ final class SseWriteGuard extends ChannelDuplexHandler {
         // Reactor Netty's MonoSendMany reuses a ChannelPromise whose addListener is unsupported.
         // A real per-write promise gives us completion ownership, then forwards exactly one result.
         ChannelPromise promise=context.newPromise();
+        int part=message instanceof HttpResponse?0:message instanceof io.netty.handler.codec.http.LastHttpContent?2:1;
+        long began=clock.getAsLong();
         boolean wasEmpty=pendingWrites==0;
         pendingWrites++;pending+=bytes;observations.pending.addAndGet(bytes);
         if(wasEmpty){lastProgress=clock.getAsLong();schedule(context,stallNanos);}
         promise.addListener(completed->{
+            observations.write(part,completed.isSuccess(),Math.max(0,clock.getAsLong()-began));
             if(!stopped){
                 pendingWrites--;pending-=bytes;observations.pending.addAndGet(-bytes);
                 if(!completed.isSuccess())fail(context,"write_failure");
@@ -101,12 +104,20 @@ final class SseWriteGuard extends ChannelDuplexHandler {
     static final class Observations {
         final AtomicLong pending=new AtomicLong();
         private final Counter pendingLimit,stall,failure;
+        private final io.micrometer.core.instrument.Timer[][] writes=new io.micrometer.core.instrument.Timer[3][2];
         Observations(MeterRegistry registry){
             registry.gauge("agent.api.stream.transport.pending.bytes",pending);
             pendingLimit=registry.counter("agent.api.stream.transport.closed","reason","pending_bytes");
             stall=registry.counter("agent.api.stream.transport.closed","reason","write_stall");
             failure=registry.counter("agent.api.stream.transport.closed","reason","write_failure");
+            for(int part=0;part<3;part++)for(int outcome=0;outcome<2;outcome++)
+                writes[part][outcome]=io.micrometer.core.instrument.Timer.builder("agent.api.stream.transport.write.duration")
+                    .tags("part",new String[]{"headers","body","trailer"}[part],"outcome",outcome==0?"success":"error")
+                    .description("Server write promise completion; not client receipt or business acknowledgement")
+                    .minimumExpectedValue(Duration.ofMillis(1)).maximumExpectedValue(Duration.ofMinutes(5))
+                    .publishPercentileHistogram().register(registry);
         }
+        void write(int part,boolean success,long elapsed){try{writes[part][success?0:1].record(elapsed,TimeUnit.NANOSECONDS);}catch(RuntimeException ignored){}}
         Counter closed(String reason){return switch(reason){case "pending_bytes"->pendingLimit;case "write_stall"->stall;default->failure;};}
     }
 }

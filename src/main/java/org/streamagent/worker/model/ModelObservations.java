@@ -71,6 +71,7 @@ public class ModelObservations {
         private final org.streamagent.infrastructure.observability.FirstOutputTelemetry.Request firstOutput;
         private final StringBuilder output=new StringBuilder();
         private final long startedNanos=System.nanoTime();
+        private long firstTextNanos=-1;
         private final EnumSet<ExecutionTelemetry.ModelResponseStage> boundaries=EnumSet.noneOf(ExecutionTelemetry.ModelResponseStage.class);
         private boolean first,ended,failed,completed;
         private void boundary(ExecutionTelemetry.ModelResponseStage stage) {
@@ -100,6 +101,7 @@ public class ModelObservations {
         public synchronized void chunk(String text) {
             if(ended || text.isEmpty())return;
             boundary(ExecutionTelemetry.ModelResponseStage.FIRST_TEXT);
+            if(firstTextNanos<0)firstTextNanos=System.nanoTime();
             if(firstOutput!=null)firstOutput.text();
             first();
             // Bound raw accumulation; discard the whole content if it overflows, rather than redact a partial secret.
@@ -127,6 +129,13 @@ public class ModelObservations {
         public synchronized void completed(){if(!ended && !failed)completed=true;}
         public synchronized void end(reactor.core.publisher.SignalType signal) {
             if(ended)return;
+            if(firstTextNanos>=0) {
+                long elapsed=Math.max(0,System.nanoTime()-firstTextNanos);
+                var outcome=failed || signal==reactor.core.publisher.SignalType.ON_ERROR?ExecutionTelemetry.ModelGenerationOutcome.ERROR:
+                    signal==reactor.core.publisher.SignalType.CANCEL && !completed?ExecutionTelemetry.ModelGenerationOutcome.CANCELLED:ExecutionTelemetry.ModelGenerationOutcome.SUCCESS;
+                tag("langfuse.observation.metadata.generation_after_first_text_ms",Double.toString(elapsed/1_000_000.0));
+                try{telemetry.modelGeneration(outcome,elapsed);}catch(RuntimeException ignored){}
+            }
             if(overflow)tag("ai.content.output.omitted","size_limit");else if(!output.isEmpty())content("output",output.toString());
             if(signal==reactor.core.publisher.SignalType.CANCEL && !failed && !completed) {
                 tag("langfuse.observation.level","WARNING");tag("langfuse.observation.status_message","Model request cancelled");

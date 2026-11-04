@@ -458,7 +458,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             try(var processorScope=processors==null?null:processors.open(executionContext,processorPlan)) {
                 executionContext.checkActive();
                 String preparedText=text;
-                var messages=measure(observations,CONTEXT,()->context.prepare(run,preparedText,execution.parent()));
+                var messages=prepareContext(work,preparedText,execution.parent());
                 generationRemaining(generationDeadline);
                 requireRuntime(processorPlan,published);
                 var conversation=runtime.open(executionContext,messages);
@@ -539,6 +539,12 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             || !org.streamagent.domain.execution.AgentRuntime.supportsProcessorPlan(runtime,plan)
             || published!=null && !org.streamagent.domain.execution.AgentRuntime.supportsNativeProtocol(runtime,published.agentTaskPolicy()!=null && !published.agentTaskPolicy().tools().isEmpty()))
             throw new org.streamagent.domain.execution.ExecutionCapabilities.Unavailable();
+    }
+    private List<Models.Message> prepareContext(Work work,String text,String parent) {
+        var observation=observe(work,"agent.stage.context");
+        try{return measure(observations,CONTEXT,()->context.prepare(work.run,text,observation==null?parent:observation.parent()));}
+        catch(RuntimeException|Error failure){observationError(observation,failure);throw failure;}
+        finally{observationClose(observation);}
     }
     private static long generationRemaining(long deadline) {
         long remaining=deadline-System.nanoTime();

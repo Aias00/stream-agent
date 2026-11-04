@@ -110,7 +110,7 @@ public final class StructuredResultRepair {
         var policy=org.streamagent.domain.execution.ExecutionProcessors.current();
         return policy==null?source:policy.model(source);
     }
-    private void event(String outcome){try{telemetry.event("agent.result.repair",outcome);}catch(RuntimeException ignored){}}
+    private void event(String outcome){try{telemetry.event("agent.result.repair.attempt",outcome);}catch(RuntimeException ignored){}}
     private static final class RepairFailure extends IllegalStateException {
         final String code;RepairFailure(String code){super(code);this.code=code;}
     }

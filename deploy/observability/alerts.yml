@@ -112,7 +112,7 @@ groups:
         labels: {severity: warning}
         annotations: {summary: "Persistent work wakeups are failing; inspect database and worker health"}
       - alert: AgentResultRepairFailed
-        expr: sum by (job, instance) (increase(agent_operations_total{operation="agent.result.repair",outcome=~"failed|invalid|unrepairable"}[5m])) > 0
+        expr: sum by (job, instance) (increase(agent_operations_total{operation="agent.result.repair.attempt",outcome=~"failed|invalid|unrepairable"}[5m])) > 0
         for: 2m
         labels: {severity: warning}
         annotations: {summary: "Result-only repairs were rejected or failed; original candidates remain preserved"}

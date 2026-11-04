@@ -284,3 +284,9 @@ python3 deploy/observability/verify_queue.py \
 V67 的结果修复使用 `agent.result.repair` span，模型子调用带 `model_purpose=result_repair`。候选原文仅存在受控数据库，不加入 Trace metadata；`repair.mode / repair.attempt / repair.status` 区分规范化、模型修复和拒绝。业务 Task 的既有完成/失败及用量事实仍是依据。
 
 `agent_work_wakeup_total{outcome=fired|blocked|failed}` 记录到期处理；预期的身份/期限/深度阻塞和数据库等运行失败分开统计。成功的 `task work-wakeup-maintenance.scan` wrapper 进入维护降噪规则，显式执行观测仍保留。新增 `AgentWorkWakeupFailures` 与 `AgentResultRepairFailed` 告警，详见 [参考改造](agent-autoloop-adoption.md)。
+
+## 分阶段与完整成本口径
+
+统一定义及现状缺口见 [Agent 可观测口径](agent-observability-contract.md)。新增完整 Context span、首内容后的 provider 生成时长和 SSE 服务器 write promise 时长；服务端发送完成不等于客户端接收或业务 ACK。看板按阶段展示 P50/P95/P99 与采样量，不使用总平均值代替尾延迟。执行及 Worker 阶段有限桶扩展到 5 分钟，历史样本不回填。
+
+结果修复的精确尝试结果现在使用 `operation=agent.result.repair.attempt`，对应告警已更新；原 `operation=agent.result.repair` 的通用 Span 计数仍存在，不能把两组相加。Task usage 的 complete 指 token 报告完整，不指缓存定价、工具费用或总货币成本完整；未知组成项不能计为零。隐藏推理不纳入观测内容，用户/会话/任务标识不作为指标标签。

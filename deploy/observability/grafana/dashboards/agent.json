@@ -2,7 +2,7 @@
   "uid": "stream-agent",
   "title": "Stream Agent 执行与可靠交付",
   "schemaVersion": 40,
-  "version": 2,
+  "version": 3,
   "refresh": "15s",
   "time": {
     "from": "now-1h",
@@ -56,7 +56,7 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "执行耗时 P95",
+      "title": "执行尝试耗时 P50 / P95 / P99（按结果区分）",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -70,10 +70,25 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(agent_operation_duration_seconds_bucket{operation=\"agent.run\"}[5m])))",
-          "legendFormat": "{{status}}{{outcome}}"
+          "expr": "histogram_quantile(0.5, sum by (le, outcome) (rate(agent_operation_duration_seconds_bucket{operation=\"agent.run\"}[5m])))",
+          "legendFormat": "P50 {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(agent_operation_duration_seconds_bucket{operation=\"agent.run\"}[5m])))",
+          "legendFormat": "P95 {{outcome}}"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, outcome) (rate(agent_operation_duration_seconds_bucket{operation=\"agent.run\"}[5m])))",
+          "legendFormat": "P99 {{outcome}}"
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      }
     },
     {
       "id": 4,
@@ -278,6 +293,409 @@
           "legendFormat": "{{job}} / {{instance}} / {{table}}"
         }
       ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "持久任务排队 P50 / P95 / P99",
+      "description": "每次成功领取的排队区间；不含尚未领取或排队中到期的任务，不与 Worker 本地队列相加。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, outcome) (rate(agent_operation_duration_seconds_bucket{operation=\"agent.task.queue\"}[5m])))",
+          "legendFormat": "P50 {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(agent_operation_duration_seconds_bucket{operation=\"agent.task.queue\"}[5m])))",
+          "legendFormat": "P95 {{outcome}}"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, outcome) (rate(agent_operation_duration_seconds_bucket{operation=\"agent.task.queue\"}[5m])))",
+          "legendFormat": "P99 {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Worker Context 构建 P50 / P95 / P99",
+      "description": "完整 Context 构建，包含检索、记忆、处理器、附件和最终裁剪。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, outcome) (rate(agent_worker_phase_seconds_bucket{stage=\"context\"}[5m])))",
+          "legendFormat": "P50 {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(agent_worker_phase_seconds_bucket{stage=\"context\"}[5m])))",
+          "legendFormat": "P95 {{outcome}}"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, outcome) (rate(agent_worker_phase_seconds_bucket{stage=\"context\"}[5m])))",
+          "legendFormat": "P99 {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "模型响应头 / SSE 首帧 / 首正文 P50 / P95 / P99",
+      "description": "从每次 provider 请求开始计时；首帧不一定有内容；超时且未收到正文的请求不伪造 TTFT 样本。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, stage) (rate(agent_model_response_latency_seconds_bucket[5m])))",
+          "legendFormat": "P50 {{stage}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(agent_model_response_latency_seconds_bucket[5m])))",
+          "legendFormat": "P95 {{stage}}"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, stage) (rate(agent_model_response_latency_seconds_bucket[5m])))",
+          "legendFormat": "P99 {{stage}}"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "首正文后的模型流耗时 P50 / P95 / P99",
+      "description": "首个非空 content 到 provider 流终止，含末尾 usage 帧；按成功、失败、取消区分，不含首内容前等待。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 72
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, outcome) (rate(agent_model_generation_duration_seconds_bucket[5m])))",
+          "legendFormat": "P50 {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(agent_model_generation_duration_seconds_bucket[5m])))",
+          "legendFormat": "P95 {{outcome}}"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, outcome) (rate(agent_model_generation_duration_seconds_bucket[5m])))",
+          "legendFormat": "P99 {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "RAG / Memory / Tool / 输出持久化 P50 / P95 / P99",
+      "description": "不同区间可能嵌套或并行，不可直接相加，也不能把 complete 事务耗时当任务端到端耗时。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 80
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, operation, outcome) (rate(agent_operation_duration_seconds_bucket{operation=~\"agent.stage.rag|agent.stage.memory|agent.tool.call|agent.task.output|agent.task.complete\"}[5m])))",
+          "legendFormat": "P50 {{operation}} {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, operation, outcome) (rate(agent_operation_duration_seconds_bucket{operation=~\"agent.stage.rag|agent.stage.memory|agent.tool.call|agent.task.output|agent.task.complete\"}[5m])))",
+          "legendFormat": "P95 {{operation}} {{outcome}}"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, operation, outcome) (rate(agent_operation_duration_seconds_bucket{operation=~\"agent.stage.rag|agent.stage.memory|agent.tool.call|agent.task.output|agent.task.complete\"}[5m])))",
+          "legendFormat": "P99 {{operation}} {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "各阶段采样量（5 分钟）",
+      "description": "分位数必须结合采样量；没有样本不是零延迟。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 88
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (operation, outcome) (increase(agent_operation_duration_seconds_count{operation=~\"agent.run|agent.task.queue|agent.tool.call|agent.task.complete\"}[5m]))",
+          "legendFormat": "{{operation}} {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (stage) (increase(agent_model_response_latency_seconds_count[5m]))",
+          "legendFormat": "provider {{stage}}"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "已报告输入 / 输出 Token 每秒（全部调用，非货币成本）",
+      "description": "包括已记账失败尝试，排除 reserved 估计；缺失 usage、缓存定价及工具货币成本不应当作零。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 96
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (type) (rate(agent_model_tokens_total{type=~\"actual_input|actual_output\"}[5m]))",
+          "legendFormat": "{{type}}"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "用量缺失 / 工具重试 / 修复尝试（15 分钟）",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 104
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(agent_model_usage_missing_total[15m]))",
+          "legendFormat": "provider usage missing"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(increase(agent_operations_total{operation=\"agent.tool.retry\"}[15m]))",
+          "legendFormat": "tool retry scheduled"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (outcome) (increase(agent_operations_total{operation=\"agent.result.repair.attempt\"}[15m]))",
+          "legendFormat": "repair {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "未知工具结果与需恢复任务",
+      "description": "共享数据库投影按 max 去重，不把未知外部副作用视作可安全重试。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 112
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(agent_tools_persisted{status=\"UNKNOWN\"})",
+          "legendFormat": "tool UNKNOWN"
+        },
+        {
+          "refId": "B",
+          "expr": "max(agent_tasks_persisted{status=\"RECOVERY_REQUIRED\"})",
+          "legendFormat": "run RECOVERY_REQUIRED"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "SSE 写失败 / 写阻塞 / 发送缓冲上限",
+      "description": "传输侧诊断，不代表客户端已处理，也不替代可选业务 ACK。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 120
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (reason) (rate(agent_api_stream_transport_closed_total[5m]))",
+          "legendFormat": "{{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "SSE 服务端写完成 P50 / P95 / P99",
+      "description": "Netty write promise 完成；区分响应头、正文、尾帧与错误。不是客户端收到、渲染或业务 ACK。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 128
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, part, outcome) (rate(agent_api_stream_transport_write_duration_seconds_bucket[5m])))",
+          "legendFormat": "P50 {{part}} {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, part, outcome) (rate(agent_api_stream_transport_write_duration_seconds_bucket[5m])))",
+          "legendFormat": "P95 {{part}} {{outcome}}"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, part, outcome) (rate(agent_api_stream_transport_write_duration_seconds_bucket[5m])))",
+          "legendFormat": "P99 {{part}} {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "text",
+      "title": "统计与成本边界",
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 136
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "本看板展示服务端分段与执行尝试，**不把 SSE 连接时长当最终交付耗时，不宣称测得客户端 TTFT**。\n\nP50/P95/P99 按 histogram bucket 聚合；失败、取消与无正文超时应同时检查。跨实例先汇总 bucket，不平均各实例分位数。\n\nToken 完整不等于成本完整：当前缓存细分、价格版本与工具费用尚未形成统一账本，未实现的费用应为未知，不能显示为 0。业务成功任务成本应追溯全部节点、重试、恢复与修复调用，复用任务按归属去重。"
+      }
     }
   ]
 }

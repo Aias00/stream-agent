@@ -16,6 +16,7 @@ public final class WorkerObservations {
         for(var stage:Stage.values())for(int outcome=0;outcome<3;outcome++)
             timers[stage.ordinal()][outcome]=Timer.builder("agent.worker.phase")
                 .tags("stage",stage.name().toLowerCase(java.util.Locale.ROOT),"outcome",new String[]{"success","error","cancelled"}[outcome])
+                .minimumExpectedValue(java.time.Duration.ofMillis(1)).maximumExpectedValue(java.time.Duration.ofMinutes(5))
                 .publishPercentileHistogram().register(meters);
     }
     public <T>T measure(Stage stage,Supplier<T> action) {

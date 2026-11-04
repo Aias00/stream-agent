@@ -59,7 +59,7 @@ class StructuredResultRepairTest {
             var repair=new StructuredResultRepair(f.base.db,f.base.store,model,ApiPlatformTest.JSON,telemetry,"alpha",1,30);
             var context=new ExecutionContext(run.id(),run.sessionId(),run.epoch(),"",new ExecutionCancellation(),System.nanoTime()+30_000_000_000L,()->{});
             String original="{\"answer\":7}";assertEquals(original,repair.repair(run,context,f.access.published(run.sessionId()),original,budget));
-            assertEquals("FAILED",f.base.db.queryForObject("SELECT status FROM agent_result_repair",String.class));verify(span).error(eq("result_repair_failed"),any(Throwable.class));verify(span).close();
+            assertEquals("FAILED",f.base.db.queryForObject("SELECT status FROM agent_result_repair",String.class));verify(span).error(eq("result_repair_failed"),any(Throwable.class));verify(span).close();verify(telemetry,times(1)).event("agent.result.repair.attempt","failed");verify(telemetry,never()).event("agent.result.repair","failed");
         }
     }
     @Test void deterministicProjectionDropsOnlyForbiddenFieldsWithoutCallingModel()throws Exception {

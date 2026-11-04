@@ -39,6 +39,7 @@ class WorkerTaskTelemetryTest {
             assertEquals(PARENT,queue.parent);assertEquals(PARENT,execution.parent);
             assertEquals(queued,queue.startedAt);assertEquals(f.store.run(f.run).startedAt(),queue.endedAt.get());
             assertEquals(execution.scope.parent(),output.parent);assertEquals(execution.scope.parent(),complete.parent);
+            assertEquals(execution.scope.parent(),f.traces.only("agent.stage.context").parent);
             long writes=f.api.base.db.queryForObject("SELECT output_seq FROM agent_run WHERE run_id=?",Long.class,f.run);
             assertTrue(writes>=2,"the fixture must exercise several commits");
             assertEquals(Long.toString(writes),output.tags.get("output.write_attempts"));

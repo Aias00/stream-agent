@@ -383,4 +383,8 @@ PR / Issue 审阅业务页面已独立部署在 [Review Desk](https://agent.aias
 
 端到端业务链路与职责划分见 [PR / Issue Agent 完整业务流程图](docs/repo-triage-business-flow.md)。
 
-CI 持久预约接入见 [业务适配器说明](examples/repo-triage/README.md#持久-ci-预约复查)；近期真实执行、修复效果与统计边界见 [执行审查记录](docs/repo-triage-execution-audit-2026-11-03.md)。
+完整长正文审阅见 [v6 接入说明](examples/repo-triage/README.md#v6完整审阅正文与展示折叠)；CI 持久预约接入见 [业务适配器说明](examples/repo-triage/README.md#持久-ci-预约复查)；近期真实执行、修复效果与统计边界见 [执行审查记录](docs/repo-triage-execution-audit-2026-11-03.md)。
+
+分阶段耗时、尾延迟、完整成本与日志治理的统一口径见 [Agent 可观测口径](docs/agent-observability-contract.md)。
+
+长正文版本的部署、历史兼容、两次真实调用和完整开销边界见 [PR 审阅 v6 验证](docs/repo-triage-v6-validation.md)。
