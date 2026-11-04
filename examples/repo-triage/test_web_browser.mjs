@@ -116,3 +116,21 @@ test('completed uncertain review has a separate verdict filter and pending human
  await page.locator('#state').selectOption('RUNNING');await expect(page.locator('.item')).toHaveCount(0);
  await page.locator('#state').selectOption('WAITING');await expect(page.locator('.item')).toHaveCount(1);
 }));
+
+test('long reviews fold for display and expand without truncation or HTML execution',()=>fixture(async(page,config)=>{
+ const long={summary:'摘要'.repeat(700)+'SUMMARY_END',review_reason:'理由'.repeat(700)+'REASON_END',reply_draft:'正文'.repeat(3500)+'<img src=x onerror="window.__injected=true">BODY_END'};
+ await page.route('**/reviews/api/items/*',async route=>{
+  const response=await route.fetch();const data=await response.json();
+  for(const event of [data.latest,...(data.history||[])])if(event?.result)Object.assign(event.result,long);
+  await route.fulfill({response,json:data});
+ });
+ await page.locator('#access-key').fill(config.key);await page.getByRole('button',{name:'进入审阅工作台 →'}).click();
+ await page.getByRole('button').filter({hasText:'Review <img'}).click();
+ await expect(page.locator('#detail .long-review')).toHaveCount(3);
+ for(const [index,name]of ['summary','review_reason','reply_draft'].entries()){
+  const detail=page.locator('#detail .long-review').nth(index);
+  await expect(detail).not.toHaveAttribute('open','');await detail.locator('summary').click();
+  await expect(detail.locator('p')).toBeVisible();await expect(detail.locator('p')).toHaveText(long[name]);
+ }
+ assert.equal(await page.locator('img').count(),0);assert.equal(await page.evaluate(()=>window.__injected),undefined);
+}));

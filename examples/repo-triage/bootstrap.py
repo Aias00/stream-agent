@@ -90,11 +90,11 @@ def matches(actual, desired):
 
 def provision(admin, directory, state, save, tenant, subject, resource_access=False, publication_version="1"):
     source = Path(__file__).parent
-    suffix = "-v"+publication_version if publication_version in ("4", "5") else "-v2" if publication_version in ("2", "3") else ""
-    if publication_version not in ("1", "2", "3", "4", "5"):raise ValueError("Unsupported publication version")
-    agent, capability, client, policy = [json.loads((source / file).read_text()) for file in ("agent"+suffix+".json", "capability-v"+publication_version+".json" if publication_version in ("3", "4", "5") else "capability"+suffix+".json", "client.json", "business-tenants.json")]
+    suffix = "-v"+publication_version if publication_version in ("4", "5", "6") else "-v2" if publication_version in ("2", "3") else ""
+    if publication_version not in ("1", "2", "3", "4", "5", "6"):raise ValueError("Unsupported publication version")
+    agent, capability, client, policy = [json.loads((source / file).read_text()) for file in ("agent"+suffix+".json", "capability-v"+publication_version+".json" if publication_version in ("3", "4", "5", "6") else "capability"+suffix+".json", "client.json", "business-tenants.json")]
     client["grants"] = ["repo.triage@"+publication_version]
-    if resource_access or publication_version in ("4", "5"):
+    if resource_access or publication_version in ("4", "5", "6"):
         client["scopes"] = sorted(set(client["scopes"]) | {"context:read", "context:write"})
     # Check the feature before registering anything. Missing client is valid only when the route exists.
     path = "/integrations/clients/" + client["id"]
@@ -108,8 +108,8 @@ def provision(admin, directory, state, save, tenant, subject, resource_access=Fa
         old = admin.call("POST", "/agents", agent)
     if not matches(old, agent):
         raise ValueError("Existing repo-triage Agent differs; bootstrap will not overwrite it")
-    if publication_version in ("3", "4", "5"):
-        profile = json.loads((source / "execution-profile.json").read_text())
+    if publication_version in ("3", "4", "5", "6"):
+        profile = json.loads((source / ("execution-profile-v6.json" if publication_version=="6" else "execution-profile.json")).read_text())
         current_profile = next((item for item in admin.pages("/integrations/execution-profiles") if item["id"] == profile["id"]), None)
         if current_profile is None:admin.call("PUT", "/integrations/execution-profiles/"+profile["id"], profile)
         elif not matches(current_profile, profile):raise ValueError("Existing execution profile differs; bootstrap will not overwrite it")
@@ -154,7 +154,7 @@ def main():
     parser.add_argument("--tenant", default="engineering")
     parser.add_argument("--subject", default="repo-triage-bot")
     parser.add_argument("--resource-access", action="store_true", help="Explicitly request context:read/write for source snapshots; existing drift still requires operator handling")
-    parser.add_argument("--version", choices=("1", "2", "3", "4", "5"), default="1", help="Use version 5 for durable partitioned PR reviews; existing drift needs explicit upgrade")
+    parser.add_argument("--version", choices=("1", "2", "3", "4", "5", "6"), default="1", help="Use version 6 for partitioned PR reviews with complete long-form results; existing drift needs explicit upgrade")
     parser.add_argument("--smoke", action="store_true", help="Run the two synthetic fixtures through the configured model")
     parser.add_argument("--timeout", type=int, default=180)
     args = parser.parse_args()

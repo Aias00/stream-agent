@@ -1,0 +1,13 @@
+{
+  "id": "repo-triage-long-review",
+  "revision": 0,
+  "name": "Repository review with complete long-form results",
+  "enabled": true,
+  "maxTaskSeconds": 120,
+  "generationSeconds": 90,
+  "firstResponseSeconds": 60,
+  "idleSeconds": 60,
+  "maxInputTokens": 64000,
+  "maxOutputTokens": 8000,
+  "maxRunTokens": 72000
+}

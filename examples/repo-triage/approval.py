@@ -121,7 +121,7 @@ def live_gate(github, repo, sha, action, actor, live):
 def validate(result):
     if result['review_verdict'] not in VERDICTS:
         raise ValueError('Invalid review verdict')
-    if not isinstance(result['review_reason'],str) or not result['review_reason'].strip() or len(result['review_reason'])>500:
+    if not isinstance(result['review_reason'],str) or not result['review_reason'].strip() or len(result['review_reason'])>2000:
         raise ValueError('Invalid review reason')
     if not isinstance(result['reviewed_head'],str) or (result['reviewed_head'] and not re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}',result['reviewed_head'])):
         raise ValueError('Invalid reviewed head')

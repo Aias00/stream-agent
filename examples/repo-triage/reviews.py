@@ -101,6 +101,8 @@ class Publisher:
             body += '\n\nPublication: ' + action + ' (' + reason + ')'
             for finding in result['blocking_findings']:
                 body += '\n- ' + finding['path'] + ':' + str(finding['line']) + ' [' + finding['side'] + '] ' + finding['message']
+        if result['reply_draft']:
+            body += '\n\n### Review details\n' + result['reply_draft']
         found=self.find_review(path,body,sha,actor,action)
         if found:return self.record(row['id'],body,sha,actor,found,action) | {'replayed':True}
         # Refresh head immediately before freezing a new outbound intent.

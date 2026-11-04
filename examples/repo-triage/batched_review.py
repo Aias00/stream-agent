@@ -10,6 +10,7 @@ import triage
 import approval
 
 BUDGET = 10000  # Dedicated 16000-character profile; leaves room for frozen prompt/schema/envelope.
+LONG_REVIEW_BUDGET = 48000  # v6 has a dedicated 64000-character context.
 PARALLEL = 2
 
 
@@ -166,8 +167,8 @@ def partitions(plan):
     return documents
 
 
-def add_node(store,event_id,node,level,document):
-    if size(document)>BUDGET:raise ValueError('Review node exceeds context budget')
+def add_node(store,event_id,node,level,document,limit=BUDGET):
+    if size(document)>limit:raise ValueError('Review node exceeds context budget')
     with store.db:
         store.db.execute('INSERT OR IGNORE INTO review_nodes(event_id,node,level,document) VALUES(?,?,?,?)',
                          (event_id,node,level,triage.encoded(document)))
@@ -193,6 +194,7 @@ def summary_document(plan,children,scope='SYNTHESIS'):
 def advance(processor,row):
     """Return final bounded attachment only after all children have durable results."""
     store=processor.store;initialize(store)
+    synthesis_limit=LONG_REVIEW_BUDGET if processor.version=='6' else BUDGET
     saved=store.db.execute('SELECT * FROM review_plans WHERE event_id=?',(row['id'],)).fetchone()
     if not saved:
         import correlation
@@ -276,20 +278,20 @@ def advance(processor,row):
     children=[n for n in nodes if n['level']==level]
     final=summary_document(plan,children,'FINAL')
     final['all_parts_passed']=all(json.loads(n['result'])['review_verdict']=='PASS' for n in nodes)
-    if size(final)<=BUDGET:
+    if size(final)<=synthesis_limit:
         final['batch_review']={'plan_digest':hashlib.sha256(triage.encoded(plan).encode()).hexdigest(),'nodes':len(nodes),'partitions':sum(n['level']==0 for n in nodes)}
         # Manifest overhead also counts toward the attachment budget.
-        if size(final)<=BUDGET:return final
+        if size(final)<=synthesis_limit:return final
     # Persistent reduction tree, bounded fan-in; restart never recreates a child task.
     if len(children)==1:raise ValueError('Review summary does not fit its declared budget')
     groups=[];current=[]
     for child in children:
-        if current and size(summary_document(plan,current+[child]))>BUDGET:
+        if current and size(summary_document(plan,current+[child]))>synthesis_limit:
             groups.append(current);current=[]
         current.append(child)
     if current:groups.append(current)
     if len(groups)>=len(children):raise ValueError('Review summaries cannot be reduced within budget')
-    for index,group in enumerate(groups):add_node(store,row['id'],f'reduce-{level+1}-{index}',level+1,summary_document(plan,group))
+    for index,group in enumerate(groups):add_node(store,row['id'],f'reduce-{level+1}-{index}',level+1,summary_document(plan,group),synthesis_limit)
     return None
 
 

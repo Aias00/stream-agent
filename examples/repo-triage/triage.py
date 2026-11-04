@@ -421,9 +421,11 @@ def validate_result(value):
     fields = {"summary", "category", "priority", "decision", "question", "reply_draft", "next_steps", "evidence"}
     if not isinstance(value, dict) or set(value) not in (fields, fields | {"review_verdict", "review_reason", "reviewed_head", "blocking_findings"}):
         raise ValueError("Triage result fields mismatch")
-    for name, limit in [("summary", 600), ("question", 500), ("reply_draft", 1000)]:
-        if not isinstance(value[name], str) or len(value[name].encode("utf-16-le")) // 2 > limit:
+    for name, limit in [("summary", 2000), ("question", 500), ("reply_draft", 8000)]:
+        if not isinstance(value[name], str) or len(value[name]) > limit:
             raise ValueError("Invalid triage text")
+    if len(encoded(value).encode()) > 65536:
+        raise ValueError("Triage result size exceeded")
     if not value["summary"].strip() or value["category"] not in ("BUG", "FEATURE", "QUESTION", "MAINTENANCE", "SECURITY") or value["priority"] not in ("P0", "P1", "P2", "P3") or value["decision"] not in ("NEEDS_INPUT", "RECOMMENDATION"):
         raise ValueError("Invalid triage decision")
     if value["decision"] == "NEEDS_INPUT" and not value["question"].strip():
@@ -446,7 +448,7 @@ class Processor:
         self.publisher = publisher
 
     def source_refs(self, row):
-        if self.version in ("4", "5") and row["kind"] == "PR":
+        if self.version in ("4", "5", "6") and row["kind"] == "PR":
             import approval
             from reviews import github_from_env
             key = row["event_key"] + ".review-evidence"
@@ -507,7 +509,7 @@ class Processor:
 
     def process(self):
         outcomes = []
-        if self.version=='5':
+        if self.version in ('5','6'):
             import context_lifecycle,review_history,merged_lifecycle
             merged_pairs=merged_lifecycle.maintain(self)
             context_lifecycle.maintain(self)
@@ -532,7 +534,7 @@ class Processor:
 
     def one(self, row):
         item = f"{row['repo']}#{row['number']}"
-        if self.version=='5' and row['kind']=='PR':
+        if self.version in ('5','6') and row['kind']=='PR':
             import merged_lifecycle
             if merged_lifecycle.merged(self.store,row['repo'],row['number']):
                 return {'item':item,'state':'MERGE_CLEANUP_PENDING'}
@@ -547,7 +549,7 @@ class Processor:
         path = ROOT + "/" + work_id
         view = self.api.request("GET", path)
         if view["stage"] == "EXPIRED" or view["status"] == "STOPPED":
-            if self.version == '5' and row['kind']=='PR':
+            if self.version in ('5','6') and row['kind']=='PR':
                 import batched_review
                 batched_review.cancel(self,row)
             return {"item": item, "state": "OPERATOR_REQUIRED", "work_id": work_id, "reason": view["stage"]}
@@ -556,7 +558,7 @@ class Processor:
         if view["status"] == "ENDED":
             self.mutation(row["event_key"] + ".resume", path + "/transitions", {"expected_revision": view["revision"], "action": "RESUME", "reason": "New collected repository update"})
             view = self.api.request("GET", path)
-        if self.version == "5" and row['kind'] == "PR" and not row['task_id']:
+        if self.version in ("5","6") and row['kind'] == "PR" and not row['task_id']:
             import batched_review
             try:
                 document = batched_review.advance(self,row)
@@ -575,7 +577,7 @@ class Processor:
             body=json.loads(previous['body']) if previous else {'name':'PR cross-file review','media_type':'text/plain','text':encoded(document)}
             self.mutation(key,'/api/v1/context-resources',body)
         snapshot = json.loads(row["payload"])
-        text = ("Review " + row["repo"] + "#" + str(row["number"]) + " at " + snapshot.get("head_sha", "") + ". Inspect the frozen review evidence attachment and its scope. Return an explicit verdict; incomplete evidence must be INCONCLUSIVE.") if self.version in ("4", "5") and row["kind"] == "PR" else task_text(snapshot)
+        text = ("Review " + row["repo"] + "#" + str(row["number"]) + " at " + snapshot.get("head_sha", "") + ". Inspect the frozen review evidence attachment and its scope. Return an explicit verdict; incomplete evidence must be INCONCLUSIVE.") if self.version in ("4", "5", "6") and row["kind"] == "PR" else task_text(snapshot)
         input_id = row["input_id"]
         if not input_id:
             receipt = self.api.request("POST", path + "/inputs", {"expected_revision": view["revision"], "text": text}, row["event_key"])
@@ -610,7 +612,7 @@ class Processor:
                         raise ValueError("Result is not schema validated")
                     result = validate_result(response.get("data"))
                     kind = "WAITING_INPUT" if result["decision"] == "NEEDS_INPUT" else "READY"
-                    summary = result["question"] if kind == "WAITING_INPUT" else result["summary"]
+                    summary = result["question"] if kind == "WAITING_INPUT" else "Validated triage result for "+item+"; full review retained in the task result and business record."
                 except ValueError:
                     result, kind, summary = None, "FAILED", "Business validation of triage result failed; inspect task output before retrying."
             else:
