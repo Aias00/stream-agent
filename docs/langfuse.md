@@ -293,7 +293,7 @@ V67 的结果修复使用 `agent.result.repair` span，模型子调用带 `model
 
 ## 任务名称和输入输出展示
 
-Span 名称仍为 `agent.run`、`agent.model.request` 等固定阶段；新任务可在 `business_reference.trace_name` 显式传入可公开任务名（最多 128 个 UTF-16 字符，拒绝控制字符），未提供时 Trace 名称使用 `capability_id@version`。`step_id` 标识业务分片；可选字符串 `attempt` 为业务尝试次数，执行 epoch 与 Work attempt ID 继续独立记录。名称不进入指标标签，也不从提示词或任意业务字段推断。
+指标 operation 仍为固定阶段，模型 Span 保持 `agent.model.request`；Langfuse v4 events_only 不提供旧版 Trace 名称展示，运行 Observation 使用任务名称，并通过 `agent.operation.name=agent.run` 保留阶段标识；新任务可在 `business_reference.trace_name` 显式传入可公开任务名（最多 128 个 UTF-16 字符，拒绝控制字符），未提供时 Trace 名称使用 `capability_id@version`。`step_id` 标识业务分片；可选字符串 `attempt` 为业务尝试次数，执行 epoch 与 Work attempt ID 继续独立记录。名称不进入指标标签，也不从提示词或任意业务字段推断。
 
 `agent.run` 的 Trace/Observation 输入输出提供 `reference_only` 结构化信封：输入列出 task/run、能力版本和步骤，输出列出持久执行状态、结果校验状态及 epoch 是否匹配。它们不代表模型正文；原始任务结果仍从授权 Task API 获取。模型 generation 继续使用 `off/redacted` 正文策略；关闭时 metadata 显式记录 `content_omitted_reason=capture_disabled`，脱敏器拒绝时记录 `sanitizer_declined`。空正文不能被解释为模型没有生成内容。
 

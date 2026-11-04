@@ -25,12 +25,16 @@ public class ExecutionTelemetry {
     private static Map<String,String> correlated(Map<String,String> attributes){var result=new java.util.HashMap<>(correlation());result.putAll(attributes);return result;}
     public ExecutionTelemetry(Tracer tracer,MeterRegistry meters){this.tracer=tracer;this.meters=meters;}
     public Scope open(String operation,String parent,Map<String,String> attributes) {
-        var builder=tracer.spanBuilder().name(operation);
+        var merged=correlated(attributes);
+        // Langfuse v4 events_only renders observation names, not legacy trace.name.
+        String display=operation.equals("agent.run")?merged.getOrDefault("langfuse.trace.name",operation):operation;
+        var builder=tracer.spanBuilder().name(display);
+        if(!display.equals(operation))builder.tag("agent.operation.name",operation);
         if(validParent(parent)) {
             var parts=parent.split("-");
             builder.setParent(tracer.traceContextBuilder().traceId(parts[1]).spanId(parts[2]).sampled((Integer.parseInt(parts[3],16)&1)==1).build());
         }
-        var merged=correlated(attributes);merged.forEach(builder::tag);
+        merged.forEach(builder::tag);
         return new Scope(operation,builder.start(),true,merged,System.currentTimeMillis());
     }
     public Scope detached(String operation,String parent,Map<String,String> attributes) {return detachedAt(operation,parent,attributes,System.currentTimeMillis());}

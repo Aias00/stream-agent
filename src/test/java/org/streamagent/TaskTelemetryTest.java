@@ -12,6 +12,17 @@ import static org.mockito.Mockito.*;
 
 class TaskTelemetryTest {
     static final String PARENT="00-"+"a".repeat(32)+"-"+"b".repeat(16)+"-01";
+    @Test void displayNameDoesNotChangeMetricDimensions() {
+        var tracer=mock(Tracer.class);var builder=mock(Span.Builder.class,RETURNS_SELF);
+        var span=mock(Span.class);var context=mock(TraceContext.class);
+        when(tracer.spanBuilder()).thenReturn(builder);when(builder.start()).thenReturn(span);when(span.context()).thenReturn(context);
+        when(context.traceId()).thenReturn("a".repeat(32));when(context.spanId()).thenReturn("b".repeat(16));
+        var meters=new SimpleMeterRegistry();var telemetry=new ExecutionTelemetry(tracer,meters);
+        try(var scope=telemetry.open("agent.run","",Map.of("langfuse.trace.name","apache/shenyu #123"))){}
+        verify(builder).name("apache/shenyu #123");verify(builder).tag("agent.operation.name","agent.run");
+        assertEquals(1,meters.get("agent.operations").tag("operation","agent.run").counter().count());
+        assertTrue(meters.getMeters().stream().noneMatch(m->m.getId().toString().contains("shenyu")));
+    }
     @Test void taskNameIsExplicitAndSafeAndOutputContainsOnlyReferences()throws Exception {
         try(var f=new AgentTaskCommandsTest.Fixture("h2")) {
             String task=(String)f.submit("named-trace").get("id"),run=f.run(task);
