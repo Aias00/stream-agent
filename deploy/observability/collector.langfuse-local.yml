@@ -16,12 +16,13 @@ processors:
     check_interval: 1s
     limit_mib: 128
     spike_limit_mib: 32
-  # Only successful scheduled wrappers; errors and all explicit agent.* spans survive.
+  # Successful scheduled wrappers and idle recovery scans only; errors, useful recovery and agent.* spans survive.
   filter/langfuse_maintenance:
     error_mode: ignore
     traces:
       span:
         - 'resource.attributes["service.name"] == "stream-agent" and IsMatch(name, "^task (run-worker[.](poll|recover)|output-log[.]project|api-task-expiry[.]expire|api-event-notifications[.]subscribe-redis|worker-notifications[.]subscribe-redis|redis-output-notifications[.]probe|sandbox-reconciler[.]tick|work-wakeup-maintenance[.]scan)$") and attributes["outcome"] == "SUCCESS" and attributes["exception"] == "none" and status.code != STATUS_CODE_ERROR and attributes["api.task_id"] == nil'
+        - 'resource.attributes["service.name"] == "stream-agent" and name == "worker.recovery.scan" and attributes["outcome"] == "success" and attributes["recovery.processed"] == "0" and attributes["capacity_wait.expired"] == "0" and status.code != STATUS_CODE_ERROR and attributes["api.task_id"] == nil and attributes["run.id"] == nil and attributes["session.id"] == nil'
   batch:
     timeout: 1s
     send_batch_size: 128
