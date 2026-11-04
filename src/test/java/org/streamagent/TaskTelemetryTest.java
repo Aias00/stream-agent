@@ -17,6 +17,7 @@ class TaskTelemetryTest {
         var span=mock(Span.class);var context=mock(TraceContext.class);
         when(tracer.spanBuilder()).thenReturn(builder);when(builder.start()).thenReturn(span);when(span.context()).thenReturn(context);
         when(context.traceId()).thenReturn("a".repeat(32));when(context.spanId()).thenReturn("b".repeat(16));
+        when(tracer.withSpan(span)).thenReturn(()->{});
         var meters=new SimpleMeterRegistry();var telemetry=new ExecutionTelemetry(tracer,meters);
         try(var scope=telemetry.open("agent.run","",Map.of("langfuse.trace.name","apache/shenyu #123"))){}
         verify(builder).name("apache/shenyu #123");verify(builder).tag("agent.operation.name","agent.run");
