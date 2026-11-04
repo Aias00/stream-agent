@@ -88,6 +88,16 @@ public class ModelSettings {
     private static void validateCapacityBucket(String value){
         if(value==null || !value.matches("[a-z0-9_-]{1,64}"))throw new IllegalArgumentException("invalid model capacity bucket");
     }
+    private int speechFirstSeconds=15,speechIdleSeconds=15,speechTotalSeconds=20;
+    public int getSpeechFirstSeconds(){return speechFirstSeconds;}
+    public int getSpeechIdleSeconds(){return speechIdleSeconds;}
+    public int getSpeechTotalSeconds(){return speechTotalSeconds;}
+    public void setSpeechTimeouts(int first,int idle,int total){speechFirstSeconds=first;speechIdleSeconds=idle;speechTotalSeconds=total;}
+    private boolean speechSpeedConfigured;
+    public boolean isSpeechSpeedConfigured(){return speechSpeedConfigured;}
+    private double speechSpeed=1;
+    public double getSpeechSpeed(){return speechSpeed;}
+    public void setSpeechSpeed(double value){if(!Double.isFinite(value) || value<0.25 || value>4)throw new IllegalArgumentException("invalid speech speed");speechSpeed=value;speechSpeedConfigured=true;}
     private boolean ttsEnabled = false;
     public String getMode() { return mode; } public void setMode(String v) { mode = v; }
     public String getBaseUrl() { return baseUrl; } public void setBaseUrl(String v) { baseUrl = v; }

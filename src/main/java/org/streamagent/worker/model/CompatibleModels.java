@@ -130,7 +130,7 @@ public final class CompatibleModels implements Models {
             var generation=observations==null?null:observations.start(context.getOrDefault(ModelObservations.Context.class,captured),"transcription",settings.getAsrModel(),settings.getProvider(),null,Map.of("audio_bytes",pcm.length));
             return mediaHttp.post().uri("/audio/transcriptions").body(BodyInserters.fromMultipartData(body.build()))
             .retrieve().onStatus(HttpStatusCode::isError, r -> r.releaseBody().thenReturn(new IllegalStateException("ASR upstream HTTP " + r.statusCode().value())))
-            .bodyToMono(JsonNode.class).timeout(Duration.ofSeconds(20))
+            .bodyToMono(JsonNode.class).timeout(Duration.ofSeconds(settings.getSpeechTotalSeconds()))
             .switchIfEmpty(Mono.error(new IllegalStateException("empty ASR response")))
             .map(n -> { String text = n.path("text").asText("").strip(); if (text.isEmpty() || text.length() > 4000) throw new IllegalStateException("ASR text empty or too long");if(generation!=null){generation.chunk(text);generation.completed();}return text; })
             .doOnError(error->{if(generation!=null)generation.error(error);}).doFinally(signal->{if(generation!=null)generation.end(signal);});
@@ -142,12 +142,18 @@ public final class CompatibleModels implements Models {
         var captured=observations==null?null:observations.capture();
         return Flux.deferContextual(context->{
             var generation=observations==null?null:observations.start(context.getOrDefault(ModelObservations.Context.class,captured),"speech",settings.getTtsModel(),settings.getProvider(),text,Map.of("voice",settings.getVoice()));
+            var request=new java.util.LinkedHashMap<String,Object>(Map.of("model",settings.getTtsModel(),"voice",settings.getVoice(),"input",text,"response_format","pcm"));
+            if(settings.isSpeechSpeedConfigured())request.put("speed",settings.getSpeechSpeed());
             return mediaHttp.post().uri("/audio/speech").contentType(MediaType.APPLICATION_JSON)
-            .bodyValue(Map.of("model", settings.getTtsModel(), "voice", settings.getVoice(), "input", text, "response_format", "pcm"))
+            .bodyValue(request)
             .retrieve().onStatus(HttpStatusCode::isError, r -> r.releaseBody().thenReturn(new IllegalStateException("TTS upstream HTTP " + r.statusCode().value())))
+            .onStatus(status->settings.isSpeechSpeedConfigured() && status.is2xxSuccessful(), response->{
+                String type=response.headers().contentType().map(media->media.getType()+"/"+media.getSubtype()).orElse("").toLowerCase(java.util.Locale.ROOT);
+                return java.util.Set.of("application/octet-stream","audio/pcm","audio/l16","audio/raw").contains(type)?Mono.empty():response.releaseBody().thenReturn(new IllegalStateException("TTS response is not the published PCM format"));
+            })
             .bodyToFlux(org.springframework.core.io.buffer.DataBuffer.class)
             // PCM playback/persistence may stop demand; only waiting for requested bytes is upstream idle.
-            .transform(body->DemandAwareTimeout.apply(body,Duration.ofSeconds(15),Duration.ofSeconds(15)))
+            .transform(body->DemandAwareTimeout.apply(body,Duration.ofSeconds(settings.getSpeechFirstSeconds()),Duration.ofSeconds(settings.getSpeechIdleSeconds())))
             .map(buffer -> {
                 try { byte[] bytes = new byte[buffer.readableByteCount()]; buffer.read(bytes);if(generation!=null && bytes.length>0)generation.first();return bytes; }
                 finally { org.springframework.core.io.buffer.DataBufferUtils.release(buffer); }

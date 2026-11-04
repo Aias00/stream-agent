@@ -105,13 +105,13 @@ class ApiTaskObservabilityIntegrationTest {
         return request.retrieve().bodyToFlux(new org.springframework.core.ParameterizedTypeReference<ServerSentEvent<JsonNode>>(){}).filter(e->e.id()!=null).collectList().block(Duration.ofSeconds(20));
     }
     List<SpanData> spans(Task task){return collector.spans.stream().filter(s->task.id().equals(tag(s,"api.task_id"))).toList();}
-    SpanData span(Task task,String name){return spans(task).stream().filter(s->s.getName().equals(name)).findFirst().orElseThrow();}
+    SpanData span(Task task,String name){return spans(task).stream().filter(s->s.getName().equals(name) || name.equals(tag(s,"agent.operation.name"))).findFirst().orElseThrow();}
     @ParameterizedTest @ValueSource(ints={1,2}) void submissionExecutionReplayAndAckShareOneDurableTrace(int protocol)throws Exception {
         var task=submit(protocol,"PRIVATE_INPUT");var first=events(task,null);assertNotNull(first);assertFalse(first.isEmpty());
         String end=first.getLast().id();assertEquals("task.completed",first.getLast().event());
         var replay=events(task,end);assertEquals(first.getFirst().id(),replay.getFirst().id());
         var ack=request("POST","/api/v"+protocol+"/tasks/"+task.id()+"/consumers/trace-check/ack",task.key(),null,Map.of("event_id",end),null);assertEquals(200,ack.statusCode(),ack.body());
-        await().atMost(Duration.ofSeconds(5)).untilAsserted(()->assertTrue(spans(task).stream().map(SpanData::getName).toList().containsAll(List.of("agent.api.submit","agent.task.queue","agent.run","agent.model.request","agent.task.output","agent.task.complete","agent.api.events","agent.api.ack"))));
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(()->assertTrue(spans(task).stream().map(s->Objects.toString(tag(s,"agent.operation.name"),s.getName())).toList().containsAll(List.of("agent.api.submit","agent.task.queue","agent.run","agent.model.request","agent.task.output","agent.task.complete","agent.api.events","agent.api.ack"))));
         var observed=spans(task);assertEquals(Set.of(task.traceId()),new HashSet<>(observed.stream().map(SpanData::getTraceId).toList()));
         var submit=span(task,"agent.api.submit");var run=span(task,"agent.run");var queue=span(task,"agent.task.queue");
         assertEquals(submit.getSpanId(),run.getParentSpanId());assertEquals(submit.getSpanId(),queue.getParentSpanId());

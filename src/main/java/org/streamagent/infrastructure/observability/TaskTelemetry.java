@@ -26,11 +26,14 @@ public class TaskTelemetry {
         try {
             var rows=db.queryForList("""
                 SELECT r.trace_parent,r.session_id,r.created_at,r.execution_epoch,
+                       c.conversation_id,c.client_id AS conversation_client_id,c.capability_id AS conversation_capability_id,c.capability_version AS conversation_capability_version,ct.turn_id,
                        t.task_id,t.client_id,t.capability_id,t.capability_version,t.protocol_version,t.business_reference_json,s.tenant_id,s.user_id,bs.tenant_hash,bs.subject_hash,wa.work_id,wa.input_id AS work_input_id,wa.attempt_id AS work_attempt_id,w.workflow_id,w.node_id,w.node_kind,w.round_no,p.execution_mode,
                        (SELECT MAX(j.occurred_at) FROM agent_run_transition j
                         WHERE j.run_id=r.run_id AND j.kind='RUN' AND j.to_status='CREATED') AS queued_at
                 FROM agent_run r LEFT JOIN agent_api_task t ON t.run_id=r.run_id
                 LEFT JOIN agent_session s ON s.session_id=r.session_id
+                LEFT JOIN agent_conversation c ON c.session_id=r.session_id
+                LEFT JOIN agent_conversation_turn ct ON ct.run_id=r.run_id
                 LEFT JOIN agent_api_session_scope bs ON bs.session_id=r.session_id AND bs.client_id=t.client_id
                 LEFT JOIN agent_work_attempt wa ON wa.task_id=t.task_id
                 LEFT JOIN agent_api_workflow_node w ON w.task_id=t.task_id
@@ -69,6 +72,16 @@ public class TaskTelemetry {
                 tags.put("langfuse.trace.name",name);
                 tags.put("langfuse.observation.metadata.capability_id",row.get("capability_id").toString());
                 tags.put("langfuse.observation.metadata.capability_version",row.get("capability_version").toString());
+            }
+            if(row.get("conversation_id")!=null){
+                tags.put("conversation.id",row.get("conversation_id").toString());
+                tags.put("langfuse.session.id","conversation-"+row.get("conversation_id"));
+                tags.put("api.client_id",row.get("conversation_client_id").toString());
+                tags.put("langfuse.observation.metadata.conversation_id",row.get("conversation_id").toString());
+                tags.put("langfuse.observation.metadata.capability_id",row.get("conversation_capability_id").toString());
+                tags.put("langfuse.observation.metadata.capability_version",row.get("conversation_capability_version").toString());
+                tags.put("langfuse.trace.name",row.get("conversation_capability_id")+"@"+row.get("conversation_capability_version"));
+                if(row.get("turn_id")!=null){tags.put("conversation.turn_id",row.get("turn_id").toString());tags.put("langfuse.observation.metadata.turn_id",row.get("turn_id").toString());}
             }
             businessCorrelation(row,tags);
             long created=((Number)row.get("created_at")).longValue();
@@ -112,7 +125,7 @@ public class TaskTelemetry {
         try {
             var envelope=new LinkedHashMap<String,String>();
             envelope.put("content_capture","reference_only");
-            for(String key:List.of("api.task_id","run.id","langfuse.observation.metadata.capability_id",
+            for(String key:List.of("api.task_id","run.id","conversation.id","conversation.turn_id","langfuse.observation.metadata.capability_id",
                     "langfuse.observation.metadata.capability_version","business.step_id"))
                 if(link.attributes().containsKey(key))envelope.put(key,link.attributes().get(key));
             String encoded=JSON.writeValueAsString(envelope);

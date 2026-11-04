@@ -1,3 +1,4 @@
+import {validateConversation, validateConversationTurn, type ConversationReceipt, type ConversationTurnReceipt} from './conversations.js';
 import { BusinessIdentity, CreateTaskRequest, cursorSequence, identityHeaders, JsonObject, object, sameJson, parseJson, StreamAgentError,
   TaskBinding, TaskReceipt, taskIdentifier, validateBinding, validateResult, validateTask } from './protocol.js';
 
@@ -70,11 +71,20 @@ export class StreamAgentClient {
   async requestJson(path: string, identity: BusinessIdentity, options: RequestOptions = {}): Promise<unknown> {
     return this.#json(path, identity, options, false);
   }
-  async #json(path: string, identity: BusinessIdentity, options: RequestOptions, cancel: boolean): Promise<unknown> {
+  async #json(path: string, identity: BusinessIdentity, options: RequestOptions, cancel: boolean, conversation = false): Promise<unknown> {
     const parts = path.split('/');
     const valid = cancel ? parts.length === 6 && parts[5] === 'cancel'
       : path === '/api/v1/tasks' || (parts.length === 5 || (parts.length === 6 && parts[5] === 'result'));
-    if (!valid || parts.slice(0, 4).join('/') !== '/api/v1/tasks'
+    if (conversation) {
+      const root = '/api/v1/conversations';
+      const route = path === root || (taskIdentifier(parts[4]) && parts.slice(0, 4).join('/') === root
+        && (parts.length === 5 || (parts.length === 6 && ['turns', 'close'].includes(parts[5]))
+          || (parts.length === 7 && parts[5] === 'turns' && taskIdentifier(parts[6]))
+          || (parts.length === 8 && parts[5] === 'turns' && taskIdentifier(parts[6]) && parts[7] === 'cancel')));
+      if (!route || (options.body !== undefined && path !== root && !(parts.length === 6 && parts[5] === 'turns')))
+        throw new StreamAgentError('INVALID_REQUEST');
+      if (!identity?.tenant || !identity.subject) throw new StreamAgentError('INVALID_IDENTITY');
+    } else if (!valid || parts.slice(0, 4).join('/') !== '/api/v1/tasks'
       || (parts.length > 4 && !taskIdentifier(parts[4]))
       || (options.body !== undefined && path !== '/api/v1/tasks')) throw new StreamAgentError('INVALID_REQUEST');
     const headers = this.#headers(identity, 'application/json');
@@ -165,9 +175,37 @@ export class StreamAgentClient {
     if (!taskIdentifier(binding.taskId)) throw new StreamAgentError('INVALID_STATE');
     return validateTask(await this.#json('/api/v1/tasks/' + binding.taskId + '/cancel', identity, { signal }, true), binding);
   }
+  /** Separate zero-trust conversation path family; never broadens the Task proxy allowlist. */
+  async createConversation(capabilityId: string, version: string, identity: BusinessIdentity, idempotencyKey: string, signal?: AbortSignal): Promise<ConversationReceipt> {
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(capabilityId) || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/.test(version)) throw new StreamAgentError('INVALID_REQUEST');
+    return validateConversation(await this.#json('/api/v1/conversations', identity, {body: {capability_id: capabilityId, capability_version: version}, idempotencyKey, signal}, false, true), undefined, capabilityId, version);
+  }
+  async getConversation(id: string, identity: BusinessIdentity, signal?: AbortSignal): Promise<ConversationReceipt> {
+    return validateConversation(await this.#json('/api/v1/conversations/' + id, identity, {signal}, false, true), id);
+  }
+  async submitConversationTurn(id: string, text: string, identity: BusinessIdentity, idempotencyKey: string, signal?: AbortSignal): Promise<ConversationTurnReceipt> {
+    if (typeof text !== 'string' || !text.trim() || text.length > 4000) throw new StreamAgentError('INVALID_REQUEST');
+    return validateConversationTurn(await this.#json('/api/v1/conversations/' + id + '/turns', identity, {body: {text}, idempotencyKey, signal}, false, true));
+  }
+  async getConversationTurn(id: string, turn: string, identity: BusinessIdentity, signal?: AbortSignal): Promise<unknown> {
+    return this.#json('/api/v1/conversations/' + id + '/turns/' + turn, identity, {signal}, false, true);
+  }
+  async cancelConversationTurn(id: string, turn: string, identity: BusinessIdentity, signal?: AbortSignal): Promise<unknown> {
+    return this.#json('/api/v1/conversations/' + id + '/turns/' + turn + '/cancel', identity, {signal}, true, true);
+  }
+  async closeConversation(id: string, identity: BusinessIdentity, signal?: AbortSignal): Promise<ConversationReceipt> {
+    return validateConversation(await this.#json('/api/v1/conversations/' + id + '/close', identity, {signal}, true, true), id);
+  }
+  async openConversationEvents(id: string, identity: BusinessIdentity, cursor: string | null | undefined, signal: AbortSignal): Promise<Response> {
+    if (!identity?.tenant || !identity.subject) throw new StreamAgentError('INVALID_IDENTITY');
+    return this.#events(id, identity, cursor, signal, '/api/v1/conversations/' + id + '/events');
+  }
   /** Observation only. Closing this response never sends a task cancellation. */
   async openEvents(taskId: string, identity: BusinessIdentity, cursor: string | null | undefined,
     signal: AbortSignal): Promise<Response> {
+    return this.#events(taskId, identity, cursor, signal, '/api/v1/tasks/' + taskId + '/events?preview=true');
+  }
+  async #events(taskId: string, identity: BusinessIdentity, cursor: string | null | undefined, signal: AbortSignal, path: string): Promise<Response> {
     if (!taskIdentifier(taskId)) throw new StreamAgentError('INVALID_STATE');
     cursorSequence(taskId, cursor);
     requireActive(signal);
@@ -179,7 +217,7 @@ export class StreamAgentClient {
     deadline.unref();
     const lifetime = AbortSignal.timeout(this.#streamDuration);
     const boundedSignal = AbortSignal.any([signal, handshake.signal, lifetime]);
-    try { response = await this.#fetch(this.origin + '/api/v1/tasks/' + taskId + '/events?preview=true',
+    try { response = await this.#fetch(this.origin + path,
       { headers, signal: boundedSignal, redirect: 'error' }); }
     catch { requireActive(signal); throw new StreamAgentError(handshake.signal.aborted || lifetime.aborted ? 'TIMEOUT' : 'TRANSPORT_INTERRUPTED', true); }
     finally { clearTimeout(deadline); }

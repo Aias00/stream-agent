@@ -54,3 +54,7 @@ owner、冻结版本、数据库事务、游标提交和领域校验继续生效
 公开协议的来源是 [v1 接入指南](../docs/application-api.md)和
 [OpenAPI](../docs/api/openapi.json)。SDK 首版范围不表示已经覆盖 v2/v3、
 WebSocket、Webhook、自动业务 ACK 或任意数据库的完整持久存储实现。
+
+## 应用持久会话（独立可选协议）
+
+新增会话 HTTP/SSE 入口，保留原 Task 零历史协议和路径允许列表。TypeScript 提供 create/get/submit/cancel/close 及 openConversationEvents，Java AgentHttp 提供 conversationRequest/conversationEvents；均要求明确业务租户和用户。首版没有专用双向音频状态机，WS 命令及媒体格式见[应用会话指南](../docs/application-conversations.md)。不要用 Task 的结果/事件验证器解释 Conversation 数据。

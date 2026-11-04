@@ -21,5 +21,7 @@ public interface Models {
     Mono<String> transcribe(byte[] pcm16);
     /** PCM16 little-endian, mono, 24000 Hz. Empty in fake mode. */
     Flux<byte[]> synthesize(String text);
+    /** Resolve media routing synchronously before reactive callbacks leave the execution scope. */
+    default Models forSpeech(org.streamagent.domain.conversation.SpeechPolicy policy){return this;}
     String mode();
 }

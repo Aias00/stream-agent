@@ -29,3 +29,7 @@ npm install --ignore-scripts -w @food/api ./vendor/stream-agent/stream-agent-cli
 ```
 
 The explicit sync command creates an npm tarball and `manifest.json` containing package version, artifact SHA-256, and a digest of SDK source files. It never edits a business package or assumes a sibling repository. Rebuild and sync explicitly when upgrading; runtime imports must resolve from the installed tarball rather than a workspace symlink.
+
+## 应用持久会话（独立可选协议）
+
+新增会话 HTTP/SSE 入口，保留原 Task 零历史协议和路径允许列表。TypeScript 提供 create/get/submit/cancel/close 及 openConversationEvents，Java AgentHttp 提供 conversationRequest/conversationEvents；均要求明确业务租户和用户。首版没有专用双向音频状态机，WS 命令及媒体格式见[应用会话指南](../../docs/application-conversations.md)。不要用 Task 的结果/事件验证器解释 Conversation 数据。

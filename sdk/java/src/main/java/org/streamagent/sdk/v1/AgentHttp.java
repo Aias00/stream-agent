@@ -29,9 +29,19 @@ public final class AgentHttp implements AutoCloseable {
 
   public CompletableFuture<HttpResponse<byte[]>> request(String method, String path,
       byte[] json, String idempotencyKey, V1Protocol.Identity identity, Duration timeout) {
+    return request(method,path,json,idempotencyKey,identity,timeout,false);
+  }
+  /** Explicit conversation family. Task paths retain their original allowlist and protocol. */
+  public CompletableFuture<HttpResponse<byte[]>> conversationRequest(String method,String path,
+      byte[] json,String idempotencyKey,V1Protocol.Identity identity,Duration timeout) {
+    if(identity==null || identity.applicationScoped())throw new ProtocolException("INVALID_IDENTITY");
+    return request(method,path,json,idempotencyKey,identity,timeout,true);
+  }
+  private CompletableFuture<HttpResponse<byte[]>> request(String method,String path,byte[] json,String idempotencyKey,
+      V1Protocol.Identity identity,Duration timeout,boolean conversation) {
     bounded(timeout, Duration.ofMinutes(10));
     if (!Set.of("GET", "POST", "DELETE").contains(method)) throw new ProtocolException("INVALID_METHOD");
-    var request = builder(path, identity, timeout).header("Accept", "application/json");
+    var request = builder(path, identity, timeout,conversation).header("Accept", "application/json");
     if (idempotencyKey != null) {
       if (!idempotencyKey.matches("[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}")) throw new ProtocolException("INVALID_IDEMPOTENCY_KEY");
       request.header("Idempotency-Key", idempotencyKey);
@@ -46,11 +56,20 @@ public final class AgentHttp implements AutoCloseable {
 
   public CompletableFuture<HttpResponse<Boolean>> events(String taskId, long committedSequence,
       V1Protocol.Identity identity, Duration timeout, SseBody body) {
+    return events(taskId,committedSequence,identity,timeout,body,false);
+  }
+  public CompletableFuture<HttpResponse<Boolean>> conversationEvents(String conversationId,long committedSequence,
+      V1Protocol.Identity identity,Duration timeout,SseBody body) {
+    if(identity==null || identity.applicationScoped())throw new ProtocolException("INVALID_IDENTITY");
+    return events(conversationId,committedSequence,identity,timeout,body,true);
+  }
+  private CompletableFuture<HttpResponse<Boolean>> events(String taskId,long committedSequence,
+      V1Protocol.Identity identity,Duration timeout,SseBody body,boolean conversation) {
     // Sequence zero means no committed durable frame. Never advance it from received partial bytes.
     if (committedSequence < 0) throw new ProtocolException("INVALID_CURSOR");
     V1Protocol.sequence(taskId, taskId + ":" + Math.max(1, committedSequence));
     bounded(timeout, Duration.ofMinutes(10));
-    var request = builder("/api/v1/tasks/" + taskId + "/events?preview=true", identity, timeout)
+    var request = builder(conversation?"/api/v1/conversations/"+taskId+"/events":"/api/v1/tasks/" + taskId + "/events?preview=true", identity, timeout,conversation)
         .header("Accept", "text/event-stream");
     if (committedSequence > 0) request.header("Last-Event-ID", taskId + ":" + committedSequence);
     var errorBody = new BoundedBody(maxResponseBytes);
@@ -79,9 +98,13 @@ public final class AgentHttp implements AutoCloseable {
     return bounded;
   }
 
-  private HttpRequest.Builder builder(String path, V1Protocol.Identity identity, Duration timeout) {
+  private HttpRequest.Builder builder(String path,V1Protocol.Identity identity,Duration timeout,boolean conversation) {
     String uuid = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
-    if (path == null || !(path.equals("/api/v1/tasks") || path.equals("/api/v1/context-resources")
+    if(conversation) {
+      if(identity==null || identity.applicationScoped() || path==null || !(path.equals("/api/v1/conversations")
+          || path.matches("/api/v1/conversations/"+uuid+"(?:/(?:turns|close|events)|/turns/"+uuid+"(?:/cancel)?)?")))
+        throw new ProtocolException("INVALID_PATH");
+    } else if (path == null || !(path.equals("/api/v1/tasks") || path.equals("/api/v1/context-resources")
         || path.equals("/api/v1/capabilities") || path.matches("/api/v1/tasks/" + uuid
             + "(?:/(?:result|cancel)|/events\\?preview=true)?"))) {
       throw new ProtocolException("INVALID_PATH");

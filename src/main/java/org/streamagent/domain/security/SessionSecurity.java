@@ -243,7 +243,7 @@ public class SessionSecurity {
         var access=api();
         // Isolated code execution is the only service-side write-shaped operation.
         // Its complete policy is frozen and rechecked; no generic write grant is minted.
-        if(access!=null && access.serviceIdentity(identity)) {
+        if(access!=null && access.serviceIdentity(identity) && !org.streamagent.domain.conversation.Conversations.identity(identity)) {
             if(!"2".equals(identity.profile().get("api_protocol_version")) || !resource.isEmpty())return false;
             if(writes)return identity.permissions().contains("tool:"+name) && access.allowsServiceSandbox(identity,name);
         }

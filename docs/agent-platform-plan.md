@@ -1,6 +1,6 @@
 # Agent 能力中台架构与实施计划
 
-2026-11-04：当前交付主线收敛为[应用对话与语音六工作包](conversation-platform-work-packages.md)，新增会话接口均为拟议；先做应用会话和显式语音，保留已有 Task 契约。产品定位与一般缺口分析见[中台建设重点](platform-gap-analysis.md)，已实现范围见[能力总览](platform-capabilities.md)。本文后续阶段编号与引用保留设计演进背景。
+2026-11-04：当前交付主线收敛为[应用对话与语音六工作包](conversation-platform-work-packages.md)，WP1/WP2 已有[应用会话与显式语音源码首版](application-conversations.md)，默认关闭并保留已有 Task 契约；流式 ASR 与后续工作包仍为拟议。产品定位与一般缺口分析见[中台建设重点](platform-gap-analysis.md)，已实现范围见[能力总览](platform-capabilities.md)。本文后续阶段编号与引用保留设计演进背景。
 
 2026-11-01 补充：[持续工作与受治理中台方案](continuous-agent-roadmap.md)，重点参考 Superagent 的持续工作/输入归属与 RepoOps 的审批/证据机制；不引入 AgentTeams。方案已部分落地（WorkItem、持久预约及技术恢复）；其余阶段仍为规划，当前能力以代码与部署验收为准。
 

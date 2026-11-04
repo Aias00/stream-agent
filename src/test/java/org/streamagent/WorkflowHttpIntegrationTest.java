@@ -161,11 +161,11 @@ class WorkflowHttpIntegrationTest {
             await().atMost(Duration.ofSeconds(5)).untilAsserted(()->{
                 for(var child:children) {
                     var spans=collector.spans.stream().filter(span->child.get("task_id").equals(tag(span,"api.task_id"))).toList();
-                    assertTrue(spans.stream().map(SpanData::getName).toList().containsAll(List.of("agent.workflow.dispatch","agent.task.queue","agent.run","agent.model.request","agent.task.complete")));
+                    assertTrue(spans.stream().map(s->Objects.toString(tag(s,"agent.operation.name"),s.getName())).toList().containsAll(List.of("agent.workflow.dispatch","agent.task.queue","agent.run","agent.model.request","agent.task.complete")));
                     assertEquals(Set.of(workflow.trace()),new HashSet<>(spans.stream().map(SpanData::getTraceId).toList()));
                     for(var span:spans){assertEquals(workflow.id(),tag(span,"workflow.id"));assertEquals(child.get("node_id"),tag(span,"workflow.node_id"));assertFalse(span.getAttributes().toString().contains("PRIVATE_"));}
                     for(var name:List.of("agent.run","agent.model.request")) {
-                        var span=spans.stream().filter(s->s.getName().equals(name)).findFirst().orElseThrow();
+                        var span=spans.stream().filter(s->s.getName().equals(name) || name.equals(tag(s,"agent.operation.name"))).findFirst().orElseThrow();
                         assertEquals(workflow.id(),tag(span,"langfuse.observation.metadata.workflow_id"));assertEquals(child.get("node_id"),tag(span,"langfuse.observation.metadata.workflow_node_id"));
                     }
                 }

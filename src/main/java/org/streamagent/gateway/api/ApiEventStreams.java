@@ -74,7 +74,7 @@ public class ApiEventStreams {
                     if(event.type().equals("task.preview"))firstPreview.compareAndSet(null,event);
                     frames.add(ServerSentEvent.<Map<String,Object>>builder(event.data()).event(event.type()).id(sub.taskId()+":"+event.sequence()).build());
                 }
-                if(batch.snapshot()!=null && (batch.terminal() || snapshotSent.compareAndSet(false,true)))frames.add(ServerSentEvent.<Map<String,Object>>builder(batch.snapshot()).event("task.snapshot").build());
+                if(batch.snapshot()!=null && (batch.terminal() || snapshotSent.compareAndSet(false,true)))frames.add(ServerSentEvent.<Map<String,Object>>builder(batch.snapshot()).event(java.util.Objects.requireNonNullElse(source.snapshotEvent(),"task.snapshot")).build());
                 if(!frames.isEmpty())heartbeat.set(System.nanoTime());
                 else if(System.nanoTime()-heartbeat.get()>=Duration.ofSeconds(15).toNanos()){frames.add(ServerSentEvent.<Map<String,Object>>builder().comment("heartbeat").build());heartbeat.set(System.nanoTime());}
                 boolean more=batch.hasMore() || batch.cursor()-previous>=64;

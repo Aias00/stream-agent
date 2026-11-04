@@ -9,6 +9,9 @@ import java.net.URI;
 
 /** Match the same decoded path segments and matrix parameters as Spring WebFlux routing. */
 public final class StreamRoutes {
+    private static final PathPattern CONVERSATION_WS=PathPatternParser.defaultInstance.parse("/api/v1/conversations/{id}/stream");
+    private static final PathPattern CONVERSATION_EVENTS=PathPatternParser.defaultInstance.parse("/api/v1/conversations/{id}/events");
+    public static String conversationWebSocket(PathContainer path){var match=CONVERSATION_WS.matchAndExtract(path);return match==null?null:match.getUriVariables().get("id");}
     private static final PathPattern WEBSOCKET=PathPatternParser.defaultInstance.parse("/ws");
     private static final PathPattern V1_EVENTS=PathPatternParser.defaultInstance.parse("/api/v1/tasks/{id}/events");
     private static final PathPattern V2_EVENTS=PathPatternParser.defaultInstance.parse("/api/v2/tasks/{id}/events");
@@ -28,8 +31,8 @@ public final class StreamRoutes {
         }
         return null;
     }
-    public static boolean websocket(PathContainer path){return WEBSOCKET.matches(path) || taskWebSocket(path)!=null;}
-    public static boolean taskEvents(PathContainer path){return V1_EVENTS.matches(path) || V2_EVENTS.matches(path) || V3_EVENTS.matches(path);}
+    public static boolean websocket(PathContainer path){return WEBSOCKET.matches(path) || taskWebSocket(path)!=null || CONVERSATION_WS.matches(path);}
+    public static boolean taskEvents(PathContainer path){return CONVERSATION_EVENTS.matches(path) || V1_EVENTS.matches(path) || V2_EVENTS.matches(path) || V3_EVENTS.matches(path);}
 
     public static boolean taskEvents(String rawRequestUri){
         // fullPath() is already decoded by Reactor Netty. Parse the raw URI once,

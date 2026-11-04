@@ -444,7 +444,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             if(text.isEmpty()) {
                 store.step(run,"ASR","RUNNING");
                 try(var asr=telemetry.detached("agent.stage.asr",execution.parent(),Map.of("run.id",run.id(),"session.id",run.sessionId()))) {
-                    try{text=work.cancellation.await(()->models.transcribe(run.audio()).contextWrite(c->c.put(org.streamagent.worker.model.ModelObservations.Context.class,org.streamagent.worker.model.ModelObservations.context(run,execution.parent()))),Duration.ofSeconds(25));}
+                    try{text=work.cancellation.await(()->(org.streamagent.domain.conversation.SpeechPolicy.current()==null?models:models.forSpeech(org.streamagent.domain.conversation.SpeechPolicy.current())).transcribe(run.audio()).contextWrite(c->c.put(org.streamagent.worker.model.ModelObservations.Context.class,org.streamagent.worker.model.ModelObservations.context(run,execution.parent()))),Duration.ofSeconds(org.streamagent.domain.conversation.SpeechPolicy.current()==null?25:org.streamagent.domain.conversation.SpeechPolicy.current().totalSeconds()));}
                     catch(RuntimeException ex){if(work.cancellation.getAsBoolean())asr.cancelled();else asr.error("model_failed");throw ex;}
                 }
                 if(text==null || text.isBlank())throw new IllegalStateException("empty transcription");

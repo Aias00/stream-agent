@@ -14,7 +14,7 @@ import java.security.*;
 @Component
 @ConditionalOnProperty(name="agent.api.enabled",havingValue="true")
 public class ApiAccess {
-    public static final Set<String> SCOPES=Set.of("tasks:create","tasks:read","tasks:cancel","tasks:respond","capabilities:read","delegations:create","delegations:read","delegations:revoke","context:write","context:read","work:read","work:write","work:execute","work:report");
+    public static final Set<String> SCOPES=Set.of("tasks:create","tasks:read","tasks:cancel","tasks:respond","capabilities:read","delegations:create","delegations:read","delegations:revoke","context:write","context:read","work:read","work:write","work:execute","work:report","conversations:create","conversations:read","conversations:write");
     private static final Set<String> RUN_SCOPES=Set.of("runs:read","runs:execute","runs:cancel");
     private static final String RESULT_CONSTRAINTS="Enum/const values must match exactly; never substitute synonyms or other business dimensions. Before responding, check required, additionalProperties, and numeric, string and array bounds. ";
     public record Client(String id,String name,String environment,boolean enabled,long revision,Set<String> grants,Set<String> scopes,
@@ -111,6 +111,11 @@ public class ApiAccess {
         var service=businessTenants(caller);if(service!=null){if(derived)service.admitDerived(caller);else service.admit(caller);}
     }
     public void admitBusinessWorkflow(Principal caller){var service=businessTenants(caller);if(service!=null)service.admitWorkflow(caller);}
+    public void admitBusinessReplacement(Principal caller,String session){var service=businessTenants(caller);if(service!=null)service.admitReplacement(caller,session);}
+    /** A WebSocket input is a new logical request; opening a socket must not bypass HTTP rate limits. */
+    public void admitSocketCommand(Principal caller){
+        requireKey(caller,"conversations:write");consumeClientRate(lockedClient(caller.clientId()));var tenants=businessTenants(caller);if(tenants!=null)tenants.authenticate(caller);
+    }
     public void bindBusinessSession(Principal caller,String session){var service=businessTenants(caller);if(service!=null)service.bindSession(caller,session);}
     public void requireBusinessScope(Principal caller,String tenant,String subject,String error) {
         if(!caller.businessTenant().equals(tenant==null?"":tenant) || !caller.businessSubject().equals(subject==null?"":subject))throw new ApiProblem(404,error);
@@ -443,6 +448,9 @@ public class ApiAccess {
         var permissions=new HashSet<>(RUN_SCOPES);for(String tool:policy.toolNames())permissions.add("tool:"+tool);return Set.copyOf(permissions);
     }
     private static boolean agentTaskIdentity(SessionSecurity.Identity identity){return "2".equals(identity.profile().get("api_protocol_version"));}
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.conversation.Conversations> conversations;
+    private org.streamagent.domain.conversation.Conversations conversationAuthority(){return conversations==null?null:conversations.getIfAvailable();}
     public boolean serviceIdentity(SessionSecurity.Identity identity){return identity!=null && identity.profile()!=null && identity.profile().containsKey("api_client_id");}
     /** Narrow exception for the frozen isolated tool; never grants a generic service write permission. */
     public boolean allowsServiceSandbox(SessionSecurity.Identity identity,String name) {
@@ -456,6 +464,9 @@ public class ApiAccess {
         }catch(ApiProblem | org.streamagent.infrastructure.persistence.DurableStore.ProtocolException denied){return false;}
     }
     public void requireServiceAgent(SessionSecurity.Identity identity,String agent) {
+        if(org.streamagent.domain.conversation.Conversations.identity(identity)){
+            var service=conversationAuthority();if(service==null)throw SessionSecurity.denied();service.requireAgent(identity,agent);return;
+        }
         try {
             if(!serviceIdentity(identity))throw SessionSecurity.denied();
             String id=identity.profile().get("api_client_id");var client=client(id);
@@ -479,8 +490,11 @@ public class ApiAccess {
         }catch(ApiProblem failure){throw SessionSecurity.denied();}
     }
     public void rejectedClaim(String session){db.update("UPDATE agent_api_task SET error_code=CASE WHEN deadline<=? THEN 'TASK_DEADLINE_EXCEEDED' ELSE 'AUTHORIZATION_REVOKED' END WHERE session_id=?",now(),session);}
-    public boolean serviceSession(String session){return db.queryForObject("SELECT COUNT(*) FROM agent_api_task WHERE session_id=?",Integer.class,session)==1;}
+    public boolean serviceSession(String session){var service=conversationAuthority();if(service!=null && service.serviceSession(session))return true;return db.queryForObject("SELECT COUNT(*) FROM agent_api_task WHERE session_id=?",Integer.class,session)==1;}
     public void requireServiceSession(String session,SessionSecurity.Identity identity,String agent) {
+        if(org.streamagent.domain.conversation.Conversations.identity(identity)){
+            var service=conversationAuthority();if(service==null)throw SessionSecurity.denied();service.requireSession(session,identity,agent);return;
+        }
         requireServiceAgent(identity,agent);
         var rows=db.queryForList("SELECT client_id,capability_id,capability_version,protocol_version,definition_json,deadline FROM agent_api_task WHERE session_id=?",session);
         if(rows.isEmpty())throw SessionSecurity.denied();var row=rows.getFirst();

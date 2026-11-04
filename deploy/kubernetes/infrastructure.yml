@@ -57,6 +57,7 @@ data:
   AGENT_AUTH_ENABLED: "false"
   AGENT_API_ENABLED: "false"
   AGENT_API_WORK_ITEMS_ENABLED: "false"
+  AGENT_API_CONVERSATIONS_ENABLED: "false"
   AGENT_RESOURCES_ENABLED: "false"
   AGENT_TOOLS_CALL_TIMEOUT_MS: "8000"
   AGENT_EXECUTION_PROCESSORS_ALLOWED: "context.static@1,model.output-limit@1,tool.deny@1,result.required-fields@1"

@@ -109,7 +109,7 @@ public class DurableStore {
         if (rows.isEmpty()) throw new ProtocolException("session_not_found", 0);
         var row=rows.getFirst();
         var values=sequences();
-        if(values!=null)values.sessions.put(session,new long[]{number(row,"server_seq"),number(row,"business_seq"),"API".equals(row.get("execution_kind"))?1:0});
+        if(values!=null)values.sessions.put(session,new long[]{number(row,"server_seq"),number(row,"business_seq"),"API".equals(row.get("execution_kind"))?1:"CONVERSATION".equals(row.get("execution_kind"))?2:0});
         return row;
     }
     private long number(Map<String,Object> row, String key) { return ((Number) row.get(key)).longValue(); }
@@ -141,6 +141,19 @@ public class DurableStore {
             security.bind(session,identity);db.update("UPDATE agent_session SET connection_epoch=connection_epoch+1,connection_lease_until=0 WHERE session_id=?",session);return null;
         });
         if(governance==null)refresh.get();else governance.session(session,refresh);
+    }
+    /** Internal application facade only: caller has verified durable application ownership. No restore token is returned. */
+    public Binding attachApplicationSession(String session) {
+        if(security==null || !security.enabled())throw new IllegalStateException("application conversation requires authentication");
+        return governance.session(session,()->sessionTransaction(session,()->{
+            if(!"CONVERSATION".equals(db.queryForObject("SELECT execution_kind FROM agent_session WHERE session_id=?",String.class,session)))throw new ProtocolException("unauthorized",0);
+            security.require(session,"runs:execute");long at=now();governance.checkConnectionAdmission(session,at);
+            db.update("UPDATE agent_session SET connection_epoch=connection_epoch+1,connection_lease_until=? WHERE session_id=?",at+governance.connectionLeaseMs(),session);
+            var row=lock(session);return new Binding(session,number(row,"connection_epoch"),number(row,"client_seq")+1,number(row,"server_seq"),number(row,"event_floor"));
+        }));
+    }
+    public void cancelApplicationTurn(String session,String run) {
+        sessionTransaction(session,()->{security.require(session,"runs:cancel");var found=run(run);if(found==null || !session.equals(found.sessionId()))throw new ProtocolException("run_not_found",0);cancelRun(session,run,"application_cancel");return null;});
     }
     public Binding attach(String session, String token, String stream, long cursor) {
         java.util.function.Supplier<Binding> attach=()->transaction(() -> {
@@ -336,6 +349,7 @@ public class DurableStore {
             db.update("INSERT INTO agent_outbox(event_id,session_id,server_seq) VALUES(?,?,?)",id,session,seq);
         var publicEvents=apiEvents==null?null:apiEvents.getIfAvailable();
         if(publicEvents!=null && (counters!=null?counters[2]==1:"API".equals(db.queryForObject("SELECT execution_kind FROM agent_session WHERE session_id=?",String.class,session))))publicEvents.append(session,built,emittedAt);
+        if(counters!=null && counters[2]==2){var service=conversations==null?null:conversations.getIfAvailable();if(service!=null)service.committedEvent(session,seq);}
         if(workerNotifications!=null && Set.of("run.created","run.requeued").contains(built.getType()))
             org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){
                 @Override public void afterCommit(){try{workerNotifications.committed();}catch(RuntimeException ignored){/* SQL is authoritative; periodic scans recover lost hints. */}}
@@ -450,13 +464,14 @@ public class DurableStore {
         var selected=new ArrayList<String>();var tenants=new HashSet<String>();
         for(int page=0;page<8;page++) {
             var rows=candidatePage(api,governed,candidateCursor);
-            var executable=governed?governance.executableBusinessSessions(rows.stream().filter(row->"API".equals(row.kind())).map(Candidate::session).toList(),now()):Set.<String>of();
+            var executable=governed?governance.executableBusinessSessions(rows.stream().filter(row->Set.of("API","CONVERSATION").contains(row.kind())).map(Candidate::session).toList(),now()):Set.<String>of();
             for(var row:rows) {
                 candidateCursor=row.cursor();
                 if(governed && tenants.contains(row.tenant()))continue;
+                if("CONVERSATION".equals(row.kind()) && !conversationAvailable(row.session()))continue;
                 if("API".equals(row.kind()) && (api==null || !api.supports(candidateDefinition(row.definition()))))continue;
                 // A full household/user must not hide another eligible scope in the same app.
-                if(governed && "API".equals(row.kind()) && !executable.contains(row.session()))continue;
+                if(governed && Set.of("API","CONVERSATION").contains(row.kind()) && !executable.contains(row.session()))continue;
                 selected.add(row.run());tenants.add(row.tenant());
                 if(selected.size()==32)return List.copyOf(selected);
             }
@@ -468,6 +483,9 @@ public class DurableStore {
         }
         return List.copyOf(selected);
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.conversation.Conversations> conversations;
+    private boolean conversationAvailable(String session){var service=conversations==null?null:conversations.getIfAvailable();return service!=null && service.executable(session);}
     private org.streamagent.domain.access.ApiAccess.Definition candidateDefinition(String body) {
         try{return json.readValue(body,org.streamagent.domain.access.ApiAccess.Definition.class);}
         catch(com.fasterxml.jackson.core.JsonProcessingException invalid){throw new IllegalStateException("invalid stored task definition",invalid);}
@@ -490,6 +508,7 @@ public class DurableStore {
             var sessionRow=lock(initial.sessionId()); Run current = run(id);
             if (current==null || !current.status().equals("CREATED")) return null;
             boolean application="API".equals(sessionRow.get("execution_kind"));
+            if("CONVERSATION".equals(sessionRow.get("execution_kind")) && !conversationAvailable(current.sessionId()))return null;
             // A node without the API projector cannot publish the corresponding terminal.
             if(application && !apiMaintenanceAvailable())return null;
             if(application && expireApiTaskLocked(current.sessionId(),id))return null;

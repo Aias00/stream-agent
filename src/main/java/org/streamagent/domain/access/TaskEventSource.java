@@ -5,6 +5,7 @@ import org.streamagent.infrastructure.output.ApiEventNotifications;
 
 /** A durable task journal, independent of its SSE or WebSocket observer. */
 public interface TaskEventSource {
+    default String snapshotEvent(){return "task.snapshot";}
     ApiEventNotifications notifications();
     ApiTaskEvents.Subscription open(ApiAccess.Principal caller,String taskId,String lastEventId,boolean preview,int protocol,String consumerId);
     ApiTaskEvents.Batch read(ApiTaskEvents.Subscription subscription,long after);

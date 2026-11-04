@@ -9,11 +9,20 @@ import java.util.*;
 public final class ModelPipeline {
     private final Models models;
     private final boolean speechEnabled;
+    private final boolean textEnabled;
+    private final long maxAudioBytes;
     // One pipeline per run; audio sequence and answer limits span tool/model turns.
     private final int[] segment = {0};
     private final long[] audioBytes = {0};
     private int characters;
-    public ModelPipeline(Models models) { this.models = models;this.speechEnabled=org.streamagent.domain.model.ExecutionSelection.current()==null; }
+    public ModelPipeline(Models models) {
+        var policy=org.streamagent.domain.conversation.SpeechPolicy.current();
+        this.models=policy==null?models:models.forSpeech(policy);
+        // Compatibility only: legacy native sessions retain voice, published Tasks retain text.
+        this.speechEnabled=policy==null?org.streamagent.domain.model.ExecutionSelection.current()==null:policy.audio();
+        this.textEnabled=policy==null || policy.text();
+        this.maxAudioBytes=48000L*(policy==null?120:policy.maxOutputSeconds());
+    }
         public Flux<ServerEvent> output(Flux<String> text, java.util.function.BiConsumer<String,String> progress) {
             StringBuilder pending = new StringBuilder();
             return text.publishOn(reactor.core.scheduler.Schedulers.boundedElastic(), 1).doOnComplete(() -> progress.accept("LLM", "COMPLETED")).concatMap(delta -> {
@@ -26,7 +35,7 @@ public final class ModelPipeline {
                     String sentence = pending.substring(0, boundary); pending.delete(0, boundary);
                     speech = speech(sentence, segment[0]++, audioBytes, progress);
                 }
-                return Flux.concat(Flux.just(ServerEvent.newBuilder().setType("text.delta").setText(delta).build()), speech);
+                return Flux.concat(textEnabled?Flux.just(ServerEvent.newBuilder().setType("text.delta").setText(delta).build()):Flux.empty(), speech);
             }, 1).concatWith(Flux.defer(() -> pending.isEmpty() ? Flux.empty() : speech(pending.toString(), segment[0]++, audioBytes, progress)))
                 .map(event -> {
                     characters+=event.getText().length();
@@ -54,7 +63,7 @@ public final class ModelPipeline {
                     .concatWith(Flux.defer(() -> framer.hasRemainder() ? Flux.error(new IllegalStateException("unaligned PCM response")) : Flux.empty()))
                     .map(bytes -> {
                         long pts = total[0] * 1000 / 48000; total[0] += bytes.length;
-                        if (total[0] > 48000L * 120) throw new IllegalStateException("speech exceeds audio limit");
+                        if (total[0] > maxAudioBytes) throw new IllegalStateException("speech exceeds audio limit");
                         return ServerEvent.newBuilder().setType("audio.chunk").setAudio(ByteString.copyFrom(bytes))
                             .setSegmentSeq(segment).setChunkSeq(chunk[0]++).setPtsMs(pts).build();
                     }).doOnComplete(() -> progress.accept("TTS", "COMPLETED"));

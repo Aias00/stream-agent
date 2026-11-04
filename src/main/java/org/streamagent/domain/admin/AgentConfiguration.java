@@ -152,7 +152,16 @@ public class AgentConfiguration {
     public void requireEnabled(String id){if(!get(id).enabled())throw new DurableStore.ProtocolException("agent_disabled",0);}
     public Scope open(){return open(ID);}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.access.ApiAccess> apiClients;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.conversation.Conversations> conversations;
     public Scope openForSession(String session) {
+        var service=conversations==null?null:conversations.getIfAvailable();
+        var conversation=service==null?null:service.forSession(session);
+        if(conversation!=null){
+            if(CURRENT.get()!=null)throw new IllegalStateException("nested agent configuration scope");
+            org.streamagent.domain.model.ExecutionSelection.enter(new org.streamagent.domain.model.ExecutionSelection(conversation.model(),conversation.profile()));
+            org.streamagent.domain.conversation.SpeechPolicy.enter(conversation.speech());CURRENT.set(conversation.agent());return new Scope();
+        }
         var api=apiClients==null?null:apiClients.getIfAvailable();
         var definition=api==null?null:api.published(session);
         var snapshot=definition==null?null:definition.agent();
@@ -167,7 +176,7 @@ public class AgentConfiguration {
     public static Configuration current(){return CURRENT.get();}
     public static final class Scope implements AutoCloseable {
         private boolean closed;
-        @Override public void close(){if(!closed){closed=true;CURRENT.remove();org.streamagent.domain.model.ExecutionSelection.clear();}}
+        @Override public void close(){if(!closed){closed=true;CURRENT.remove();org.streamagent.domain.model.ExecutionSelection.clear();org.streamagent.domain.conversation.SpeechPolicy.clear();}}
     }
     public Map<String,Object> providerOverview() {
         var result=new LinkedHashMap<String,Object>();

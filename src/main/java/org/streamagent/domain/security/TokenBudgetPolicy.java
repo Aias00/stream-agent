@@ -21,7 +21,7 @@ public final class TokenBudgetPolicy {
     public boolean observeOnlySession(String session) {
         if(observeOnlyClients.isEmpty())return false;
         // Trusted persisted task ownership, never request headers or user-supplied profile fields.
-        var clients=db.queryForList("SELECT client_id FROM agent_api_task WHERE session_id=?",String.class,session);
+        var clients=db.queryForList("SELECT client_id FROM agent_api_task WHERE session_id=? UNION ALL SELECT client_id FROM agent_conversation WHERE session_id=?",String.class,session,session);
         return clients.size()==1 && observeOnlyClient(clients.getFirst());
     }
 }

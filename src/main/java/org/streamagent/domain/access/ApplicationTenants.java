@@ -138,6 +138,13 @@ public class ApplicationTenants {
         if(tenant>=policy.tenant().maxPending())throw new ApiProblem(429,"BUSINESS_TENANT_QUEUE_LIMITED");
         if(subject>=policy.subject().maxPending())throw new ApiProblem(429,"BUSINESS_SUBJECT_QUEUE_LIMITED");
     }
+    /** Replace a native session's active turn without counting that same turn twice. Caller holds the app gate. */
+    public void admitReplacement(ApiAccess.Principal caller,String session) {
+        requireCreation(caller);var policy=get(caller.clientId());
+        long replaced=db.queryForObject("SELECT COUNT(*) FROM agent_run r JOIN agent_api_session_scope s ON s.session_id=r.session_id WHERE r.session_id=? AND s.client_id=? AND s.tenant_hash=? AND s.subject_hash=? AND r.status IN ('CREATED','RUNNING')",Long.class,session,caller.clientId(),hash(caller.businessTenant()),hash(caller.businessSubject()));
+        if(countRuns(caller,false,false,0)-replaced>=policy.tenant().maxPending())throw new ApiProblem(429,"BUSINESS_TENANT_QUEUE_LIMITED");
+        if(countRuns(caller,true,false,0)-replaced>=policy.subject().maxPending())throw new ApiProblem(429,"BUSINESS_SUBJECT_QUEUE_LIMITED");
+    }
     /** Bound before store.accept: that call performs admission before the task's run_id has been filled. */
     public void bindSession(ApiAccess.Principal caller,String sessionId) {
         if(!scoped(caller))return;transactionRequired();registered(caller);

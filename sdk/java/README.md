@@ -51,3 +51,7 @@ These orchestration functions are application callbacks, not SDK methods. The SD
 `SseBody` decodes strict UTF-8 across arbitrary network fragments, accepts CR/LF/CRLF, supports BOM and multiline `data`, and bounds each frame, the stream and frame count. Its handler runs synchronously before another network delivery is requested. Persist the event and its sequence in one host transaction, then return from the handler; received bytes alone must never advance `Last-Event-ID`. Truncated UTF-8 fails, while an otherwise valid frame without a final blank line is discarded at EOF. Default limits preserve Interview's 128 KiB frame / 8 MiB stream / 8,192 frame budgets.
 
 Cancelling a subscription or closing `AgentHttp` stops local transport only. Remote cancellation requires an explicit POST to the original task's `/cancel` endpoint. Reconnect policy, bounded retries, 410 status/result reconciliation, preview persistence, owner ACL and application result commit remain host responsibilities in this increment. Interview adopts these SDK primitives while retaining its existing JPA journal and event transactions.
+
+## 应用持久会话（独立可选协议）
+
+新增会话 HTTP/SSE 入口，保留原 Task 零历史协议和路径允许列表。TypeScript 提供 create/get/submit/cancel/close 及 openConversationEvents，Java AgentHttp 提供 conversationRequest/conversationEvents；均要求明确业务租户和用户。首版没有专用双向音频状态机，WS 命令及媒体格式见[应用会话指南](../../docs/application-conversations.md)。不要用 Task 的结果/事件验证器解释 Conversation 数据。
