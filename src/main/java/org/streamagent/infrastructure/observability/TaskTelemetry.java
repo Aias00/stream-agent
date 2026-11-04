@@ -26,7 +26,7 @@ public class TaskTelemetry {
         try {
             var rows=db.queryForList("""
                 SELECT r.trace_parent,r.session_id,r.created_at,r.execution_epoch,
-                       t.task_id,t.client_id,t.protocol_version,t.business_reference_json,s.tenant_id,s.user_id,bs.tenant_hash,bs.subject_hash,wa.work_id,wa.input_id AS work_input_id,wa.attempt_id AS work_attempt_id,w.workflow_id,w.node_id,w.node_kind,w.round_no,p.execution_mode,
+                       t.task_id,t.client_id,t.capability_id,t.capability_version,t.protocol_version,t.business_reference_json,s.tenant_id,s.user_id,bs.tenant_hash,bs.subject_hash,wa.work_id,wa.input_id AS work_input_id,wa.attempt_id AS work_attempt_id,w.workflow_id,w.node_id,w.node_kind,w.round_no,p.execution_mode,
                        (SELECT MAX(j.occurred_at) FROM agent_run_transition j
                         WHERE j.run_id=r.run_id AND j.kind='RUN' AND j.to_status='CREATED') AS queued_at
                 FROM agent_run r LEFT JOIN agent_api_task t ON t.run_id=r.run_id
@@ -64,6 +64,12 @@ public class TaskTelemetry {
                 tags.put("workflow.round",row.get("round_no").toString());
                 tags.put("langfuse.observation.metadata.execution_mode",row.get("execution_mode").toString());
             }
+            if(row.get("capability_id")!=null) {
+                String name=row.get("capability_id")+"@"+row.get("capability_version");
+                tags.put("langfuse.trace.name",name);
+                tags.put("langfuse.observation.metadata.capability_id",row.get("capability_id").toString());
+                tags.put("langfuse.observation.metadata.capability_version",row.get("capability_version").toString());
+            }
             businessCorrelation(row,tags);
             long created=((Number)row.get("created_at")).longValue();
             long queued=row.get("queued_at") instanceof Number value?value.longValue():created;
@@ -74,7 +80,17 @@ public class TaskTelemetry {
     private static void businessCorrelation(Map<String,Object> row,Map<String,String> tags) {
         if(row.get("client_id")==null || !(row.get("business_reference_json") instanceof String reference))return;
         try {
-            var node=JSON.readTree(reference);var id=node.path("correlation_id");
+            var node=JSON.readTree(reference);
+            var name=node.path("trace_name");
+            if(name.isTextual() && !name.textValue().isBlank() && name.textValue().length()<=128
+                && name.textValue().codePoints().noneMatch(c->Character.isISOControl(c) || Character.getType(c)==Character.FORMAT)) {
+                tags.put("langfuse.trace.name",name.textValue());
+                tags.put("langfuse.observation.metadata.task_name",name.textValue());
+            }
+            var attempt=node.path("attempt");
+            if(attempt.isTextual() && attempt.textValue().matches("[1-9][0-9]{0,5}"))
+                tags.put("langfuse.observation.metadata.business_attempt",attempt.textValue());
+            var id=node.path("correlation_id");
             if(!id.isTextual() || !id.textValue().matches("[A-Za-z0-9_.:-]{1,128}"))return;
             String correlation=id.textValue();
             tags.put("business.correlation_id",correlation);
@@ -90,6 +106,28 @@ public class TaskTelemetry {
                 tags.put("langfuse.observation.metadata.business_step_id",step.textValue());
             }
         }catch(java.io.IOException | RuntimeException ignored){/* Tracing never changes task execution. */}
+    }
+    /** Reference-only task envelope: never copies prompt, result body, or arbitrary business references. */
+    public void input(ExecutionTelemetry.Scope span,Link link) {
+        try {
+            var envelope=new LinkedHashMap<String,String>();
+            envelope.put("content_capture","reference_only");
+            for(String key:List.of("api.task_id","run.id","langfuse.observation.metadata.capability_id",
+                    "langfuse.observation.metadata.capability_version","business.step_id"))
+                if(link.attributes().containsKey(key))envelope.put(key,link.attributes().get(key));
+            String encoded=JSON.writeValueAsString(envelope);
+            span.tag("langfuse.observation.input",encoded);span.tag("langfuse.trace.input",encoded);
+        }catch(Exception ignored){}
+    }
+    public void output(ExecutionTelemetry.Scope span,String run,long epoch) {
+        try {
+            var state=completionState(run,epoch);
+            if(state==null)return;
+            String encoded=JSON.writeValueAsString(Map.of("run_id",run,"status",state.runStatus(),
+                "result_validation",state.resultValidation(),"epoch_matches",state.epochMatches(),
+                "content_capture","reference_only"));
+            span.tag("langfuse.observation.output",encoded);span.tag("langfuse.trace.output",encoded);
+        }catch(Exception ignored){}
     }
     public OutputPosition outputPosition(String runId,long epoch) {
         try {

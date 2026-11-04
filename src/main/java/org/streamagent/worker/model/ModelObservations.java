@@ -60,6 +60,8 @@ public class ModelObservations {
                 attributes.put("langfuse.observation.metadata.agent_revision",String.valueOf(context.agentRevision()));
             }
             attributes.put("langfuse.observation.model.parameters",json.writeValueAsString(parameters));
+            attributes.put("langfuse.observation.metadata.content_mode",contentMode);
+            if(contentMode.equals("off"))attributes.put("langfuse.observation.metadata.content_omitted_reason","capture_disabled");
             span=telemetry.detached("agent.model.request",context.parent(),attributes);
         }catch(Exception ignored){/* Export failures must not prevent a model request. */}
         var generation=new Generation(span,"chat".equals(operation) && context.firstOutput()!=null?context.firstOutput().request():null);
@@ -90,7 +92,7 @@ public class ModelObservations {
             try {
                 String raw=value instanceof String text?text:json.writeValueAsString(value);
                 String sanitized=sanitizer.sanitize(direction,raw);
-                if(sanitized==null)return;
+                if(sanitized==null){tag("ai.content."+direction+".omitted","sanitizer_declined");return;}
                 boolean truncated=sanitized.length()>contentLimit;
                 int end=Math.min(sanitized.length(),contentLimit);
                 if(end>0 && end<sanitized.length() && Character.isHighSurrogate(sanitized.charAt(end-1)))end--;

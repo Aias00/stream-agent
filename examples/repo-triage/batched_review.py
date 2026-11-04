@@ -274,7 +274,7 @@ def advance(processor,row):
         if previous:
             body=json.loads(previous['body'])
         else:
-            body['business_reference'].update(correlation_id=row['event_key'],step_id=node['node'])
+            body['business_reference'].update(correlation_id=row['event_key'],step_id=node['node'],trace_name=f"{row['repo']} #{row['number']} · PR review",attempt=str(int(node['retry'])+1))
         task=processor.mutation(task_key,'/api/v1/tasks',body)
         with store.db:
             store.db.execute("UPDATE review_nodes SET task_id=?,state='RUNNING' WHERE event_id=? AND node=?",(task['id'],row['id'],node['node']))

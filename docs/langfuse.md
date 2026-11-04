@@ -290,3 +290,11 @@ V67 的结果修复使用 `agent.result.repair` span，模型子调用带 `model
 统一定义及现状缺口见 [Agent 可观测口径](agent-observability-contract.md)。新增完整 Context span、首内容后的 provider 生成时长和 SSE 服务器 write promise 时长；服务端发送完成不等于客户端接收或业务 ACK。看板按阶段展示 P50/P95/P99 与采样量，不使用总平均值代替尾延迟。执行及 Worker 阶段有限桶扩展到 5 分钟，历史样本不回填。
 
 结果修复的精确尝试结果现在使用 `operation=agent.result.repair.attempt`，对应告警已更新；原 `operation=agent.result.repair` 的通用 Span 计数仍存在，不能把两组相加。Task usage 的 complete 指 token 报告完整，不指缓存定价、工具费用或总货币成本完整；未知组成项不能计为零。隐藏推理不纳入观测内容，用户/会话/任务标识不作为指标标签。
+
+## 任务名称和输入输出展示
+
+Span 名称仍为 `agent.run`、`agent.model.request` 等固定阶段；新任务可在 `business_reference.trace_name` 显式传入可公开任务名（最多 128 个 UTF-16 字符，拒绝控制字符），未提供时 Trace 名称使用 `capability_id@version`。`step_id` 标识业务分片；可选字符串 `attempt` 为业务尝试次数，执行 epoch 与 Work attempt ID 继续独立记录。名称不进入指标标签，也不从提示词或任意业务字段推断。
+
+`agent.run` 的 Trace/Observation 输入输出提供 `reference_only` 结构化信封：输入列出 task/run、能力版本和步骤，输出列出持久执行状态、结果校验状态及 epoch 是否匹配。它们不代表模型正文；原始任务结果仍从授权 Task API 获取。模型 generation 继续使用 `off/redacted` 正文策略；关闭时 metadata 显式记录 `content_omitted_reason=capture_disabled`，脱敏器拒绝时记录 `sanitizer_declined`。空正文不能被解释为模型没有生成内容。
+
+只影响升级后产生的观测，不回写历史 Trace。Repo triage 为新分片及新最终任务附加仓库与编号名称；已有冻结请求和历史发送意图保持原始指纹，防止升级后幂等冲突。

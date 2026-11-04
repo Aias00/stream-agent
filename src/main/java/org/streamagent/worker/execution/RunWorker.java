@@ -281,6 +281,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             if(taskTelemetry!=null && Long.toString(run.epoch()).equals(loaded.attributes().get("execution.epoch")))
                 try{taskTelemetry.interval("agent.task.queue",work.link,Map.of(),work.link.queuedAt(),run.startedAt());}catch(RuntimeException ignored){}
             execution=telemetry.open("agent.run",work.link.parent(),Map.of("run.id",run.id(),"session.id",run.sessionId(),"execution.epoch",String.valueOf(run.epoch()),"langfuse.observation.type","agent"));
+            if(taskTelemetry!=null)taskTelemetry.input(execution,work.link);
             work.traceParent=execution.parent();
             work.link=new TaskTelemetry.Link(work.traceParent,work.link.attributes(),work.link.createdAt(),work.link.queuedAt());
             if(firstOutputTelemetry!=null)work.firstOutput=firstOutputTelemetry.track(run.id(),run.sessionId(),run.epoch(),work.traceParent);
@@ -308,6 +309,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             closeOutput(work);
             for(var stage:work.spans.values())closeScope(work,stage,true);
             work.spans.clear();
+            if(execution!=null && taskTelemetry!=null)taskTelemetry.output(execution,run.id(),run.epoch());
             try{if(execution!=null)closeScope(work,execution,closed || work.cancelled || work.persistenceRejected);}
             finally{if(metadata!=null)try{metadata.close();}catch(RuntimeException ignored){}}
         }

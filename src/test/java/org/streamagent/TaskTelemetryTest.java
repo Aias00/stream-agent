@@ -12,6 +12,22 @@ import static org.mockito.Mockito.*;
 
 class TaskTelemetryTest {
     static final String PARENT="00-"+"a".repeat(32)+"-"+"b".repeat(16)+"-01";
+    @Test void taskNameIsExplicitAndSafeAndOutputContainsOnlyReferences()throws Exception {
+        try(var f=new AgentTaskCommandsTest.Fixture("h2")) {
+            String task=(String)f.submit("named-trace").get("id"),run=f.run(task);
+            f.base.db.update("UPDATE agent_api_task SET business_reference_json=? WHERE task_id=?",
+                "{\"trace_name\":\"apache/shenyu #123 · PR review\",\"secret\":\"PRIVATE\"}",task);
+            var helper=new TaskTelemetry(f.base.db,mock(ExecutionTelemetry.class));var link=helper.loadRun(run);
+            assertEquals("apache/shenyu #123 · PR review",link.attributes().get("langfuse.trace.name"));
+            var span=mock(ExecutionTelemetry.Scope.class);helper.input(span,link);
+            verify(span).tag(eq("langfuse.trace.input"),argThat(v->v.contains(task) && !v.contains("PRIVATE")));
+            var claimed=f.base.store.claim(run,"worker",60000);f.base.store.complete(claimed,"{\"answer\":\"PRIVATE_RESULT\"}");
+            helper.output(span,run,claimed.epoch());
+            verify(span).tag(eq("langfuse.trace.output"),argThat(v->v.contains("COMPLETED") && v.contains("VALIDATED") && !v.contains("PRIVATE")));
+            f.base.db.update("UPDATE agent_api_task SET business_reference_json=? WHERE task_id=?","{\"trace_name\":\"bad\\nname\"}",task);
+            assertNotEquals("bad\nname",helper.loadRun(run).attributes().get("langfuse.trace.name"));
+        }
+    }
     @Test void durableLinkContainsOnlyCorrelationAndUsesLatestQueueTransition()throws Exception {
         try(var f=new AgentTaskCommandsTest.Fixture("h2")) {
             String task=(String)f.submit("task-trace").get("id"),run=f.run(task);
