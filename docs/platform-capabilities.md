@@ -4,7 +4,7 @@
 
 ## 系统定位与职责
 
-中台提供可复用的 Agent 执行、治理和可靠交付能力。Food、Interview、PR/Issue 审阅是接入方；业务对象、业务触发、业务验收及外部写入仍归业务工程。GitHub 的仓库、PR、Review 不进入中台通用领域模型。
+Stream Agent 是面向多业务应用的 Agent 能力中台，提供标准接入、统一执行、可靠流式交付及多租户治理，支持单 Agent、工作流和多 Agent 协作。Food、Interview、PR/Issue 审阅是接入方；业务对象、业务触发、业务验收及外部写入仍归业务工程。GitHub 的仓库、PR、Review 不进入中台通用领域模型。
 
 ```mermaid
 flowchart TB
@@ -130,6 +130,8 @@ flowchart TD
 - 成功且无工作量的后台恢复扫描会被 Collector 过滤；异常、实际恢复及带任务关联的记录保留。历史噪声不自动删除，历史任务名称和正文不自动补写。
 
 ## 仍需增强和验收的内容
+
+按优先级、实现差距和建议验收整理的完整分析见[中台定位与能力缺口](platform-gap-analysis.md)。尤其需要补齐 WorkItem 到 v2/v3 的执行覆盖、SDK、结果与动作治理，以及观测和目标环境验证。
 
 | 事项 | 当前结论 |
 |---|---|

@@ -1,10 +1,10 @@
 # Stream Agent
 
-**让业务接入 Agent，让任务有进展、结果可交付、过程可追踪。**
+**面向多业务应用的 Agent 能力中台。**
 
-可自部署的 Java Agent 能力中台。Food、面试应用、PR / Issue 审阅等业务通过标准 API 接入，共用模型、工具、知识库和执行治理；既能处理一次请求，也能围绕持久工作项接收后续输入、等待人工回答并继续推进。
+提供标准接入、统一执行、可靠流式交付及多租户治理，支持单 Agent、工作流和多 Agent 协作。Food、面试应用、PR / Issue 审阅等业务通过独立后端接入，共用模型、工具和知识库；持久工作项支持后续输入、人工回答与受控续办。
 
-[快速启动](#快速启动) · [业务流程](#业务如何接入) · [能力总览](docs/platform-capabilities.md) · [接入协议](docs/application-api.md) · [PR 审阅示例](examples/repo-triage/README.md)
+[快速启动](#快速启动) · [业务流程](#业务如何接入) · [能力总览](docs/platform-capabilities.md) · [建设重点](docs/platform-gap-analysis.md) · [接入协议](docs/application-api.md) · [PR 审阅示例](examples/repo-triage/README.md)
 
 ![Stream Agent 浏览器工作空间](docs/images/frontend-workspace.png)
 
