@@ -166,7 +166,7 @@ def main():
     triage.load_environment(args.env_file)
     if min(args.collect_interval, args.review_interval, args.process_interval, args.job_timeout) < 1:
         parser.error("Intervals and timeout must be positive seconds")
-    if args.followup_ci_seconds and (not 60 <= args.followup_ci_seconds <= 86400 or args.version not in ("4", "5", "6", "7")):
+    if args.followup_ci_seconds and (not 60 <= args.followup_ci_seconds <= 86400 or args.version not in ("4", "5", "6", "7", "8")):
         parser.error("CI followups require v4/v5/v6/v7 and delay 60..86400 seconds")
     database = str(Path(args.db).expanduser().absolute())
     stop = threading.Event()

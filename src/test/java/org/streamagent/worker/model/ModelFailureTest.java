@@ -21,6 +21,13 @@ class ModelFailureTest {
         assertFalse(detail.toString().contains("secret"));
         assertEquals(ModelFailure.find(wrapped).code(),detail.get("error.model_code"));
     }
+    @Test void completeLongTextIsNotRejectedByTheFormerSixteenThousandCharacterCap() throws Exception {
+        var turn=new ChatStreamValidator(false);
+        String text="x".repeat(20000);
+        assertEquals(text,turn.accept(json.createObjectNode().set("delta",json.createObjectNode().put("content",text))));
+        turn.accept(json.readTree("{\"delta\":{},\"finish_reason\":\"stop\"}"));
+        assertTrue(turn.finish().isEmpty());
+    }
     @Test void truncatedOutputRemainsFailedAndIsNotAcceptedAsSuccess() throws Exception {
         var turn=new ChatStreamValidator(false);
         turn.accept(json.readTree("{\"delta\":{\"content\":\"partial\"}}"));

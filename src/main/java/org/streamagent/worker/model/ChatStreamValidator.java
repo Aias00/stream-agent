@@ -23,7 +23,7 @@ final class ChatStreamValidator {
         var delta=choice.path("delta");String text=delta.path("content").asText("");
         var fragments=delta.path("tool_calls");
         if(!finishReason.isEmpty() && (!text.isEmpty() || !fragments.isMissingNode() && !fragments.isNull()))throw new IllegalStateException("delta after turn completion");
-        textLength+=text.length();if(textLength>16000)throw new IllegalStateException("oversized model turn");
+        textLength+=text.length();if(textLength>65536)throw new IllegalStateException("oversized model turn");
         if(!fragments.isMissingNode() && !fragments.isNull()) {
             if(!toolsAllowed || !fragments.isArray() || fragments.size()>4)throw new IllegalStateException("invalid tool calls");
             for(var fragment:fragments) {

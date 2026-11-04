@@ -121,7 +121,7 @@ def live_gate(github, repo, sha, action, actor, live):
 def validate(result):
     if result['review_verdict'] not in VERDICTS:
         raise ValueError('Invalid review verdict')
-    if not isinstance(result['review_reason'],str) or not result['review_reason'].strip() or len(result['review_reason'])>2000:
+    if not isinstance(result['review_reason'],str) or not result['review_reason'].strip():
         raise ValueError('Invalid review reason')
     if not isinstance(result['reviewed_head'],str) or (result['reviewed_head'] and not re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}',result['reviewed_head'])):
         raise ValueError('Invalid reviewed head')
@@ -130,6 +130,6 @@ def validate(result):
     for f in findings:
         if not isinstance(f,dict) or set(f)!={'path','line','side','severity','message'}:raise ValueError('Invalid finding')
         if type(f['line']) is not int or f['line']<1 or f['side'] not in ('LEFT','RIGHT') or f['severity'] not in ('HIGH','CRITICAL'):raise ValueError('Invalid finding location')
-        if any(not isinstance(f[k],str) or not f[k].strip() or len(f[k])>500 for k in ('path','message')):raise ValueError('Invalid finding text')
+        if any(not isinstance(f[k],str) or not f[k].strip() for k in ('path','message')):raise ValueError('Invalid finding text')
     if result['review_verdict']=='PASS' and (findings or result['decision']!='RECOMMENDATION'):raise ValueError('Contradictory passing review')
     if result['review_verdict']=='NEEDS_CHANGES' and not findings:raise ValueError('Blocking findings required')

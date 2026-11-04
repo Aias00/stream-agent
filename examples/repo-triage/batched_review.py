@@ -198,7 +198,7 @@ def summary_document(plan,children,scope='SYNTHESIS'):
 def advance(processor,row):
     """Return final bounded attachment only after all children have durable results."""
     store=processor.store;initialize(store)
-    synthesis_limit=LONG_REVIEW_BUDGET if processor.version in ('6','7') else BUDGET
+    synthesis_limit=LONG_REVIEW_BUDGET if processor.version in ('6','7','8') else BUDGET
     saved=store.db.execute('SELECT * FROM review_plans WHERE event_id=?',(row['id'],)).fetchone()
     if not saved:
         import correlation
@@ -237,6 +237,7 @@ def advance(processor,row):
             try:
                 if value.get('validation')!='VALIDATED':raise ValueError('Unvalidated review')
                 result=triage.validate_result(value.get('data'))
+                store.observe_result(node['task_id'],result)
                 if result.get('reviewed_head')!=plan['head_sha']:raise ValueError('Review head mismatch')
             except ValueError:result=None
         failure=task.get('error') if task.get('error') in {'MODEL_OUTPUT_LIMIT','MODEL_RATE_LIMITED','MODEL_UPSTREAM_UNAVAILABLE','MODEL_UPSTREAM_ERROR','MODEL_AUTH_REJECTED','MODEL_REQUEST_REJECTED','MODEL_CONTENT_FILTERED','RESULT_SCHEMA_INVALID'} else 'EXECUTION_FAILED'
@@ -268,7 +269,7 @@ def advance(processor,row):
               'context_refs':[{k:receipt[k] for k in ('resource_id','revision','sha256')}],
               'business_reference':{'repository':row['repo'],'number':str(row['number']),'event':row['event_key'],'review_node':node['node']}}
         if node['retry'] and node['failure_code'] in ('MODEL_OUTPUT_LIMIT','RESULT_SCHEMA_INVALID'):
-            body['input']['text']+=' Previous attempt did not produce a complete valid JSON result. Use concise required fields, no prose or markdown, retain concrete blockers and evidence, and return INCONCLUSIVE when uncertain. Do not repeat the diff or exhaust the response on analysis.'
+            body['input']['text']+=' Previous attempt did not produce a complete valid JSON result. Return complete required JSON fields, no prose or markdown outside JSON. Retain concrete blockers and evidence, and return INCONCLUSIVE when uncertain.'
         task_key=key+'.task.'+str(node['retry'])
         previous=store.db.execute('SELECT body FROM operations WHERE op_key=?',(task_key,)).fetchone()
         if previous:

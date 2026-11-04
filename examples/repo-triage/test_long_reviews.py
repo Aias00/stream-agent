@@ -20,7 +20,7 @@ class LongReviewTest(unittest.TestCase):
         self.assertEqual(values,triage.validate_result(values))
         for name in ('summary','review_reason','reply_draft'):
             self.assertEqual(len(values[name]),cap['resultSchema']['properties'][name]['maxLength'])
-            with self.assertRaises(ValueError):triage.validate_result(values|{name:values[name]+'x'})
+            self.assertEqual(values[name]+'x',triage.validate_result(values|{name:values[name]+'x'})[name])
 
     def test_complete_body_is_published_and_replayed_without_truncation(self):
         with tempfile.TemporaryDirectory() as directory,contextlib.closing(triage.Store(Path(directory)/'inbox.sqlite')) as store:

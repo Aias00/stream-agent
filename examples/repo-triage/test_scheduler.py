@@ -17,11 +17,11 @@ spec.loader.exec_module(m)
 
 
 class SchedulerTest(unittest.TestCase):
-    def test_v7_starts_with_hourly_ci_followups(self):
+    def test_v8_starts_with_hourly_ci_followups(self):
         jobs=[]
         api=SimpleNamespace(origin="https://agent.test",headers={"X-Agent-Tenant":"team","X-Agent-Subject":"bot"})
         with tempfile.TemporaryDirectory() as directory:
-            argv=["scheduler.py","--db",str(Path(directory)/"inbox.sqlite"),"--repo","apache/shenyu","--version","7","--followup-ci-seconds","3600","--once"]
+            argv=["scheduler.py","--db",str(Path(directory)/"inbox.sqlite"),"--repo","apache/shenyu","--version","8","--followup-ci-seconds","3600","--once"]
             def tick(schedule,scheduled,stop,timeout):jobs.extend(scheduled);return 0
             with patch.object(sys,"argv",argv),patch.object(m.triage,"api_from_env",return_value=api),patch.object(m,"tick",side_effect=tick):
                 self.assertEqual(0,m.main())

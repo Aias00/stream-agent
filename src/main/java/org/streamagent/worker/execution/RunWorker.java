@@ -508,7 +508,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                             boolean plainText=event.getType().equals("text.delta") && event.getAudio().isEmpty();
                             if(work.cancelled || closed || Thread.currentThread().isInterrupted() || (!plainText && !store.active(run)))return;
                             if(event.getType().equals("text.delta")){
-                                if((long)answer.length()+event.getText().length()>16000 || (long)turnText.length()+event.getText().length()>16000)throw new IllegalStateException("model final candidate exceeds limit");
+                                if((long)answer.length()+event.getText().length()>65536 || (long)turnText.length()+event.getText().length()>65536)throw new IllegalStateException("model final candidate exceeds limit");
                                 answer.append(event.getText());turnText.append(event.getText());
                             }
                             if(!event.getAudio().isEmpty())Thread.sleep(Math.max(1,event.getAudio().size()*1000L/48000));

@@ -1,0 +1,13 @@
+{
+  "id": "repo-triage-reasoning-headroom",
+  "revision": 0,
+  "name": "Repository review with reasoning headroom",
+  "enabled": true,
+  "maxTaskSeconds": 240,
+  "generationSeconds": 180,
+  "firstResponseSeconds": 60,
+  "idleSeconds": 60,
+  "maxInputTokens": 64000,
+  "maxOutputTokens": 12000,
+  "maxRunTokens": 76000
+}

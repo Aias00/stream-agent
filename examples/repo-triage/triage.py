@@ -384,7 +384,17 @@ class Store:
         self.enqueue(payload, event_key=event_key, source="OPERATOR")
         return {"state": "ACCEPTED", "event": event_key, "replayed": False}
 
+    def observe_result(self, task, value):
+        # Length metadata only; never duplicate answer content or hidden reasoning.
+        with self.db:
+            self.db.execute("CREATE TABLE IF NOT EXISTS result_lengths(task_id TEXT PRIMARY KEY, observed_at REAL NOT NULL, lengths TEXT NOT NULL)")
+            self.db.execute("INSERT OR IGNORE INTO result_lengths VALUES(?,?,?)",(task,time.time(),encoded(result_lengths(value))))
+
     def update(self, event, **fields):
+        if fields.get('result'):
+            row=self.db.execute('SELECT task_id FROM events WHERE id=?',(event,)).fetchone()
+            task=fields.get('task_id') or (row['task_id'] if row else None)
+            if task:self.observe_result(task,json.loads(fields['result']))
         allowed = {"state", "input_id", "attempt_id", "task_id", "result", "report_body", "attention_id"}
         if not fields or not set(fields) <= allowed:
             raise ValueError("Invalid local event update")
@@ -417,12 +427,23 @@ def task_text(snapshot):
     return text
 
 
+def result_lengths(value):
+    lengths={'json_utf8_bytes':len(encoded(value).encode())}
+    for name in ('summary','question','reply_draft','review_reason'):
+        if isinstance(value.get(name),str):lengths[name+'_characters']=len(value[name])
+    for name in ('evidence','next_steps'):
+        if isinstance(value.get(name),list):
+            lengths[name+'_characters']=sum(len(x) for x in value[name] if isinstance(x,str))
+    lengths['finding_message_characters']=sum(len(x.get('message','')) for x in value.get('blocking_findings',[]) if isinstance(x,dict) and isinstance(x.get('message',''),str))
+    return lengths
+
+
 def validate_result(value):
     fields = {"summary", "category", "priority", "decision", "question", "reply_draft", "next_steps", "evidence"}
     if not isinstance(value, dict) or set(value) not in (fields, fields | {"review_verdict", "review_reason", "reviewed_head", "blocking_findings"}):
         raise ValueError("Triage result fields mismatch")
     for name, limit in [("summary", 2000), ("question", 500), ("reply_draft", 8000)]:
-        if not isinstance(value[name], str) or len(value[name]) > limit:
+        if not isinstance(value[name], str):
             raise ValueError("Invalid triage text")
     if len(encoded(value).encode()) > 65536:
         raise ValueError("Triage result size exceeded")
@@ -431,7 +452,7 @@ def validate_result(value):
     if value["decision"] == "NEEDS_INPUT" and not value["question"].strip():
         raise ValueError("Clarification requires a question")
     for name in ("next_steps", "evidence"):
-        if not isinstance(value[name], list) or len(value[name]) > 8 or any(not isinstance(x, str) or not x.strip() or len(x.encode("utf-16-le")) // 2 > 300 for x in value[name]):
+        if not isinstance(value[name], list) or len(value[name]) > 8 or any(not isinstance(x, str) or not x.strip() for x in value[name]):
             raise ValueError("Invalid triage evidence/steps")
     if "review_verdict" in value:
         import approval
@@ -448,7 +469,7 @@ class Processor:
         self.publisher = publisher
 
     def source_refs(self, row):
-        if self.version in ("4", "5", "6", "7") and row["kind"] == "PR":
+        if self.version in ("4", "5", "6", "7", "8") and row["kind"] == "PR":
             import approval
             from reviews import github_from_env
             key = row["event_key"] + ".review-evidence"
@@ -509,7 +530,7 @@ class Processor:
 
     def process(self):
         outcomes = []
-        if self.version in ('5','6','7'):
+        if self.version in ('5','6','7','8'):
             import context_lifecycle,review_history,merged_lifecycle
             merged_pairs=merged_lifecycle.maintain(self)
             context_lifecycle.maintain(self)
@@ -534,7 +555,7 @@ class Processor:
 
     def one(self, row):
         item = f"{row['repo']}#{row['number']}"
-        if self.version in ('5','6','7') and row['kind']=='PR':
+        if self.version in ('5','6','7','8') and row['kind']=='PR':
             import merged_lifecycle
             if merged_lifecycle.merged(self.store,row['repo'],row['number']):
                 return {'item':item,'state':'MERGE_CLEANUP_PENDING'}
@@ -549,7 +570,7 @@ class Processor:
         path = ROOT + "/" + work_id
         view = self.api.request("GET", path)
         if view["stage"] == "EXPIRED" or view["status"] == "STOPPED":
-            if self.version in ('5','6','7') and row['kind']=='PR':
+            if self.version in ('5','6','7','8') and row['kind']=='PR':
                 import batched_review
                 batched_review.cancel(self,row)
             return {"item": item, "state": "OPERATOR_REQUIRED", "work_id": work_id, "reason": view["stage"]}
@@ -577,7 +598,7 @@ class Processor:
             body=json.loads(previous['body']) if previous else {'name':'PR cross-file review','media_type':'text/plain','text':encoded(document)}
             self.mutation(key,'/api/v1/context-resources',body)
         snapshot = json.loads(row["payload"])
-        text = ("Review " + row["repo"] + "#" + str(row["number"]) + " at " + snapshot.get("head_sha", "") + ". Inspect the frozen review evidence attachment and its scope. Return an explicit verdict; incomplete evidence must be INCONCLUSIVE.") if self.version in ("4", "5", "6", "7") and row["kind"] == "PR" else task_text(snapshot)
+        text = ("Review " + row["repo"] + "#" + str(row["number"]) + " at " + snapshot.get("head_sha", "") + ". Inspect the frozen review evidence attachment and its scope. Return an explicit verdict; incomplete evidence must be INCONCLUSIVE.") if self.version in ("4", "5", "6", "7", "8") and row["kind"] == "PR" else task_text(snapshot)
         input_id = row["input_id"]
         if not input_id:
             receipt = self.api.request("POST", path + "/inputs", {"expected_revision": view["revision"], "text": text}, row["event_key"])

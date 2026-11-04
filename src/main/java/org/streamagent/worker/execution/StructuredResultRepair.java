@@ -35,7 +35,7 @@ public final class StructuredResultRepair {
     }
     private static boolean valid(BoundedJsonSchema schema,String candidate){try{schema.parse(candidate,65536);return true;}catch(IllegalArgumentException invalid){return false;}}
     public String repair(DurableStore.Run run,ExecutionContext context,ApiAccess.Definition definition,String original,ModelBudget.Scope budget) {
-        if(original==null || original.length()>16000 || attempts==0 || clients.isEmpty() || definition==null)return original;
+        if(original==null || original.length()>65536 || attempts==0 || clients.isEmpty() || definition==null)return original;
         String client=db.queryForObject("SELECT client_id FROM agent_api_task WHERE run_id=?",String.class,run.id());
         if(!clients.contains(client))return original;
         var schema=new BoundedJsonSchema(definition.capability().resultSchema());if(valid(schema,original))return original;
@@ -83,7 +83,7 @@ public final class StructuredResultRepair {
                             if(!chunk.calls().isEmpty())throw new RepairFailure("RESULT_REPAIR_TOOLS_FORBIDDEN");
                             context.remainingNanos();if(!chunk.content().isEmpty()){chunks.incrementAndGet();firstContent.compareAndSet(-1,(System.nanoTime()-started)/1_000_000);sink.next(chunk.content());}
                         }).cast(String.class).collect(StringBuilder::new,(text,chunk)->{
-                            if((long)text.length()+chunk.length()>16000)throw new RepairFailure("RESULT_REPAIR_OUTPUT_LIMITED");text.append(chunk);
+                            if((long)text.length()+chunk.length()>65536)throw new RepairFailure("RESULT_REPAIR_OUTPUT_LIMITED");text.append(chunk);
                         }).map(StringBuilder::toString).contextWrite(c->c.put(ModelObservations.Context.class,modelContext)),
                         Duration.ofNanos(Math.min(context.remainingNanos(),Duration.ofSeconds(timeout).toNanos())));
                     }

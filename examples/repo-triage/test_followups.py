@@ -48,8 +48,8 @@ class GitHub:
 
 
 class FollowupTest(unittest.TestCase):
-    def test_v7_accepts_the_persistent_ci_followup_policy(self):
-        self.processor.version='7'
+    def test_v8_accepts_the_persistent_ci_followup_policy(self):
+        self.processor.version='8'
         followups.maintain(self.processor,self.github,3600)
 
     def setUp(self):
