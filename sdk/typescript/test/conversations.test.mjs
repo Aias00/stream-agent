@@ -42,3 +42,10 @@ test('extension transport allows only conversation resources and preserves expli
  for(const bad of [`/api/v1/tasks/${id}`,`/api/v1/conversations/${id}/../tasks`, `/api/v1/conversations/${id}/user-memory/drink?expected_version=1&url=https://evil.invalid`])await assert.rejects(()=>client.conversationRequest('DELETE',bad,identity));
  await assert.rejects(()=>client.conversationRequest('PUT',`/api/v1/conversations/${id}/operations`,identity,{body:{},idempotencyKey:'bad'}));
 });
+
+
+test('persisted ASR submission keeps original end key without requiring another audio body',async()=>{
+ let request;const client=new StreamAgentClient({origin:'https://agent.invalid',apiKey:'key',fetch:async(url,opts)=>{request=[url,opts];return new Response(JSON.stringify({turn_id:turn,run_id:turn,status:'CREATED',replayed:true}),{headers:{'content-type':'application/json'}});}});
+ const receipt=await client.submitConversationInput(id,turn,identity,'original-end');assert.equal(receipt.replayed,true);assert.equal(request[0],`https://agent.invalid/api/v1/conversations/${id}/inputs/${turn}/submit`);assert.equal(request[1].method,'POST');assert.equal(request[1].headers['Idempotency-Key'],'original-end');assert.equal(request[1].body,undefined);
+ await assert.rejects(()=>client.conversationRequest('POST',`/api/v1/conversations/${id}/close`,identity,{idempotencyKey:'forbidden'}));
+});

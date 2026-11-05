@@ -106,7 +106,7 @@ Accept: text/event-stream
 
 游标属于会话，不能使用 Task 游标。历史过期返回 410，超过高水位或格式错误返回 400。事件复用原生持久日志，事务提交后通过既有通知通道唤醒订阅，通知丢失仍有 SQL 周期读取兜底；输出字段白名单投影；不会导出内部凭据或隐藏推理。SSE 支持独立只读观察者，不接管输入连接；关闭订阅不取消 Run。
 
-常见事件：`run.created`、`generation.started`、`text.delta`、`transcript.final`、`audio.chunk`、`generation.completed`、失败/取消/恢复及工具阶段事件。数据携带 `conversation_id`、`run_id`、`turn_id`（关联存在时）和 seq；Agent/工具事件另有白名单 `processing` 投影，不透传工具参数与原始结果。允许文字输出时，完成事件带持久结果文本；失败事件仅提供阶段信号，不透传供应商错误正文。`conversation.snapshot` 是状态快照。首版对话不支持 Task 消费组业务 ACK；不得把 `Last-Event-ID` 或播放 ACK 当业务处理成功证明。
+常见事件：`run.created`、`generation.started`、`text.delta`、`transcript.final`、`audio.chunk`、`generation.completed`、失败/取消/恢复及工具阶段事件。数据携带 `conversation_id` 和 seq，以及关联存在时的 `run_id` / `turn_id`；流式 ASR 的 final 可以先于 Run 提交，此时携带 `input_id`。Agent/工具事件另有白名单 `processing` 投影，不透传工具参数与原始结果。允许文字输出时，小结果在完成事件中内联；较大结果通过 `result_ref` 指向同一授权下的 Turn 结果接口，并提供 `output_text_included=false`。这只限制事件的重复拷贝，不截断持久回答正文；客户端读取结果时须设置足够的有界 HTTP 响应预算。失败事件仅提供阶段信号，不透传供应商错误正文。`conversation.snapshot` 是状态快照。首版对话不支持 Task 消费组业务 ACK；不得把 `Last-Event-ID` 或播放 ACK 当业务处理成功证明。
 
 `WS /api/v1/conversations/{id}/stream` 使用相同身份请求头，可带 `Last-Event-ID`，拒绝 URL 参数和凭据子协议。浏览器原生 WebSocket 无法安全持有应用 Key，请通过受信业务后端连接。首版 SDK 提供 HTTP/SSE，WS 按本节消息规范接入后端 WebSocket 库；Java/TS SDK 尚无专用双向音频状态机。
 

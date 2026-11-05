@@ -35,3 +35,5 @@ The explicit sync command creates an npm tarball and `manifest.json` containing 
 新增会话 HTTP/SSE 入口，保留原 Task 零历史协议和路径允许列表。TypeScript 提供 create/get/submit/cancel/close 及 openConversationEvents，Java AgentHttp 提供 conversationRequest/conversationEvents；均要求明确业务租户和用户。首版没有专用双向音频状态机，WS 命令及媒体格式见[应用会话指南](../../docs/application-conversations.md)。不要用 Task 的结果/事件验证器解释 Conversation 数据。
 
 会话增强接口（流式输入记录、业务操作、用户 Memory、预约/投递 ACK）由 `conversationRequest` 提供受限路径传输；不扩大旧 Task 请求入口。详见仓库 `docs/conversation-extensions.md`。音频 WebSocket 状态机与供应商桥接需要接入方实现。
+
+已识别完成的输入可 POST `/api/v1/conversations/{id}/inputs/{input}/submit`，携带原 audio.end 的 Idempotency-Key，不重新发送音频。TS 提供 `submitConversationInput`。完成事件中的 `output_text_included=false` 表示从同源 `result_ref` 获取完整回答；按实际正文大小配置有界 HTTP 响应预算，不把元数据事件当截断的回答。

@@ -54,14 +54,24 @@ public class ConversationEvents implements TaskEventSource {
         var events=new ArrayList<ApiTaskEvents.Event>();long cursor=after;int bytes=0;
         var nativeEvents=store.events(session,after,32);
         for(var e:nativeEvents){
-            var data=new LinkedHashMap<String,Object>();data.put("conversation_id",subscription.taskId());data.put("seq",e.getServerSeq());data.put("run_id",e.getGenerationId());
+            var data=new LinkedHashMap<String,Object>();data.put("conversation_id",subscription.taskId());data.put("seq",e.getServerSeq());if(!e.getGenerationId().isEmpty())data.put("run_id",e.getGenerationId());
             var turns=db.queryForList("SELECT turn_id FROM agent_conversation_turn WHERE run_id=? AND conversation_id=?",String.class,e.getGenerationId(),subscription.taskId());
             if(!turns.isEmpty())data.put("turn_id",turns.getFirst());
             String type=e.getType();
             // Explicit whitelist: never export internal Session credentials, provider payloads or hidden reasoning.
             if(Set.of("text.delta","run.created","transcript.final","generation.completed").contains(type)){
                 boolean output=type.equals("text.delta") || type.equals("generation.completed");
-                if(!output || definition.speech()==null || definition.speech().text())data.put("text",type.equals("generation.completed")?store.run(e.getGenerationId()).output():e.getText());
+                if(!output || definition.speech()==null || definition.speech().text()){
+                    if(type.equals("generation.completed")){
+                        String text=store.run(e.getGenerationId()).output();
+                        // The durable result is unrestricted; only its inline event copy has a wire budget.
+                        boolean inline=text.length()<=8192 && inlineBytes(text)<=32768;
+                        data.put("output_text_included",inline);data.put("output_characters",text.codePointCount(0,text.length()));
+                        if(!turns.isEmpty())data.put("result_ref","/api/v1/conversations/"+subscription.taskId()+"/turns/"+turns.getFirst());
+                        if(inline)data.put("text",text);
+                    }else data.put("text",e.getText());
+                }
+                if(type.equals("transcript.final") && !e.getRequestId().isEmpty())data.put("input_id",e.getRequestId());
             }
             else if(type.equals("audio.chunk")){
                 var hydrated=audio.hydrate(e);data.put("pcm_base64",Base64.getEncoder().encodeToString(hydrated.getAudio().toByteArray()));
@@ -90,6 +100,7 @@ public class ConversationEvents implements TaskEventSource {
         long high=db.queryForObject("SELECT server_seq FROM agent_session WHERE session_id=?",Long.class,session);
         return new ApiTaskEvents.Batch(events,cursor,closed && cursor>=high,Map.of("conversation_id",subscription.taskId(),"status",closed?"CLOSED":"OPEN","event_cursor",high),cursor<high);
     });}
+    private static int inlineBytes(String text){try{return JSON.writeValueAsBytes(text).length;}catch(java.io.IOException invalid){throw new IllegalStateException("conversation result encoding failed",invalid);}}
     public void renew(ApiTaskEvents.Subscription sub){conversations.command(sub.caller(),"conversations:read",()->{conversations.owned(sub.caller(),sub.taskId());leases.renew(sub);return null;});}
     public void close(ApiTaskEvents.Subscription sub){leases.close(sub);}
     public Map<String,Object> consumer(ApiAccess.Principal caller,String id,String consumer,int protocol){throw new ApiProblem(422,"CONVERSATION_CONSUMER_UNSUPPORTED");}

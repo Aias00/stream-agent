@@ -102,7 +102,7 @@ public final class AgentHttp implements AutoCloseable {
     String uuid = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
     if(conversation) {
       if(identity==null || identity.applicationScoped() || path==null || !(path.equals("/api/v1/conversations")
-          || path.matches("/api/v1/conversations/"+uuid+"(?:/(?:turns|close|events|operations|reminders|user-memory|deliveries)|/(?:turns|inputs|operations|reminders)/"+uuid+"(?:/cancel)?|/deliveries/"+uuid+"/ack|/user-memory/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}(?:\\?expected_version=(?:0|[1-9][0-9]{0,15}))?)?")))
+          || path.matches("/api/v1/conversations/"+uuid+"(?:/(?:turns|close|events|operations|reminders|user-memory|deliveries)|/(?:turns|inputs|operations|reminders)/"+uuid+"(?:/cancel)?|/inputs/"+uuid+"/submit|/deliveries/"+uuid+"/ack|/user-memory/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}(?:\\?expected_version=(?:0|[1-9][0-9]{0,15}))?)?")))
         throw new ProtocolException("INVALID_PATH");
     } else if (path == null || !(path.equals("/api/v1/tasks") || path.equals("/api/v1/context-resources")
         || path.equals("/api/v1/capabilities") || path.matches("/api/v1/tasks/" + uuid

@@ -804,7 +804,8 @@
           "410": {
             "description": "Cursor precedes retained history"
           }
-        }
+        },
+        "description": "generation.completed includes short text inline. Larger results use output_text_included=false and a same-origin result_ref; persisted answer text is not truncated. transcript.final can precede Run creation and carry input_id without run_id."
       }
     },
     "/api/v1/conversations/{id}/stream": {
@@ -1421,7 +1422,8 @@
           "503": {
             "description": "Unavailable"
           }
-        }
+        },
+        "description": "FINALIZED retains transcript despite transient model admission errors. Retry submission while the owning conversation remains open; submitted inputs replay their original Turn."
       }
     },
     "/api/v1/conversations/{id}/user-memory": {
@@ -2408,6 +2410,97 @@
                 "$ref": "#/components/schemas/BusinessGrant"
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/conversations/{id}/inputs/{input}/submit": {
+      "post": {
+        "summary": "Submit a previously finalized ASR input without recognizing again; repeat with the original audio.end key",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$"
+            }
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "input",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+            },
+            "description": "Original audio.end command_id, also required after reconnect"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Turn"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input / cursor / policy"
+          },
+          "401": {
+            "description": "Invalid credential"
+          },
+          "403": {
+            "description": "Authorization denied"
+          },
+          "404": {
+            "description": "Resource absent or outside scope"
+          },
+          "409": {
+            "description": "Conflict / stale connection / closed conversation"
+          },
+          "429": {
+            "description": "Bounded resource or rate limit"
+          },
+          "503": {
+            "description": "Unavailable"
           }
         }
       }

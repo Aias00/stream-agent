@@ -19,6 +19,7 @@ public class ConversationController {
     private final Conversations conversations;private final ApiAccess access;private final ApiTransport transport;private final DatabaseTasks db;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.conversation.ConversationInputs inputs;
     @GetMapping("/{id}/inputs/{input}") public Mono<Map<String,Object>> input(ServerHttpRequest request,@PathVariable String id,@PathVariable String input){return db.call(()->inputs.view(transport.authenticate(request,access,"conversations:read"),id,input));}
+    @PostMapping("/{id}/inputs/{input}/submit") public Mono<Conversations.Turn> submitInput(ServerHttpRequest request,@PathVariable String id,@PathVariable String input,@RequestHeader("Idempotency-Key")String key){return db.call(()->inputs.dispatch(transport.authenticate(request,access,"conversations:write"),id,input,key,null));}
     private final ConversationEvents events;private final ApiEventStreams streams;
     public ConversationController(Conversations conversations,ApiAccess access,ApiTransport transport,DatabaseTasks db,ConversationEvents events,ApiEventStreams streams){this.conversations=conversations;this.access=access;this.transport=transport;this.db=db;this.events=events;this.streams=streams;}
     @ModelAttribute void headers(ServerHttpResponse response){response.getHeaders().setCacheControl("no-store");response.getHeaders().set("X-Content-Type-Options","nosniff");}

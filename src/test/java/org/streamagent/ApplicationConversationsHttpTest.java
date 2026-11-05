@@ -45,7 +45,7 @@ class ApplicationConversationsHttpTest {
    var denied=send(http,issued.apiKey(),"GET","/api/v1/conversations/"+id,"other",null,null);assertEquals(404,denied.statusCode(),denied.body());
    assertEquals(400,send(http,issued.apiKey(),"POST","/api/v1/conversations/"+id+"/turns","user","unknown",Map.of("text","hello","model_url","https://invalid.example")).statusCode());
    assertEquals(200,send(http,issued.apiKey(),"POST","/api/v1/conversations/"+id+"/close","user",null,null).statusCode());
-   assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_run",Integer.class));
+   assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_run WHERE session_id=(SELECT session_id FROM agent_conversation WHERE conversation_id=?)",Integer.class,id));
   }
  }
  @Autowired org.streamagent.domain.conversation.ConversationReminders reminders;
@@ -64,6 +64,16 @@ class ApplicationConversationsHttpTest {
    assertEquals(200,send(http,issued.apiKey(),"DELETE",root+"/user-memory/drink?expected_version=1","user",null,null).statusCode());assertTrue(json.readTree(send(http,issued.apiKey(),"GET",root+"/user-memory/drink","user",null,null).body()).path("deleted").asBoolean());
    long due=System.currentTimeMillis()+60000;var scheduled=send(http,issued.apiKey(),"POST",root+"/reminders","user","schedule",Map.of("text","drink","recipient_ref","device:one","due_at",due,"expires_at",due+60000));assertEquals(200,scheduled.statusCode(),scheduled.body());String reminder=json.readTree(scheduled.body()).path("reminder_id").asText();db.update("UPDATE agent_conversation_reminder SET due_at=? WHERE reminder_id=?",System.currentTimeMillis()-1,reminder);reminders.sweep();
    var deliveries=json.readTree(send(http,issued.apiKey(),"GET",root+"/deliveries","user",null,null).body()).path("items");assertEquals(1,deliveries.size());String delivery=deliveries.get(0).path("delivery_id").asText();assertEquals(200,send(http,issued.apiKey(),"POST",root+"/deliveries/"+delivery+"/ack","user",null,null).statusCode());assertEquals(0,json.readTree(send(http,issued.apiKey(),"GET",root+"/deliveries","user",null,null).body()).path("items").size());
+  }
+ }
+ @Test void persistedInputSubmissionIsScopedAndIdempotentOverHttp()throws Exception{
+  var json=new ObjectMapper();String client="input-http";
+  agents.create(new AgentConfiguration.Configuration("input-http",0,"Input retry","Answer.",true,16000,8,1,16000,2048,64000,List.of(),4,0,0),"test");conversations.publish(new Conversations.Publication("input-http","1","input-http",null,null,null,null,3600),agents.get("input-http").revision(),"test");access.save(new ApiAccess.Client(client,"Input","test",true,0,Set.of(),ApiAccess.SCOPES,16,4,1000,1000000,120),"test");var policy=ApplicationTenants.defaults(client);tenants.save(new ApplicationTenants.Policy(client,true,true,0,policy.tenant(),policy.subject(),100,100),"test");conversations.grant(client,"input-http","1",true,"test");var issued=access.issue(client,new ApiAccess.KeyRequest(ApiAccess.SCOPES,System.currentTimeMillis()+60000),"test");var caller=access.authenticate(issued.apiKey(),"conversations:create","tenant","user");String id=(String)conversations.create(caller,"create","input-http","1").get("id");String input=UUID.randomUUID().toString();
+  // Simulate a finalized input left by a previous gateway process, independent of its old connection lease.
+  db.update("INSERT INTO agent_conversation_input(input_id,conversation_id,client_id,business_tenant,business_subject,idempotency_hash,connection_epoch,status,audio_bytes,final_idempotency_hash,transcript,started_at,deadline,finished_at) VALUES(?,?,?,?,?,?,1,'FINALIZED',32,?,?,?,0,?)",input,id,client,"tenant","user",ApiAccess.hash(access.scopeKey(caller,"start")),ApiAccess.hash(access.scopeKey(caller,"end")),"Remember tea",System.currentTimeMillis()-1000,System.currentTimeMillis());
+  try(var http=HttpClient.newHttpClient()){
+   String path="/api/v1/conversations/"+id+"/inputs/"+input+"/submit";assertEquals(404,send(http,issued.apiKey(),"POST",path,"other","end",null).statusCode());assertEquals(409,send(http,issued.apiKey(),"POST",path,"user","wrong-key",null).statusCode());
+   var first=send(http,issued.apiKey(),"POST",path,"user","end",null);assertEquals(200,first.statusCode(),first.body());String turn=json.readTree(first.body()).path("turn_id").asText();assertFalse(turn.isBlank());var replay=send(http,issued.apiKey(),"POST",path,"user","end",null);assertEquals(200,replay.statusCode(),replay.body());assertEquals(turn,json.readTree(replay.body()).path("turn_id").asText());assertTrue(json.readTree(replay.body()).path("replayed").asBoolean());assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_run WHERE session_id=(SELECT session_id FROM agent_conversation WHERE conversation_id=?)",Integer.class,id));
   }
  }
  private HttpResponse<String> send(HttpClient client,String key,String method,String path,String subject,String idem,Object body)throws Exception{

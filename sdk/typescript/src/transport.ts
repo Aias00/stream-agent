@@ -81,7 +81,7 @@ export class StreamAgentClient {
       const method = conversationMethod ?? (options.body === undefined && !cancel ? 'GET' : 'POST');
       const routes: Record<string, RegExp[]> = {
         GET: [new RegExp(`^${child}$`), new RegExp(`^${child}/(?:turns|inputs|operations|reminders)/${uuid}$`), new RegExp(`^${child}/(?:user-memory|deliveries)$`), new RegExp(`^${child}/user-memory/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`)],
-        POST: [/^\/api\/v1\/conversations$/, new RegExp(`^${child}/(?:turns|close|operations|reminders)$`), new RegExp(`^${child}/(?:turns|reminders)/${uuid}/cancel$`), new RegExp(`^${child}/deliveries/${uuid}/ack$`)],
+        POST: [/^\/api\/v1\/conversations$/, new RegExp(`^${child}/(?:turns|close|operations|reminders)$`), new RegExp(`^${child}/(?:turns|reminders)/${uuid}/cancel$`), new RegExp(`^${child}/deliveries/${uuid}/ack$`), new RegExp(`^${child}/inputs/${uuid}/submit$`)],
         PUT: [new RegExp(`^${child}/user-memory/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`)],
         DELETE: [new RegExp(`^${child}/user-memory/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\\?expected_version=(?:0|[1-9][0-9]{0,15})$`)]
       };
@@ -99,7 +99,10 @@ export class StreamAgentClient {
       if (payload === undefined || Buffer.byteLength(payload) > this.#maxRequestBytes) throw new StreamAgentError('INVALID_REQUEST');
       headers['Content-Type'] = 'application/json';
       headers['Idempotency-Key'] = options.idempotencyKey;
-    } else if (options.idempotencyKey !== undefined) throw new StreamAgentError('INVALID_REQUEST');
+    } else if (options.idempotencyKey !== undefined) {
+      if (!conversation || conversationMethod !== 'POST' || !/^\/api\/v1\/conversations\/[a-f0-9-]{36}\/inputs\/[a-f0-9-]{36}\/submit$/.test(path) || !/^[A-Za-z0-9_.:-]{1,128}$/.test(options.idempotencyKey)) throw new StreamAgentError('INVALID_REQUEST');
+      headers['Idempotency-Key'] = options.idempotencyKey;
+    }
     requireActive(options.signal);
     const total = AbortSignal.timeout(this.#totalTimeout);
     const cancellation = options.signal ? AbortSignal.any([options.signal, total]) : total;
@@ -194,6 +197,10 @@ export class StreamAgentClient {
   async submitConversationTurn(id: string, text: string, identity: BusinessIdentity, idempotencyKey: string, signal?: AbortSignal): Promise<ConversationTurnReceipt> {
     if (typeof text !== 'string' || !text.trim() || text.length > 4000) throw new StreamAgentError('INVALID_REQUEST');
     return validateConversationTurn(await this.#json('/api/v1/conversations/' + id + '/turns', identity, {body: {text}, idempotencyKey, signal}, false, true));
+  }
+  /** Retry an already persisted ASR final; never resends audio to the recognition provider. */
+  async submitConversationInput(id: string, input: string, identity: BusinessIdentity, idempotencyKey: string, signal?: AbortSignal): Promise<ConversationTurnReceipt> {
+    return validateConversationTurn(await this.conversationRequest('POST', `/api/v1/conversations/${id}/inputs/${input}/submit`, identity, {idempotencyKey, signal}));
   }
   async getConversationTurn(id: string, turn: string, identity: BusinessIdentity, signal?: AbortSignal): Promise<unknown> {
     return this.#json('/api/v1/conversations/' + id + '/turns/' + turn, identity, {signal}, false, true);
