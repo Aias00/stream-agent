@@ -1,3 +1,5 @@
+> WP3–WP6 已补源码首版，新增模式与限制以[会话增强指南](conversation-extensions.md)为准；下文的“首版”特指 WP1/WP2，旧配置行为保持不变。
+
 # 应用持久会话与显式语音策略
 
 源码首版：V70 `application_conversations`。这是独立的 Conversation 契约，复用原生 Session/Run、历史、工具台账与持久事件。新增能力默认关闭；数据库迁移不代表运行实例已启用。v1/v2 Task 零历史与旧语音行为不变。
@@ -148,7 +150,7 @@ python3 examples/conversations/demo.py \
 
 示例不会自动启用服务或颁发凭据。重复操作保留原 request-key；使用 `--conversation` 可继续已有会话。fake 模式验证协议与记录，不代表真实模型对话质量。
 
-时延分别结合原生阶段审计、模型响应边界、TTS 首包和接入层设备计时核对；跨设备时钟不可直接相减。`audio.played` 仅保存播放进度，当前没有新增设备实际开播时延采集接口；未上报的设备时延保持未知。链路新增 conversation/turn 引用，调用及用量仍归原 Run，不新增硬预算。跨会话 Memory、流式 ASR 和设备端验收分别属于后续工作包。
+时延分别结合原生阶段审计、模型响应边界、TTS 首包和接入层设备计时核对；跨设备时钟不可直接相减。`audio.played` 仅保存播放进度，当前没有新增设备实际开播时延采集接口；未上报的设备时延保持未知。链路新增 conversation/turn 引用，调用及用量仍归原 Run，不新增硬预算。WP3–WP6 的独立增强见[会话增强指南](conversation-extensions.md)；真实供应商与设备端验收仍需接入方环境验证。
 
 ### 首版连接容量边界
 

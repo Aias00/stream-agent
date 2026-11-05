@@ -30,3 +30,15 @@ test('conversation SSE uses its own cursor and does not request task preview',as
 });
 
 test('conversation binding validation rejects a foreign receipt',()=>{assert.throws(()=>validateConversation({id:turn,status:'OPEN',capability_id:'chat',capability_version:'1',expires_at:123,event_cursor:0,turns:[]},id));});
+
+test('extension transport allows only conversation resources and preserves explicit methods',async()=>{
+ const seen=[];const client=new StreamAgentClient({origin:'https://agent.invalid',apiKey:'key',fetch:async(url,opts)=>{seen.push([url,opts]);return new Response('{}',{headers:{'content-type':'application/json'}});}});
+ await client.conversationRequest('GET',`/api/v1/conversations/${id}/inputs/${turn}`,identity);
+ await client.conversationRequest('POST',`/api/v1/conversations/${id}/operations`,identity,{body:{connection_id:'tickets'},idempotencyKey:'prepare'});
+ await client.conversationRequest('PUT',`/api/v1/conversations/${id}/user-memory/drink`,identity,{body:{text:'tea',expected_version:0},idempotencyKey:'write'});
+ await client.conversationRequest('DELETE',`/api/v1/conversations/${id}/user-memory/drink?expected_version=1`,identity);
+ await client.conversationRequest('POST',`/api/v1/conversations/${id}/deliveries/${turn}/ack`,identity);
+ assert.deepEqual(seen.map(([,o])=>o.method),['GET','POST','PUT','DELETE','POST']);
+ for(const bad of [`/api/v1/tasks/${id}`,`/api/v1/conversations/${id}/../tasks`, `/api/v1/conversations/${id}/user-memory/drink?expected_version=1&url=https://evil.invalid`])await assert.rejects(()=>client.conversationRequest('DELETE',bad,identity));
+ await assert.rejects(()=>client.conversationRequest('PUT',`/api/v1/conversations/${id}/operations`,identity,{body:{},idempotencyKey:'bad'}));
+});

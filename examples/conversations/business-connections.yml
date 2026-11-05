@@ -1,0 +1,19 @@
+# Deployment-only example. Load using spring.config.additional-location; never accept this from model output.
+agent:
+  conversations:
+    business:
+      connections:
+        tickets:
+          enabled: true
+          endpoint: https://your-business-adapter.example
+          credential-variable: BUSINESS_ADAPTER_TOKEN
+          clients: [your-app]
+          resources: ['ticket:42']
+          operations:
+            note:
+              version: '1'
+              writes: true
+              input-schema: '{"type":"object","properties":{"note":{"type":"string","maxLength":1000}},"required":["note"],"additionalProperties":false}'
+              output-schema: '{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}'
+# Application must also have a durable resource grant and a published capability binding tickets.
+# Enable business_apply/business_receipt in both Agent allowedTools and deployment agent.tools.allowed.

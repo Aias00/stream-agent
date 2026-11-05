@@ -10,6 +10,7 @@ import java.util.*;
 @Service
 public class MemoryService {
     public record Memory(String memory_id,String key,String text,double importance,long version,long expires_at,long updated_at){}
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.conversation.UserMemories> userMemories;
     private final JdbcTemplate db;
     private final DurableStore store;
     private final DeploymentSettings deployment;
@@ -35,6 +36,7 @@ public class MemoryService {
         if(query==null || TextTerms.characters(query)>4000 || topK<1 || topK>16 || characterBudget<1 || characterBudget>4000)throw new IllegalArgumentException("invalid memory retrieval");
         var terms=TextTerms.frequencies(query).keySet();
         var ranked=new ArrayList<>(list(session));
+        var shared=userMemories==null?null:userMemories.getIfAvailable();if(shared!=null)ranked.addAll(shared.forSession(session,query,topK,characterBudget));
         java.util.function.ToDoubleFunction<Memory> score=memory->{var found=TextTerms.frequencies(memory.text());double relevance=terms.stream().filter(found::containsKey).count()/(double)Math.max(1,terms.size());return relevance+memory.importance()*0.25;};
         ranked.sort(Comparator.comparingDouble(score).reversed().thenComparing(Comparator.comparingLong(Memory::updated_at).reversed()).thenComparing(Memory::memory_id));
         var result=new ArrayList<Memory>();int remaining=characterBudget;

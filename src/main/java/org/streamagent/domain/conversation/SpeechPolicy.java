@@ -6,9 +6,13 @@ import java.util.Set;
 /** Frozen, credential-free media contract. Initial wire format stays PCM16 LE mono. */
 public record SpeechPolicy(String id,String version,Output output,ExecutionSelection.ModelBinding asr,
         ExecutionSelection.ModelBinding tts,String voice,double speed,int inputSampleRate,int outputSampleRate,
-        int maxInputSeconds,int maxOutputSeconds,int firstPacketSeconds,int idleSeconds,int totalSeconds) {
+        int maxInputSeconds,int maxOutputSeconds,int firstPacketSeconds,int idleSeconds,int totalSeconds,Recognition recognition) {
+    public enum Recognition { BATCH, STREAMING }
+    public SpeechPolicy(String id,String version,Output output,ExecutionSelection.ModelBinding asr,ExecutionSelection.ModelBinding tts,String voice,double speed,int inputSampleRate,int outputSampleRate,int maxInputSeconds,int maxOutputSeconds,int firstPacketSeconds,int idleSeconds,int totalSeconds){this(id,version,output,asr,tts,voice,speed,inputSampleRate,outputSampleRate,maxInputSeconds,maxOutputSeconds,firstPacketSeconds,idleSeconds,totalSeconds,Recognition.BATCH);}
     public enum Output { TEXT, AUDIO, TEXT_AND_AUDIO }
     public SpeechPolicy {
+        if(recognition==null)recognition=Recognition.BATCH;
+        if(recognition==Recognition.STREAMING && asr==null)throw new IllegalArgumentException("streaming ASR binding required");
         if(id==null || !id.matches("[A-Za-z0-9_-]{1,64}") || version==null || !version.matches("[A-Za-z0-9_.-]{1,32}") || output==null
             || voice==null || !voice.matches("[A-Za-z0-9_-]{1,64}") || !Double.isFinite(speed) || speed<0.25 || speed>4
             || inputSampleRate!=16000 || outputSampleRate!=24000 || maxInputSeconds<1 || maxInputSeconds>30

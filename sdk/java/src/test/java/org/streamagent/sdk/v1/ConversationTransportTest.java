@@ -22,6 +22,11 @@ class ConversationTransportTest {
    var identity=new V1Protocol.Identity("household","person");
    assertEquals(200,http.conversationRequest("POST","/api/v1/conversations","{}".getBytes(),"stable-key",identity,Duration.ofSeconds(5)).get().statusCode());
    assertEquals("/api/v1/conversations",path.get());assertEquals("household",tenant.get());
+   String id="11111111-1111-4111-8111-111111111111",operation="22222222-2222-4222-8222-222222222222";
+   for(String resource:new String[]{"inputs/"+operation,"operations/"+operation,"user-memory","deliveries"})assertEquals(200,http.conversationRequest("GET","/api/v1/conversations/"+id+"/"+resource,null,null,identity,Duration.ofSeconds(5)).get().statusCode());
+   assertEquals(200,http.conversationRequest("PUT","/api/v1/conversations/"+id+"/user-memory/drink","{}".getBytes(),null,identity,Duration.ofSeconds(5)).get().statusCode());
+   assertEquals(200,http.conversationRequest("DELETE","/api/v1/conversations/"+id+"/user-memory/drink?expected_version=1",null,null,identity,Duration.ofSeconds(5)).get().statusCode());
+   assertThrows(ProtocolException.class,()->http.conversationRequest("DELETE","/api/v1/conversations/"+id+"/user-memory/drink?expected_version=1&url=evil",null,null,identity,Duration.ofSeconds(5)));
    assertThrows(ProtocolException.class,()->http.request("GET","/api/v1/conversations",null,null,identity,Duration.ofSeconds(5)));
    assertThrows(ProtocolException.class,()->http.conversationRequest("GET","/api/v1/conversations/../../tasks",null,null,identity,Duration.ofSeconds(5)));
   }finally{server.stop(0);}

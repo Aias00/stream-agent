@@ -21,7 +21,7 @@
 | P2 | 用户级跨会话 Memory | 首期只接通 Session Memory；用户作用域按需扩展 |
 | P2 | 通用预约事件投递 | 首期由接入层投递，复用现有 WorkWakeups |
 
-WP1/WP2 首版已进入源码实现与回归；应用会话与语音策略见[接入指南](application-conversations.md)。WP3–WP6 仍为拟议增强，源码支持不代表目标环境已启用。完整范围、接口草案、兼容要求及验收见[工作包方案](conversation-platform-work-packages.md)。
+WP1/WP2 首版已进入源码实现与回归；应用会话与语音策略见[接入指南](application-conversations.md)。WP3–WP6 已补[源码首版](conversation-extensions.md)，包括识别 SPI、持久输入、受控写入/回执、用户记忆及预约投递箱；源码支持不代表真实供应商和设备已接通，也不代表目标环境已启用。完整范围、接口草案、兼容要求及验收见[工作包方案](conversation-platform-work-packages.md)。
 
 ## 一般能力缺口清单
 

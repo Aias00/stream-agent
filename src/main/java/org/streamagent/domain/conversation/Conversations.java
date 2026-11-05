@@ -16,24 +16,35 @@ import java.util.function.Supplier;
 @Component
 @ConditionalOnProperty(name={"agent.api.enabled","agent.api.conversations-enabled"},havingValue="true")
 public class Conversations {
+    public record Features(boolean userMemory,boolean reminders,Set<String> businessConnections){
+        public Features{businessConnections=businessConnections==null?Set.of():Set.copyOf(businessConnections);if(businessConnections.size()>16)throw new IllegalArgumentException("too many business connections");businessConnections.forEach(v->identifier(v,64));}
+        public static Features none(){return new Features(false,false,Set.of());}
+    }
     public record Publication(String id,String version,String agentId,String modelBindingId,String executionProfileId,
-                              String speechPolicyId,String speechPolicyVersion,int lifetimeSeconds) {
+                              String speechPolicyId,String speechPolicyVersion,int lifetimeSeconds,Features features) {
+        public Publication(String id,String version,String agentId,String modelBindingId,String executionProfileId,String speechPolicyId,String speechPolicyVersion,int lifetimeSeconds){this(id,version,agentId,modelBindingId,executionProfileId,speechPolicyId,speechPolicyVersion,lifetimeSeconds,Features.none());}
         public Publication {
+            if(features==null)features=Features.none();
             identifier(id,100);identifier(version,32);AgentConfiguration.validateId(agentId);
             if((speechPolicyId==null)!=(speechPolicyVersion==null) || lifetimeSeconds<60 || lifetimeSeconds>86400)
                 throw new IllegalArgumentException("invalid conversation publication");
         }
     }
     public record Definition(Publication publication,AgentConfiguration.Configuration agent,
-                             ExecutionSelection.ModelBinding model,ExecutionSelection.ExecutionProfile profile,SpeechPolicy speech){}
+                             ExecutionSelection.ModelBinding model,ExecutionSelection.ExecutionProfile profile,SpeechPolicy speech,Map<String,String> businessAuthorities){
+        public Definition{businessAuthorities=businessAuthorities==null?Map.of():Map.copyOf(businessAuthorities);}
+        public Definition(Publication publication,AgentConfiguration.Configuration agent,ExecutionSelection.ModelBinding model,ExecutionSelection.ExecutionProfile profile,SpeechPolicy speech){this(publication,agent,model,profile,speech,Map.of());}
+    }
     public record Turn(@com.fasterxml.jackson.annotation.JsonProperty("turn_id") String id,@com.fasterxml.jackson.annotation.JsonProperty("run_id") String runId,String status,boolean replayed){}
     public record Connection(String conversationId,ApiAccess.Principal caller,DurableStore.Binding binding){}
     private static final Set<String> RUNS=Set.of("runs:read","runs:execute","runs:cancel");
-    private static final Set<String> TOOLS=Set.of("clock_now","math_calculate","memory_search","memory_put");
+    private static final Set<String> TOOLS=Set.of("clock_now","math_calculate","memory_search","memory_put","user_memory_search","user_memory_put","business_read","business_apply","business_receipt");
     private final JdbcTemplate db;private final DurableStore store;private final ApiAccess access;
     private final AgentConfiguration agents;private final ExecutionCatalog catalog;private final TenantGovernance governance;
     @org.springframework.beans.factory.annotation.Value("${agent.api.conversations.max-open-per-subject:8}") private int maxOpenPerSubject=8;
     @jakarta.annotation.PostConstruct void validateLimits(){if(maxOpenPerSubject<1 || maxOpenPerSubject>128)throw new IllegalArgumentException("invalid conversation limits");}
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private BusinessConnectionSettings businessConnections;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private BusinessConnectionGrants businessGrants;
     private final ModelSettings models;private final ObjectMapper json;private final AdminAudit audit;
     public Conversations(JdbcTemplate db,DurableStore store,ApiAccess access,AgentConfiguration agents,ExecutionCatalog catalog,
                          TenantGovernance governance,ModelSettings models,ObjectMapper json,AdminAudit audit){
@@ -48,8 +59,10 @@ public class Conversations {
         if(caller.businessTenant().isEmpty())throw new ApiProblem(400,"BUSINESS_SCOPE_REQUIRED");
         return governance.tenant(ApiAccess.tenant(caller.clientId()),()->{access.requireKey(caller,scope);return work.get();});
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.speech.StreamingAsr streamingAsr;
     private void media(SpeechPolicy speech){
         if(speech==null)return;
+        if(speech.recognition()==SpeechPolicy.Recognition.STREAMING && (streamingAsr==null || !streamingAsr.supports(speech.asr().route())))throw new ApiProblem(422,"STREAMING_ASR_UNAVAILABLE");
         if(speech.audio() && !models.isTtsEnabled())throw new ApiProblem(422,"SPEECH_OUTPUT_DISABLED");
         if(speech.asr()!=null)media(speech.asr());if(speech.tts()!=null)media(speech.tts());
         var rows=db.queryForList("SELECT enabled FROM agent_conversation_speech WHERE policy_id=? AND version=?",Boolean.class,speech.id(),speech.version());
@@ -73,6 +86,7 @@ public class Conversations {
         var agent=agents.get(request.agentId());
         if(expectedRevision==null || agent.revision()!=expectedRevision)throw new ApiProblem(409,"AGENT_REVISION_CONFLICT");
         if(!agent.enabled() || !TOOLS.containsAll(agent.allowedTools()) || agent.processors()!=null)throw new ApiProblem(422,"CONVERSATION_AGENT_UNSUPPORTED");
+        if(agent.allowedTools().stream().anyMatch(t->t.startsWith("user_memory_")) && !request.features().userMemory())throw new ApiProblem(422,"USER_MEMORY_NOT_PUBLISHED");
         var model=request.modelBindingId()==null?null:catalog.model(request.modelBindingId());
         var profile=request.executionProfileId()==null?new ExecutionSelection.ExecutionProfile("conversation-default",0,"Conversation defaults",true,120,90,15,15,agent.maxInputTokens(),agent.maxOutputTokens(),agent.maxRunTokens()):catalog.profile(request.executionProfileId());catalog.requireEnabled(model,request.executionProfileId()==null?null:profile);
         if(model==null && !models.getMode().equals("fake"))throw new ApiProblem(422,"CONVERSATION_MODEL_BINDING_REQUIRED");
@@ -82,7 +96,10 @@ public class Conversations {
             var rows=db.queryForList("SELECT definition_json FROM agent_conversation_speech WHERE policy_id=? AND version=? AND enabled=TRUE",String.class,request.speechPolicyId(),request.speechPolicyVersion());
             if(rows.isEmpty())throw new ApiProblem(404,"SPEECH_POLICY_NOT_FOUND");speech=decode(rows.getFirst(),SpeechPolicy.class);media(speech);
         }
-        var definition=new Definition(request,agent,model,profile,speech);
+        if(agent.allowedTools().contains("business_apply") && !agent.allowedTools().contains("business_receipt"))throw new ApiProblem(422,"BUSINESS_RECEIPT_TOOL_REQUIRED");
+        var authorities=new TreeMap<String,String>();for(String connection:request.features().businessConnections()){if(businessConnections==null)throw new ApiProblem(422,"BUSINESS_CONNECTION_UNAVAILABLE");authorities.put(connection,businessConnections.authority(connection));}
+        if(agent.allowedTools().stream().anyMatch(t->t.startsWith("business_")) && authorities.isEmpty())throw new ApiProblem(422,"BUSINESS_CONNECTION_REQUIRED");
+        var definition=new Definition(request,agent,model,profile,speech,authorities);
         db.update("INSERT INTO agent_conversation_capability(capability_id,version,definition_json,created_at) VALUES(?,?,?,?)",request.id(),request.version(),encode(definition),store.now());
         audit.record(actor,"","","conversation_publish",Map.of("id",request.id(),"version",request.version()));return definition;
     });}
@@ -110,9 +127,12 @@ public class Conversations {
     private Definition require(String client,String id,String version){
         var owner=access.client(client);
         if(!owner.enabled() || !owner.scopes().contains("conversations:create") || db.queryForObject("SELECT COUNT(*) FROM agent_conversation_grant WHERE client_id=? AND capability_id=? AND version=?",Integer.class,client,id,version)!=1)throw new ApiProblem(403,"CONVERSATION_DENIED");
-        var definition=definition(id,version,true);agents.requireEnabled(definition.agent().id());if(!agents.get(definition.agent().id()).allowedTools().containsAll(definition.agent().allowedTools()))throw new ApiProblem(403,"CONVERSATION_TOOL_REVOKED");catalog.requireEnabled(definition.model(),definition.publication().executionProfileId()==null?null:definition.profile());media(definition.speech());return definition;
+        var definition=definition(id,version,true);agents.requireEnabled(definition.agent().id());if(!agents.get(definition.agent().id()).allowedTools().containsAll(definition.agent().allowedTools()))throw new ApiProblem(403,"CONVERSATION_TOOL_REVOKED");catalog.requireEnabled(definition.model(),definition.publication().executionProfileId()==null?null:definition.profile());media(definition.speech());
+        if(!definition.businessAuthorities().isEmpty()){if(businessGrants==null)throw new ApiProblem(403,"BUSINESS_CONNECTION_DENIED");businessGrants.require(client,definition.businessAuthorities());}
+        for(var entry:definition.businessAuthorities().entrySet()){if(businessConnections==null || !entry.getValue().equals(businessConnections.authority(entry.getKey())))throw new ApiProblem(403,"BUSINESS_CONNECTION_CHANGED");businessConnections.require(entry.getKey(),client);}
+        return definition;
     }
-    private Set<String> permissions(Definition definition){var permissions=new HashSet<>(RUNS);for(String tool:definition.agent().allowedTools()){permissions.add("tool:"+tool);if(tool.equals("memory_search"))permissions.add("memory:read");if(tool.equals("memory_put")){permissions.add("memory:write");permissions.add("tools:write");}}return Set.copyOf(permissions);}
+    private Set<String> permissions(Definition definition){var permissions=new HashSet<>(RUNS);for(String tool:definition.agent().allowedTools()){permissions.add("tool:"+tool);if((tool.equals("memory_search") || tool.equals("user_memory_search")))permissions.add("memory:read");if((tool.equals("memory_put") || tool.equals("user_memory_put"))){permissions.add("memory:write");permissions.add("tools:write");}}if(definition.agent().allowedTools().contains("business_apply"))permissions.add("tools:write");return Set.copyOf(permissions);}
     private SessionSecurity.Identity identity(String client,String conversation,Definition definition,long expiry){
         return new SessionSecurity.Identity(ApiAccess.tenant(client),"service",permissions(definition),Map.of("api_client_id",client,"api_conversation_id",conversation,
             "conversation_capability_id",definition.publication().id(),"conversation_capability_version",definition.publication().version()),expiry);
@@ -132,7 +152,7 @@ public class Conversations {
     }
     public boolean serviceSession(String session){return db.queryForObject("SELECT COUNT(*) FROM agent_conversation WHERE session_id=?",Integer.class,session)==1;}
     public Definition forSession(String session){var rows=db.queryForList("SELECT definition_json FROM agent_conversation WHERE session_id=?",String.class,session);return rows.isEmpty()?null:decode(rows.getFirst(),Definition.class);}
-    public boolean executable(String session){var definition=forSession(session);if(definition==null)return false;try{if(definition.model()==null && !models.getMode().equals("fake"))return false;if(definition.model()!=null)models.forBinding(definition.model());media(definition.speech());if(definition.speech()!=null){if(definition.speech().asr()!=null)models.forBinding(definition.speech().asr());if(definition.speech().tts()!=null)models.forBinding(definition.speech().tts());}return true;}catch(RuntimeException unavailable){return false;}}
+    public boolean executable(String session){var definition=forSession(session);if(definition==null)return false;try{if(definition.model()==null && !models.getMode().equals("fake"))return false;if(definition.model()!=null)models.forBinding(definition.model());media(definition.speech());if(definition.speech()!=null){if(definition.speech().asr()!=null && definition.speech().recognition()!=SpeechPolicy.Recognition.STREAMING)models.forBinding(definition.speech().asr());if(definition.speech().tts()!=null)models.forBinding(definition.speech().tts());}return true;}catch(RuntimeException unavailable){return false;}}
     public Map<String,Object> create(ApiAccess.Principal caller,String idem,String id,String version){return command(caller,"conversations:create",()->{
         String key=key(caller,idem),fingerprint=ApiAccess.hash(id+"\n"+version);
         var previous=db.queryForList("SELECT conversation_id,request_hash FROM agent_conversation WHERE client_id=? AND idempotency_hash=?",caller.clientId(),key);
@@ -202,6 +222,7 @@ public class Conversations {
     }
     public Turn audioReceipt(ApiAccess.Principal caller,String id,String idem){return command(caller,"conversations:write",()->{
         owned(caller,id);var rows=db.queryForList("SELECT t.turn_id,r.run_id,r.status FROM agent_conversation_turn t JOIN agent_run r ON r.run_id=t.run_id WHERE t.conversation_id=? AND t.idempotency_hash=? AND r.input_audio IS NOT NULL",id,key(caller,idem));
+        if(rows.isEmpty())rows=db.queryForList("SELECT i.turn_id,r.run_id,r.status FROM agent_conversation_input i JOIN agent_run r ON r.run_id=i.run_id WHERE i.conversation_id=? AND i.final_idempotency_hash=? AND i.status='SUBMITTED'",id,key(caller,idem));
         if(rows.isEmpty())throw new ApiProblem(409,"AUDIO_INPUT_NOT_ACTIVE");var row=rows.getFirst();return new Turn((String)row.get("turn_id"),(String)row.get("run_id"),(String)row.get("status"),true);
     });}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.context.MemoryService memory;

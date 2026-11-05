@@ -71,17 +71,21 @@ export class StreamAgentClient {
   async requestJson(path: string, identity: BusinessIdentity, options: RequestOptions = {}): Promise<unknown> {
     return this.#json(path, identity, options, false);
   }
-  async #json(path: string, identity: BusinessIdentity, options: RequestOptions, cancel: boolean, conversation = false): Promise<unknown> {
+  async #json(path: string, identity: BusinessIdentity, options: RequestOptions, cancel: boolean, conversation = false, conversationMethod?: 'GET' | 'POST' | 'PUT' | 'DELETE'): Promise<unknown> {
     const parts = path.split('/');
     const valid = cancel ? parts.length === 6 && parts[5] === 'cancel'
       : path === '/api/v1/tasks' || (parts.length === 5 || (parts.length === 6 && parts[5] === 'result'));
     if (conversation) {
-      const root = '/api/v1/conversations';
-      const route = path === root || (taskIdentifier(parts[4]) && parts.slice(0, 4).join('/') === root
-        && (parts.length === 5 || (parts.length === 6 && ['turns', 'close'].includes(parts[5]))
-          || (parts.length === 7 && parts[5] === 'turns' && taskIdentifier(parts[6]))
-          || (parts.length === 8 && parts[5] === 'turns' && taskIdentifier(parts[6]) && parts[7] === 'cancel')));
-      if (!route || (options.body !== undefined && path !== root && !(parts.length === 6 && parts[5] === 'turns')))
+      const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+      const child = `/api/v1/conversations/${uuid}`;
+      const method = conversationMethod ?? (options.body === undefined && !cancel ? 'GET' : 'POST');
+      const routes: Record<string, RegExp[]> = {
+        GET: [new RegExp(`^${child}$`), new RegExp(`^${child}/(?:turns|inputs|operations|reminders)/${uuid}$`), new RegExp(`^${child}/(?:user-memory|deliveries)$`), new RegExp(`^${child}/user-memory/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`)],
+        POST: [/^\/api\/v1\/conversations$/, new RegExp(`^${child}/(?:turns|close|operations|reminders)$`), new RegExp(`^${child}/(?:turns|reminders)/${uuid}/cancel$`), new RegExp(`^${child}/deliveries/${uuid}/ack$`)],
+        PUT: [new RegExp(`^${child}/user-memory/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`)],
+        DELETE: [new RegExp(`^${child}/user-memory/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\\?expected_version=(?:0|[1-9][0-9]{0,15})$`)]
+      };
+      if (!routes[method]?.some(rule => rule.test(path)) || (options.body !== undefined && !['POST', 'PUT'].includes(method)))
         throw new StreamAgentError('INVALID_REQUEST');
       if (!identity?.tenant || !identity.subject) throw new StreamAgentError('INVALID_IDENTITY');
     } else if (!valid || parts.slice(0, 4).join('/') !== '/api/v1/tasks'
@@ -109,7 +113,7 @@ export class StreamAgentClient {
       const signal = AbortSignal.any([cancellation, AbortSignal.timeout(this.#requestTimeout)]);
       let response: Response | undefined;
       try {
-        response = await this.#fetch(this.origin + path, { method: payload === undefined && !cancel ? 'GET' : 'POST',
+        response = await this.#fetch(this.origin + path, { method: conversationMethod ?? (payload === undefined && !cancel ? 'GET' : 'POST'),
           headers, body: payload, signal, redirect: 'error' });
         if (!response.ok) {
           await response.body?.cancel().catch(() => {});
@@ -176,6 +180,10 @@ export class StreamAgentClient {
     return validateTask(await this.#json('/api/v1/tasks/' + binding.taskId + '/cancel', identity, { signal }, true), binding);
   }
   /** Separate zero-trust conversation path family; never broadens the Task proxy allowlist. */
+  /** Bounded extension transport; limited to the published conversation route family. */
+  async conversationRequest(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, identity: BusinessIdentity, options: RequestOptions = {}): Promise<unknown> {
+    return this.#json(path, identity, options, method === 'POST', true, method);
+  }
   async createConversation(capabilityId: string, version: string, identity: BusinessIdentity, idempotencyKey: string, signal?: AbortSignal): Promise<ConversationReceipt> {
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(capabilityId) || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/.test(version)) throw new StreamAgentError('INVALID_REQUEST');
     return validateConversation(await this.#json('/api/v1/conversations', identity, {body: {capability_id: capabilityId, capability_version: version}, idempotencyKey, signal}, false, true), undefined, capabilityId, version);

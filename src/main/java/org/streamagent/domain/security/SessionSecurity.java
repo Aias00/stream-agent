@@ -239,7 +239,7 @@ public class SessionSecurity {
     public void require(String session,String permission){if(enabled && !identity(session).permissions().contains(permission))throw denied();}
     public boolean allowsTool(String session,String name,boolean writes){
         if(!enabled)return true;var identity=identity(session);
-        String resource= switch(name){case "knowledge_search" -> "knowledge:read";case "memory_search" -> "memory:read";case "memory_put" -> "memory:write";default -> "";};
+        String resource= switch(name){case "knowledge_search" -> "knowledge:read";case "memory_search", "user_memory_search" -> "memory:read";case "memory_put", "user_memory_put" -> "memory:write";default -> "";};
         var access=api();
         // Isolated code execution is the only service-side write-shaped operation.
         // Its complete policy is frozen and rechecked; no generic write grant is minted.

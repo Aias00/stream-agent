@@ -40,7 +40,7 @@ public final class AgentHttp implements AutoCloseable {
   private CompletableFuture<HttpResponse<byte[]>> request(String method,String path,byte[] json,String idempotencyKey,
       V1Protocol.Identity identity,Duration timeout,boolean conversation) {
     bounded(timeout, Duration.ofMinutes(10));
-    if (!Set.of("GET", "POST", "DELETE").contains(method)) throw new ProtocolException("INVALID_METHOD");
+    if (!(conversation?Set.of("GET", "POST", "PUT", "DELETE"):Set.of("GET", "POST", "DELETE")).contains(method)) throw new ProtocolException("INVALID_METHOD");
     var request = builder(path, identity, timeout,conversation).header("Accept", "application/json");
     if (idempotencyKey != null) {
       if (!idempotencyKey.matches("[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}")) throw new ProtocolException("INVALID_IDEMPOTENCY_KEY");
@@ -102,7 +102,7 @@ public final class AgentHttp implements AutoCloseable {
     String uuid = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
     if(conversation) {
       if(identity==null || identity.applicationScoped() || path==null || !(path.equals("/api/v1/conversations")
-          || path.matches("/api/v1/conversations/"+uuid+"(?:/(?:turns|close|events)|/turns/"+uuid+"(?:/cancel)?)?")))
+          || path.matches("/api/v1/conversations/"+uuid+"(?:/(?:turns|close|events|operations|reminders|user-memory|deliveries)|/(?:turns|inputs|operations|reminders)/"+uuid+"(?:/cancel)?|/deliveries/"+uuid+"/ack|/user-memory/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}(?:\\?expected_version=(?:0|[1-9][0-9]{0,15}))?)?")))
         throw new ProtocolException("INVALID_PATH");
     } else if (path == null || !(path.equals("/api/v1/tasks") || path.equals("/api/v1/context-resources")
         || path.equals("/api/v1/capabilities") || path.matches("/api/v1/tasks/" + uuid

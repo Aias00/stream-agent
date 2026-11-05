@@ -42,7 +42,7 @@
 
 | 能力 | 能获得什么 |
 |---|---|
-| **应用多轮与语音** | 独立对话能力、应用身份下的持久 Session、显式 ASR/TTS、SSE/双向 WS；[接入指南](docs/application-conversations.md)，默认关闭 |
+| **应用多轮与语音** | 独立对话能力、应用身份下的持久 Session、显式 ASR/TTS、SSE/双向 WS；[接入指南](docs/application-conversations.md)与[流式 ASR/业务回执/用户记忆/预约](docs/conversation-extensions.md)，默认关闭 |
 | **三种执行方式** | 单 Agent 快速响应、固定工作流、受约束动态多 Agent；支持条件、静态子流程与持久人工输入 |
 | **可靠执行与交付** | SQL 持久任务、租约与执行隔离、取消、恢复、SSE / WebSocket 重放及可选业务 ACK |
 | **业务隔离与治理** | 应用 API Key、业务租户与用户配额、版本化能力发布、模型绑定及执行配置 |
