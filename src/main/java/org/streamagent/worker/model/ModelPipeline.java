@@ -9,7 +9,6 @@ import java.util.*;
 public final class ModelPipeline {
     private final Models models;
     private final boolean speechEnabled;
-    private final boolean textEnabled;
     private final long maxAudioBytes;
     // One pipeline per run; audio sequence and answer limits span tool/model turns.
     private final int[] segment = {0};
@@ -20,7 +19,6 @@ public final class ModelPipeline {
         this.models=policy==null?models:models.forSpeech(policy);
         // Compatibility only: legacy native sessions retain voice, published Tasks retain text.
         this.speechEnabled=policy==null?org.streamagent.domain.model.ExecutionSelection.current()==null:policy.audio();
-        this.textEnabled=policy==null || policy.text();
         this.maxAudioBytes=48000L*(policy==null?120:policy.maxOutputSeconds());
     }
         public Flux<ServerEvent> output(Flux<String> text, java.util.function.BiConsumer<String,String> progress) {
@@ -35,7 +33,9 @@ public final class ModelPipeline {
                     String sentence = pending.substring(0, boundary); pending.delete(0, boundary);
                     speech = speech(sentence, segment[0]++, audioBytes, progress);
                 }
-                return Flux.concat(textEnabled?Flux.just(ServerEvent.newBuilder().setType("text.delta").setText(delta).build()):Flux.empty(), speech);
+                // Worker completion, tool continuations and history require the full answer.
+                // ConversationEvents applies the client's text/audio visibility policy.
+                return Flux.concat(Flux.just(ServerEvent.newBuilder().setType("text.delta").setText(delta).build()), speech);
             }, 1).concatWith(Flux.defer(() -> pending.isEmpty() ? Flux.empty() : speech(pending.toString(), segment[0]++, audioBytes, progress)))
                 .map(event -> {
                     characters+=event.getText().length();

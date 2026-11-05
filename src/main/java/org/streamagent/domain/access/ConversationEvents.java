@@ -54,6 +54,9 @@ public class ConversationEvents implements TaskEventSource {
         var events=new ArrayList<ApiTaskEvents.Event>();long cursor=after;int bytes=0;
         var nativeEvents=store.events(session,after,32);
         for(var e:nativeEvents){
+            if(e.getType().equals("text.delta") && definition.speech()!=null && !definition.speech().text()){
+                cursor=e.getServerSeq();continue;
+            }
             var data=new LinkedHashMap<String,Object>();data.put("conversation_id",subscription.taskId());data.put("seq",e.getServerSeq());if(!e.getGenerationId().isEmpty())data.put("run_id",e.getGenerationId());
             var turns=db.queryForList("SELECT turn_id FROM agent_conversation_turn WHERE run_id=? AND conversation_id=?",String.class,e.getGenerationId(),subscription.taskId());
             if(!turns.isEmpty())data.put("turn_id",turns.getFirst());

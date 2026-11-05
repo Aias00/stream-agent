@@ -24,7 +24,9 @@ class ConversationSpeechPolicyTest {
         SpeechPolicy.enter(policy(SpeechPolicy.Output.TEXT,120));ModelPipeline text;try{text=new ModelPipeline(models);}finally{SpeechPolicy.clear();}
         text.output(Flux.just("{\"answer\":\"preview\"}"),(step,state)->{}).blockLast();assertEquals(1,calls.get());
         SpeechPolicy.enter(policy(SpeechPolicy.Output.AUDIO,120));ModelPipeline audio;try{audio=new ModelPipeline(models);}finally{SpeechPolicy.clear();}
-        assertTrue(audio.output(Flux.just("Only audio。"),(step,state)->{}).collectList().block().stream().noneMatch(e->e.getType().equals("text.delta")));
+        var internal=audio.output(Flux.just("Only audio。"),(step,state)->{}).collectList().block();
+        assertTrue(internal.stream().anyMatch(e->e.getType().equals("text.delta") && e.getText().equals("Only audio。")));
+        assertTrue(internal.stream().anyMatch(e->e.getType().equals("audio.chunk")));
     }
     @Test void formatAndOutputLimitsAreEnforcedAcrossSentences(){
         assertThrows(IllegalArgumentException.class,()->new SpeechPolicy("voice","1",SpeechPolicy.Output.TEXT,null,null,"alloy",1,48000,24000,30,120,5,5,20));
