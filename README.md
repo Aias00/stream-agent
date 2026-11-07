@@ -21,13 +21,13 @@
 |---|---|---|
 | Food | 根据业务输入生成结构化内容，使用获授权的资料 | 家庭与用户、菜单数据、页面和业务校验 |
 | Interview | 简历分析及面试辅助，持续展示生成过程 | 账号、个人空间、简历和面试记录 |
-| PR / Issue | 分诊、分片审阅、证据分析、澄清与后续跟进 | GitHub 采集、触发、Review 发布和回执对账 |
+| PR / Issue | 分诊、单 Agent 整体审阅、证据分析、澄清与后续跟进 | GitHub 采集、触发、Review 发布和回执对账 |
 
 业务场景由独立应用或适配器实现。中台不内置菜单、简历或 PR 领域实体；接入方通过自己的后端保管 API Key。
 
 ## 从发现 PR 到交付审阅
 
-已提供独立的 [GitHub 业务适配器与审阅页面](examples/repo-triage/README.md)：采集 PR / Issue、冻结证据、提交分片审阅、核验结论并发布 Review。下图为审阅任务复用的通用执行链路。
+已提供独立的 [GitHub 业务适配器与审阅页面](examples/repo-triage/README.md)：采集 PR / Issue、冻结证据、由单 Agent 整体审阅、核验结论并发布 Review。大 PR 在同一任务内分页读取固定版本 diff 和关联源码，不默认拆分子任务。下图为审阅任务复用的通用执行链路。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/workflow-dark.svg" />
