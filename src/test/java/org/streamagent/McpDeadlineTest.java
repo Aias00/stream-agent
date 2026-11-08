@@ -126,6 +126,17 @@ class McpDeadlineTest {
         }
     }
 
+    @Test void configuredCallDeadlineCanExceedLegacyFiveSecondsButStillHonorsRunDeadline()throws Exception {
+        try(var fixture=new Fixture()) {
+            fixture.callDelayMs=5100;
+            try(var client=new McpClient("http://127.0.0.1:"+fixture.server.getAddress().getPort()+"/mcp","",JSON,6000)) {
+                assertTrue(client.call("echo",JSON.createObjectNode(),invocation(7000,()->{})).has("content"));
+                assertThrows(Exception.class,()->client.call("echo",JSON.createObjectNode(),invocation(100,()->{})));
+            }
+        }
+        assertThrows(IllegalArgumentException.class,()->new McpClient("http://127.0.0.1:1/mcp","",JSON,600001));
+    }
+
     @Test void closeStillDeletesTheNegotiatedSession()throws Exception {
         try(var fixture=new Fixture()) {
             fixture.client.initialize(3000);
@@ -148,6 +159,7 @@ class McpDeadlineTest {
     private static final class Fixture implements AutoCloseable {
         final ExecutorService callers=Executors.newVirtualThreadPerTaskExecutor();
         final ExecutorService handlers=Executors.newVirtualThreadPerTaskExecutor();
+        volatile long callDelayMs;
         final HttpServer server;
         final McpClient client;
         final AtomicInteger initializations=new AtomicInteger(),notifications=new AtomicInteger(),calls=new AtomicInteger(),lists=new AtomicInteger(),deletes=new AtomicInteger();
@@ -185,7 +197,7 @@ class McpDeadlineTest {
                     String session="session-"+attempt;sessions.add(session);exchange.getResponseHeaders().set("Mcp-Session-Id",session);
                     result=Map.of("protocolVersion",McpClient.VERSION,"capabilities",Map.of("tools",Map.of()));
                 }else {
-                    if(method.equals("tools/call"))calls.incrementAndGet();
+                    if(method.equals("tools/call")){calls.incrementAndGet();if(callDelayMs>0)Thread.sleep(callDelayMs);}
                     if(!sessions.contains(exchange.getRequestHeaders().getFirst("Mcp-Session-Id"))){exchange.sendResponseHeaders(404,-1);return;}
                     if(method.equals("notifications/initialized")){notifications.incrementAndGet();exchange.sendResponseHeaders(202,-1);return;}
                     if(method.equals("tools/list")){lists.incrementAndGet();result=Map.of("tools",List.of());}

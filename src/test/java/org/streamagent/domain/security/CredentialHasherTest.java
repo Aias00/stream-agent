@@ -12,6 +12,18 @@ class CredentialHasherTest {
     static final class Meters extends SimpleMeterRegistry implements AutoCloseable {}
     static final String PASSWORD="long-enough-test-password";
     static UserLoginSettings settings(){return new UserLoginSettings(false,false,"",30000,60000,1,12,120);}
+    @Test void passwordPolicyAcceptsTenUnicodeCharactersAndRejectsShortOrInvalidValues() {
+        assertDoesNotThrow(()->CredentialHasher.validate("abcdefghij"));
+        assertDoesNotThrow(()->CredentialHasher.validate("\uD83D\uDE00".repeat(10)));
+        assertThrows(IllegalArgumentException.class,()->CredentialHasher.validate("abcdefghi"));
+        assertThrows(IllegalArgumentException.class,()->CredentialHasher.validate("\uD83D\uDE00".repeat(9)));
+        assertThrows(IllegalArgumentException.class,()->CredentialHasher.validate("x".repeat(129)));
+        assertThrows(IllegalArgumentException.class,()->CredentialHasher.validate("abcdefghij\n"));
+        var hasher=new CredentialHasher(settings());String encoded=hasher.encode("fixture2024!");
+        assertTrue(hasher.matches("fixture2024!",encoded));
+        assertFalse(hasher.matches("fixture2024！",encoded));
+    }
+
     @Test void saturationRejectsEncodeAndVerifyWithoutQueueingOrAddingIdentityLabels()throws Exception {
         try(var meters=new Meters();var threads=Executors.newVirtualThreadPerTaskExecutor()) {
             var hasher=new CredentialHasher(settings(),meters);var encoder=mock(Pbkdf2PasswordEncoder.class);

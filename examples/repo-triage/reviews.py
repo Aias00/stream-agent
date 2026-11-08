@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import sqlite3
+import time
 import triage
 import approval
 
@@ -24,9 +25,11 @@ def github_from_env():
 
 
 class Publisher:
-    def __init__(self, store, github, refresh_on_change=False):
+    def __init__(self, store, github, refresh_on_change=False,tools=None):
         self.store, self.github = store, github
         self.refresh_on_change = refresh_on_change
+        from delivery_tools import Denied
+        self.tools=tools if tools is not None else Denied()
         with store.db:
             store.db.execute('''CREATE TABLE IF NOT EXISTS github_reviews(
                 event_id INTEGER PRIMARY KEY REFERENCES events(id), body TEXT NOT NULL,
@@ -72,6 +75,15 @@ class Publisher:
             if evidence and evidence.get('base_sha')!=(live.get('base') or {}).get('sha'):
                 return {'state':'SKIPPED','code':'BASE_CHANGED'}
         proposed, reason = approval.proposed(result, snapshot, evidence)
+        if proposed=='APPROVE' and evidence and 'single_review' in evidence:
+            import single_review
+            if not single_review.require_read_coverage(self.tools.api,self.store,row,evidence):proposed,reason='COMMENT','DIFF_NOT_FULLY_READ'
+        # A business policy can restrict publication, never bypass evidence/head/CI checks.
+        import integration
+        if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name='review_integration_policy'").fetchone():
+            policy=self.store.db.execute('SELECT document FROM review_integration_policy WHERE event_id=?',(row['id'],)).fetchone()
+            if policy and json.loads(policy['document']).get('publication')=='comment_only':
+                proposed,reason='COMMENT','CONFIGURED_COMMENT_ONLY'
         action, gate = approval.live_gate(self.github,repo,sha,proposed,actor,live)
         if action != proposed:reason=gate
         with self.store.db:
@@ -113,14 +125,26 @@ class Publisher:
             return {'state':'SKIPPED','code':'BASE_CHANGED'}
         refreshed, _ = approval.live_gate(self.github,repo,sha,action,actor,current)
         if refreshed != action:return {'state':'SKIPPED','code':'REVIEW_ELIGIBILITY_CHANGED'}
+        parameters={'repository':repo,'number':number,'commit_id':sha,'event':action,'body':body}
+        tool_path,operation=self.tools.prepare(row,action,parameters)
+        if operation['status']!='PREPARED':raise triage.AdapterError('DELIVERY_OUTCOME_REQUIRES_RECONCILIATION')
         with self.store.db:
             self.store.db.execute('INSERT INTO github_review_deliveries VALUES(?,?,?,?,?,?,NULL,NULL)',
                                   (row['id'],action,body,sha,actor,'SUBMITTING'))
             self.store.db.execute('INSERT OR REPLACE INTO github_reviews VALUES(?,?,?,?,?,NULL,NULL)',
                                   (row['id'],body,sha,actor,'SUBMITTING'))
+        try:self.tools.start(tool_path)
+        except triage.RemoteError as denied:
+            if denied.status in (400,401,403):
+                # A known pre-write rejection is not an uncertain GitHub effect.
+                with self.store.db:
+                    self.store.db.execute("DELETE FROM github_review_deliveries WHERE event_id=? AND action=? AND state='SUBMITTING'",(row['id'],action))
+                    self.store.db.execute("DELETE FROM github_reviews WHERE event_id=? AND state='SUBMITTING'",(row['id'],))
+            raise
         review=self.github.request('POST',path+'/reviews',{'commit_id':sha,'event':action,'body':body})
         if review.get('state')!=approval.STATES[action] or review.get('commit_id')!=sha or (review.get('user') or {}).get('id')!=actor:
             raise ValueError('Unexpected review receipt; reconcile before further publication')
+        self.tools.receipt(tool_path,review)
         return self.record(row['id'], body, sha, actor, review, action)
 
     def find_review(self, path, body, sha, actor, action="COMMENT"):
@@ -150,10 +174,24 @@ class Publisher:
             self.record(prior['event_id'],prior['body'],prior['commit_sha'],actor,found,prior['action'])
         return True
 
+    def local_receipt(self, repo, number, event_id):
+        # A receipt is authoritative only for this immutable event/head. Unknown
+        # effects on ANY event of this PR must still take the reconciliation path.
+        pending=self.store.db.execute("SELECT 1 FROM github_review_deliveries d JOIN events e ON e.id=d.event_id WHERE e.repo=? AND e.number=? AND d.state='SUBMITTING' LIMIT 1",(repo,number)).fetchone()
+        if pending:return None
+        row=self.store.db.execute("SELECT payload,state FROM events WHERE id=?",(event_id,)).fetchone()
+        if not row or row['state']!='DONE':return None
+        sha=json.loads(row['payload']).get('head_sha')
+        prior=self.store.db.execute("SELECT * FROM github_review_deliveries WHERE event_id=? AND commit_sha=? AND state='PUBLISHED' AND review_id IS NOT NULL AND url IS NOT NULL ORDER BY action LIMIT 1",(event_id,sha)).fetchone()
+        if not prior:return None
+        return {'state':'PUBLISHED','review_id':prior['review_id'],'url':prior['url'],'action':prior['action'],'replayed':True,'source':'LOCAL_RECEIPT','number':number}
+
     def publish_one(self, repo, number, expected_event=None):
         latest = self.store.db.execute('SELECT id FROM events WHERE repo=? AND number=? ORDER BY id DESC LIMIT 1', (repo, number)).fetchone()
         if expected_event is not None and (not latest or latest['id'] != expected_event):
             return {'state': 'SKIPPED', 'code': 'EVENT_SUPERSEDED', 'number': number}
+        receipt=self.local_receipt(repo,number,latest['id']) if latest else None
+        if receipt:return receipt
         try:
             result = self.publish(repo, number) | {'number': number}
             if self.refresh_on_change and result.get('code') in ('HEAD_CHANGED','BASE_CHANGED'):
@@ -166,11 +204,14 @@ class Publisher:
                 result = {'number': number, 'state': 'REANALYSIS_QUEUED', 'code': 'HEAD_CHANGED'}
             return result
         except (ValueError, RuntimeError) as error:
+            if getattr(error,'code',None) in ('DELIVERY_TOOL_NOT_AUTHORIZED', 'AGENT_PERMISSION_DENIED', 'AGENT_PERMISSION_SNAPSHOT_MISSING', 'DELIVERY_PERMISSION_MAPPING_MISSING','DELIVERY_TOOL_AUTHORITY_REVOKED','DELIVERY_TOOL_UNREGISTERED','DELIVERY_TOOL_CONTRACT_CHANGED','SCOPE_DENIED'):
+                return {'number':number,'state':'ADVICE_ONLY','code':'DELIVERY_TOOL_NOT_AUTHORIZED'}
             code = error.code if isinstance(error, (triage.RemoteError, triage.AdapterError)) else 'REVIEW_CHECK_REQUIRED'
             return {'number': number, 'state': 'OPERATOR_REQUIRED', 'error_code': code,
                     'retry_after': error.retry_after if isinstance(error, triage.RemoteError) else None}
 
     def record(self, event_id, body, sha, actor, review, action="COMMENT"):
+        self.tools.reconciled(event_id,action,review)
         with self.store.db:
             self.store.db.execute('INSERT OR REPLACE INTO github_review_deliveries VALUES(?,?,?,?,?,?,?,?)',
                                   (event_id,action,body,sha,actor,'PUBLISHED',review['id'],review.get('html_url')))
@@ -179,10 +220,34 @@ class Publisher:
         return {'state': 'PUBLISHED', 'review_id': review['id'], 'url': review.get('html_url'), 'action': action}
 
 
+def scan_numbers(store, repo, limit):
+    """Durable round-robin cursor: a slow repository cannot starve its tail."""
+    with store.db:
+        store.db.execute('CREATE TABLE IF NOT EXISTS review_scan_cursor(repo TEXT PRIMARY KEY,last_number INTEGER NOT NULL)')
+    cursor=store.db.execute('SELECT last_number FROM review_scan_cursor WHERE repo=?',(repo,)).fetchone()
+    after=cursor[0] if cursor else 0
+    rows=store.db.execute("""SELECT i.number FROM items i WHERE i.repo=? AND i.kind='PR'
+        AND (SELECT state FROM events e WHERE e.repo=i.repo AND e.number=i.number ORDER BY id DESC LIMIT 1)='DONE'
+        AND (NOT EXISTS (SELECT 1 FROM github_review_deliveries d JOIN events e ON e.id=d.event_id
+            WHERE e.id=(SELECT MAX(x.id) FROM events x WHERE x.repo=i.repo AND x.number=i.number)
+            AND d.state='PUBLISHED' AND d.review_id IS NOT NULL AND d.url IS NOT NULL
+            AND d.commit_sha=json_extract(e.payload,'$.head_sha'))
+          OR EXISTS (SELECT 1 FROM github_review_deliveries d JOIN events e ON e.id=d.event_id
+            WHERE e.repo=i.repo AND e.number=i.number AND d.state='SUBMITTING'))
+        ORDER BY CASE WHEN i.number>? THEN 0 ELSE 1 END,i.number LIMIT ?""",(repo,after,limit)).fetchall()
+    return [r[0] for r in rows]
+
+
+def advance_scan(store,repo,number):
+    with store.db:
+        store.db.execute('INSERT INTO review_scan_cursor VALUES(?,?) ON CONFLICT(repo) DO UPDATE SET last_number=excluded.last_number',(repo,number))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', default='data/repo-triage/inbox.sqlite')
     parser.add_argument('--env-file')
+    parser.add_argument('--scan-limit',type=int,choices=range(1,101),default=5)
     parser.add_argument('--repo', required=True, type=triage.repository)
     parser.add_argument('--number', type=int, help='Omit to publish latest completed PRs in this repository')
     args = parser.parse_args()
@@ -190,13 +255,19 @@ def main():
         raise ValueError('Positive PR number required')
     triage.load_environment(args.env_file)
     with contextlib.closing(triage.Store(args.db)) as store:
-        publisher = Publisher(store, github_from_env(), refresh_on_change=args.number is None)
-        numbers = [args.number] if args.number else [r[0] for r in store.db.execute("SELECT number FROM items WHERE repo=? AND kind='PR'", (args.repo,))]
+        from delivery_tools import Tools
+        publisher = Publisher(store, github_from_env(), refresh_on_change=args.number is None,tools=Tools(store,triage.api_from_env()))
+        numbers = [args.number] if args.number else scan_numbers(store,args.repo,args.scan_limit)
         outcomes = []
+        scan_deadline=time.monotonic()+60
         for number in numbers:
             row = store.db.execute('SELECT state FROM events WHERE repo=? AND number=? ORDER BY id DESC LIMIT 1', (args.repo, number)).fetchone()
             if not args.number and (not row or row['state'] != 'DONE'):
                 continue
+            if not args.number:
+                if time.monotonic()>=scan_deadline:break
+                # Advance before remote I/O, so even a killed child cannot starve the tail.
+                advance_scan(store,args.repo,number)
             outcome = publisher.publish_one(args.repo, number)
             outcomes.append(outcome)
             # One stale/closed PR or uncertain receipt must not starve unrelated reviews.

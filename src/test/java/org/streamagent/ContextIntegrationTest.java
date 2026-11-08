@@ -17,6 +17,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:context-integration;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.context.max-characters=6000"})
 @Import(ContextIntegrationTest.Capture.class)
 class ContextIntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired org.streamagent.domain.security.AgentAcl agentAcl;
+    @org.junit.jupiter.api.BeforeEach void dataAcl(){AgentAclTestSupport.data(agentAcl,"default","","",new org.streamagent.domain.security.AgentAcl.Permission("knowledge:session:self",Set.of("read")),new org.streamagent.domain.security.AgentAcl.Permission("memory:session:self",Set.of("read")));}
     static final AtomicReference<List<Models.Message>> LAST=new AtomicReference<>();
     @TestConfiguration static class Capture {
         @Bean @Primary Models capturedModel(){return new Models(){

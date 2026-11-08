@@ -17,6 +17,20 @@ class DynamicWorkflowEngineTest {
     static String delegate(List<Map<String,Object>> calls){return JSON.valueToTree(Map.of("action","delegate","calls",calls)).toString();}
     static String finish(String answer){return JSON.valueToTree(Map.of("action","finish","result",Map.of("answer",answer))).toString();}
 
+    @Test void supervisorMemberPermissionsAreFrozenBeforeAnyPlanningDecisionAndSurviveRestart()throws Exception {
+        try(var f=new Fixture()){
+            var tx=new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(f.base.db.getDataSource()));
+            var acl=new org.streamagent.domain.security.AgentAcl(f.base.db,JSON,tx,f.agents,new org.streamagent.domain.admin.AdminAudit(f.base.db,JSON));
+            ReflectionTestUtils.setField(f.base.store,"agentAcl",acl);ReflectionTestUtils.setField(f.tasks,"agentAcl",acl);ReflectionTestUtils.setField(f.executions,"agentAcl",acl);
+            acl.save("generate",new org.streamagent.domain.security.AgentAcl.Policy("generate","alpha","",0,List.of(new org.streamagent.domain.security.AgentAcl.Permission("ticket:42",Set.of("read")))),"test");
+            f.publishTeam(2,8,512000,"/answer");String id=f.start("team");
+            assertEquals(2,f.base.db.queryForObject("SELECT COUNT(*) FROM agent_workflow_acl WHERE workflow_id=?",Integer.class,id));
+            var old=acl.get("generate","alpha","");acl.save("generate",new org.streamagent.domain.security.AgentAcl.Policy("generate","alpha","",old.revision(),List.of(new org.streamagent.domain.security.AgentAcl.Permission("ticket:42",Set.of("read")),new org.streamagent.domain.security.AgentAcl.Permission("ticket:43",Set.of("read")))),"test");
+            f.restart().scan();f.complete(id,"p1",delegate("research",Map.of("text","review")));f.restart().scan();
+            String run=f.run(f.child(id,"d1_1"));assertDoesNotThrow(()->acl.requireResource(run,"ticket:42","read"));assertThrows(org.streamagent.domain.security.AgentAcl.Denied.class,()->acl.requireResource(run,"ticket:43","read"));
+        }
+    }
+
     @Test void multiplePlanningRoundsAdaptToValidatedMemberResultsAcrossCoordinatorRestarts()throws Exception {
         try(var f=new Fixture()) {
             f.publishTeam(3,8,512000,"/answer");String id=f.start("team");assertEquals(0,f.count("agent_run"));

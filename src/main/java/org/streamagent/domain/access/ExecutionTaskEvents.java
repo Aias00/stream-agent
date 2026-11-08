@@ -34,16 +34,16 @@ public class ExecutionTaskEvents implements TaskEventSource {
         this.access=access;this.db=db;this.store=store;this.tx=tx;this.governance=governance;this.notifications=notifications;this.leases=new ApiStreamLeases(db,store);
     }
     public ApiEventNotifications notifications(){return notifications;}
-    private static void requireProtocol(int protocol){if(protocol!=3)throw new ApiProblem(404,"TASK_NOT_FOUND");}
+    private static void requireProtocol(int protocol){if(protocol!=3 && protocol!=2)throw new ApiProblem(404,"TASK_NOT_FOUND");}
     private Map<String,Object> state(ApiAccess.Principal caller,String taskId,int protocol) {
         requireProtocol(protocol);
         if(taskId==null || !taskId.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"))throw new ApiProblem(404,"TASK_NOT_FOUND");
-        var rows=db.queryForList("SELECT * FROM agent_api_workflow WHERE workflow_id=? AND client_id=? AND execution_definition_json IS NOT NULL FOR UPDATE",taskId,caller.clientId());
+        var rows=db.queryForList("SELECT * FROM agent_api_workflow WHERE workflow_id=? AND client_id=? AND "+(protocol==2?"batch_mode=TRUE":"execution_definition_json IS NOT NULL")+" FOR UPDATE",taskId,caller.clientId());
         if(rows.isEmpty())throw new ApiProblem(404,"TASK_NOT_FOUND");access.requireWorkflowScope(caller,rows.getFirst(),"TASK_NOT_FOUND");return rows.getFirst();
     }
     private TaskTelemetry.Link trace(Map<String,Object> row) {
         String id=(String)row.get("workflow_id"),client=(String)row.get("client_id"),mode=(String)row.get("execution_mode");
-        var tags=new LinkedHashMap<String,String>();tags.put("api.task_id",id);tags.put("api.client_id",client);tags.put("api.protocol_version","3");
+        var tags=new LinkedHashMap<String,String>();tags.put("api.task_id",id);tags.put("api.client_id",client);tags.put("api.protocol_version",ApiWorkflows.isBatch(row)?"2":"3");
         tags.put("workflow.id",id);tags.put("execution.mode",mode);
         tags.put("langfuse.trace.metadata.workflow_id",id);tags.put("langfuse.observation.metadata.workflow_id",id);tags.put("langfuse.observation.metadata.execution_mode",mode);
         long created=number(row,"created_at");return new TaskTelemetry.Link((String)row.get("trace_parent"),tags,created,created);
@@ -217,20 +217,20 @@ public class ExecutionTaskEvents implements TaskEventSource {
     public int cleanup() {
         if(retentionMs==0)return 0;
         long at=store.now();
-        var historical=db.queryForList("SELECT workflow_id FROM agent_api_workflow WHERE execution_definition_json IS NOT NULL AND events_pruned=0 AND events_expires_at IS NULL AND status IN ('COMPLETED','FAILED','CANCELLED','EXPIRED') AND finished_at>0 ORDER BY finished_at,workflow_id LIMIT 16",String.class);
+        var historical=db.queryForList("SELECT workflow_id FROM agent_api_workflow WHERE (execution_definition_json IS NOT NULL OR batch_mode=TRUE) AND events_pruned=0 AND events_expires_at IS NULL AND status IN ('COMPLETED','FAILED','CANCELLED','EXPIRED') AND finished_at>0 ORDER BY finished_at,workflow_id LIMIT 16",String.class);
         for(String id:historical)tx.execute(status->{
-            var rows=db.queryForList("SELECT status,finished_at,events_expires_at,events_pruned FROM agent_api_workflow WHERE workflow_id=? AND execution_definition_json IS NOT NULL FOR UPDATE SKIP LOCKED",id);
+            var rows=db.queryForList("SELECT status,finished_at,events_expires_at,events_pruned FROM agent_api_workflow WHERE workflow_id=? AND (execution_definition_json IS NOT NULL OR batch_mode=TRUE) FOR UPDATE SKIP LOCKED",id);
             if(rows.isEmpty())return null;var task=rows.getFirst();
             if(terminal(task) && task.get("events_expires_at")==null && number(task,"events_pruned")==0)
                 db.update("UPDATE agent_api_workflow SET events_expires_at=? WHERE workflow_id=?",Math.addExact(store.now(),retentionMs),id);
             return null;
         });
-        var due=db.queryForList("SELECT workflow_id FROM agent_api_workflow t WHERE execution_definition_json IS NOT NULL AND events_pruned=0 AND events_expires_at<=? AND NOT EXISTS (SELECT 1 FROM agent_execution_event_consumer c WHERE c.task_id=t.workflow_id AND c.last_ack_seq<=t.event_floor) ORDER BY events_expires_at,workflow_id LIMIT 16",String.class,at);
+        var due=db.queryForList("SELECT workflow_id FROM agent_api_workflow t WHERE (execution_definition_json IS NOT NULL OR batch_mode=TRUE) AND events_pruned=0 AND events_expires_at<=? AND NOT EXISTS (SELECT 1 FROM agent_execution_event_consumer c WHERE c.task_id=t.workflow_id AND c.last_ack_seq<=t.event_floor) ORDER BY events_expires_at,workflow_id LIMIT 16",String.class,at);
         int removed=0;
         for(String id:due) {
             int remaining=cleanupBatch-removed;if(remaining==0)break;
             removed+=tx.execute(status->{
-                var rows=db.queryForList("SELECT status,finished_at,event_seq,event_floor,events_expires_at,events_pruned FROM agent_api_workflow WHERE workflow_id=? AND execution_definition_json IS NOT NULL FOR UPDATE SKIP LOCKED",id);
+                var rows=db.queryForList("SELECT status,finished_at,event_seq,event_floor,events_expires_at,events_pruned FROM agent_api_workflow WHERE workflow_id=? AND (execution_definition_json IS NOT NULL OR batch_mode=TRUE) FOR UPDATE SKIP LOCKED",id);
                 if(rows.isEmpty())return 0;var task=rows.getFirst();
                 if(task.get("events_expires_at")==null || number(task,"events_expires_at")>at || number(task,"events_pruned")!=0 || !terminal(task))return 0;
                 long high=number(task,"event_seq");
@@ -249,13 +249,14 @@ public class ExecutionTaskEvents implements TaskEventSource {
     private Map<String,Object> snapshot(Map<String,Object> row) {
         // Read only the public projection, independently of whether orchestration is enabled.
         // Caller already owns the parent lock; child locks preserve the writer's lock order.
-        String id=(String)row.get("workflow_id");var published=access.decode((String)row.get("execution_definition_json"),ExecutionDefinitions.Definition.class).publication();
-        var visible=new LinkedHashMap<String,Object>();visible.put("id",id);visible.put("protocol_version","3");
-        visible.put("status",row.get("status"));visible.put("revision",row.get("revision"));visible.put("mode",published.mode().name());
-        visible.put("capability_id",published.id());visible.put("capability_version",published.version());visible.put("error",row.get("error_code"));
+        String id=(String)row.get("workflow_id");var published=ApiWorkflows.isBatch(row)?null:access.decode((String)row.get("execution_definition_json"),ExecutionDefinitions.Definition.class).publication();
+        var visible=new LinkedHashMap<String,Object>();visible.put("id",id);visible.put("protocol_version",published==null?"2":"3");
+        visible.put("status",row.get("status"));visible.put("revision",row.get("revision"));visible.put("mode",published==null?"BATCH":published.mode().name());
+        if(published!=null){visible.put("capability_id",published.id());visible.put("capability_version",published.version());}visible.put("error",row.get("error_code"));
         var nodes=new ArrayList<Map<String,Object>>();
         for(var node:db.queryForList("SELECT node_id,status,task_id,node_kind,round_no,definition_json,source_path,skip_reason,interaction_id,interaction_expires_at FROM agent_api_workflow_node WHERE workflow_id=? ORDER BY ordinal FOR UPDATE",id))nodes.add(ExecutionEventJournal.nodeProjection(id,node,access));
-        visible.put("nodes",List.copyOf(nodes));visible.put("links",ExecutionEventJournal.links(id));
+        if(published!=null)visible.put("nodes",List.copyOf(nodes));else {var progress=new LinkedHashMap<>(ProcessingMessages.plan(id,String.valueOf(row.get("status")),nodes));progress.remove("tasks");visible.put("processing",progress);}
+        visible.put("links",ExecutionEventJournal.links(id,published==null));
         long high=number(row,"event_seq");visible.put("event_sequence",Long.toString(high));visible.put("last_event_id",high==0?null:id+":"+high);
         visible.put("min_retained_sequence",Long.toString(Math.addExact(number(row,"event_floor"),1)));visible.put("events_expires_at",row.get("events_expires_at"));
         return Map.of("task",visible);

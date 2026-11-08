@@ -68,6 +68,9 @@ public class TaskApiV2Controller {
         });});
     }
     @GetMapping("/tasks/{id}") public Mono<Map<String,Object>> task(ServerHttpRequest request,@PathVariable String id){return database.call(()->tasks.view(caller(request,"tasks:read"),id,2));}
+    @GetMapping("/tasks/{id}/execution") public Mono<Map<String,Object>> execution(ServerHttpRequest request,@PathVariable String id){return database.call(()->tasks.execution(caller(request,"tasks:read"),id,2));}
+    @PostMapping(value="/tasks/{id}/observations",consumes=MediaType.APPLICATION_JSON_VALUE)
+    public Mono<Map<String,Object>> observation(ServerHttpRequest request,@PathVariable String id,@RequestBody byte[] body){return database.call(()->tasks.clientObservation(caller(request,"tasks:read"),id,2,body));}
     @GetMapping("/tasks/{id}/usage") public Mono<Map<String,Object>> usage(ServerHttpRequest request,@PathVariable String id){return database.call(()->tasks.taskUsage(caller(request,"tasks:read"),id,2));}
     @GetMapping("/tasks/{id}/result") public Mono<Map<String,Object>> result(ServerHttpRequest request,@PathVariable String id){return database.call(()->tasks.result(caller(request,"tasks:read"),id,2));}
     @GetMapping(value="/tasks/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)

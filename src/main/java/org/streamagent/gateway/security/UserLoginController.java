@@ -21,6 +21,7 @@ import java.util.*;
 @EnabledRole("gateway")
 @RequestMapping("/api/login")
 public class UserLoginController {
+    @org.springframework.beans.factory.annotation.Autowired private LocalLoginOrigins localOrigins;
     private static final String COOKIE="stream_user_login";
     private final UserLogins logins;private final DatabaseTasks tasks;
     @org.springframework.beans.factory.annotation.Autowired private OidcLogin oidc;
@@ -47,6 +48,7 @@ public class UserLoginController {
     public record SsoStart(String tenant,String accountKey){}
     @PostMapping("/oidc/start") public Mono<ResponseEntity<Map<String,String>>> oidcStart(ServerHttpRequest request,@RequestBody SsoStart body) {
         origin(request);return tasks.call(()->{
+            if(localOrigins.allows(request))throw new UserLogins.Rejected(403,"oidc_requires_public_origin");
             var started=oidc.start(body.tenant(),body.accountKey(),address(request));
             return ResponseEntity.ok().header(HttpHeaders.SET_COOKIE,flowCookie(started.cookie(),OidcLogin.FLOW_TTL_MS).toString()).body(Map.of("authorizationUrl",started.authorizationUrl()));
         });
@@ -78,7 +80,7 @@ public class UserLoginController {
     private ResponseCookie flowCookie(String value,long ttl){return ResponseCookie.from("stream_oidc_flow",value).path("/api/login/oidc").httpOnly(true).secure(logins.settings().cookieSecure()).sameSite("Lax").maxAge(Duration.ofMillis(ttl)).build();}
     private String flowCookie(ServerHttpRequest request){var values=request.getCookies().get("stream_oidc_flow");if(values==null || values.size()!=1)return null;return values.getFirst().getValue();}
     @PostMapping("/password") public Mono<ResponseEntity<Map<String,Object>>> password(ServerHttpRequest request,@RequestBody Credentials body) {
-        origin(request);return tasks.call(()->issued(logins.password(body.tenant(),body.loginName(),body.password(),address(request),body.accountKey())));
+        origin(request);return tasks.call(()->issued(logins.password(body.tenant(),body.loginName(),body.password(),address(request),body.accountKey()),request));
     }
     @GetMapping("/session") public Mono<Map<String,Object>> session(ServerHttpRequest request) {
         if(!logins.enabled())return Mono.just(Map.of("authenticated",false));
@@ -88,20 +90,21 @@ public class UserLoginController {
         });
     }
     @PostMapping("/token") public Mono<ResponseEntity<Map<String,Object>>> token(ServerHttpRequest request,@RequestBody Refresh body) {
-        origin(request);return tasks.call(()->issued(logins.token(cookie(request),csrf(request),body.accountKey())));
+        origin(request);return tasks.call(()->issued(logins.token(cookie(request),csrf(request),body.accountKey()),request));
     }
     @PostMapping("/password/change") public Mono<ResponseEntity<Map<String,Object>>> change(ServerHttpRequest request,@RequestBody Change body) {
-        origin(request);return tasks.call(()->issued(logins.changePassword(cookie(request),csrf(request),body.currentPassword(),body.newPassword(),address(request),body.accountKey())));
+        origin(request);return tasks.call(()->issued(logins.changePassword(cookie(request),csrf(request),body.currentPassword(),body.newPassword(),address(request),body.accountKey()),request));
     }
     @PostMapping("/logout") public Mono<ResponseEntity<Void>> logout(ServerHttpRequest request) {
         origin(request);return tasks.call(()->{
             boolean clear=logins.logout(cookie(request),single(request,HttpHeaders.AUTHORIZATION),csrf(request));var response=ResponseEntity.noContent();
-            if(clear)response.header(HttpHeaders.SET_COOKIE,cookie("",0).toString());return response.build();
+            if(clear)response.header(HttpHeaders.SET_COOKIE,cookie(request,"",0).toString());return response.build();
         });
     }
-    private ResponseEntity<Map<String,Object>> issued(UserLogins.Issued issued) {
-        var response=ResponseEntity.ok();if(issued.cookie()!=null)response.header(HttpHeaders.SET_COOKIE,cookie(issued.cookie(),logins.settings().sessionTtlMs()).toString());return response.body(issued.body());
+    private ResponseEntity<Map<String,Object>> issued(UserLogins.Issued issued,ServerHttpRequest request) {
+        var response=ResponseEntity.ok();if(issued.cookie()!=null)response.header(HttpHeaders.SET_COOKIE,cookie(request,issued.cookie(),logins.settings().sessionTtlMs()).toString());return response.body(issued.body());
     }
+    private ResponseCookie cookie(ServerHttpRequest request,String value,long ttl){return ResponseCookie.from(COOKIE,value).path("/api/login").httpOnly(true).secure(logins.settings().cookieSecure() && !localOrigins.allows(request)).sameSite("Lax").maxAge(Duration.ofMillis(ttl)).build();}
     private ResponseCookie cookie(String value,long ttl){return ResponseCookie.from(COOKIE,value).path("/api/login").httpOnly(true).secure(logins.settings().cookieSecure()).sameSite("Lax").maxAge(Duration.ofMillis(ttl)).build();}
     private String cookie(ServerHttpRequest request){var values=request.getCookies().get(COOKIE);if(values==null)return null;if(values.size()!=1)throw new UserLogins.Rejected(401,"login_session_required");return values.getFirst().getValue();}
     private String csrf(ServerHttpRequest request){return single(request,"X-CSRF-Token");}
@@ -110,9 +113,10 @@ public class UserLoginController {
         if(!logins.enabled())throw new UserLogins.Rejected(404,"user_login_disabled");
         String origin=single(request,HttpHeaders.ORIGIN),expected=logins.settings().publicOrigin();
         if(expected.isEmpty()){var uri=request.getURI();int port=uri.getPort();expected=uri.getScheme()+"://"+uri.getHost()+(port<0 || port==80 && uri.getScheme().equals("http") || port==443 && uri.getScheme().equals("https")?"":":"+port);}
-        if(origin==null || !origin.equals(expected))throw new UserLogins.Rejected(403,"invalid_login_origin");
+        boolean local=localOrigins.allows(request);
+        if(!local && (origin==null || !origin.equals(expected)))throw new UserLogins.Rejected(403,"invalid_login_origin");
         String site=request.getHeaders().getFirst("Sec-Fetch-Site");if(site!=null && !Set.of("same-origin","none").contains(site))throw new UserLogins.Rejected(403,"invalid_login_origin");
-        if(logins.settings().cookieSecure() && !"https".equals(request.getURI().getScheme()) && !expected.startsWith("https://"))throw new UserLogins.Rejected(403,"secure_login_transport_required");
+        if(!local && logins.settings().cookieSecure() && !"https".equals(request.getURI().getScheme()) && !expected.startsWith("https://"))throw new UserLogins.Rejected(403,"secure_login_transport_required");
     }
     private static String address(ServerHttpRequest request){var value=request.getRemoteAddress();return value==null?"unknown":value.getAddress()==null?value.getHostString():value.getAddress().getHostAddress();}
     @ExceptionHandler(UserLogins.Rejected.class) public ResponseEntity<Map<String,String>> rejected(UserLogins.Rejected ex){return ResponseEntity.status(ex.status).body(Map.of("error",ex.code));}

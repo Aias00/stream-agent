@@ -25,6 +25,8 @@ public class ApiTasks {
         public Request {requiredFeatures=requiredFeatures==null?Set.of():Set.copyOf(requiredFeatures);contextRefs=ContextResources.refs(contextRefs);}
     }
     private static final Set<String> AGENT_FEATURES=Set.of("read_only_tools","sandbox_execution","tool_progress");
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private DeliveryToolCatalog deliveryToolCatalog;
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
     private final ApiAccess access;private final JdbcTemplate db;private final ObjectMapper json;private final DurableStore store;private final TenantGovernance governance;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private TaskTelemetry telemetry;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private ContextResources contextResources;
@@ -48,7 +50,7 @@ public class ApiTasks {
             if(!strings(body,"accepts_interactions").isEmpty())throw new ApiProblem(422,"INTERACTION_UNSUPPORTED");
             if(body.has("deadline_seconds")) {
                 var value=body.get("deadline_seconds");
-                if(!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue()<1 || value.intValue()>300)throw new ApiProblem(400,"INVALID_REQUEST");
+                if(!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue()<1 || value.intValue()>3600)throw new ApiProblem(400,"INVALID_REQUEST");
                 deadline=value.intValue();
             }
         }
@@ -91,7 +93,7 @@ public class ApiTasks {
         var span=telemetry==null?null:telemetry.start("agent.work.dispatch",TaskTelemetry.emptyLink(parent),tags);
         if(span!=null)observations.add(span);
         try {
-            var result=submitObserved(caller,inputId,request,1,parent,span,observations,"work.input\n",workDeadline);
+            var result=submitObserved(caller,inputId,request,access.definition(request.capabilityId(),request.capabilityVersion(),true).protocolVersion(),parent,span,observations,"work.input\n",workDeadline);
             finishAdmission(observations);return result;
         }catch(RuntimeException | Error failure){observations.forEach(value->{value.error(failure);value.close();});throw failure;}
     }
@@ -121,7 +123,7 @@ public class ApiTasks {
         if(key==null || !key.matches("[a-zA-Z0-9_.:-]{1,128}"))throw new ApiProblem(400,"INVALID_IDEMPOTENCY_KEY");
         if(protocol==1 && (!request.requiredFeatures().isEmpty() || request.deadlineSeconds()!=null))throw new ApiProblem(400,"UNKNOWN_FIELD");
         if(protocol==2 && !AGENT_FEATURES.containsAll(request.requiredFeatures()))throw new ApiProblem(422,"FEATURE_UNSUPPORTED");
-        if(request.deadlineSeconds()!=null && (request.deadlineSeconds()<1 || request.deadlineSeconds()>300))throw new ApiProblem(400,"INVALID_REQUEST");
+        if(request.deadlineSeconds()!=null && (request.deadlineSeconds()<1 || request.deadlineSeconds()>3600))throw new ApiProblem(400,"INVALID_REQUEST");
         JsonNode boundedInput=boundedInput(request.input());
         String input=boundedInput.toString();
         String fingerprint=fingerprint(request,boundedInput,protocol);
@@ -175,16 +177,22 @@ public class ApiTasks {
     private void validateInput(ApiAccess.Definition definition,String input) {
         try{new BoundedJsonSchema(definition.capability().inputSchema()).parse(input,16000);}catch(IllegalArgumentException invalid){throw new ApiProblem(422,"INPUT_SCHEMA_INVALID");}
     }
-    private void requireQueueCapacity(ApiAccess.Client client) {
-        int active=db.queryForObject("SELECT COUNT(*) FROM agent_api_task t JOIN agent_run r ON t.run_id=r.run_id WHERE t.client_id=? AND r.status IN ('CREATED','RUNNING')",Integer.class,client.id());
-        if(active>=client.maxPending())throw new ApiProblem(429,"QUEUE_LIMITED");
+    public Map<String,Object> capacity(ApiAccess.Principal caller) {
+        return governance.tenant(ApiAccess.tenant(caller.clientId()),()->{
+            access.requireKey(caller,"tasks:create");var client=access.lockedClient(caller.clientId());
+            access.requireBusinessCreation(caller);return new ExecutionAdmission(db).snapshot(client);
+        });
     }
+    private void requireQueueCapacity(ApiAccess.Client client){new ExecutionAdmission(db).requireTasks(client);}
     private int taskSeconds(ApiAccess.Client client,ApiAccess.Definition definition) {
         int seconds=Math.min(client.maxTaskSeconds(),definition.capability().deadlineSeconds());
         return definition.executionProfile()==null?seconds:Math.min(seconds,definition.executionProfile().maxTaskSeconds());
     }
     /** Shared durable admission; callers have already locked the tenant/client and checked execution authorization. */
     private Map<String,Object> create(ApiAccess.Principal caller,ApiAccess.Definition definition,String input,JsonNode reference,List<ContextResources.Ref> contextRefs,String idempotency,String fingerprint,long at,long deadline,String parent,TaskTelemetry.Observation span) {
+        return create(caller,definition,input,reference,contextRefs,idempotency,fingerprint,at,deadline,parent,span,null);
+    }
+    private Map<String,Object> create(ApiAccess.Principal caller,ApiAccess.Definition definition,String input,JsonNode reference,List<ContextResources.Ref> contextRefs,String idempotency,String fingerprint,long at,long deadline,String parent,TaskTelemetry.Observation span,String workflow) {
         access.requireRetrieval(caller,definition);
         var identity=access.identity(caller.clientId(),deadline,definition);
         var credentials=store.create(UUID.randomUUID().toString(),identity,definition.capability().agentId());
@@ -192,8 +200,11 @@ public class ApiTasks {
         access.bindBusinessSession(caller,credentials.session_id());
         String taskId=UUID.randomUUID().toString();
         db.update("INSERT INTO agent_api_task(task_id,client_id,key_id,idempotency_hash,request_hash,capability_id,capability_version,session_id,definition_json,business_reference_json,deadline,created_at,protocol_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",taskId,caller.clientId(),caller.keyId(),idempotency,fingerprint,definition.capability().id(),definition.capability().version(),credentials.session_id(),access.encode(definition),canonical(reference).toString(),deadline,at,definition.protocolVersion());
+        var deliveryPolicies=db.queryForList("SELECT definition_json FROM agent_delivery_tool_policy WHERE agent_id=?",String.class,definition.agent().id());
+        if(!deliveryPolicies.isEmpty())db.update("INSERT INTO agent_task_delivery_policy(task_id,catalog_hash,definition_json) VALUES(?,?,?)",taskId,deliveryToolCatalog==null?"":deliveryToolCatalog.hash(),deliveryPolicies.getFirst());
         access.bindRetrieval(caller,taskId,credentials.session_id(),definition);
         if(!contextRefs.isEmpty())resources().bindTask(caller,taskId,contextRefs);
+        if(workflow!=null && agentAcl!=null)agentAcl.bindWorkflow(workflow,credentials.session_id());
         var binding=store.attach(credentials.session_id(),credentials.resume_token(),credentials.client_stream_id(),0);
         try {
             var accepted=store.accept(binding,new DurableStore.Command(UUID.randomUUID().toString(),1,"text.submit",input,"",null,span==null?parent:span.parent()),identity);
@@ -221,13 +232,15 @@ public class ApiTasks {
             if("HUMAN_INPUT".equals(node.get("node_kind")))throw new ApiProblem(409,"WORKFLOW_HUMAN_INPUT_REQUIRED");
             var definition=access.decode((String)node.get("definition_json"),ApiAccess.Definition.class);
             var input=boundedInput(resolvedInput);var reference=access.decode((String)workflow.get("business_reference_json"),JsonNode.class);
-            var caller=access.workflowPrincipal(workflow,Set.of("tasks:create"));
-            var contextRefs=contextResources==null?List.<ContextResources.Ref>of():contextResources.inherited(caller,workflowId);
+            var batchPlan=ApiWorkflows.isBatch(workflow)?access.decode((String)workflow.get("plan_json"),WorkflowPlan.class):null;
+            var caller=access.workflowPrincipal(workflow,batchPlan==null?Set.of("tasks:create"):Set.of("tasks:create","context:read","context:write"));
+            var contextRefs=batchPlan!=null?batchContext(caller,workflowId,nodeId,batchPlan):contextResources==null?List.<ContextResources.Ref>of():contextResources.inherited(caller,workflowId);
             var request=new Request(definition.capability().id(),definition.capability().version(),input,reference,Set.of(),null,contextRefs);
             String fingerprint=fingerprint(request,input,definition.protocolVersion());
             // The newline-prefixed namespace cannot be constructed through either public
             // task API, even by an application that knows the workflow and node IDs.
-            String idempotency=ApiAccess.hash("workflow.child\n"+workflowId+"\n"+nodeId);
+            int attempt=((Number)node.get("attempt_no")).intValue();
+            String idempotency=ApiAccess.hash("workflow.child\n"+workflowId+"\n"+nodeId+(attempt==0?"":"\n"+attempt));
             if(node.get("task_id")!=null) {
                 var original=owned(caller,(String)node.get("task_id"));
                 if(!fingerprint.equals(original.get("request_hash")) || !idempotency.equals(original.get("idempotency_hash")))throw new ApiProblem(409,"IDEMPOTENCY_CONFLICT");
@@ -269,12 +282,35 @@ public class ApiTasks {
             var span=telemetry==null?null:telemetry.start("agent.workflow.dispatch",TaskTelemetry.emptyLink(parent),Map.of("api.client_id",clientId,"workflow.id",workflowId,"workflow.node_id",nodeId,"api.protocol_version",Integer.toString(definition.protocolVersion())));
             if(span!=null)observations.add(span);
             try {
-                if(span!=null){span.tag("langfuse.trace.metadata.workflow_id",workflowId);span.tag("langfuse.observation.metadata.workflow_id",workflowId);span.tag("langfuse.observation.metadata.workflow_node_id",nodeId);}
-                var child=create(caller,definition,input.toString(),reference,contextRefs,idempotency,fingerprint,at,deadline,parent,span);
+                if(span!=null){span.tag("workflow.attempt",Integer.toString(attempt));span.tag("langfuse.trace.metadata.workflow_id",workflowId);span.tag("langfuse.observation.metadata.workflow_id",workflowId);span.tag("langfuse.observation.metadata.workflow_node_id",nodeId);}
+                var child=create(caller,definition,input.toString(),reference,contextRefs,idempotency,fingerprint,at,deadline,parent,span,workflowId);
                 if(db.update("UPDATE agent_api_workflow_node SET task_id=?,status='DISPATCHED' WHERE workflow_id=? AND node_id=? AND status='WAITING' AND task_id IS NULL",child.get("id"),workflowId,nodeId)!=1)throw new IllegalStateException("workflow dispatch lost its locked node");
+                db.update("INSERT INTO agent_api_workflow_node_attempt(workflow_id,node_id,attempt_no,task_id,created_at,status) VALUES(?,?,?,?,?,'DISPATCHED')",workflowId,nodeId,attempt,child.get("id"),at);
                 finishAdmission(observations);return child;
             }catch(RuntimeException | Error failure){observations.forEach(value->{value.error(failure);value.close();});throw failure;}
         });
+    }
+    void bindBatchContexts(ApiAccess.Principal caller,String workflow,WorkflowPlan plan) {
+        if(plan.batch()==null)return;
+        access.requireKey(caller,"context:write");access.requireKey(caller,"context:read");
+        for(var refs:plan.batch().contexts().values())resources().freeze(caller,refs);
+        resources().bindBatchWorkflow(caller,workflow,plan.batch().contexts().values().stream().flatMap(Collection::stream).toList());
+    }
+    private List<ContextResources.Ref> batchContext(ApiAccess.Principal caller,String workflow,String nodeId,WorkflowPlan plan) {
+        if(!plan.batch().reducers().contains(nodeId))return plan.batch().contexts().getOrDefault(nodeId,List.of());
+        var node=plan.nodes().stream().filter(n->n.id().equals(nodeId)).findFirst().orElseThrow();
+        var results=json.createArrayNode();
+        for(String source:node.dependsOn()) {
+            var rows=db.queryForList("SELECT task_id,status,result_json,finished_at FROM agent_api_workflow_node WHERE workflow_id=? AND node_id=? FOR UPDATE",workflow,source);
+            if(rows.isEmpty() || !successfulWorkflowNode(rows.getFirst()))throw new ApiProblem(409,"WORKFLOW_DEPENDENCY_NOT_READY");
+            var row=rows.getFirst();var entry=json.createObjectNode().put("node_id",source).put("task_id",(String)row.get("task_id"));entry.set("data",access.decode((String)row.get("result_json"),JsonNode.class));results.add(entry);
+        }
+        String body=json.createObjectNode().set("results",results).toString();
+        var receipt=resources().upload(caller,"workflow-result."+workflow+"."+nodeId,new ContextResources.Upload("Workflow validated inputs","text/plain",body));
+        var ref=new ContextResources.Ref((String)receipt.get("resource_id"),((Number)receipt.get("revision")).longValue(),(String)receipt.get("sha256"));
+        resources().bindBatchWorkflow(caller,workflow,List.of(ref));
+        var combined=new ArrayList<ContextResources.Ref>(plan.batch().contexts().getOrDefault(nodeId,List.of()));combined.add(ref);
+        return List.copyOf(combined);
     }
     /** A cancelled waiting node has no result and can never satisfy a dependency. */
     static boolean successfulWorkflowNode(Map<String,Object> node) {
@@ -317,6 +353,11 @@ public class ApiTasks {
         return view(caller,taskId,1);
     }
     public Map<String,Object> view(ApiAccess.Principal caller,String taskId,int protocol){return viewRow(owned(caller,taskId,protocol));}
+    public Map<String,Object> execution(ApiAccess.Principal caller,String taskId,int protocol) {
+        var tx=new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(Objects.requireNonNull(db.getDataSource())));
+        tx.setReadOnly(true);tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        return tx.execute(status->{var row=owned(caller,taskId,protocol);return TaskExecutionReport.read(db,row,viewRow(row),store.now());});
+    }
     private Map<String,Object> viewRow(Map<String,Object> row) {
         String taskId=(String)row.get("task_id");String run=(String)row.get("run_status"),validation=(String)row.get("result_status");
         boolean expired="TASK_DEADLINE_EXCEEDED".equals(row.get("error_code"));
@@ -341,18 +382,30 @@ public class ApiTasks {
         access.client(clientId);
         return db.query("SELECT t.*,r.status AS run_status,r.updated_at,r.finished_at FROM agent_api_task t JOIN agent_run r ON t.run_id=r.run_id WHERE t.client_id=? ORDER BY t.created_at DESC,t.task_id DESC LIMIT 50",(r,n)->viewRow(new org.springframework.jdbc.core.ColumnMapRowMapper().mapRow(r,n)),clientId);
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private io.micrometer.core.instrument.MeterRegistry observationMeters;
+    public Map<String,Object> clientObservation(ApiAccess.Principal caller,String taskId,int protocol,byte[] body) {
+        var row=owned(caller,taskId,protocol);var receipt=ClientObservations.record(db,observationMeters,taskId,body);
+        if(telemetry!=null)try(var span=telemetry.start("agent.client.observation",telemetry.loadRun((String)row.get("run_id")))) {
+            var values=access.decode(new String(body,java.nio.charset.StandardCharsets.UTF_8),JsonNode.class);
+            for(String field:List.of("basis","mode","source","outcome","first_content_ms","terminal_received_ms","business_commit_ms","elapsed_ms"))if(!values.path(field).isNull())span.tag("client.reported."+field,values.path(field).asText());
+        }catch(RuntimeException ignored){}
+        return receipt;
+    }
     /** Actual reported usage for this task's run, including all recorded epochs and model calls. */
     public Map<String,Object> taskUsage(ApiAccess.Principal caller,String taskId,int protocol) {
         var row=owned(caller,taskId,protocol);
         var totals=db.queryForMap("SELECT COUNT(*) AS calls,COALESCE(SUM(actual_input_tokens),0) AS input_tokens,COALESCE(SUM(actual_output_tokens),0) AS output_tokens,COALESCE(SUM(CASE WHEN actual_input_tokens IS NULL OR actual_output_tokens IS NULL THEN 1 ELSE 0 END),0) AS missing_usage_calls FROM agent_model_usage WHERE run_id=?",row.get("run_id"));
         long calls=((Number)totals.get("calls")).longValue(),missing=((Number)totals.get("missing_usage_calls")).longValue();
         long input=((Number)totals.get("input_tokens")).longValue(),output=((Number)totals.get("output_tokens")).longValue();
-        boolean terminal=!Set.of("CREATED","RUNNING").contains(row.get("run_status"));
+        boolean terminal=Set.of("COMPLETED","FAILED","CANCELLED").contains(row.get("run_status"));
         boolean complete=terminal && missing==0;
         var result=new LinkedHashMap<String,Object>();result.put("task_id",taskId);result.put("scope","task_run");result.put("observed_at",store.now());
         result.put("model_calls",calls);result.put("missing_usage_calls",missing);result.put("complete",complete);
         result.put("known_input_tokens",input);result.put("known_output_tokens",output);result.put("known_total_tokens",Math.addExact(input,output));
         result.put("input_tokens",complete?input:null);result.put("output_tokens",complete?output:null);result.put("total_tokens",complete?Math.addExact(input,output):null);
+        result.put("client_observations",db.query("SELECT body_json FROM agent_client_observation WHERE task_id=? ORDER BY observed_at,observation_id",(r,i)->access.decode(r.getString(1),JsonNode.class),taskId));
+        result.put("timing",org.streamagent.domain.accounting.TaskTiming.summary(db,(String)row.get("run_id")));
+        result.put("cost",org.streamagent.domain.accounting.TaskAccounting.summary(db,(String)row.get("run_id"),terminal));
         result.put("billing",false);return result;
     }
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.TokenBudgetPolicy tokenBudgetPolicy;
@@ -370,6 +423,12 @@ public class ApiTasks {
         var definition=access.decode((String)row.get("definition_json"),ApiAccess.Definition.class);
         return Map.of("task_id",taskId,"validation","VALIDATED","schema_hash",definition.schemaHash(),"capability_version",row.get("capability_version"),"data",access.decode((String)row.get("result_json"),JsonNode.class));
     }
+    private int workProtocol(ApiAccess.Principal caller,String id) {
+        var rows=db.queryForList("SELECT protocol_version FROM agent_api_task WHERE task_id=? AND client_id=?",id,caller.clientId());
+        if(rows.isEmpty())throw new ApiProblem(404,"TASK_NOT_FOUND");return ((Number)rows.getFirst().get("protocol_version")).intValue();
+    }
+    Map<String,Object> viewWorkInput(ApiAccess.Principal caller,String id){return view(caller,id,workProtocol(caller,id));}
+    void cancelWorkInput(ApiAccess.Principal caller,String id){var row=owned(caller,id,workProtocol(caller,id));store.cancelApiTask((String)row.get("session_id"),(String)row.get("run_id"));}
     public Map<String,Object> cancel(ApiAccess.Principal caller,String taskId) {
         var row=owned(caller,taskId,1);store.cancelApiTask((String)row.get("session_id"),(String)row.get("run_id"));return view(caller,taskId);
     }

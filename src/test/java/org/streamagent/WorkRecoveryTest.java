@@ -24,13 +24,29 @@ class WorkRecoveryTest {
   }
  }
  @Test void retryRefusesUncertainOrCompletedWritesAndDoesNotDuplicateEffects()throws Exception {
-  for(String status:List.of("UNKNOWN","COMPLETED"))try(var f=new WorkItemsTest.Fixture("h2")) {
+  for(String status:List.of("UNKNOWN","COMPLETED"))for(boolean expired:List.of(false,true))try(var f=new WorkItemsTest.Fixture("h2")) {
    String work=f.create("goal"),input=f.append(work);String task=f.task(f.dispatch(work,input));
    String run=f.base.db.queryForObject("SELECT run_id FROM agent_api_task WHERE task_id=?",String.class,task);var claimed=f.base.store.claim(run,"fixture",60000);
    f.base.db.update("INSERT INTO agent_tool_call(call_id,run_id,session_id,execution_epoch,ordinal,provider_call_id,tool_name,arguments_hash,schema_hash,is_write,status,result_json,created_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",UUID.randomUUID().toString(),run,claimed.sessionId(),claimed.epoch(),0,"call","write_fixture","a".repeat(64),"b".repeat(64),1,status,"{}",System.currentTimeMillis(),System.currentTimeMillis());
-   f.base.store.fail(claimed,"MODEL_UPSTREAM_ERROR","Safe classification");
+   if(expired){f.base.db.update("UPDATE agent_api_task SET deadline=? WHERE task_id=?",f.base.store.now()-1,task);f.tasks.expire();}
+   else f.base.store.fail(claimed,"MODEL_UPSTREAM_ERROR","Safe classification");
    assertEquals("WORK_RETRY_OUTCOME_UNKNOWN",assertThrows(ApiProblem.class,()->f.work.retry(f.caller,work,input,"unsafe",f.revision(work))).code);
    assertEquals(1,f.base.db.queryForObject("SELECT COUNT(*) FROM agent_work_input WHERE work_id=?",Integer.class,work));
+  }
+ }
+ @Test void expiryCanRetryButExplicitCancellationCannot()throws Exception {
+  for(boolean expired:List.of(false,true))try(var f=new WorkItemsTest.Fixture("h2")) {
+   String work=f.create("goal"),input=f.append(work),task=f.task(f.dispatch(work,input));
+   if(expired) {
+    f.base.db.update("UPDATE agent_api_task SET deadline=? WHERE task_id=?",f.base.store.now()-1,task);f.tasks.expire();
+    assertEquals("EXPIRED",f.tasks.view(f.caller,task).get("status"));
+    long revision=f.revision(work);var retry=f.work.retry(f.caller,work,input,"retry-expiry",revision);
+    assertEquals(retry,f.work.retry(f.caller,work,input,"retry-expiry",revision));
+    assertNotEquals(task,f.task(f.dispatch(work,(String)retry.get("input_id"))));
+   }else {
+    f.tasks.cancel(f.caller,task);
+    assertEquals("WORK_RETRY_STATE_MISMATCH",assertThrows(ApiProblem.class,()->f.work.retry(f.caller,work,input,"retry-cancel",f.revision(work))).code);
+   }
   }
  }
  @Test void retryKeepsFailedTaskAndCreatesOneSuccessorWithLineage()throws Exception {

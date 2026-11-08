@@ -3,6 +3,7 @@ import { BusinessIdentity, CreateTaskRequest, cursorSequence, identityHeaders, i
   validateEvent } from './protocol.js';
 import { bounded, normalizeOrigin, requireActive, StreamAgentClient } from './transport.js';
 import { SseDecoder, StreamLimits } from './sse.js';
+import { ClientTiming, ClientTimingOptions } from './telemetry.js';
 
 export interface OperationRecord<State> extends RecoveryState {
   state: State;
@@ -22,6 +23,7 @@ export interface OperationStore<State> {
   commitEvents(events: readonly ReceivedFrame[]): Promise<OperationRecord<State>>;
 }
 export interface ObserveOptions<State> extends StreamLimits {
+  timing?: ClientTimingOptions;
   signal?: AbortSignal;
   idleTimeoutMs?: number;
   totalTimeoutMs?: number;
@@ -69,6 +71,7 @@ export class DurableOperations {
     return saved;
   }
   async observe<State>(store: OperationStore<State>, options: ObserveOptions<State> = {}): Promise<OperationRecord<State>> {
+    const observedStart = performance.now();
     requireActive(options.signal);
     let record = capture(await store.load(), this.client);
     const action = recoveryAction(record);
@@ -88,6 +91,7 @@ export class DurableOperations {
     let pending: ReceivedFrame[] = [];
     let deadline = 0;
     let received = cursorSequence(taskId, record.cursor);
+    const timing = options.timing ? new ClientTiming(options.timing, options.timing.mode ?? (record.cursor ? 'resumed' : action === 'READ_RESULT' ? 'replay' : 'initial'), () => performance.now(), observedStart) : undefined;
     async function commit(batch: readonly ReceivedFrame[]) {
       if (!batch.length) return;
       requireActive(options.signal);
@@ -103,6 +107,7 @@ export class DurableOperations {
         || (!isTerminal(saved.status) && committed !== delivered)) throw new StreamAgentError('INVALID_COMMIT');
       // The only cursor advancement is the adapter's committed receipt, not parsing/read.
       record = saved;
+      timing?.committed(record.status);
     }
     const client = this.client;
     const flush = async () => { const batch = pending; pending = []; deadline = 0; await commit(batch); };
@@ -112,6 +117,7 @@ export class DurableOperations {
       // Protocol envelope is validated before delivery; the adapter still validates business constraints atomically.
       const result = task.status === 'COMPLETED'
         ? await client.requestJson('/api/v1/tasks/' + taskId + '/result', record.identity, { signal }) : undefined;
+      timing?.received('task.snapshot', { task, result });
       await commit([{ frame: { event: 'task.snapshot', data: JSON.stringify({ task, result }) }, receivedAt: new Date() }]);
     };
     try {
@@ -145,9 +151,10 @@ export class DurableOperations {
           if (!item.done) resetIdle();
           const receivedAt = new Date();
           for (const frame of frames) {
-            const { sequence } = validateEvent(frame, record.binding);
+            const { sequence, data } = validateEvent(frame, record.binding);
             if (sequence && sequence <= received) continue;
             if (sequence) received = sequence;
+            timing?.received(frame.event, data);
             pending.push({ frame, receivedAt });
             if (!deadline) deadline = Date.now() + batchDelay;
             if (pending.length >= batchSize) {
@@ -180,7 +187,14 @@ export class DurableOperations {
         // Keep committed cursor and known task; no new POST on retention loss.
         await recover();
       } else throw error;
-    } finally { clearTimeout(idle); local.abort(); }
+    } finally {
+      clearTimeout(idle); local.abort();
+      const observation = timing?.finish(record.status, !!options.signal?.aborted);
+      if (observation) {
+        try { void Promise.resolve(options.timing?.onObservation?.(observation)).catch(() => {}); } catch { /* Telemetry never changes task outcome. */ }
+        if (options.timing?.report) void client.recordObservation(record.binding, record.identity, observation).catch(() => {});
+      }
+    }
     return record;
   }
 }

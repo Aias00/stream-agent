@@ -53,6 +53,7 @@ class ApplicationKnowledgeHttpTest {
         }))).bindNow();
     @DynamicPropertySource static void provider(DynamicPropertyRegistry registry){registry.add("agent.models.base-url",()->"http://127.0.0.1:"+MODEL.port()+"/v1");}
     @LocalServerPort int port;
+    @Autowired org.streamagent.domain.security.AgentAcl agentAcl;
     @Autowired ApiAccess access;
     @Autowired AgentConfiguration agents;
     @Autowired ToolRegistry tools;
@@ -97,6 +98,9 @@ class ApplicationKnowledgeHttpTest {
         definitions.register(new ExecutionDefinitions.Publication("rag-flow","1",ExecutionDefinitions.Mode.SINGLE_AGENT,input,output,new ExecutionDefinitions.Limits(64000,120,1,1),
             new ExecutionDefinitions.Single(new ExecutionDefinitions.CapabilityRef("rag-v1","1")),null,null));
         definitions.saveGrants("rag-app",0,Set.of("rag-flow@1"));
+        for(String agent:AGENTS)for(String tenant:List.of("family:A","family:a",""))AgentAclTestSupport.data(agentAcl,agent,"rag-app",tenant,
+            new org.streamagent.domain.security.AgentAcl.Permission("knowledge:library:shared",Set.of("read")),new org.streamagent.domain.security.AgentAcl.Permission("knowledge:library:family",Set.of("read")),new org.streamagent.domain.security.AgentAcl.Permission("knowledge:library:private",Set.of("read")));
+
     }
     void document(String library,String tenant,String subject,String marker) {
         long revision=knowledge.libraries("rag-app").stream().filter(value->value.id().equals(library)).findFirst().orElseThrow().revision();
@@ -183,6 +187,19 @@ class ApplicationKnowledgeHttpTest {
             assertEquals(3,JSON.readTree(provenance).path("knowledge").size());
             assertEquals(202,call("POST",path,headers,request).statusCode());
             assertEquals(1,MODEL_REQUESTS.stream().filter(value->value.contains(marker)).count());
+        }
+    }
+
+    @Test void agentAclFiltersLibrariesEvenWhenTheApplicationAndUserAreAuthorized()throws Exception {
+        var previous=agentAcl.get("rag-v1","rag-app","family:A");
+        agentAcl.save("rag-v1",new org.streamagent.domain.security.AgentAcl.Policy("rag-v1","rag-app","family:A",previous.revision(),List.of(new org.streamagent.domain.security.AgentAcl.Permission("knowledge:library:shared",Set.of("read")))),"fixture");
+        try{
+            String marker="acl-query-"+UUID.randomUUID();var submitted=call("POST","/api/v1/tasks",caller(key,"family:A","Alice",marker),Map.of("capability_id","rag-v1","capability_version","1","input",Map.of("text","nutrition "+marker)));
+            assertEquals(202,submitted.statusCode(),submitted.body());String id=JSON.readTree(submitted.body()).path("id").asText();
+            await().atMost(Duration.ofSeconds(20)).untilAsserted(()->assertEquals("COMPLETED",JSON.readTree(call("GET","/api/v1/tasks/"+id,caller(key,"family:A","Alice",null),null).body()).path("status").asText()));
+            String body=MODEL_REQUESTS.stream().filter(value->value.contains(marker)).findFirst().orElseThrow();assertTrue(body.contains(SHARED));assertFalse(body.contains(FAMILY));assertFalse(body.contains(ALICE));
+        }finally{
+            var current=agentAcl.get("rag-v1","rag-app","family:A");agentAcl.save("rag-v1",new org.streamagent.domain.security.AgentAcl.Policy("rag-v1","rag-app","family:A",current.revision(),previous.permissions()),"fixture");
         }
     }
 

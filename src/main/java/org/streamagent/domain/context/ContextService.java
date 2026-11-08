@@ -18,6 +18,7 @@ public class ContextService {
     @org.springframework.beans.factory.annotation.Autowired(required=false) private ConversationHistory conversationHistory;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.access.ContextResources contextResources;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.access.ApplicationKnowledge applicationKnowledge;
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
     private final Retriever retriever;
     private final MemoryService memory;
     private final DurableStore store;
@@ -46,6 +47,7 @@ public class ContextService {
     }
     public List<Models.Message> prepare(DurableStore.Run run,String query,String traceParent) {
         requireApplicationRetriever(run);
+        if(agentAcl!=null)agentAcl.beginReadSet(run,"context");
         var policy=org.streamagent.domain.admin.AgentConfiguration.current();
         int contextBudget=policy==null?budget:Math.min(budget,policy.contextMaxCharacters());
         int topK=policy==null?ragTopK:Math.min(ragTopK,policy.ragTopK());
@@ -76,7 +78,7 @@ public class ContextService {
         store.step(run,"RAG","RUNNING");
         try(var span=telemetry.detached("agent.stage.rag",traceParent,Map.of("run.id",run.id(),"session.id",run.sessionId(),"langfuse.observation.type","retriever"))) {
             applicationRetrieval=applicationKnowledge==null?null:applicationKnowledge.retrieveForRun(run,query,ragEnabled,topK,Math.min(4000,contextBudget/4));
-            hits=applicationRetrieval!=null?applicationRetrieval.hits():ragEnabled && allowed(run.sessionId(),"knowledge:read")?retriever.retrieve(run.sessionId(),query,topK,Math.min(4000,contextBudget/4)):List.of();
+            hits=applicationRetrieval!=null?applicationRetrieval.hits():ragEnabled && allowed(run.sessionId(),"knowledge:read") && (agentAcl==null || retriever instanceof KnowledgeService || agentAcl.allowsResource(run.id(),"knowledge:session:self","read"))?retriever.retrieveForRun(run,query,topK,Math.min(4000,contextBudget/4)):List.of();
             span.tag("rag.hits",String.valueOf(hits.size()));
             if(applicationRetrieval!=null){
                 span.tag("rag.source","application");
@@ -88,9 +90,10 @@ public class ContextService {
                 }
             }
         }
+        if(agentAcl!=null && !(retriever instanceof KnowledgeService) && applicationRetrieval==null && !hits.isEmpty())agentAcl.recordReads(run,"context",List.of("knowledge:session:self"));
         store.step(run,"RAG","COMPLETED");store.step(run,"MEMORY","RUNNING");
         try(var span=telemetry.detached("agent.stage.memory",traceParent,Map.of("run.id",run.id(),"session.id",run.sessionId()))) {
-            memories=memoryEnabled && allowed(run.sessionId(),"memory:read")?memory.retrieve(run.sessionId(),query,8,Math.min(2000,contextBudget/8)):List.of();span.tag("memory.hits",String.valueOf(memories.size()));
+            memories=memoryEnabled && allowed(run.sessionId(),"memory:read")?memory.retrieveForRun(run,query,8,Math.min(2000,contextBudget/8)):List.of();span.tag("memory.hits",String.valueOf(memories.size()));
         }
         store.step(run,"MEMORY","COMPLETED");
         var messages=new ArrayList<Models.Message>();

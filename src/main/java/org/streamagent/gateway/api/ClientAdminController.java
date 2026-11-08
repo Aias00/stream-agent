@@ -22,6 +22,14 @@ public class ClientAdminController {
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.tools.SandboxPolicyCatalog sandboxPolicies;
     private final ApiTasks tasks;private final ApiAccess access;private final AdminSecurity admin;private final DatabaseTasks database;private final ApiTransport transport;
     public ClientAdminController(ApiAccess access,AdminSecurity admin,DatabaseTasks database,ApiTransport transport,ApiTasks tasks){this.tasks=tasks;this.access=access;this.admin=admin;this.database=database;this.transport=transport;}
+    @org.springframework.beans.factory.annotation.Autowired private AgentToolConfigurationService agentTools;
+    @GetMapping("/agents/{agent}/tools") public Mono<AgentToolConfigurationService.Configuration> agentTools(ServerHttpRequest request,@PathVariable String agent){return read(request,()->agentTools.get(agent));}
+    @PutMapping("/agents/{agent}/tools") public Mono<AgentToolConfigurationService.Configuration> agentTools(ServerHttpRequest request,@PathVariable String agent,@RequestBody AgentToolConfigurationService.Configuration body){return write(request,actor->agentTools.save(agent,body,actor));}
+    @org.springframework.beans.factory.annotation.Autowired private TaskDeliveryTools deliveryTools;
+    @org.springframework.beans.factory.annotation.Autowired private DeliveryToolCatalog deliveryCatalog;
+    @GetMapping("/delivery-tool-catalog") public Mono<Map<String,Object>> deliveryToolCatalog(ServerHttpRequest request){return read(request,()->Map.of("items",deliveryCatalog.list()));}
+    @GetMapping("/agents/{agent}/delivery-tools") public Mono<TaskDeliveryTools.Policy> deliveryTools(ServerHttpRequest request,@PathVariable String agent){return read(request,()->deliveryTools.policy(agent));}
+    @PutMapping("/agents/{agent}/delivery-tools") public Mono<TaskDeliveryTools.Policy> deliveryTools(ServerHttpRequest request,@PathVariable String agent,@RequestBody TaskDeliveryTools.Policy body){return write(request,actor->deliveryTools.save(agent,body,actor));}
     @ModelAttribute void headers(ServerHttpResponse response){response.getHeaders().setCacheControl("no-store");response.getHeaders().set("X-Content-Type-Options","nosniff");}
     private <T>Mono<T> read(ServerHttpRequest request,Supplier<T> work){return database.call(()->{transport.require(request);admin.authenticate(request,false);return work.get();});}
     private <T>Mono<T> write(ServerHttpRequest request,Function<String,T> work){return database.call(()->{transport.require(request);return work.apply(admin.authenticate(request,true).actor());});}

@@ -26,7 +26,7 @@ public class McpTools {
             if(allowed.stream().noneMatch(name->settings.allowed().contains(canonical(alias,name))))continue;
             String tokenEnv=server.path("token_env").asText(),token="";
             if(!tokenEnv.isEmpty()){if(!tokenEnv.matches("[A-Z][A-Z0-9_]{0,79}"))throw new IllegalArgumentException("invalid MCP credential variable");token=env.getProperty(tokenEnv);if(token==null || token.isEmpty())throw new IllegalArgumentException("MCP credential is missing");}
-            var client=new McpClient(server.path("url").asText(),token,json);clients.add(client);
+            var client=new McpClient(server.path("url").asText(),token,json,server.path("call_timeout_ms").asLong(5000));clients.add(client);
             try(var span=telemetry.open("agent.mcp.catalog","",Map.of("mcp.server",alias))) {
                 try {
                     var found=new HashSet<String>();

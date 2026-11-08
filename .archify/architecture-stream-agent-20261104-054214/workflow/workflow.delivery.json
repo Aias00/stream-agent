@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "c8966162-712c-4ffa-9959-73141a90db38",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/candidate.json",
+  "output": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/workflow.html",
+  "specification": {
+    "sha256": "3cd68d644d8d6d3bd0c9a87ae1d0e1445f132615fc28a2866d37e836af0daafb",
+    "bytes": 8497
+  },
+  "artifact": {
+    "sha256": "9ac7dcbf819aa53597b07142aac4af49654a27c1da44150324d2c7b826eb1a00",
+    "bytes": 856203
+  }
+}

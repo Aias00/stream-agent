@@ -1,0 +1,13 @@
+{
+  "id": "repo-triage-completion-24k",
+  "revision": 0,
+  "name": "Repository review with 24000 completion tokens",
+  "enabled": true,
+  "maxTaskSeconds": 240,
+  "generationSeconds": 180,
+  "firstResponseSeconds": 60,
+  "idleSeconds": 60,
+  "maxInputTokens": 64000,
+  "maxOutputTokens": 24000,
+  "maxRunTokens": 88000
+}

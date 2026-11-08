@@ -138,3 +138,59 @@ curl "$AGENT_BASE_URL/api/v2/workflows" \
 原有子任务受理、排队、模型/工具、输出和 SSE/ACK 的观测边界保持不变；span 不替代持久图和子任务台账，也不能证明 Food 的业务事务已完成。导出和采样配置仍见[Langfuse 接入](langfuse.md)，本轮没有启用真实 Collector 或远端导出。
 
 测试和构建结果见[验证记录](validation.md)。确定性本地模型夹具不能替代真实业务质量、生产数据库竞争、供应商容量或多 Agent 成本验收；是否启用多个 Agent 应按具体业务效果评估。
+
+## 可选批量 Map/Reduce（源码实现，默认关闭）
+
+`AGENT_API_BATCH_WORKFLOWS_ENABLED=true` 在原工作流开关之外开放 `POST /api/v2/workflows/batches`。它将输入集合编译为同一个协调器管理的持久 DAG，不创建第二套执行器，也不自动迁移 repo-triage。平台负责节点派发、并发、期限、恢复、取消和可靠事件；业务负责证据拆分、评审提示、业务验收与 GitHub 提交。
+
+```json
+{
+  "items": [
+    {"input": {"text": "分析第一组证据"}, "context_refs": []},
+    {"input": {"text": "分析第二组证据"}, "context_refs": []}
+  ],
+  "map": {"capability_id": "review.chunk", "capability_version": "1"},
+  "reduce": {
+    "capability_id": "review.merge", "capability_version": "1",
+    "input": {"text": "依据附带的已校验结果生成汇总结论"}
+  },
+  "fan_in": 4,
+  "max_parallel": 2,
+  "max_tokens": 1000000,
+  "deadline_seconds": 3600,
+  "retry": {"max_attempts": 3, "backoff_seconds": 30},
+  "business_reference": {"request": "example-1"}
+}
+```
+
+身份、幂等和授权沿用原工作流；额外需要 `context:read`、`context:write`。最多 256 个输入、512 个展开节点、4 个并发节点，父期限最多 86,400 秒；每个子任务仍受应用和发布能力的独立期限、输入与工具约束。正文最多 1 MiB，单节点输入最多 4,000 字符／16,000 UTF-8 字节。旧 `/workflows` 入口仍为 8 节点、300 秒，不能绕过旧约束。
+
+`fan_in` 为 2–8，默认 4，平台自动生成逐层汇总图；即使只有一个输入，也有一个汇总节点。叶子只继承自己提供的 `context_refs`，不共享其他叶子的资料。汇总节点收到一个不可变上下文资源，内容为 `{"results":[{"node_id":"…","task_id":"…","data":{}}]}`，只包含直接依赖的 Schema 校验成功结果。资源绑定父流程用于保留保护。既有上下文资源数量、字节和保留策略继续生效；汇总超出单资源容量时明确失败，不静默截断。
+
+重试次数 1–5（包含首次），退避按指数增长、最多 300 秒，且必须在父期限内。仅重试已分类的上游临时错误、限流、首响应／空闲／结构化修复超时、子任务期限到期及结果 Schema 不匹配。显式取消、授权失败、输出限额、未知错误不自动重试；存在 UNKNOWN 工具调用或已开始／完成的写操作也不重试。每次重试创建新 Task，使用独立内部幂等身份，保留此前 Task ID。父 `allocated_tokens` 包含所有节点预留和额外重试预留；余额不足不再重试。
+
+查询原 `GET /workflows/{id}` 可见 `mode=BATCH`、节点 attempt、下次重试时间、全部尝试 Task ID，以及覆盖全部尝试的已知输入／输出 token、缺失 usage 调用数。缺失用量不是零；活跃或缺失 usage 时 `usage.lower_bound=true`。该统计不等同于包含缓存定价和工具费用的完整成本账单。
+
+批量父事件复用持久事件表、通知与扫描兜底：
+
+- `GET /api/v2/workflows/{id}/events`：SSE，支持 `Last-Event-ID` 和可选 `consumer`。
+- `GET /api/v2/workflows/{id}/consumers/{consumer}`：查询消费位置。
+- `POST /api/v2/workflows/{id}/consumers/{consumer}/ack`：正文 `{"event_id":"<workflow-id>:<seq>"}`，业务 ACK 可选。
+
+这些父事件接口仅对批量流程开放，普通 v2 工作流与 v3 执行不能串读。节点事件包含当前 Task、attempt 和执行状态；每条事件附带完成／总数计数，不重复携带整个批量计划。SSE 快照保持有界，完整节点与历史尝试从查询接口读取。子任务原有 SSE／WebSocket 不变；本轮未新增批量父 WebSocket 或 SDK 专用封装。
+
+V76 增量迁移新增批量标记、节点重试字段和尝试台账，必须先完成所有实例升级再开启入口。本地完整迁移测试包含当前工作区 V75 会计迁移；V75 尚未作为本批量功能部署验收，不能只抽取 V76 跳过迁移顺序。当前运行服务、PR 调度和已接受任务保持原版本，后续切换新 PR 事件应单独灰度，不重跑历史 PR。
+
+本轮源码验证：上述 10 个工作流、父事件、HTTP 集成和上下文测试类共 103 项通过；其中批量专项 8 项，覆盖最大集合的有界事件、重启协调、叶子隔离、重试台账、历史尝试 Trace 关联、全尝试 token 汇总、预算不足、未知写操作及取消。测试使用隔离数据库和本地模拟供应商，未调用线上模型、GitHub 发布或迁移运行数据库。OpenAPI 本地引用和差异格式检查通过。尚未进行多机故障／真实负载及在线灰度验收。
+
+### 2026-11-05 local canary deployment
+
+The isolated platform release is running, readiness is UP and the business page returns HTTP 200. Offline database/configuration backups were verified before restarting. V75 additive schema and V76 orchestration schema migrated in order; accounting code and compact prompt drafts were excluded. Existing timeout-recovery and task-execution-report fixes were retained.
+
+Release validation: 113 targeted Java tests passed. Business source: 243 tests passed. The isolated business release retained typed-lossless-v4: 242 tests passed, one explicitly skipped test covers the unshipped compact prompt optimization. A real application credential reached batch ingress with the expected validation error, creating no model tasks.
+
+apache/shenyu events starting at ID 324 use platform batches. All 323 existing events are pinned to legacy; other repositories retain their existing backend. The scheduler restarted with its one-hour intervals unchanged. No forced collection, historical replay or review publication was invoked. Actual new PR execution, final delivery and sustained load remain to be observed; readiness does not prove a completed real PR review.
+
+Release metadata: platform PID 10949; artifact SHA-256 49eefff7bb1afd2a733f74babba607031bb1c4bb7a18aa105a0f44781fab3277. Backup locations are recorded in local current-release and platform-workflow-adapter-deployment metadata. Disable the repository canary for new events to roll back business routing; accepted workflows retain their frozen backend. Database rollback requires stopping the service and restoring the matching offline database, configuration and prior artifact together.
+
+批量协议允许 `reduce.context_refs` 绑定所有汇总节点共用的不可变证据，最多 3 个引用，为引擎生成的已校验依赖结果保留第 4 个引用。引用进入计划指纹与父流程持久保留关系；不自动下发给 map 叶子。权限、租户隔离及上下文总容量仍使用原有校验。无此字段的历史批量计划保持兼容。

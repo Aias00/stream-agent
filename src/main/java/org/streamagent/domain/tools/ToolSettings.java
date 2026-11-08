@@ -11,6 +11,6 @@ public record ToolSettings(@DefaultValue("false")boolean enabled,@DefaultValue("
     @DefaultValue("8000")int maxResultCharacters,@DefaultValue("24000")int maxContextCharacters,@DefaultValue("")String mcpConfig) {
     public ToolSettings {
         allowed=List.copyOf(allowed);
-        if(allowed.size()>64 || maxCalls<1 || maxCalls>16 || maxRounds<1 || maxRounds>8 || budgetMs<100 || budgetMs>60000 || maxResultCharacters<256 || maxResultCharacters>16000 || maxContextCharacters<4000 || maxContextCharacters>128000)throw new IllegalArgumentException("invalid tool limits");
+        if(allowed.size()>64 || maxCalls<1 || maxCalls>256 || maxRounds<1 || maxRounds>256 || budgetMs<100 || budgetMs>3600000 || maxResultCharacters<256 || maxResultCharacters>16000 || maxContextCharacters<4000 || maxContextCharacters>128000)throw new IllegalArgumentException("invalid tool limits");
     }
 }

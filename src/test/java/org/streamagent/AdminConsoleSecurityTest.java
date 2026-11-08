@@ -23,6 +23,19 @@ class AdminConsoleSecurityTest {
     }
     static void rejected(HttpStatus status,Runnable action){assertEquals(status,assertThrows(AdminSecurity.Rejected.class,action::run).status);}
 
+    @Test void configuredPasswordReplacesBrowserKeyAndRevokesOldSessions() {
+        try(var f=new DurableStoreTest.Fixture("h2")) {
+            var security=security(f,true,KEY,false,"");var old=security.login(login(BASE),KEY);
+            security.configurePassword("fixture-password-2026");
+            rejected(HttpStatus.UNAUTHORIZED,()->security.login(login(BASE),KEY));
+            rejected(HttpStatus.UNAUTHORIZED,()->security.login(login(BASE),"incorrect-password"));
+            rejected(HttpStatus.UNAUTHORIZED,()->security.authenticate(request(old.cookie().getValue(),null,null),false));
+            var authenticated=security.login(login(BASE),"fixture-password-2026");
+            assertEquals(authenticated.session(),security.authenticate(request(authenticated.cookie().getValue(),null,null),false));
+            assertThrows(IllegalArgumentException.class,()->security.configurePassword("short"));
+        }
+    }
+
     @Test void cookieCredentialsAndCsrfArePersistedOnlyAsHashesAndSurviveServiceRestart() {
         try(var f=new DurableStoreTest.Fixture("h2")) {
             var security=security(f,true,KEY,false,"");var login=security.login(login(BASE),KEY);String raw=login.cookie().getValue(),csrf=login.session().csrfToken();

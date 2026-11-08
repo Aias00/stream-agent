@@ -106,7 +106,9 @@ class LangfuseObservabilityIntegrationTest {
             });
         }
     }
+    @org.springframework.beans.factory.annotation.Autowired org.streamagent.domain.security.AgentAcl agentAcl;
     @Test void toolTurnHasTwoGenerationsAndOneToolObservation()throws Exception {
+        AgentAclTestSupport.grant(agentAcl,"default","","",java.util.List.of("clock_now"));
         try(var peer=new WirePeer(port)) {
             toolChat.set(true);peer.text("use the clock");String run=peer.await("generation.started").path("run_id").asText();peer.await("generation.completed");
             await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(()-> {

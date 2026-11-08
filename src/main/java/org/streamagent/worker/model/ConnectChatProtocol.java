@@ -197,8 +197,8 @@ final class ConnectChatProtocol implements ChatProtocol {
             if (present(delta.path("content")) && !delta.path("content").isTextual()) throw invalid("unsupported chat content");
             JsonNode calls = delta.path("tool_calls");
             if (present(calls)) {
-                if (!calls.isArray() || calls.size() > 4) throw invalid("invalid tool calls");
-                for (JsonNode call : calls) index(call, "index", -1, 3);
+                if (!calls.isArray() || calls.size() > 16) throw invalid("invalid tool calls");
+                for (JsonNode call : calls) index(call, "index", -1, 15);
             }
             String reason = text(choice, "finish_reason");
             if (reason.equals("length")) throw new org.streamagent.domain.model.ModelFailure(org.streamagent.domain.model.ModelFailure.Kind.MODEL_OUTPUT_LIMIT);
@@ -411,7 +411,7 @@ final class ConnectChatProtocol implements ChatProtocol {
 
         private Item tool(String id, String name) {
             identifier(id, 128); identifier(name, 64);
-            if (toolCount >= 4 || !callIds.add(id)) throw invalid("too many or duplicate tools");
+            if (toolCount >= 16 || !callIds.add(id)) throw invalid("too many or duplicate tools");
             return new Item("function_call", id, name, toolCount++);
         }
 
@@ -440,7 +440,7 @@ final class ConnectChatProtocol implements ChatProtocol {
                 for (JsonNode choice : node.path("choices")) {
                     for (JsonNode call : choice.path("delta").path("tool_calls")) {
                         if (format == Format.OPENAI_CHAT) continue;
-                        int index = index(call, "index", -1, 3);
+                        int index = index(call, "index", -1, 15);
                         String id = text(call, "id");
                         String previous = emittedIds.get(index);
                         if (previous == null) {
@@ -486,6 +486,15 @@ final class ConnectChatProtocol implements ChatProtocol {
                 changed |= mergeCounters(creation, cache, List.of("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"));
                 merged.set("cache_creation", cache);
             }
+            // Preserve only cache counters. Malformed optional cache data is retained for the
+            // accounting layer to mark INVALID; it must not turn valid business output into failure.
+            for(String detail:List.of("prompt_tokens_details","input_tokens_details")) {
+                if(usage.path(detail).has("cached_tokens")) {
+                    var cache=json.createObjectNode();cache.set("cached_tokens",usage.path(detail).get("cached_tokens"));merged.set(detail,cache);
+                }
+            }
+            if(usage.has("cache_write_input_tokens"))merged.set("cache_write_input_tokens",usage.get("cache_write_input_tokens"));
+            if(usage.has("cachedContentTokenCount"))merged.set("cachedContentTokenCount",usage.get("cachedContentTokenCount"));
             String inputKey = switch (format) { case OPENAI_CHAT -> "prompt_tokens"; case GEMINI -> "promptTokenCount"; default -> "input_tokens"; };
             String outputKey = switch (format) { case OPENAI_CHAT -> "completion_tokens"; case GEMINI -> "candidatesTokenCount"; default -> "output_tokens"; };
             boolean chatCacheInput = format == Format.OPENAI_CHAT && !merged.has("prompt_tokens")
@@ -503,6 +512,18 @@ final class ConnectChatProtocol implements ChatProtocol {
                     if (format == Format.GEMINI) output = Math.addExact(output, merged.path("thoughtsTokenCount").asLong());
                     latestUsage = json.createObjectNode().put("prompt_tokens", input).put("completion_tokens", output)
                         .put("total_tokens", Math.addExact(input, output));
+                    JsonNode cached=merged.path("prompt_tokens_details").path("cached_tokens");
+                    if(cached.isMissingNode())cached=merged.path("input_tokens_details").path("cached_tokens");
+                    if(cached.isMissingNode())cached=merged.path("prompt_cache_hit_tokens");
+                    if(cached.isMissingNode())cached=merged.path("cache_read_input_tokens");
+                    if(cached.isMissingNode())cached=merged.path("cachedContentTokenCount");
+                    if(!cached.isMissingNode()){var details=json.createObjectNode();details.set("cached_tokens",cached);((ObjectNode)latestUsage).set("prompt_tokens_details",details);}
+                    if(merged.has("cache_write_input_tokens"))((ObjectNode)latestUsage).set("cache_write_input_tokens",merged.get("cache_write_input_tokens"));
+                    else if(format==Format.CLAUDE && (merged.has("cache_creation_input_tokens") || merged.has("cache_creation"))) {
+                        long written=merged.has("cache_creation_input_tokens")?merged.path("cache_creation_input_tokens").asLong():Math.addExact(merged.path("cache_creation").path("ephemeral_5m_input_tokens").asLong(),merged.path("cache_creation").path("ephemeral_1h_input_tokens").asLong());
+                        ((ObjectNode)latestUsage).put("cache_write_input_tokens",written);
+                    }
+
                 } catch (ArithmeticException overflow) { throw invalid("model usage overflow"); }
             }
             usageParts = merged;

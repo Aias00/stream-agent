@@ -1,0 +1,18 @@
+{
+  "version": "example-only-v1",
+  "currency": "USD",
+  "models": [
+    {
+      "route": "example-route",
+      "model": "example-model",
+      "kind": "chat",
+      "input_per_million": "1",
+      "output_per_million": "2",
+      "cache_read_per_million": "0.1",
+      "cache_write_per_million": "2"
+    }
+  ],
+  "tools": [
+    { "name": "example_tool", "per_attempt": "0.01" }
+  ]
+}

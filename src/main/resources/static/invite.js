@@ -8,7 +8,7 @@ async function request(path,body,signal){
   try {
     const response=await fetch('/api/login/invitation'+path,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:deadline.signal});
     const result=await response.json().catch(()=>({}));
-    if(!response.ok)throw new Error(response.status>=500?'服务暂时不可用，请稍后重试。':response.status===429?'尝试过于频繁，请稍后重试。':result.error==='invalid_login_request'?'请检查密码格式，长度为 15–128 个字符。':'邀请无效、已使用、已过期或授权已变更，请联系管理员重新生成。');
+    if(!response.ok)throw new Error(response.status>=500?'服务暂时不可用，请稍后重试。':response.status===429?'尝试过于频繁，请稍后重试。':result.error==='invalid_login_request'?'请检查密码格式，长度为 10–128 个字符。':'邀请无效、已使用、已过期或授权已变更，请联系管理员重新生成。');
     return result;
   }finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
 }
@@ -25,7 +25,7 @@ async function activate(){
 }
 form.addEventListener('submit',async event=>{
   event.preventDefault();if(busy||!secret||form.hidden)return;
-  const value=password.value;if(value!==confirm.value||Array.from(value).length<15||Array.from(value).length>128){failure('两次密码须一致，长度为 15–128 个字符。');return;}
+  const value=password.value;if(value!==confirm.value||Array.from(value).length<10||Array.from(value).length>128){failure('两次密码须一致，长度为 10–128 个字符。');return;}
   const current=generation,token=secret,signal=action.signal;password.value='';confirm.value='';busy=true;fields.disabled=true;error.hidden=true;
   try {await request('/accept',{token,password:value},signal);if(current!==generation)return;secret='';form.hidden=true;status.textContent='邀请已接受。';document.querySelector('#invite-success').hidden=false;}
   catch(reason){if(current===generation)failure(reason.message);}

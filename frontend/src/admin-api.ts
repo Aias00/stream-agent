@@ -5,6 +5,13 @@ export interface AdminSession {
   authenticationEnabled: boolean;
 }
 
+export interface AgentToolBinding { ref: string }
+export function agentTools(agent: AgentConfiguration): AgentToolBinding[] {
+  return agent.tools ?? (agent.allowedTools ?? []).map(name=>({ref:`${name}@1`}));
+}
+export function modelToolNames(agent: AgentConfiguration): string[] {
+  return agentTools(agent).map(binding=>binding.ref.slice(0,binding.ref.lastIndexOf("@")));
+}
 export interface AgentConfiguration {
   id: string;
   revision: number;
@@ -17,7 +24,8 @@ export interface AgentConfiguration {
   maxInputTokens: number;
   maxOutputTokens: number;
   maxRunTokens: number;
-  allowedTools: string[];
+  allowedTools?: string[];
+  tools?: AgentToolBinding[];
   maxToolCalls: number;
   maxToolRetries: number;
   updatedAt: number;

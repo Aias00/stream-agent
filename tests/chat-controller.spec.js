@@ -221,3 +221,30 @@ test('task details do not request without credentials or after shutdown', async 
   await expect(controller.getRunDetails(runningId)).rejects.toThrow('连接已停止');
   expect(requests).toBe(0);
 });
+
+
+test('transient reconnect errors are deduplicated and cleared only after connection recovery',()=>{
+  const {controller,client,handlers}=fixture();client.ready=false;
+  handlers.onError(new Error('Unrelated task failure'));
+  for(let i=0;i<5;i++)handlers.onError(Object.assign(new Error('暂时无法验证会话，正在重试；消息已保留'),{recovery:'connection'}));
+  for(const message of ['请求超时，正在恢复连接','Failed to fetch'])handlers.onError(Object.assign(new Error(message),{recovery:'connection'}));
+  expect(controller.getSnapshot().errors).toHaveLength(2);
+  expect(controller.getSnapshot().errors[1].message).toBe('连接暂时中断，正在自动重试；消息已保留');
+  handlers.onStatus('正在重试身份验证');expect(controller.getSnapshot().errors).toHaveLength(2);
+  client.ready=true;handlers.onStatus('已连接 · 历史已恢复');
+  expect(controller.getSnapshot().errors.map(error=>error.message)).toEqual(['Unrelated task failure']);
+  handlers.onError(new Error('Unrelated task failure'));expect(controller.getSnapshot().errors).toHaveLength(2);
+});
+test('restore candidates never enter public state and takeover alerts clear only when ready',()=>{
+ const {controller,client,handlers}=fixture();client.ready=false;
+ handlers.onState({...client.state,restore_candidate:{resume_token:'private-candidate'}});
+ expect(controller.getSnapshot().state).not.toHaveProperty('restore_candidate');
+ handlers.onError(new Error('private-candidate'));expect(controller.getSnapshot().errors[0].message).toBe('[已隐藏凭证]');
+ handlers.onError(Object.assign(new Error('此对话已在另一处继续'),{recovery:'takeover'}));handlers.onStatus('需要显式继续');expect(controller.getSnapshot().errors).toHaveLength(2);
+ client.ready=true;handlers.onStatus('已连接');expect(controller.getSnapshot().errors).toHaveLength(1);
+});
+test('explicit continue acquires fresh credentials instead of retrying a replaced capability',async()=>{
+ const {controller,client}=fixture();let continues=0,oldConnects=0;client.historyEnabled=true;client.connectionBlocked=true;
+ client.continueConversation=async()=>{continues++;};client.connect=async()=>{oldConnects++;};
+ await controller.connect();expect(continues).toBe(1);expect(oldConnects).toBe(0);
+});

@@ -21,6 +21,7 @@ public final class StreamRoutes {
         PathPatternParser.defaultInstance.parse("/api/v2/tasks/{id}/events/ws"),
         PathPatternParser.defaultInstance.parse("/api/v3/tasks/{id}/events/ws")};
 
+    private static final PathPattern ACCOUNT_CHANNEL_EVENTS=PathPatternParser.defaultInstance.parse("/api/account/conversations/{id}/channels/{channel}/devices/{device}/events");
     private StreamRoutes() {}
 
     public record TaskWebSocket(int protocol,String taskId) {}
@@ -32,7 +33,7 @@ public final class StreamRoutes {
         return null;
     }
     public static boolean websocket(PathContainer path){return WEBSOCKET.matches(path) || taskWebSocket(path)!=null || CONVERSATION_WS.matches(path);}
-    public static boolean taskEvents(PathContainer path){return CONVERSATION_EVENTS.matches(path) || V1_EVENTS.matches(path) || V2_EVENTS.matches(path) || V3_EVENTS.matches(path);}
+    public static boolean taskEvents(PathContainer path){return ACCOUNT_CHANNEL_EVENTS.matches(path) || CONVERSATION_EVENTS.matches(path) || V1_EVENTS.matches(path) || V2_EVENTS.matches(path) || V3_EVENTS.matches(path);}
 
     public static boolean taskEvents(String rawRequestUri){
         // fullPath() is already decoded by Reactor Netty. Parse the raw URI once,

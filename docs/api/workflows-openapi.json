@@ -296,6 +296,538 @@
           }
         }
       }
+    },
+    "/api/v2/workflows/batches": {
+      "post": {
+        "operationId": "createBatchWorkflow",
+        "summary": "Compile an opt-in durable map/reduce batch",
+        "x-required-scope": "tasks:create",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.:-]{1,128}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workflow"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Relative /api/v2/workflows/{id} location."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "description": "Default off: agent.api.batch-workflows-enabled. Requires tasks:create, context:read and context:write. Maximum body 1 MiB. Reducers receive validated dependency results through a context resource. Legacy workflow limits do not change.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBatchWorkflow"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/workflows/{id}/events": {
+      "get": {
+        "operationId": "batchSubscribeExecutionTaskEvents",
+        "summary": "Subscribe to durable parent lifecycle and node progress",
+        "x-required-scope": "tasks:read",
+        "description": "Batch parents only. Same durable replay, optional business ACK, ownership and bounded stream rules as v3; protocol_version is 2. Does not expose legacy v2 or v3 parents.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "enum": [
+                false
+              ]
+            },
+            "description": "Parent progress has no preview projection. Omit or use false; true returns HTTP 400 PREVIEW_UNSUPPORTED."
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f-]{36}:[1-9][0-9]{0,18}$"
+            },
+            "description": "Exactly one task UUID followed by a colon and a positive committed sequence, e.g. 65e94f97-7d73-4057-bb2a-287ed1383695:3. Must belong to this task and must not exceed its current sequence. Omit for full replay. In consumer mode this header is validated for format/task/high watermark but cannot advance the business ACK or skip unacknowledged events."
+          },
+          {
+            "name": "consumer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "description": "Optional stable consumer (maximum 16 per parent). The first subscription registers it at sequence zero. Reconnect resumes after its persisted business ACK, regardless of Last-Event-ID. Parent consumers always use preview=false; registration after needed history was pruned fails with 410."
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE. Durable events carry matching id/event fields and Event JSON. A durable task.snapshot baseline includes id; non-persistent task.snapshot and stream.error omit id. Connection comments carry no data. The parent terminal closes the stream.",
+            "headers": {
+              "X-Accel-Buffering": {
+                "schema": {
+                  "const": "no"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "id: 65e94f97-7d73-4057-bb2a-287ed1383695:1\nevent: task.accepted\ndata: {\"protocol_version\":\"3\",\"event_id\":\"65e94f97-7d73-4057-bb2a-287ed1383695:1\",\"task_id\":\"65e94f97-7d73-4057-bb2a-287ed1383695\",\"sequence\":\"1\",\"task_revision\":1,\"occurred_at\":1793200000000,\"type\":\"task.accepted\",\"data\":{\"status\":\"QUEUED\",\"error\":null,\"links\":{\"self\":\"/api/v3/tasks/65e94f97-7d73-4057-bb2a-287ed1383695\",\"result\":\"/api/v3/tasks/65e94f97-7d73-4057-bb2a-287ed1383695/result\",\"events\":\"/api/v3/tasks/65e94f97-7d73-4057-bb2a-287ed1383695/events\",\"websocket_events\":\"/api/v3/tasks/65e94f97-7d73-4057-bb2a-287ed1383695/events/ws\"}}}\n\n",
+                "x-event-schemas": {
+                  "journal": {
+                    "$ref": "#/components/schemas/Event"
+                  },
+                  "task.snapshot": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/Event"
+                      },
+                      {
+                        "$ref": "#/components/schemas/Snapshot"
+                      }
+                    ]
+                  },
+                  "stream.error": {
+                    "$ref": "#/components/schemas/StreamError"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_EVENT_CURSOR, INVALID_CONSUMER_ID or PREVIEW_UNSUPPORTED. Cursors must match this parent and not exceed its committed high watermark.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "INVALID_API_KEY or revoked credentials.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope, transport or authorization denied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown parent, another application or protocol mismatch.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "CONSUMER_OPTIONS_MISMATCH. Parent consumers always use preview=false.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "EVENT_HISTORY_EXPIRED: cursor below retained floor. Retrieve current task/result; do not rerun execution.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request too large. An oversized stored frame after headers is instead stream.error EVENT_FRAME_TOO_LARGE.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "STREAM_LIMITED, CONSUMER_LIMITED, or request quota exceeded.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Stream/database unavailable; retry with the same cursor.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-stream-default-limits": {
+          "page_bytes": 262144,
+          "max_frame_bytes": 131072,
+          "max_pending_write_bytes": 524288,
+          "write_stall_ms": 30000,
+          "page_events": 64,
+          "max_streams_per_application": 8,
+          "max_streams_per_gateway": 128,
+          "connection_seconds": 300,
+          "lease_seconds": 30
+        },
+        "externalDocs": {
+          "description": "Application task transport and replay protocol",
+          "url": "../application-api.md"
+        }
+      }
+    },
+    "/api/v2/workflows/{id}/consumers/{consumer}": {
+      "get": {
+        "operationId": "batchGetEventConsumerV3",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "consumer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "description": "Batch parents only. Same durable replay, optional business ACK, ownership and bounded stream rules as v3; protocol_version is 2. Does not expose legacy v2 or v3 parents.",
+        "responses": {
+          "200": {
+            "description": "Durable consumer checkpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventConsumer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_CONSUMER_ID or INVALID_EVENT_ACK (foreign, zero, malformed or ahead of delivered/event sequence).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "CONSUMER_NOT_FOUND, unknown task, protocol mismatch or application ownership mismatch.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/workflows/{id}/consumers/{consumer}/ack": {
+      "post": {
+        "operationId": "batchAcknowledgeTaskEventsV3",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "consumer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "description": "Batch parents only. Same durable replay, optional business ACK, ownership and bounded stream rules as v3; protocol_version is 2. Does not expose legacy v2 or v3 parents.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventAcknowledgement"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable consumer checkpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventConsumer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_CONSUMER_ID or INVALID_EVENT_ACK (foreign, zero, malformed or ahead of delivered/event sequence).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "CONSUMER_NOT_FOUND, unknown task, protocol mismatch or application ownership mismatch.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "INPUT_TOO_LARGE: ACK JSON exceeds 1024 UTF-8 bytes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -504,6 +1036,20 @@
           },
           "links": {
             "$ref": "#/components/schemas/TaskLinks"
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          },
+          "next_attempt_at": {
+            "type": "integer"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -613,7 +1159,7 @@
           "nodes": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 8,
+            "maxItems": 512,
             "items": {
               "$ref": "#/components/schemas/NodeView"
             }
@@ -624,6 +1170,24 @@
           "context_history_expired": {
             "type": "boolean",
             "description": "Original context evidence has passed retention; results and token usage remain available. Re-execution must supply fresh evidence."
+          },
+          "mode": {
+            "const": "BATCH",
+            "description": "Present for opt-in batch parents only."
+          },
+          "attempts": {
+            "type": "array",
+            "maxItems": 2560,
+            "items": {
+              "type": "object"
+            }
+          },
+          "usage": {
+            "type": "object",
+            "description": "All-attempt known tokens and missing usage calls; lower_bound is true while active or incomplete."
+          },
+          "event_sequence": {
+            "type": "string"
           }
         },
         "required": [
@@ -738,6 +1302,1028 @@
           "request_id"
         ],
         "additionalProperties": false
+      },
+      "CreateBatchWorkflow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "map",
+          "reduce",
+          "max_tokens"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "input"
+              ],
+              "properties": {
+                "input": {
+                  "type": "object"
+                },
+                "context_refs": {
+                  "type": "array",
+                  "maxItems": 4,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "resource_id",
+                      "revision",
+                      "sha256"
+                    ],
+                    "properties": {
+                      "resource_id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "map": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "capability_id",
+              "capability_version"
+            ],
+            "properties": {
+              "capability_id": {
+                "type": "string"
+              },
+              "capability_version": {
+                "type": "string"
+              }
+            }
+          },
+          "reduce": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "capability_id",
+              "capability_version",
+              "input"
+            ],
+            "properties": {
+              "capability_id": {
+                "type": "string"
+              },
+              "capability_version": {
+                "type": "string"
+              },
+              "input": {
+                "type": "object"
+              },
+              "context_refs": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "resource_id",
+                    "revision",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "resource_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  }
+                },
+                "description": "Immutable context resources attached to every reducer; one of the four total references is reserved for validated dependency results."
+              }
+            }
+          },
+          "fan_in": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 8,
+            "default": 4
+          },
+          "max_parallel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 2
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000
+          },
+          "deadline_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400,
+            "default": 3600
+          },
+          "retry": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "max_attempts": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5,
+                "default": 3
+              },
+              "backoff_seconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 300,
+                "default": 30
+              }
+            }
+          },
+          "business_reference": {
+            "type": "object",
+            "maxProperties": 8,
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            }
+          }
+        }
+      },
+      "EventConsumer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "consumer_id",
+          "preview",
+          "last_ack_seq",
+          "last_ack_event_id",
+          "delivered_seq",
+          "event_sequence",
+          "min_retained_sequence"
+        ],
+        "properties": {
+          "consumer_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+          },
+          "preview": {
+            "const": false
+          },
+          "last_ack_seq": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Decimal journal sequence; use a 64-bit integer or arbitrary-precision representation, never a JavaScript Number."
+          },
+          "last_ack_event_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delivered_seq": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Highest parent journal sequence read from storage for delivery; not proof of socket receipt or business completion."
+          },
+          "event_sequence": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Decimal journal sequence; use a 64-bit integer or arbitrary-precision representation, never a JavaScript Number."
+          },
+          "min_retained_sequence": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Decimal journal sequence; use a 64-bit integer or arbitrary-precision representation, never a JavaScript Number."
+          }
+        },
+        "description": "Task-scoped durable cumulative business checkpoint, shared across keys of the same application. ACK does not prove external transaction completion; the caller declares that all visible events up to it were durably processed."
+      },
+      "Event": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/EventEnvelope"
+          },
+          {
+            "oneOf": [
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.accepted"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskEventData"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "QUEUED"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.running"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskEventData"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "RUNNING"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.completed"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskEventData"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "COMPLETED"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.failed"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskEventData"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "FAILED"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.cancelled"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskEventData"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "CANCELLED"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.expired"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskEventData"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "EXPIRED"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "node.waiting"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskNode"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "WAITING"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "node.dispatched"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskNode"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "DISPATCHED"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "node.completed"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskNode"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "COMPLETED"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "node.failed"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskNode"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "FAILED"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "node.cancelled"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskNode"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "CANCELLED"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "node.expired"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskNode"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "EXPIRED"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "node.skipped"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskNode"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "SKIPPED"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "task.snapshot"
+                  },
+                  "data": {
+                    "$ref": "#/components/schemas/BaselineData"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "node.awaiting_input"
+                  },
+                  "data": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/TaskNode"
+                      },
+                      {
+                        "properties": {
+                          "status": {
+                            "const": "AWAITING_INPUT"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "StreamError": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "retryable"
+        ],
+        "additionalProperties": false,
+        "description": "No SSE id. EVENT_HISTORY_EXPIRED and EVENT_FRAME_TOO_LARGE have retryable=false: fetch task/result and replace local state; do not endlessly retry the same cursor. Transport/encoded-frame failures may close without an error event. An incomplete frame never advances the client cursor."
+      },
+      "EventAcknowledgement": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "event_id"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "maxLength": 56,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]{0,18}$"
+          }
+        },
+        "description": "Only event_id is accepted. Duplicate JSON keys, trailing JSON, unknown fields and non-string values are rejected. Body is at most 1024 UTF-8 bytes."
+      },
+      "Snapshot": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "$ref": "#/components/schemas/ProgressSnapshot"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "additionalProperties": false,
+        "description": "Non-journal task.snapshot payload. SSE and WebSocket omit id; data.task contains the current progress snapshot. This does not acknowledge events or create historical journal entries."
+      },
+      "TaskNode": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "WAITING",
+              "DISPATCHED",
+              "COMPLETED",
+              "FAILED",
+              "CANCELLED",
+              "EXPIRED",
+              "SKIPPED",
+              "AWAITING_INPUT"
+            ]
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "protocol_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 2,
+            "description": "1 or 2 for model/task nodes; null for HUMAN_INPUT, which has no child task protocol."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "TASK",
+              "PLANNER",
+              "DELEGATE",
+              "HUMAN_INPUT"
+            ]
+          },
+          "round": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8
+          },
+          "links": {
+            "type": "object",
+            "properties": {
+              "self": {
+                "type": "string"
+              },
+              "result": {
+                "type": "string"
+              },
+              "events": {
+                "type": "string"
+              },
+              "websocket_events": {
+                "type": "string"
+              },
+              "interaction": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "source_path": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "Original slot/child path for an expanded workflow node. Omitted for legacy nodes; not a task ID or a child-parent URL."
+          },
+          "skip_reason": {
+            "type": "string",
+            "enum": [
+              "CONDITION_FALSE"
+            ],
+            "description": "Persisted conditional skip reason. Omitted for legacy skips and ordinary nodes. No fallback result body is exposed here."
+          },
+          "interaction_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "interaction_expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "processing": {
+            "$ref": "#/components/schemas/ProcessingMessage"
+          },
+          "name": {
+            "type": "string"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ProcessingMessage"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "task_id",
+          "protocol_version",
+          "kind",
+          "round",
+          "links"
+        ],
+        "additionalProperties": false,
+        "description": "Progress summary only. HUMAN_INPUT has no task_id or child-task links, even after completion. Once created its interaction ID, deadline and details link are present; input and answer bodies never appear in task snapshots or event projections."
+      },
+      "BaselineData": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "COMPLETED",
+              "FAILED",
+              "CANCELLED",
+              "EXPIRED"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "type": "object",
+            "properties": {
+              "self": {
+                "type": "string"
+              },
+              "result": {
+                "type": "string"
+              },
+              "events": {
+                "type": "string"
+              },
+              "websocket_events": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "self",
+              "result",
+              "events",
+              "websocket_events"
+            ],
+            "additionalProperties": false
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskNode"
+            },
+            "minItems": 1,
+            "maxItems": 32
+          },
+          "baseline": {
+            "const": true
+          }
+        },
+        "required": [
+          "status",
+          "error",
+          "links",
+          "nodes",
+          "baseline"
+        ],
+        "additionalProperties": false,
+        "description": "Durable task.snapshot baseline captured when an existing active parent is first coordinated after journal introduction. It has an event ID and protocol-v3 envelope; it does not fabricate earlier accepted or node history."
+      },
+      "TaskEventData": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "COMPLETED",
+              "FAILED",
+              "CANCELLED",
+              "EXPIRED"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "type": "object",
+            "properties": {
+              "self": {
+                "type": "string"
+              },
+              "result": {
+                "type": "string"
+              },
+              "events": {
+                "type": "string"
+              },
+              "websocket_events": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "self",
+              "result",
+              "events",
+              "websocket_events"
+            ],
+            "additionalProperties": false
+          },
+          "processing": {
+            "$ref": "#/components/schemas/ProcessingMessage"
+          }
+        },
+        "required": [
+          "status",
+          "error",
+          "links"
+        ],
+        "additionalProperties": false,
+        "description": "Parent lifecycle progress. Completed events contain result links only; GET /result retrieves the validated result."
+      },
+      "EventEnvelope": {
+        "type": "object",
+        "properties": {
+          "protocol_version": {
+            "const": "2"
+          },
+          "event_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f-]{36}:[1-9][0-9]{0,18}$"
+          },
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sequence": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$"
+          },
+          "task_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "occurred_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "task.accepted",
+              "task.running",
+              "task.completed",
+              "task.failed",
+              "task.cancelled",
+              "task.expired",
+              "node.waiting",
+              "node.dispatched",
+              "node.completed",
+              "node.failed",
+              "node.cancelled",
+              "node.expired",
+              "node.skipped",
+              "task.snapshot",
+              "node.awaiting_input"
+            ]
+          },
+          "data": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "protocol_version",
+          "event_id",
+          "task_id",
+          "sequence",
+          "task_revision",
+          "occurred_at",
+          "type",
+          "data"
+        ],
+        "additionalProperties": false,
+        "description": "Durable parent event. sequence is a decimal string scoped to this parent and matches event_id. Each event carries the committed parent task_revision. Node progress precedes the final parent terminal event; replay is at least once, so deduplicate event IDs."
+      },
+      "ProgressSnapshot": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "protocol_version": {
+            "const": "2"
+          },
+          "mode": {
+            "const": "BATCH"
+          },
+          "status": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "processing": {
+            "type": "object",
+            "description": "Bounded Plan counts; full task list is omitted."
+          },
+          "links": {
+            "type": "object"
+          },
+          "event_sequence": {
+            "type": "string"
+          },
+          "last_event_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "min_retained_sequence": {
+            "type": "string"
+          },
+          "events_expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "protocol_version",
+          "mode",
+          "status",
+          "revision",
+          "processing",
+          "links",
+          "event_sequence"
+        ]
+      },
+      "ProcessingMessage": {
+        "type": "object",
+        "required": [
+          "type",
+          "component_type",
+          "component_id",
+          "parent_id",
+          "name",
+          "status",
+          "state"
+        ],
+        "properties": {
+          "type": {
+            "const": "PROCESSING"
+          },
+          "component_type": {
+            "enum": [
+              "ToolCall",
+              "SubAgentCall",
+              "Agent",
+              "Plan"
+            ]
+          },
+          "component_id": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PENDING",
+              "EXECUTING",
+              "FINISHED"
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "settled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "state"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "parameters": {

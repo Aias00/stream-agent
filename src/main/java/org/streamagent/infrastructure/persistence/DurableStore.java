@@ -39,8 +39,11 @@ public class DurableStore {
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.access.ApiTaskEvents> apiEvents;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.infrastructure.execution.WorkerNotifications workerNotifications;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.infrastructure.execution.WorkflowNotifications workflowNotifications;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.infrastructure.output.ApiEventNotifications> nativeChannelHints;
     private final class TransactionSequences implements org.springframework.transaction.support.TransactionSynchronization {
-        final Map<String,long[]> sessions=new HashMap<>();
+        final Map<String,long[]> sessions=new HashMap<>();final Set<String> changed=new HashSet<>();
+        @Override public void afterCommit(){var hints=nativeChannelHints==null?null:nativeChannelHints.getIfAvailable();if(hints!=null)for(String id:changed){var state=sessions.get(id);if(state!=null && state[2]==0)try{hints.committed(id,state[0]);}catch(RuntimeException ignored){/* Advisory hints never invalidate a committed input. */}}}
+
         DurableStore owner(){return DurableStore.this;}
     }
     private TransactionSequences sequences() {
@@ -53,6 +56,7 @@ public class DurableStore {
     }
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
     private final ObjectMapper json;
     public DurableStore(JdbcTemplate db, TransactionTemplate tx, ObjectMapper json) { this.db = db; this.tx = tx; this.json = json; }
     public <T> T transaction(Supplier<T> work) {
@@ -234,13 +238,39 @@ public class DurableStore {
         if(governance!=null && governance.enabled())db.update("UPDATE agent_session SET connection_lease_until=0 WHERE session_id=? AND connection_epoch=?",binding.sessionId(),binding.epoch());
     }
     public Accepted accept(Binding b,Command c){return accept(b,c,null);}
-    public Accepted accept(Binding b, Command c,org.streamagent.domain.security.SessionSecurity.Identity caller) {
-        if (c.id() == null || !c.id().matches("[A-Za-z0-9_-]{1,64}") || c.seq() < 1) throw new ProtocolException("invalid_command", 0);
+    public Accepted accept(Binding b,Command c,org.streamagent.domain.security.SessionSecurity.Identity caller){return acceptInternal(b,c,caller,false);}
+    /** Independent producer sequence; session input order is allocated under the same lock as acceptance. */
+    public Accepted acceptChannel(String session,String channel,String device,long deviceEpoch,Command input,org.streamagent.domain.security.SessionSecurity.Identity caller) {
+        if(security==null || !security.enabled() || caller==null)throw org.streamagent.domain.security.SessionSecurity.denied();
+        try(var scope=security.openAccountCaller(session,caller)) {
+            Supplier<Accepted> operation=()->sessionTransaction(session,()->{
+                security.requireCaller(session,caller,input.type().equals("interrupt")?"runs:cancel":"runs:execute",true);
+                var rows=db.queryForList("SELECT connection_epoch,input_seq,enabled FROM agent_conversation_device WHERE session_id=? AND channel_id=? AND device_id=? FOR UPDATE",session,channel,device);
+                if(rows.isEmpty() || !(Boolean.TRUE.equals(rows.getFirst().get("enabled")) || rows.getFirst().get("enabled") instanceof Number active && active.intValue()!=0) || ((Number)rows.getFirst().get("connection_epoch")).longValue()!=deviceEpoch)throw new ProtocolException("stale_channel_connection",0);
+                long next=((Number)rows.getFirst().get("input_seq")).longValue()+1;
+                var replay=db.queryForList("SELECT client_seq FROM agent_conversation_receipt WHERE session_id=? AND channel_id=? AND device_id=? AND command_id=?",session,channel,device,input.id());
+                if(!replay.isEmpty()){if(((Number)replay.getFirst().get("client_seq")).longValue()!=input.seq())throw new ProtocolException("command_conflict",next);}
+                else if(input.seq()!=next)throw new ProtocolException("channel_sequence_conflict",next);
+                var result=acceptInternal(new Binding(session,0,0,0,0),input,caller,true);
+                if(replay.isEmpty()){
+                    db.update("INSERT INTO agent_conversation_receipt(session_id,channel_id,device_id,client_seq,command_id) VALUES(?,?,?,?,?)",session,channel,device,input.seq(),input.id());
+                    db.update("UPDATE agent_conversation_device SET input_seq=?,updated_at=? WHERE session_id=? AND channel_id=? AND device_id=?",input.seq(),now(),session,channel,device);next=input.seq()+1;
+                    if(!result.duplicate())db.update("INSERT INTO agent_conversation_channel_input(command_id,session_id,channel_id,device_id,client_seq,created_at) VALUES(?,?,?,?,?,?)",input.id(),session,channel,device,input.seq(),now());
+                }
+                return new Accepted(result.runId(),next,result.duplicate());
+            });
+            return governance==null?operation.get():governance.session(session,operation);
+        }
+    }
+    private Accepted acceptInternal(Binding b, Command submitted,org.streamagent.domain.security.SessionSecurity.Identity caller,boolean channelInput) {
+        if (submitted.id() == null || !submitted.id().matches("[A-Za-z0-9_-]{1,64}") || submitted.seq() < 1) throw new ProtocolException("invalid_command", 0);
         java.util.function.Supplier<Accepted> accept=()->transaction(() -> {
             var session = lock(b.sessionId()); long expected = number(session,"client_seq") + 1;
-            requireBinding(session,b,expected);
+            Command c=submitted;
+            if(channelInput){var old=db.queryForList("SELECT client_seq FROM agent_command WHERE command_id=? AND session_id=?",submitted.id(),b.sessionId());long assigned=old.isEmpty()?expected:((Number)old.getFirst().get("client_seq")).longValue();c=new Command(submitted.id(),assigned,submitted.type(),submitted.text(),submitted.target(),submitted.audio(),submitted.traceParent());}
+            else requireBinding(session,b,expected);
             if(security!=null)security.require(b.sessionId(),c.type().equals("interrupt")?"runs:cancel":"runs:execute");
-            if(security!=null && caller!=null)security.requireCaller(b.sessionId(),caller,c.type().equals("interrupt")?"runs:cancel":"runs:execute",false);
+            if(security!=null && caller!=null)security.requireCaller(b.sessionId(),caller,c.type().equals("interrupt")?"runs:cancel":"runs:execute",channelInput);
             String fingerprint = fingerprint(c);
             var previous = db.queryForList("SELECT * FROM agent_command WHERE command_id=?", c.id());
             if (!previous.isEmpty()) {
@@ -248,6 +278,7 @@ public class DurableStore {
                 if (!b.sessionId().equals(row.get("session_id")) || number(row,"client_seq") != c.seq() || !fingerprint.equals(row.get("fingerprint"))) throw new ProtocolException("command_conflict", expected);
                 return new Accepted((String)row.get("run_id"), expected, true);
             }
+            if(!channelInput && db.queryForObject("SELECT COUNT(*) FROM agent_conversation_channel_input WHERE session_id=?",Integer.class,b.sessionId())>0)throw new ProtocolException("channel_protocol_required",expected);
             if (c.seq() != expected) throw new ProtocolException(c.seq() > expected ? "sequence_gap" : "sequence_conflict", expected);
             String run = "";
             if (c.type().equals("interrupt")) {
@@ -263,11 +294,12 @@ public class DurableStore {
                 if ((text == null || text.isBlank()) && (audio == null || audio.length == 0)) throw new ProtocolException("empty_input", expected);
                 if (text != null && text.length() > 4000 || audio != null && audio.length > 960000) throw new ProtocolException("input_too_large", expected);
                 if(governance!=null)governance.checkAdmission(b.sessionId());
-                for (var old : db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')", b.sessionId())) cancelRun(b.sessionId(), (String)old.get("run_id"), "superseded");
+                if(!channelInput)for (var old : db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')", b.sessionId())) cancelRun(b.sessionId(), (String)old.get("run_id"), "superseded");
                 run = UUID.randomUUID().toString(); long at = now();
                 var submitter=security!=null && security.enabled()?(caller==null?security.identity(b.sessionId()):caller):null;
                 String callerPermissions=submitter==null?null:json(new TreeSet<>(submitter.permissions()));
-                db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,input_audio,output_text,created_at,updated_at,trace_parent,caller_permissions_json,login_session_id) VALUES(?,?,?,'CREATED',?,?, '',?,?,?,?,?)", run,b.sessionId(),c.id(),text == null ? "" : text,audio,at,at,org.streamagent.infrastructure.observability.ExecutionTelemetry.validParent(c.traceParent())?c.traceParent():"",callerPermissions,submitter==null?null:submitter.loginSession());
+                db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,input_audio,output_text,created_at,updated_at,trace_parent,caller_permissions_json,login_session_id,caller_identity_json) VALUES(?,?,?,'CREATED',?,?, '',?,?,?,?,?,?)", run,b.sessionId(),c.id(),text == null ? "" : text,audio,at,at,org.streamagent.infrastructure.observability.ExecutionTelemetry.validParent(c.traceParent())?c.traceParent():"",callerPermissions,submitter==null?null:submitter.loginSession(),submitter==null?null:json(submitter));
+                if(agentAcl!=null)agentAcl.freeze(run,b.sessionId());
                 if(c.type().equals("run.retry"))db.update("UPDATE agent_run SET retry_of_run=? WHERE run_id=?",c.target(),run);
                 transition(run,null,"CREATED",c.type().equals("run.retry")?"explicit_retry":"command_accepted");
                 append(b.sessionId(), ServerEvent.newBuilder().setType("run.created").setGenerationId(run).setCommandId(c.id()).setText(text == null ? "" : text));
@@ -276,7 +308,7 @@ public class DurableStore {
             db.update("UPDATE agent_session SET client_seq=? WHERE session_id=?",c.seq(),b.sessionId());
             return new Accepted(run,expected+1,false);
         });
-        return governance==null?accept.get():governance.session(b.sessionId(),accept);
+        return channelInput || governance==null?accept.get():governance.session(b.sessionId(),accept);
     }
     /** Proof for explicitly repairing a rejected command; never infer this from a missing ACK. */
     public long unacceptedSequence(Binding binding,Command command) {
@@ -338,6 +370,7 @@ public class DurableStore {
             if(counters!=null)counters[1]=business;
         }
         ServerEvent built = event.setSessionId(session).setServerSeq(seq).setEventId(id).build();
+        var channelSignals=sequences();if(channelSignals!=null)channelSignals.changed.add(session);
         db.update("UPDATE agent_session SET server_seq=? WHERE session_id=?",seq,session);
         if(counters!=null)counters[0]=seq;
         long emittedAt=now();
@@ -507,6 +540,7 @@ public class DurableStore {
         java.util.function.Supplier<Run> claim=()->transaction(() -> {
             var sessionRow=lock(initial.sessionId()); Run current = run(id);
             if (current==null || !current.status().equals("CREATED")) return null;
+            if(db.queryForObject("SELECT COUNT(*) FROM agent_conversation_channel_input WHERE command_id=?",Integer.class,current.commandId())>0 && db.queryForObject("SELECT COUNT(*) FROM agent_run prior JOIN agent_command pc ON pc.command_id=prior.command_id JOIN agent_command own ON own.command_id=? WHERE prior.session_id=? AND prior.status IN ('CREATED','RUNNING') AND pc.client_seq<own.client_seq",Integer.class,current.commandId(),current.sessionId())>0)return null;
             boolean application="API".equals(sessionRow.get("execution_kind"));
             if("CONVERSATION".equals(sessionRow.get("execution_kind")) && !conversationAvailable(current.sessionId()))return null;
             // A node without the API projector cannot publish the corresponding terminal.

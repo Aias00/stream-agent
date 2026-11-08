@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/architecture/candidate.json",
+    "sha256": "782ab7e24bd3d4fe88c7bb223015bb7885c50fa53a889fbecaed4dd8c43a3ccd",
+    "bytes": 8622
+  },
+  "artifact": {
+    "path": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/architecture/architecture.html",
+    "sha256": "d3c99f2ca21cd9c63bdd29eadf7db5defa2c97177779a0938ad6a1490c0e5020",
+    "bytes": 854393
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/architecture/review-2/architecture.finalize.json",
+    "summaryReceipt": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/architecture/review-2/architecture.finalize-summary.json",
+    "browserCheckReceipt": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/architecture/review-2/architecture.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.2.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-11-04T13:42:22.886Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 4690,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

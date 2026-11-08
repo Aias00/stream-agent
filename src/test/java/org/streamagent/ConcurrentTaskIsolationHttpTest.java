@@ -98,6 +98,7 @@ class ConcurrentTaskIsolationHttpTest {
     private static String finish(String reason)throws Exception{return "data: "+JSON.writeValueAsString(Map.of("choices",List.of(Map.of("index",0,"delta",Map.of(),"finish_reason",reason))))+"\n\n";}
     @DynamicPropertySource static void model(DynamicPropertyRegistry properties){properties.add("agent.models.base-url",()->"http://127.0.0.1:"+PROVIDER.port()+"/v1");}
     @LocalServerPort int port;
+    @Autowired org.streamagent.domain.security.AgentAcl agentAcl;
     @Autowired ApiAccess access;
     @Autowired AgentConfiguration agents;
     @Autowired ToolRegistry registry;
@@ -136,6 +137,7 @@ class ConcurrentTaskIsolationHttpTest {
     private Client client(int index) {
         String id="isolation-app-"+index;
         access.save(new ApiAccess.Client(id,id,"test",true,0,Set.of(AGENT+"@1"),ApiAccess.SCOPES,32,8,1000,10000000,120),"fixture");
+        AgentAclTestSupport.grant(agentAcl,AGENT,id,"",List.of(TOOL));
         return new Client(id,access.issue(id,new ApiAccess.KeyRequest(ApiAccess.SCOPES,System.currentTimeMillis()+3600000),"fixture").apiKey());
     }
     private HttpResponse<String> request(String method,String path,Client client,String key,Object body,Map<String,String> headers)throws Exception {

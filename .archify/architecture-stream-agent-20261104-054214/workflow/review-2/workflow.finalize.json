@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "workflow",
+  "quality": "showcase",
+  "startedAt": "2026-11-04T13:42:41.820Z",
+  "specification": {
+    "path": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/candidate.json",
+    "sha256": "94d2de13694823bebda2809c0a93ed534b4fd786a3168c6ade26ba9e602c7b40",
+    "bytes": 8147
+  },
+  "artifact": {
+    "path": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/workflow.html"
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "/Users/aias/.nvm/versions/node/v24.22.1/bin/node",
+        "/Volumes/data/.stream-agent-runtime/references/archify/archify/bin/archify.mjs",
+        "deliver",
+        "workflow",
+        "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/candidate.json",
+        "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/workflow.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/Volumes/data/.stream-agent-runtime/worktrees/architecture-evidence",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "658e80e2-6f13-4c5b-96a7-b817e909b31d",
+        "stage": "render",
+        "type": "workflow",
+        "input": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/candidate.json",
+        "output": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/workflow.html",
+        "error": "/nodes/7/sources/1 requests line 439, but src/main/java/org/streamagent/domain/access/ApiTasks.java has 427 lines at revision 8653fb8f8e9cd1e9cb4658aab00d9cfe0fbebbeb.",
+        "diagnostics": [
+          {
+            "code": "repository-evidence/line-out-of-range",
+            "severity": "error",
+            "message": "/nodes/7/sources/1 requests line 439, but src/main/java/org/streamagent/domain/access/ApiTasks.java has 427 lines at revision 8653fb8f8e9cd1e9cb4658aab00d9cfe0fbebbeb.",
+            "subject": {
+              "surface": "repository-evidence",
+              "path": "/nodes/7/sources/1",
+              "diagramType": "workflow",
+              "collection": "nodes",
+              "nodeId": "validate"
+            },
+            "evidence": {
+              "sourcePath": "src/main/java/org/streamagent/domain/access/ApiTasks.java",
+              "requestedLine": 439,
+              "lineCount": 427,
+              "revision": "8653fb8f8e9cd1e9cb4658aab00d9cfe0fbebbeb"
+            },
+            "supportedFixes": [
+              "use a line range that exists at the pinned revision"
+            ]
+          }
+        ],
+        "provenance": "absent",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "repository-evidence/line-out-of-range",
+      "severity": "error",
+      "message": "/nodes/7/sources/1 requests line 439, but src/main/java/org/streamagent/domain/access/ApiTasks.java has 427 lines at revision 8653fb8f8e9cd1e9cb4658aab00d9cfe0fbebbeb.",
+      "subject": {
+        "surface": "repository-evidence",
+        "path": "/nodes/7/sources/1",
+        "diagramType": "workflow",
+        "collection": "nodes",
+        "nodeId": "validate"
+      },
+      "evidence": {
+        "sourcePath": "src/main/java/org/streamagent/domain/access/ApiTasks.java",
+        "requestedLine": 439,
+        "lineCount": 427,
+        "revision": "8653fb8f8e9cd1e9cb4658aab00d9cfe0fbebbeb"
+      },
+      "supportedFixes": [
+        "use a line range that exists at the pinned revision"
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/review-2/workflow.finalize.json",
+    "summaryReceipt": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/review-2/workflow.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-11-04T13:42:42.041Z",
+  "durationMs": 220,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.2.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-11-04T13:42:22.886Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

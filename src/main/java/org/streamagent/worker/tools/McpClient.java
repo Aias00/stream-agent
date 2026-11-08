@@ -1,4 +1,5 @@
 package org.streamagent.worker.tools;
+import org.streamagent.domain.tools.ToolTimeouts;
 import org.streamagent.infrastructure.http.BoundedHttp;
 
 import com.fasterxml.jackson.databind.*;
@@ -16,13 +17,17 @@ public final class McpClient implements AutoCloseable {
     public static final String VERSION="2025-06-18";
     private final URI endpoint;
     private final String token;
+    private final long callTimeoutMs;
     private final ObjectMapper json;
     private final HttpClient http=HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(3)).build();
     private final AtomicLong ids=new AtomicLong();
     private final ReentrantLock initializationLock=new ReentrantLock();
     private volatile String session="",version=VERSION;
     private volatile boolean initialized;
-    public McpClient(String endpoint,String token,ObjectMapper json) {
+    public McpClient(String endpoint,String token,ObjectMapper json) {this(endpoint,token,json,5000);}
+    public McpClient(String endpoint,String token,ObjectMapper json,long callTimeoutMs) {
+        if(callTimeoutMs<100 || callTimeoutMs>ToolTimeouts.MAX_ATTEMPT_MS)throw new IllegalArgumentException("invalid MCP call timeout");
+        this.callTimeoutMs=callTimeoutMs;
         this.endpoint=URI.create(endpoint);this.token=token;this.json=json;
         String host=this.endpoint.getHost();
         if(host==null || this.endpoint.getUserInfo()!=null || this.endpoint.getFragment()!=null || !Set.of("http","https").contains(this.endpoint.getScheme()))throw new IllegalArgumentException("invalid MCP endpoint");
@@ -62,9 +67,9 @@ public final class McpClient implements AutoCloseable {
     }
     public JsonNode call(String name,JsonNode arguments,ToolRegistry.Invocation context)throws Exception {
         context.checkActive();
-        long deadline=Math.min(context.deadlineNanos(),System.nanoTime()+TimeUnit.SECONDS.toNanos(5));initializeUntil(deadline,context::checkActive);
+        long deadline=Math.min(context.deadlineNanos(),System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(callTimeoutMs));initializeUntil(deadline,context::checkActive);
         context.checkActive();
-        var result=rpc("tools/call",Map.of("name",name,"arguments",arguments,"_meta",Map.of("stream-agent/session-id",context.run().sessionId(),"stream-agent/run-id",context.run().id(),"stream-agent/call-id",context.callId(),"stream-agent/tenant-id",context.tenantId(),"stream-agent/user-id",context.userId())),remaining(deadline));
+        var result=rpc("tools/call",Map.of("name",name,"arguments",arguments,"_meta",Map.of("stream-agent/session-id",context.run().sessionId(),"stream-agent/run-id",context.run().id(),"stream-agent/call-id",context.callId(),"stream-agent/tenant-id",context.tenantId(),"stream-agent/user-id",context.userId(),"stream-agent/remaining-ms",Math.max(1,(deadline-System.nanoTime())/1_000_000))),remaining(deadline));
         if(!result.isObject() || !result.path("content").isArray())throw new IllegalStateException("invalid MCP tool result");
         if(result.path("isError").asBoolean(false))throw new IllegalStateException("MCP tool returned an error");
         if(result.has("content")){if(!result.path("content").isArray())throw new IllegalStateException("invalid MCP content");for(var content:result.path("content"))if(!content.path("type").asText().equals("text"))throw new IllegalStateException("unsupported MCP content type");}

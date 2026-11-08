@@ -23,6 +23,8 @@ import static org.streamagent.infrastructure.observability.WorkerObservations.St
 @Component
 @org.streamagent.bootstrap.deployment.EnabledRole("worker")
 public class RunWorker implements org.springframework.context.SmartLifecycle {
+    @org.springframework.beans.factory.annotation.Value("${agent.worker.native-generation-seconds:90}") private int nativeGenerationSeconds=90;
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RunWorker.class);
     private final ModelBudget modelBudget;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private StructuredResultRepair resultRepair;
@@ -300,7 +302,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                         store.fail(run,limited.code().toUpperCase(Locale.ROOT),limited.code()+": shared model capacity rejected or expired; inspect model route limits.");
                     else if(org.streamagent.domain.model.ModelFailure.find(ex)!=null) {
                         var model=org.streamagent.domain.model.ModelFailure.find(ex);
-                        store.fail(run,model.code(),model.code()+": inspect model route health or completion limits; no partial result was accepted.");
+                        store.fail(run,model.code(),model.code()+": the model provider failed; check provider availability, quota and the error code; no partial result was accepted.");
                     }
                     else store.fail(run,ex instanceof org.streamagent.domain.security.TenantGovernance.Limited?"Tenant token quota exceeded; inspect tenant usage and limits.":ex instanceof ModelBudget.Exceeded?"Token budget exceeded; reduce context or adjust model token limits.":ex instanceof org.streamagent.domain.context.ContextBudget.Exceeded?"Context budget exceeded; shorten the input or increase the configured context limit.":ex instanceof org.streamagent.infrastructure.persistence.ToolLedger.UncertainOutcome?"A tool outcome is uncertain. Check tool history before retrying to avoid duplicate external effects.":"Model or tool execution failed or timed out; inspect task history and configuration.");
                 });
@@ -453,13 +455,15 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             if(work.cancelled || closed || !store.active(run))return;
             var selection=org.streamagent.domain.model.ExecutionSelection.current();
             var executionProfile=selection==null?null:selection.profile();
-            int generationSeconds=executionProfile==null?90:executionProfile.generationSeconds();
+            if(nativeGenerationSeconds<1 || nativeGenerationSeconds>3600)throw new IllegalStateException("invalid native generation deadline");
+            int generationSeconds=executionProfile==null?(published==null?nativeGenerationSeconds:90):executionProfile.generationSeconds();
             long at=store.now(),waitingDeadline=store.modelCapacityDeadline(run.id());
             work.generationDeadlineAt=at+TimeUnit.SECONDS.toMillis(generationSeconds);
             if(waitingDeadline>0)work.generationDeadlineAt=Math.min(work.generationDeadlineAt,waitingDeadline);
             long generationDeadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(Math.max(0,work.generationDeadlineAt-at));
             var executionContext=new org.streamagent.domain.execution.ExecutionContext(run.id(),run.sessionId(),run.epoch(),execution.parent(),work.cancellation,generationDeadline,()->{
                 if(work.cancelled || closed || !store.active(run))throw new CancellationException("execution fenced");
+                if(agentAcl!=null)agentAcl.requireAllReads(run.id());
             });
             try(var processorScope=processors==null?null:processors.open(executionContext,processorPlan)) {
                 executionContext.checkActive();
@@ -467,6 +471,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                 var messages=prepareContext(work,preparedText,execution.parent());
                 generationRemaining(generationDeadline);
                 requireRuntime(processorPlan,published);
+                executionContext.checkActive();
                 var conversation=runtime.open(executionContext,messages);
                 var pipeline=new ModelPipeline(models);
                 StringBuilder answer=new StringBuilder();
@@ -476,8 +481,12 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                     // v2 result is the final, no-tool-call turn. Earlier text remains a preview, never JSON input.
                     if(conversation.finalTextMode()==org.streamagent.domain.execution.AgentRuntime.FinalTextMode.LAST_TURN)answer.setLength(0);
                     generationRemaining(generationDeadline);
+                    int turnRetry=0;
+                    while(true) {
+                    var emitted=new java.util.concurrent.atomic.AtomicBoolean();
                     var calls=new java.util.concurrent.atomic.AtomicReference<List<Models.ToolCall>>();
-                    var turnOutput=conversation.next().<String>handle((chunk,sink)->{
+                    var turnOutput=(turnRetry==0?conversation.next():conversation.retryNext()).<String>handle((chunk,sink)->{
+                        if(!chunk.content().isEmpty() || !chunk.calls().isEmpty())emitted.set(true);
                         if(!chunk.calls().isEmpty()) {
                             if(!calls.compareAndSet(null,List.copyOf(chunk.calls())))throw new IllegalStateException("duplicate tool-call completion");
                         }
@@ -492,7 +501,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                         // would incorrectly shorten those independently configured
                         // budgets. The whole pipeline still has this run deadline.
                         .takeUntilOther(reactor.core.publisher.Mono.delay(Duration.ofNanos(generationRemaining(generationDeadline)))
-                            .flatMap(t->reactor.core.publisher.Mono.error(new IllegalStateException("generation deadline"))))
+                            .flatMap(t->reactor.core.publisher.Mono.error(new org.streamagent.domain.model.ModelFailure(org.streamagent.domain.model.ModelFailure.Kind.MODEL_GENERATION_TIMEOUT))))
                         .contextWrite(c->c.put(org.streamagent.worker.model.ModelObservations.Context.class,org.streamagent.worker.model.ModelObservations.context(run,execution.parent(),work.firstOutput)));
                     var turnText=new StringBuilder();
                     // Resource order closes the upstream before JDBC cleanup and preserves
@@ -519,15 +528,24 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                             if(event.getType().equals("text.delta") && work.firstOutput!=null)work.firstOutput.committed();
                             if(event.getType().equals("text.delta"))telemetry.event("worker.text_fragment","persisted");
                         }
+                    }catch(RuntimeException failure) {
+                        if(runtime instanceof NativeAgentRuntime && (published==null || published.protocolVersion()==2) && !emitted.get() && calls.get()==null && turnRetry<modelTurnRetries && retryableModelTurn(failure)) {
+                            executionContext.checkActive();generationRemaining(generationDeadline);
+                            telemetry.event("agent.model.turn.retry","transient_upstream");
+                            Thread.sleep(250L*(1L<<turnRetry++));
+                            executionContext.checkActive();continue;
+                        }
+                        throw failure;
                     }
                     flushSteps(work);
                     generationRemaining(generationDeadline);
                     more=conversation.continueWith(turnText.toString(),calls.get()==null?List.of():calls.get());
-                    generationRemaining(generationDeadline);
+                    generationRemaining(generationDeadline);break;
+                    }
                 }while(more);
                 if(answer.isEmpty())throw new IllegalStateException("empty answer");
                 String finalCandidate=answer.toString();
-                if(resultRepair!=null && runtime instanceof NativeAgentRuntime)finalCandidate=resultRepair.repair(run,executionContext,published,finalCandidate,budget);
+                if(resultRepair!=null && runtime instanceof NativeAgentRuntime)finalCandidate=resultRepair.repair(run,executionContext,published,finalCandidate,budget,conversation.resultContext());
                 final String finalAnswer=finalCandidate;
                 if(processorScope!=null)processorScope.accept(finalAnswer);
                 executionContext.checkActive();
@@ -552,9 +570,17 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
         catch(RuntimeException|Error failure){observationError(observation,failure);throw failure;}
         finally{observationClose(observation);}
     }
+    @org.springframework.beans.factory.annotation.Value("${agent.worker.model-turn-retries:2}") private int modelTurnRetries=2;
+    @jakarta.annotation.PostConstruct void validateModelTurnRetries(){if(modelTurnRetries<0 || modelTurnRetries>3)throw new IllegalArgumentException("invalid model turn retry count");}
+    private static boolean retryableModelTurn(Throwable error) {
+        var failure=org.streamagent.domain.model.ModelFailure.find(error);
+        return failure!=null && error.getSuppressed().length==0 && java.util.Set.of(
+            "MODEL_UPSTREAM_ERROR","MODEL_UPSTREAM_UNAVAILABLE",
+            "MODEL_FIRST_RESPONSE_TIMEOUT","MODEL_IDLE_TIMEOUT").contains(failure.code());
+    }
     private static long generationRemaining(long deadline) {
         long remaining=deadline-System.nanoTime();
-        if(remaining<=0)throw new IllegalStateException("generation deadline");
+        if(remaining<=0)throw new org.streamagent.domain.model.ModelFailure(org.streamagent.domain.model.ModelFailure.Kind.MODEL_GENERATION_TIMEOUT);
         return remaining;
     }
     private void flushSteps(Work work) {

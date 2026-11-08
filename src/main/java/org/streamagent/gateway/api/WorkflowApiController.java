@@ -19,6 +19,8 @@ import java.util.Map;
 @ConditionalOnProperty(name={"agent.api.enabled","agent.api.workflows-enabled"},havingValue="true")
 @RequestMapping("/api/v2/workflows")
 public class WorkflowApiController {
+    @org.springframework.beans.factory.annotation.Autowired private ExecutionTaskEvents eventLog;
+    @org.springframework.beans.factory.annotation.Autowired private ApiEventStreams eventStreams;
     private static final int MAX_BODY_BYTES=65536;
     private static final ObjectMapper JSON=new ObjectMapper(com.fasterxml.jackson.core.JsonFactory.builder()
         .enable(com.fasterxml.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -34,9 +36,10 @@ public class WorkflowApiController {
         var keys=request.getHeaders().get("Idempotency-Key");
         if(keys==null || keys.size()!=1)throw new ApiProblem(400,"INVALID_IDEMPOTENCY_KEY");return keys.getFirst();
     }
-    private JsonNode parse(String body) {
+    private JsonNode parse(String body) {return parse(body,MAX_BODY_BYTES);}
+    private JsonNode parse(String body,int limit) {
         if(body==null || body.isBlank())throw new ApiProblem(400,"INVALID_REQUEST");
-        if(body.length()>MAX_BODY_BYTES || body.getBytes(StandardCharsets.UTF_8).length>MAX_BODY_BYTES)throw new ApiProblem(413,"INPUT_TOO_LARGE");
+        if(body.length()>limit || body.getBytes(StandardCharsets.UTF_8).length>limit)throw new ApiProblem(413,"INPUT_TOO_LARGE");
         try {var value=JSON.readTree(body);if(value==null || !value.isObject())throw new ApiProblem(400,"INVALID_REQUEST");return value;}
         catch(com.fasterxml.jackson.core.JsonProcessingException invalid){throw new ApiProblem(400,"INVALID_REQUEST");}
     }
@@ -47,6 +50,27 @@ public class WorkflowApiController {
             var result=workflows.submit(principal,key,workflows.request(parse(body)),parent);
             return ResponseEntity.accepted().location(URI.create("/api/v2/workflows/"+result.get("id"))).body(result);
         });});
+    }
+    @PostMapping(value="/batches",consumes=MediaType.APPLICATION_JSON_VALUE)
+    public Mono<ResponseEntity<Map<String,Object>>> batch(ServerHttpRequest request,@RequestBody String body) {
+        return Mono.deferContextual(context->{String parent=ApiTaskTracing.parent(request,context);return database.call(()->{
+            var principal=caller(request,"tasks:create");
+            var result=workflows.submit(principal,commandKey(request),workflows.batchRequest(parse(body,1024*1024)),parent);
+            return ResponseEntity.accepted().location(URI.create("/api/v2/workflows/"+result.get("id"))).body(result);
+        });});
+    }
+    @GetMapping(value="/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Mono<ResponseEntity<reactor.core.publisher.Flux<org.springframework.http.codec.ServerSentEvent<Map<String,Object>>>>> events(ServerHttpRequest request,@PathVariable String id,@RequestParam(defaultValue="false")boolean preview,@RequestParam(required=false)String consumer) {
+        return eventStreams.response(eventLog,()->{
+            var principal=caller(request,"tasks:read");var cursors=request.getHeaders().get("Last-Event-ID");
+            if(cursors!=null && cursors.size()!=1)throw new ApiProblem(400,"INVALID_EVENT_CURSOR");
+            return eventLog.open(principal,id,cursors==null?null:cursors.getFirst(),preview,2,consumer);
+        });
+    }
+    @GetMapping("/{id}/consumers/{consumer}") public Mono<Map<String,Object>> consumer(ServerHttpRequest request,@PathVariable String id,@PathVariable String consumer){return database.call(()->eventLog.consumer(caller(request,"tasks:read"),id,consumer,2));}
+    @PostMapping(value="/{id}/consumers/{consumer}/ack",consumes=MediaType.APPLICATION_JSON_VALUE)
+    public Mono<Map<String,Object>> acknowledge(ServerHttpRequest request,@PathVariable String id,@PathVariable String consumer,@RequestBody String body){
+        return database.call(()->{var principal=caller(request,"tasks:read");return eventLog.ack(principal,id,consumer,ApiEventAcknowledgement.eventId(body),2);});
     }
     @GetMapping("/{id}") public Mono<Map<String,Object>> workflow(ServerHttpRequest request,@PathVariable String id){return database.call(()->workflows.view(caller(request,"tasks:read"),id));}
     @GetMapping("/{id}/result") public Mono<Map<String,Object>> result(ServerHttpRequest request,@PathVariable String id){return database.call(()->workflows.result(caller(request,"tasks:read"),id));}

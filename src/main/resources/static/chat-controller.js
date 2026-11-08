@@ -41,7 +41,7 @@ export class ChatController {
       onConversations:conversations => { this._conversations = conversations || [];this._publish(); },
       onAgents:() => this._publish(),
       onError:error => this._report(error),
-      onStatus:status => { this._status = status;this._publish(); },
+      onStatus:status => { this._status = status;if(this._client?.ready)this._errors=Object.freeze(this._errors.filter(error=>!['connection','takeover'].includes(error.recovery)));this._publish(); },
       onDisconnect:() => { this._clearPlayback();this._publish(); },
       onAudio:() => this._pumpPlayback(),
       onEvent:async event => {
@@ -68,7 +68,8 @@ export class ChatController {
   _publicState(state) {
     if (!state) return null;
     // Resume credentials and raw microphone buffers never enter React state.
-    const {credentials,...safe} = state;
+    const {credentials,restore_candidate,...safe} = state;
+    if(restore_candidate?.resume_token)this._resumeSecrets.add(restore_candidate.resume_token);
     if (credentials?.resume_token) this._resumeSecrets.add(credentials.resume_token);
     return Object.freeze({...safe,
       runs:Object.freeze((state.runs || []).map(run => Object.freeze({...run}))),
@@ -135,6 +136,12 @@ export class ChatController {
       conversations,
       switching,
       status:this._status,
+      historyEnabled:Boolean(client?.historyEnabled),
+      historyReadOnly:Boolean(client?.state?.history_read_only),
+      historySyncing:Boolean(client?.historySyncing),
+      historyError:client?.historyError || null,
+      hasMoreConversations:Boolean(client?.historyCursor),
+      hasMoreMessages:Boolean(this._state?.history_before),
       config:this._config,
       errors:this._errors,
       authPrompt:Boolean(this._authentication),
@@ -169,7 +176,10 @@ export class ChatController {
     if (resumeToken) message = message.split(resumeToken).join('[已隐藏凭证]');
     message = message.replace(/Bearer\s+[^\s,;]+/gi,'Bearer [已隐藏凭证]');
     message = message.replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,'[已隐藏凭证]');
-    this._errors = Object.freeze([...this._errors,Object.freeze({id:++this._errorId,message})].slice(-8));
+    const recovery=['connection','takeover'].includes(error?.recovery)?error.recovery:undefined;
+    if(recovery)message='连接暂时中断，正在自动重试；消息已保留';
+    if(recovery && this._errors.some(item=>item.message===message && item.recovery===recovery))return;
+    this._errors = Object.freeze([...this._errors,Object.freeze({id:++this._errorId,message,...(recovery?{recovery}:{})})].slice(-8));
     this._publish();
   }
 
@@ -372,14 +382,19 @@ export class ChatController {
   }
 
   newConversation(agentId) { return this._changeConversation(signal => this._client.newConversation({signal,agentId})); }
+  syncConversations(more=false) { return this._operation(() => this._client.syncConversations({more})); }
+  loadOlderMessages() { return this._operation(() => this._client.loadOlderMessages()); }
   refreshAgents() { return this._operation(() => this._client.loadAgents()); }
   switchConversation(id) {
-    if (id === this._client.state?.credentials?.session_id && !this._switching && !this._client.transitioning) return this._operation(() => {});
+    if (id === this._client.state?.credentials?.session_id && !this._switching && !this._client.transitioning && !this._client.connectionBlocked) return this._operation(() => {});
     return this._changeConversation(() => this._client.switchConversation(id));
   }
   renameConversation(id, title) { return this._operation(() => this._client.renameConversation(id,title)); }
 
-  connect(options = {}) { return this._operation(() => this._client.connect(options)); }
+  connect(options = {}) {
+    if(this._client.historyEnabled && !this._client.channelMode && this._client.connectionBlocked)return this._changeConversation(() => this._client.continueConversation());
+    return this._operation(() => this._client.connect(options));
+  }
   retryPending(options = {}) { return this._operation(() => this._client.retryPending(options)); }
   resolveRejected(text) { return this._operation(() => this._client.resolveRejected(text)); }
   enqueue(type, fields = {}) { return this._operation(() => this._client.enqueue(type,fields)); }
@@ -414,9 +429,9 @@ export class ChatController {
     const cancel = () => request.abort();
     callerSignal?.addEventListener('abort',cancel,{once:true});
     this._detailRequests.add(request);
-    const sessionPath = `/api/sessions/${encodeURIComponent(credentials.session_id)}`;
+    const sessionPath = this._client.channelMode?`/api/account/conversations/${encodeURIComponent(credentials.session_id)}`:`/api/sessions/${encodeURIComponent(credentials.session_id)}`;
     const runPath = `${sessionPath}/runs/${encodeURIComponent(runId)}`;
-    const headers = {Authorization:`Bearer ${credentials.resume_token}`,'X-Client-Stream':credentials.client_stream_id};
+    const headers = this._client.channelMode?{Authorization:'Bearer '+this._client.identityToken}:{Authorization:`Bearer ${credentials.resume_token}`,'X-Client-Stream':credentials.client_stream_id};
     const failure = status => status === 401 ? '会话凭证已失效，请重新连接或登录后查看详情' :
       status === 403 ? '当前身份无权查看此项任务详情' :
       status === 404 ? '此项任务详情暂不可用，可能尚未生成或服务未提供此接口' :
@@ -545,11 +560,11 @@ export class ChatController {
     // Audio may already have been discarded before a replacement command is
     // accepted. A running server task must remain explicitly interruptible.
     const generation = client.state?.runs.findLast(run => run.status === 'RUNNING' && (sendCommand || !this._cancelled.has(run.id)))?.id;
-    if (generation) ids.add(generation);
+    if (generation && (sendCommand || !client.channelMode)) ids.add(generation);
     this._clearPlayback();
     for (const id of ids) {
       this._assertSession(epoch);
-      this._cancelled.add(id);
+      if(sendCommand || !client.channelMode)this._cancelled.add(id);
       await client.discardAudio(id);
       this._assertSession(epoch);
       if (sendCommand && client.state.runs.find(run => run.id === id)?.status === 'RUNNING') await client.enqueue('interrupt',{generation_id:id});
@@ -612,7 +627,7 @@ export class ChatController {
     try {
       if (this._config.server_tts) await this._enablePlayback();
       this._assertSession(epoch);
-      await this._interrupt(true);
+      await this._interrupt(!this._client.channelMode || Boolean(this._client.state?.runs.some(run=>run.status==='RUNNING' && run.source_channel===this._client.channelId && run.source_device===this._client.channelDeviceId)));
       this._assertSession(epoch);
       stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
       this._assertSession(epoch);

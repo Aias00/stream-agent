@@ -22,6 +22,35 @@ class StructuredResultRepairTest {
         public Mono<String> transcribe(byte[] bytes){throw new AssertionError("no ASR");}
         public Flux<byte[]> synthesize(String text){throw new AssertionError("no TTS");}
     }
+    @Test void wrappedValidObjectNormalizesWithoutModelAndRetainsOriginal()throws Exception {
+        try(var f=new ApiPlatformTest.Fixture("h2")) {
+            f.client("alpha");var caller=f.access.authenticate(f.key("alpha").apiKey(),"tasks:create");String task=(String)f.tasks.submit(caller,"wrapped",f.request()).get("id");
+            String id=f.base.db.queryForObject("SELECT run_id FROM agent_api_task WHERE task_id=?",String.class,task);var run=f.base.store.claim(id,"worker",60000);var model=new Model();
+            var repair=new StructuredResultRepair(f.base.db,f.base.store,model,ApiPlatformTest.JSON,mock(ExecutionTelemetry.class),"alpha",1,30);
+            var context=new ExecutionContext(run.id(),run.sessionId(),run.epoch(),"",new ExecutionCancellation(),System.nanoTime()+30_000_000_000L,()->assertTrue(f.base.store.active(run)));
+            String original="Visible explanation\n```json\n{\"answer\":\"ok\"}\n```";
+            assertEquals("{\"answer\":\"ok\"}",repair.repair(run,context,f.access.published(run.sessionId()),original,null));
+            assertEquals(0,model.calls.get());assertEquals(original,f.base.db.queryForObject("SELECT candidate_text FROM agent_result_original",String.class));
+        }
+    }
+    @Test void resultOnlyFinalizationUsesExistingContextOnceWithoutTools()throws Exception {
+        try(var f=new ApiPlatformTest.Fixture("h2")) {
+            f.client("alpha");var caller=f.access.authenticate(f.key("alpha").apiKey(),"tasks:create");String task=(String)f.tasks.submit(caller,"finalize",f.request()).get("id");
+            String id=f.base.db.queryForObject("SELECT run_id FROM agent_api_task WHERE task_id=?",String.class,task);var run=f.base.store.claim(id,"worker",60000);
+            var model=mock(Models.class);when(model.chat(anyList(),anyList())).thenAnswer(invocation->{
+                List<Models.Message> messages=invocation.getArgument(0);List<Models.ToolSpec> tools=invocation.getArgument(1);
+                assertTrue(tools.isEmpty());assertEquals("verified evidence",messages.getFirst().content());assertTrue(messages.getLast().content().contains("Preserve uncertainty"));
+                return Flux.just(new Models.ChatChunk("{\"answer\":\"ok\"}",List.of()));
+            });
+            var budget=mock(ModelBudget.Scope.class);when(budget.turn()).thenReturn(mock(ModelBudget.Scope.Turn.class));
+            var repair=new StructuredResultRepair(f.base.db,f.base.store,model,ApiPlatformTest.JSON,mock(ExecutionTelemetry.class),"alpha",1,30);
+            var context=new ExecutionContext(run.id(),run.sessionId(),run.epoch(),"",new ExecutionCancellation(),System.nanoTime()+30_000_000_000L,()->assertTrue(f.base.store.active(run)));
+            var history=List.of(new Models.Message("system","verified evidence"));String original="Plain final assessment";
+            assertEquals("{\"answer\":\"ok\"}",repair.repair(run,context,f.access.published(run.sessionId()),original,budget,history));
+            assertEquals("FINALIZE",f.base.db.queryForObject("SELECT mode FROM agent_result_repair",String.class));
+            assertEquals(original,repair.repair(run,context,f.access.published(run.sessionId()),original,budget,history));verify(model,times(1)).chat(anyList(),anyList());
+        }
+    }
     @Test void malformedSyntaxNormalizesWithoutModelOrRepeatingBusinessAndOriginalIsImmutable()throws Exception {
         try(var f=new ApiPlatformTest.Fixture("h2")) {
             f.client("alpha");var caller=f.access.authenticate(f.key("alpha").apiKey(),"tasks:create");String task=(String)f.tasks.submit(caller,"repair",f.request()).get("id");

@@ -146,6 +146,16 @@ class SchedulerTest(unittest.TestCase):
         self.assertFalse(failed["ok"])
         self.assertEqual(90, failed["retry_after"])
 
+    def test_isolated_item_errors_keep_scheduler_polling_and_visible_counts(self):
+        script='import json; print(json.dumps([{"state":"OPERATOR_REQUIRED","isolated":True,"error":"PRIVATE"},{"state":"RUNNING"}])); raise SystemExit(2)'
+        result=m.run_child([sys.executable,'-c',script],threading.Event(),5)
+        self.assertTrue(result['ok']);self.assertEqual('ITEMS_REQUIRE_ATTENTION',result['code'])
+        self.assertNotIn('PRIVATE',json.dumps(result))
+        with tempfile.TemporaryDirectory() as directory,contextlib.closing(m.Schedule(Path(directory)/'db')) as schedule:
+            self.assertEqual(130,schedule.finish('process',30,result,100))
+            row=schedule.db.execute('SELECT * FROM jobs').fetchone()
+            self.assertEqual(0,row['failures']);self.assertEqual('ITEMS_REQUIRE_ATTENTION',row['last_outcome'])
+
 
 if __name__ == "__main__":
     unittest.main()

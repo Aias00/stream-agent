@@ -46,8 +46,9 @@ public class AgentTools {
         private final int maxCalls,maxContextCharacters;
         private final long deadline;
         private final boolean agentTask;
-        private int round,ordinal;
+        private int round,ordinal,rejectedBatches;
         private boolean finalizing;
+        private final ReadOnlyProgress progress=new ReadOnlyProgress();
         Conversation(DurableStore.Run run,List<Models.Message> original,String traceParent,ExecutionCancellation cancelled,long generationDeadlineNanos) {
             this.run=run;this.traceParent=traceParent;this.cancelled=cancelled;
             agentTask=registry.agentTask(run.sessionId());
@@ -66,11 +67,13 @@ public class AgentTools {
             if(nanos<=0)throw new IllegalStateException("tool budget expired");
             return Duration.ofNanos(nanos);
         }
-        public reactor.core.publisher.Flux<Models.ChatChunk> next() {
+        public reactor.core.publisher.Flux<Models.ChatChunk> next(){return next(false);}
+        public reactor.core.publisher.Flux<Models.ChatChunk> retryNext(){return next(true);}
+        private reactor.core.publisher.Flux<Models.ChatChunk> next(boolean retry) {
             checkActive();
             if(!specs.isEmpty()) {
-                if(!finalizing){if(round>=settings.maxRounds())finishTools();else round++;}
-                ContextBudget.requireConversation(store.json(messages),maxContextCharacters);
+                if(!finalizing && !retry){if(round>=settings.maxRounds())finishTools();else round++;}
+                requireWindow();
             }
             var firstTimeout=specs.isEmpty()||finalizing?null:remaining();
             var stream=specs.isEmpty()||finalizing?models.chat(List.copyOf(messages)).map(text->new Models.ChatChunk(text,List.of())):models.chat(List.copyOf(messages),specs);
@@ -89,24 +92,41 @@ public class AgentTools {
                 .doFinally(signal->{if(signal==reactor.core.publisher.SignalType.CANCEL)span.cancelled();span.close();});
         }
         private void finishTools() {
-            if(finalizing)return;finalizing=true;
-            messages.add(new Models.Message("system","Tool iteration/call budget reached. No further tool calls are permitted. Return the best final response using only verified progress so far, clearly state incomplete work and do not invent success. Preserve the required result schema; do not claim unperformed actions."));
+            finishTools("Tool iteration/call budget reached.");
         }
+        private void finishTools(String reason) {
+            if(finalizing)return;finalizing=true;
+            messages.add(new Models.Message("system",reason+" No further tool calls are permitted. Return the best final response using only verified progress so far, clearly state incomplete work and do not invent success. Preserve the required result schema; do not claim unperformed actions."));
+        }
+        private void requireWindow(){if(agentTask && available.values().stream().noneMatch(ToolRegistry.Definition::writes))ToolConversationWindow.fit(messages,maxContextCharacters,store::json);else ContextBudget.requireConversation(store.json(messages),maxContextCharacters);}
+        public List<Models.Message> resultContext(){checkActive();requireWindow();return List.copyOf(messages);}
         public boolean continueWith(String content,List<Models.ToolCall> calls) {
             checkActive();if(calls.isEmpty())return false;
             if(!finalizing && System.nanoTime()>=deadline){finishTools();return true;}
             if(finalizing)throw new IllegalStateException("final answer attempted another tool call");
             if(ordinal+calls.size()>maxCalls){finishTools();return true;}
-            if(specs.isEmpty() || calls.size()>4 || ordinal+calls.size()>maxCalls)throw new IllegalStateException("tool call budget exceeded");
+            if(specs.isEmpty() || ordinal+calls.size()>maxCalls)throw new IllegalStateException("tool call budget exceeded");
+            if(calls.size()>4){
+                telemetry.event("agent.tool.batch","rejected");
+                if(++rejectedBatches>=3 || calls.stream().mapToInt(c->c.function().arguments().length()).sum()>8000){finishTools("Tool proposal batches exceeded execution capacity. No tools from the rejected batch were executed; report verified progress and remaining uncertainty.");return true;}
+                messages.add(new Models.Message("assistant",content,calls,null));
+                for(var call:calls)messages.add(new Models.Message("tool","{\"ok\":false,\"error\":\"TOOL_BATCH_LIMIT\",\"max_calls_per_turn\":4,\"executed\":false,\"instruction\":\"Retry with one necessary tool call at a time.\"}",null,call.id()));
+                requireWindow();return true;
+            }
+            rejectedBatches=0;
+            if(agentTask && available.values().stream().noneMatch(ToolRegistry.Definition::writes) && progress.stalled(calls)){
+                finishTools("Repeated read-only requests are adding no new evidence. Consolidate verified findings now; state uncertainty if coverage or analysis is incomplete.");return true;
+            }
             for(var call:calls)if(!identifiers.add(call.id()))throw new IllegalStateException("duplicate model tool-call id");
             messages.add(new Models.Message("assistant",content,calls,null));
-            ContextBudget.requireConversation(store.json(messages),maxContextCharacters);
+            requireWindow();
             store.step(run,"TOOLS","RUNNING");
             for(var call:calls) {
                 checkActive();remaining();
                 String result=engine.execute(run,call,++ordinal,available,deadline,traceParent);
                 messages.add(new Models.Message("tool",result,null,call.id()));
-                ContextBudget.requireConversation(store.json(messages),maxContextCharacters);
+                if(agentTask && available.values().stream().noneMatch(ToolRegistry.Definition::writes))progress.observe(call.function().name(),result,messages);
+                requireWindow();
             }
             store.step(run,"TOOLS","COMPLETED");return true;
         }

@@ -127,13 +127,14 @@ public class SharedKnowledge {
         if(!allowed.containsAll(used))throw SessionSecurity.denied();
     }
     /** Ranking and recording exactly the selected shared sources happen under the same tenant/Session locks. */
-    public List<Retriever.Hit> retrieve(String session,Function<List<Chunk>,List<Retriever.Hit>> rank) {
+    public List<Retriever.Hit> retrieve(String session,Function<List<Chunk>,List<Retriever.Hit>> rank) {return retrieve(session,id->true,rank);}
+    public List<Retriever.Hit> retrieve(String session,java.util.function.Predicate<String> libraryAccess,Function<List<Chunk>,List<Retriever.Hit>> rank) {
         if(!security.enabled())return rank.apply(List.of());
         return governance.session(session,()->store.sessionTransaction(session,()->{
             var identity=security.identity(session);
             if(!identity.permissions().contains("knowledge:read"))return rank.apply(List.of());
             String agent=db.queryForObject("SELECT agent_id FROM agent_session WHERE session_id=?",String.class,session);
-            var allowed=readableLibraries(identity,agent);
+            var allowed=readableLibraries(identity,agent).stream().filter(libraryAccess).collect(java.util.stream.Collectors.toSet());
             if(allowed.isEmpty())return rank.apply(List.of());
             var parameters=new ArrayList<Object>();parameters.add(identity.tenant());parameters.addAll(new TreeSet<>(allowed));parameters.add(MAX_CHUNKS);
             var chunks=db.query("SELECT c.library_id,c.chunk_id,c.document_id,d.title,d.source,c.body,c.term_frequencies,c.token_count FROM agent_shared_chunk c JOIN agent_shared_document d ON d.tenant_id=c.tenant_id AND d.library_id=c.library_id AND d.document_id=c.document_id WHERE c.tenant_id=? AND c.library_id IN ("+String.join(",",Collections.nCopies(allowed.size(),"?"))+") ORDER BY c.chunk_id LIMIT ?",(r,i)->{

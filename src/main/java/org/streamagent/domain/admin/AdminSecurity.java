@@ -33,7 +33,8 @@ public class AdminSecurity {
     private final TransactionTemplate tx;
     private final AdminAudit audit;
     private final boolean enabled,secure;
-    private final String key,publicOrigin,fingerprint;
+    private final String key,publicOrigin;
+    private String fingerprint,consolePassword="";
     private long globalAt;private int globalCount;
     public AdminSecurity(JdbcTemplate db,TransactionTemplate tx,AdminAudit audit,
         @Value("${agent.admin.console-enabled:false}")boolean enabled,@Value("${agent.admin.key:}")String key,
@@ -47,10 +48,17 @@ public class AdminSecurity {
         this.publicOrigin=publicOrigin==null || publicOrigin.isBlank()?"":origin(publicOrigin);
         fingerprint=hash("admin-key:"+(key==null?"":key));
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    public void configurePassword(@Value("${agent.admin.console-password:}") String password) {
+        if(password==null || password.isEmpty())return;
+        if(password.length()<12 || password.length()>128)throw new IllegalArgumentException("admin console password must contain 12–128 characters");
+        consolePassword=password;
+        fingerprint=hash("admin-console-password:"+hash(password)+":"+key);
+    }
     public void available(){if(!enabled)throw new Rejected(HttpStatus.NOT_FOUND,"admin_console_disabled");}
     public Login login(ServerHttpRequest request,String supplied) {
         available();requireOrigin(request);requireSecureTransport(request);consumeAttempt(request);
-        if(supplied==null || supplied.length()>4096 || !MessageDigest.isEqual(key.getBytes(StandardCharsets.UTF_8),supplied.getBytes(StandardCharsets.UTF_8)))throw new Rejected(HttpStatus.UNAUTHORIZED,"invalid_admin_key");
+        if(supplied==null || supplied.length()>4096 || !MessageDigest.isEqual((consolePassword.isEmpty()?key:consolePassword).getBytes(StandardCharsets.UTF_8),supplied.getBytes(StandardCharsets.UTF_8)))throw new Rejected(HttpStatus.UNAUTHORIZED,consolePassword.isEmpty()?"invalid_admin_key":"invalid_admin_password");
         String raw=random(),csrf=csrf(raw),actor="admin:"+fingerprint.substring(0,16);long now=System.currentTimeMillis(),expires=now+TTL;
         return tx.execute(status->{
             db.update("DELETE FROM agent_admin_session WHERE expires_at<=? OR key_fingerprint<>?",now,fingerprint);

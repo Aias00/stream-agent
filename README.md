@@ -42,6 +42,7 @@
 
 | 能力 | 能获得什么 |
 |---|---|
+| **账号级历史同步** | 同账号跨设备、多 Channel 同步聊天；连接、确认和播放独立，选择会话即可发送，保留本机待确认消息。[接口与边界](docs/account-history.md) |
 | **应用多轮与语音** | 独立对话能力、应用身份下的持久 Session、显式 ASR/TTS、SSE/双向 WS；[接入指南](docs/application-conversations.md)与[流式 ASR/业务回执/用户记忆/预约](docs/conversation-extensions.md)，默认关闭 |
 | **三种执行方式** | 单 Agent 快速响应、固定工作流、受约束动态多 Agent；支持条件、静态子流程与持久人工输入 |
 | **可靠执行与交付** | SQL 持久任务、租约与执行隔离、取消、恢复、SSE / WebSocket 重放及可选业务 ACK |
@@ -112,7 +113,7 @@ AGENT_MODELS_CHAT_MODEL=your-model
 |---|---|
 | 整体能力、架构图与实现边界 | [中台总览](docs/platform-capabilities.md) · [架构详解](docs/architecture.md) |
 | 业务接入与协议 | [应用 API](docs/application-api.md) · [SDK](sdk/README.md) · [OpenAPI](docs/api/openapi.json) |
-| Agent、工作流、多 Agent 与扩展 | [执行模式](docs/executions.md) · [定义治理](docs/execution-governance.md) · [扩展点](docs/framework-architecture-direction.md) |
+| Agent、工作流、多 Agent 与扩展 | [执行模式](docs/executions.md) · [定义治理](docs/execution-governance.md) · [工具管理](docs/agent-tool-management.md) · [扩展点](docs/framework-architecture-direction.md) |
 | 知识、资料与源码证据 | [应用 RAG](docs/application-rag.md) · [上下文资源](docs/context-resources.md) · [版本化资源](docs/versioned-resources.md) |
 | 安全、并发与故障恢复 | [身份与租户](docs/security-tenancy.md) · [高并发](docs/high-concurrency.md) · [恢复边界](docs/task-recovery.md) |
 | 后台、观测与部署 | [管理后台](docs/admin-console.md) · [Langfuse](docs/langfuse.md) · [指标](docs/observability.md) · [分布式部署](docs/distributed-deployment.md) |

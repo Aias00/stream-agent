@@ -37,3 +37,7 @@ The explicit sync command creates an npm tarball and `manifest.json` containing 
 会话增强接口（流式输入记录、业务操作、用户 Memory、预约/投递 ACK）由 `conversationRequest` 提供受限路径传输；不扩大旧 Task 请求入口。详见仓库 `docs/conversation-extensions.md`。音频 WebSocket 状态机与供应商桥接需要接入方实现。
 
 已识别完成的输入可 POST `/api/v1/conversations/{id}/inputs/{input}/submit`，携带原 audio.end 的 Idempotency-Key，不重新发送音频。TS 提供 `submitConversationInput`。完成事件中的 `output_text_included=false` 表示从同源 `result_ref` 获取完整回答；按实际正文大小配置有界 HTTP 响应预算，不把元数据事件当截断的回答。
+
+Read-only execution evidence: `await client.getExecution(binding, identity)`. The response binds task and capability identifiers and reports durable server timing, execution epochs, bounded step/call details and all-recorded-call usage. Null client TTFT or business delivery fields mean unmeasured, not zero. This query does not resume tasks or refresh provider usage.
+
+公共容量：`await client.capacity(identity)` 校验 `/api/v1/capacity` 快照；它不是执行预留。HTTP 错误上的 `reason`、`retryable`、`retryAfterMs` 是脱敏反馈，长等待由宿主调度。SDK 尊重服务端 `retryable=false`，不会对存储限额等所有 429 一概自动重试；短暂重试仍受原最大尝试数与总超时限制，并使用原幂等请求。

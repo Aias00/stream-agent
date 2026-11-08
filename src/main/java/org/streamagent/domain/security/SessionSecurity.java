@@ -21,7 +21,9 @@ public class SessionSecurity {
         public Identity withPermissions(Set<String> value){return new Identity(tenant,user,Set.copyOf(value),profile,expiresAt,loginSession);}
     }
     private record StoredIdentity(Identity identity,String agent){}
-    private record RunPermissions(String session,Set<String> permissions){}
+    private record RunPermissions(String session,Set<String> permissions,Identity identity){}
+    private record AccountCaller(String session,Identity identity){}
+    private static final ThreadLocal<AccountCaller> ACCOUNT_CALLER=new ThreadLocal<>();
     private static final ThreadLocal<RunPermissions> CURRENT_RUN=new ThreadLocal<>();
     private final boolean enabled;
     private final NimbusJwtDecoder decoder;
@@ -112,6 +114,12 @@ public class SessionSecurity {
         var identity=verify(bearer);if(!enabled)return identity;checkBlocked(identity);
         return effective(identity,null);
     }
+    /** Interactive account APIs must never accept an application's delegated service identity. */
+    public Identity accountIdentity(String bearer) {
+        if(!enabled)throw denied();var identity=currentIdentity(bearer);var access=api();
+        if(access!=null && access.serviceIdentity(identity))throw denied();
+        if(!identity.permissions().contains("runs:read"))throw denied();return identity;
+    }
     private Identity effective(Identity identity,String agent) {
         var access=api();if(access!=null && access.serviceIdentity(identity)){access.requireServiceAgent(identity,agent);return identity;}
         var org=organizations==null?null:organizations.getIfAvailable();
@@ -127,7 +135,9 @@ public class SessionSecurity {
     public PermissionScope openRunPermissions(DurableStore.Run run) {
         if(!enabled)return new PermissionScope(false);
         if(CURRENT_RUN.get()!=null)throw new IllegalStateException("nested run permission scope");
-        String body=db.queryForObject("SELECT caller_permissions_json FROM agent_run WHERE run_id=? AND session_id=?",String.class,run.id(),run.sessionId());
+        var frozen=db.queryForMap("SELECT caller_permissions_json,caller_identity_json FROM agent_run WHERE run_id=? AND session_id=?",run.id(),run.sessionId());
+        String body=(String)frozen.get("caller_permissions_json");Identity runIdentity=null;
+        try{if(frozen.get("caller_identity_json")!=null)runIdentity=json.readValue((String)frozen.get("caller_identity_json"),Identity.class);}catch(java.io.IOException invalid){throw new IllegalStateException("invalid run identity snapshot",invalid);}
         Set<String> permissions;
         try {
             if(body==null)permissions=identity(run.sessionId()).permissions();
@@ -137,12 +147,18 @@ public class SessionSecurity {
                 permissions=Set.copyOf(Arrays.asList(values));
             }
         }catch(java.io.IOException ex){throw new IllegalStateException("invalid stored run permissions",ex);}
-        CURRENT_RUN.set(new RunPermissions(run.sessionId(),permissions));return new PermissionScope(true);
+        CURRENT_RUN.set(new RunPermissions(run.sessionId(),permissions,runIdentity));return new PermissionScope(true);
     }
     public static final class PermissionScope implements AutoCloseable {
         private final boolean active;private boolean closed;
         PermissionScope(boolean active){this.active=active;}
         @Override public void close(){if(!closed){closed=true;if(active)CURRENT_RUN.remove();}}
+    }
+    public interface CallerScope extends AutoCloseable {void close();}
+    public CallerScope openAccountCaller(String session,Identity identity) {
+        if(ACCOUNT_CALLER.get()!=null)throw new IllegalStateException("nested account caller scope");
+        requireCaller(session,identity,null,true);ACCOUNT_CALLER.set(new AccountCaller(session,identity));
+        return ACCOUNT_CALLER::remove;
     }
     public Identity verify(String bearer) {
         if(!enabled)return new Identity("","",Set.of(),Map.of(),0);
@@ -210,8 +226,11 @@ public class SessionSecurity {
             try {var identity=json.readValue(r.getString(3),Identity.class);if(!identity.tenant().equals(r.getString(1)) || !identity.user().equals(r.getString(2)) || identity.expiresAt()!=r.getLong(4) || !Objects.equals(identity.loginSession(),r.getString(6)))throw denied();return new StoredIdentity(identity,r.getString(5));}
             catch(Exception ex){throw denied();}
         },session);
-        if(rows.isEmpty() || expired(rows.getFirst().identity()))throw denied();
-        var identity=rows.getFirst().identity();
+        if(rows.isEmpty())throw denied();
+        var identity=rows.getFirst().identity();var run=CURRENT_RUN.get();var caller=ACCOUNT_CALLER.get();
+        Identity selected=caller!=null && caller.session().equals(session)?caller.identity():run!=null && run.session().equals(session)?run.identity():null;
+        if(selected!=null){if(!selected.tenant().equals(identity.tenant()) || !selected.user().equals(identity.user()) || db.queryForObject("SELECT identity_expires_at FROM agent_session WHERE session_id=?",Long.class,session)<0)throw denied();identity=selected;}
+        if(expired(identity))throw denied();
         checkBlocked(identity);
         var access=api();
         Identity effective;
@@ -221,7 +240,6 @@ public class SessionSecurity {
             access.requireServiceSession(session,identity,rows.getFirst().agent());
             effective=identity;
         }else effective=effective(identity,rows.getFirst().agent());
-        var run=CURRENT_RUN.get();
         if(run!=null && run.session().equals(session)) {
             var capped=new HashSet<>(effective.permissions());capped.retainAll(run.permissions());
             effective=effective.withPermissions(capped);

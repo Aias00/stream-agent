@@ -1,0 +1,60 @@
+{
+  "tools": [
+    {
+      "name": "github_review_submit",
+      "version": "1",
+      "operations": [
+        "COMMENT",
+        "APPROVE",
+        "REQUEST_CHANGES"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "repository",
+          "number",
+          "commit_id",
+          "event",
+          "body"
+        ],
+        "properties": {
+          "repository": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "commit_id": {
+            "type": "string",
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"
+          },
+          "event": {
+            "type": "string",
+            "enum": [
+              "COMMENT",
+              "APPROVE",
+              "REQUEST_CHANGES"
+            ]
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "authorization": {
+        "resourceField": "repository",
+        "resourcePrefix": "github:repository:",
+        "operationField": "event",
+        "actions": {
+          "COMMENT": "pull_request:comment",
+          "APPROVE": "pull_request:approve",
+          "REQUEST_CHANGES": "pull_request:request_changes"
+        }
+      }
+    }
+  ]
+}

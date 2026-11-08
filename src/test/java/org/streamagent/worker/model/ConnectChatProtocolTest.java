@@ -254,12 +254,12 @@ class ConnectChatProtocolTest {
             "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"lookup\",\"args\":{}},\"thoughtSignature\":\"opaque\"}]}}]}")));
     }
 
-    @Test void invalidSourceIndicesAndFifthToolAreRejectedBeforeConverterStateGrowth() {
+    @Test void invalidSourceIndicesAndSeventeenthToolAreRejectedBeforeConverterStateGrowth() {
         assertThrows(IllegalStateException.class, () -> decoder("openai-responses").accept(event("response.output_item.added",
             "\"output_index\":999999,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"content\":[]}")));
         assertThrows(IllegalStateException.class, () -> decoder("gemini").accept(data("{\"candidates\":[{\"index\":1,\"content\":{\"parts\":[]}}]}")));
         var gemini = decoder("gemini");
-        for (int i = 0; i < 4; i++) gemini.accept(data("{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"lookup\",\"args\":{}}}]}}]}"));
+        for (int i = 0; i < 16; i++) gemini.accept(data("{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"lookup\",\"args\":{}}}]}}]}"));
         assertThrows(IllegalStateException.class, () -> gemini.accept(data("{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"lookup\",\"args\":{}}}]}}]}")));
     }
 

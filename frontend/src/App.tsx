@@ -118,6 +118,16 @@ async function copyText(text: string) {
   }
 }
 
+function DownloadReply({ text }: { text: string }) {
+  return <button type="button" className="text-action" aria-label="下载回复 Markdown" onClick={() => {
+    const url = URL.createObjectURL(new Blob([text], {type: "text/markdown;charset=utf-8"}));
+    const link = document.createElement("a");
+    link.href = url; link.download = "agent-response.md";
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }}>下载 Markdown</button>;
+}
+
 function CopyReply({ text }: { text: string }) {
   const [result, setResult] = useState("");
   useEffect(() => {
@@ -228,6 +238,7 @@ function AssistantMessage() {
         )}
         <div className="message-actions">
           {text && <CopyReply text={text} />}
+          {text && run.status === "COMPLETED" && <DownloadReply text={text} />}
           {retryable.has(run.status) && (
             <button
               className="text-action retry-action"
@@ -362,7 +373,9 @@ function Sidebar({
           <section className="saved-conversations" aria-labelledby="conversations-label">
             <div className="sidebar-section-label" id="conversations-label">
               我的对话 <span>{snapshot.conversations.length}</span>
+              {snapshot.historyEnabled && <button type="button" disabled={snapshot.historySyncing || busy} onClick={() => controller.syncConversations().catch(ignoreReportedError)}>{snapshot.historySyncing ? '同步中…' : '同步历史'}</button>}
             </div>
+            {snapshot.historyError && <p role="status">{snapshot.historyError}</p>}
             <nav className="conversation-list" aria-label="保存的对话">
               {snapshot.conversations.map((conversation) => {
                 const generating = conversation.status === "RUNNING" || conversation.status === "CREATED";
@@ -373,7 +386,7 @@ function Sidebar({
                       data-conversation-id={conversation.id}
                       aria-pressed={conversation.active}
                       disabled={busy}
-                      title={conversation.title}
+                      title={snapshot.historyEnabled ? `${conversation.title} · 查看历史不会影响另一台设备` : conversation.title}
                       onClick={() => {
                         close();
                         controller.switchConversation(conversation.id).catch(ignoreReportedError);
@@ -417,6 +430,7 @@ function Sidebar({
                 );
               })}
             </nav>
+            {snapshot.historyEnabled && snapshot.hasMoreConversations && <button type="button" disabled={snapshot.historySyncing || busy} onClick={() => controller.syncConversations(true).catch(ignoreReportedError)}>加载更多对话</button>}
           </section>
           <section className="current-tasks" aria-labelledby="tasks-label">
             <div className="sidebar-section-label" id="tasks-label">
@@ -983,6 +997,7 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
                 </span>
                 <span className="conversation-type">文字对话</span>
               </div>
+              {snapshot.historyEnabled && snapshot.hasMoreMessages && <button type="button" disabled={snapshot.switching} onClick={() => controller.loadOlderMessages().catch(ignoreReportedError)}>加载更早消息</button>}
               <ThreadPrimitive.Viewport
                 id="log"
                 className={`conversation-viewport${runs.length ? "" : " is-empty"}`}
@@ -1022,7 +1037,7 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
                     }
                   >
                     <RotateCcw size={14} />
-                    重新连接或登录
+                    {snapshot.config.account_channels ? "重试连接" : snapshot.historyEnabled ? "在此设备继续" : "重新连接或登录"}
                   </button>
                 )}
                 <button
@@ -1072,7 +1087,7 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
                         ? "准备好，一起向前"
                         : snapshot.authPrompt
                           ? "验证身份后即可开始"
-                          : "消息会先保存在本机"}
+                          : snapshot.config.account_channels ? "多设备已同步，可直接发送" : "消息会先保存在本机"}
                     </span>
                     <div>
                       <span className="character-count">

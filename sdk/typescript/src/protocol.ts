@@ -1,11 +1,11 @@
 export type ErrorCode = 'INVALID_CONFIGURATION' | 'INVALID_IDENTITY' | 'INVALID_REQUEST'
   | 'INVALID_CONVERSATION' | 'INVALID_CONVERSATION_TURN' | 'INVALID_TASK' | 'INVALID_RESULT' | 'INVALID_EVENT' | 'INVALID_CURSOR'
-  | 'HTTP_ERROR' | 'TRANSPORT_INTERRUPTED' | 'RESPONSE_TOO_LARGE' | 'INVALID_JSON'
+  | 'INVALID_RESPONSE' | 'HTTP_ERROR' | 'TRANSPORT_INTERRUPTED' | 'RESPONSE_TOO_LARGE' | 'INVALID_JSON'
   | 'HISTORY_UNAVAILABLE' | 'STREAM_INTERRUPTED' | 'STREAM_LIMIT' | 'FRAME_TOO_LARGE'
   | 'INVALID_UTF8' | 'OBSERVATION_CANCELLED' | 'TIMEOUT' | 'INVALID_STATE' | 'INVALID_COMMIT';
 /** No response body, request URL, credential, cause or upstream message is attached. */
 export class StreamAgentError extends Error {
-  constructor(readonly code: ErrorCode, readonly retryable = false, readonly status?: number) {
+  constructor(readonly code: ErrorCode, readonly retryable = false, readonly status?: number, readonly retryAfterMs?: number, readonly reason?: string) {
     super(`Stream Agent: ${code}${status === undefined ? '' : ` (HTTP ${status})`}`);
     this.name = 'StreamAgentError';
   }

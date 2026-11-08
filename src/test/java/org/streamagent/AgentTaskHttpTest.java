@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
     "agent.tools.enabled=true","agent.tools.allowed=nutrition_lookup,faq_lookup,clock_now,math_calculate,memory_search","agent.tools.max-rounds=3",
     "spring.datasource.url=jdbc:h2:mem:agent-task-http;MODE=MySQL;DB_CLOSE_DELAY=-1"})
 class AgentTaskHttpTest {
+    @Autowired org.streamagent.domain.security.AgentAcl agentAcl;
     static final ObjectMapper JSON=new ObjectMapper();
     static final List<String> calls=new CopyOnWriteArrayList<>();
     static final reactor.netty.DisposableServer upstream=reactor.netty.http.server.HttpServer.create().host("127.0.0.1").port(0)
@@ -73,6 +74,7 @@ class AgentTaskHttpTest {
         assertEquals(200,publication.statusCode(),publication.body());
         assertEquals(policy.tools().getFirst().contractHash(),JSON.readTree(publication.body()).path("agentTaskPolicy").path("tools").get(0).path("contractHash").asText());
         access.save(new ApiAccess.Client(name,name,"test",true,0,Set.of(name+"@1"),ApiAccess.SCOPES,16,4,1000,1000000,120),"test");
+        AgentAclTestSupport.grant(agentAcl,name,name,"",List.of(tool));
         return new Client(name,name,access.issue(name,new ApiAccess.KeyRequest(ApiAccess.SCOPES,System.currentTimeMillis()+3600000),"test"));
     }
     Map<String,Object> requestBody(Client client,String text){return Map.of("capability_id",client.capability(),"capability_version","1","input",Map.of("text",text),"required_features",List.of("read_only_tools","tool_progress"));}

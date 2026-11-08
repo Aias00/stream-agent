@@ -63,7 +63,7 @@ function AccountEditor({ api, root, initial, roles, enabled, onSaved }: { api: A
   useEffect(()=>{if(initial)setAccount(old=>old?.userId===initial.userId?{...old,revision:initial.revision}:old);},[initial?.revision]);
   function validPassword(required: boolean) {
     if (!required && !password && !confirm) return true;
-    if (password !== confirm || Array.from(password).length < 15 || Array.from(password).length > 128) { setError("请确认两次密码一致，长度为 15–128 个字符。");return false; }
+    if (password !== confirm || Array.from(password).length < 10 || Array.from(password).length > 128) { setError("请确认两次密码一致，长度为 10–128 个字符。");return false; }
     return true;
   }
   async function save(event: FormEvent, reset = false) {
@@ -107,7 +107,7 @@ function AccountEditor({ api, root, initial, roles, enabled, onSaved }: { api: A
 }
 
 function PasswordFields({ password, confirm, setPassword, setConfirm, disabled, required }: { password: string; confirm: string; setPassword: (value: string) => void; setConfirm: (value: string) => void; disabled: boolean; required: boolean }) {
-  return <fieldset className="admin-field-grid" disabled={disabled}><legend>密码（15–128 个字符）</legend>
+  return <fieldset className="admin-field-grid" disabled={disabled}><legend>密码（10–128 个字符）</legend>
     <label className="admin-field"><span>设置密码</span><input name="accountPassword" type="password" required={required} autoComplete="new-password" maxLength={256} value={password} onChange={e => setPassword(e.target.value)} /></label>
     <label className="admin-field"><span>确认设置密码</span><input name="accountPasswordConfirm" type="password" required={required} autoComplete="new-password" maxLength={256} value={confirm} onChange={e => setConfirm(e.target.value)} /></label>
   </fieldset>;

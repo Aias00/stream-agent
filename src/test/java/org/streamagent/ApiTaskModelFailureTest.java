@@ -20,7 +20,15 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ApiTaskModelFailureTest {
-    @Test void workerPersistsSafeClassificationAndPublishesTheSameTerminalError() throws Exception {
+    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> failures() {
+        return java.util.stream.Stream.of(
+            org.junit.jupiter.params.provider.Arguments.of(new ModelFailure(ModelFailure.Kind.MODEL_OUTPUT_LIMIT),"MODEL_OUTPUT_LIMIT"),
+            org.junit.jupiter.params.provider.Arguments.of(new ModelStreamTimeout(true),"MODEL_FIRST_RESPONSE_TIMEOUT"),
+            org.junit.jupiter.params.provider.Arguments.of(new ModelStreamTimeout(false),"MODEL_IDLE_TIMEOUT"),
+            org.junit.jupiter.params.provider.Arguments.of(new ModelFailure(ModelFailure.Kind.MODEL_GENERATION_TIMEOUT),"MODEL_GENERATION_TIMEOUT"));
+    }
+    @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.MethodSource("failures")
+    void workerPersistsSafeClassificationAndPublishesTheSameTerminalError(Throwable failure,String expected) throws Exception {
         var meters=new SimpleMeterRegistry();
         try(var f=new ApiPlatformTest.Fixture("h2")) {
             f.client("alpha");var caller=f.access.authenticate(f.key("alpha").apiKey(),"tasks:create");
@@ -29,7 +37,7 @@ class ApiTaskModelFailureTest {
             AgentRuntime runtime=new AgentRuntime() {
                 public Descriptor descriptor(){return NATIVE_DESCRIPTOR;}
                 public Conversation open(ExecutionContext context,List<Models.Message> messages){return new Conversation(){
-                    public Flux<Models.ChatChunk> next(){return Flux.error(new IllegalStateException("secret upstream response",new ModelFailure(ModelFailure.Kind.MODEL_OUTPUT_LIMIT)));}
+                    public Flux<Models.ChatChunk> next(){return Flux.error(new IllegalStateException("secret upstream response",failure));}
                     public boolean continueWith(String text,List<Models.ToolCall> calls){return false;}
                     public FinalTextMode finalTextMode(){return FinalTextMode.LAST_TURN;}
                 };}
@@ -42,10 +50,10 @@ class ApiTaskModelFailureTest {
             try {
                 ReflectionTestUtils.setField(worker,"publishedCapabilities",f.access);worker.start();worker.poll();
                 await().atMost(Duration.ofSeconds(5)).until(()->"FAILED".equals(f.base.store.run(run).status()));
-                var view=f.tasks.view(caller,id);assertEquals("FAILED",view.get("status"));assertEquals("MODEL_OUTPUT_LIMIT",view.get("error"));
-                assertEquals("MODEL_OUTPUT_LIMIT",f.base.db.queryForObject("SELECT error_code FROM agent_api_task WHERE task_id=?",String.class,id));
+                var view=f.tasks.view(caller,id);assertEquals("FAILED",view.get("status"));assertEquals(expected,view.get("error"));
+                assertEquals(expected,f.base.db.queryForObject("SELECT error_code FROM agent_api_task WHERE task_id=?",String.class,id));
                 var terminal=f.base.db.queryForObject("SELECT data_json FROM agent_api_task_event WHERE task_id=? AND event_type='task.failed'",String.class,id);
-                assertEquals("MODEL_OUTPUT_LIMIT",ApiPlatformTest.JSON.readTree(terminal).path("error").asText());
+                assertEquals(expected,ApiPlatformTest.JSON.readTree(terminal).path("error").asText());
                 assertFalse(terminal.contains("secret"));assertFalse(view.toString().contains("secret"));
             }finally{worker.close();}
         }finally{meters.close();}

@@ -79,6 +79,12 @@ export interface ChatSnapshot {
   readonly conversations: readonly ConversationSummary[];
   readonly switching: boolean;
   readonly status: string;
+  readonly historyEnabled: boolean;
+  readonly historyReadOnly: boolean;
+  readonly historySyncing: boolean;
+  readonly historyError: string | null;
+  readonly hasMoreConversations: boolean;
+  readonly hasMoreMessages: boolean;
   readonly config: ChatConfig;
   readonly errors: readonly ChatError[];
   readonly authPrompt: boolean;
@@ -234,6 +240,8 @@ export class ChatController {
   /** Cancels new-conversation or existing-session authentication; pending commands are preserved. */
   cancelLogin(): Promise<void>;
   newConversation(agentId?: string): Promise<void>;
+  syncConversations(more?: boolean): Promise<void>;
+  loadOlderMessages(): Promise<void>;
   refreshAgents(): Promise<void>;
   switchConversation(id: string): Promise<void>;
   renameConversation(id: string, title: string): Promise<void>;

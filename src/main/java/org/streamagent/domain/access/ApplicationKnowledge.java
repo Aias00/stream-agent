@@ -272,6 +272,7 @@ public final class ApplicationKnowledge {
     }
     /** Present implementation performs only bounded local reads and deterministic scoring. */
     public boolean replaySafeBeforeModelAdmission(){return true;}
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
     public Retrieval retrieveForRun(DurableStore.Run run,String query,boolean enabled,int topK,int characterBudget) {
         var rows=db.queryForList("SELECT client_id,definition_json FROM agent_api_task WHERE run_id=? AND session_id=?",run.id(),run.sessionId());
         if(rows.isEmpty())return null;var definition=access.decode((String)rows.getFirst().get("definition_json"),ApiAccess.Definition.class);var profile=definition.retrievalProfile();if(profile==null)return null;
@@ -282,6 +283,7 @@ public final class ApplicationKnowledge {
             var caller=sessionPrincipal(run.sessionId(),client);requireAuthorized(caller,definition.capability().agentId(),profile);
             var candidates=new ArrayList<Candidate>();var revisions=new LinkedHashMap<String,Long>();
             for(String name:profile.libraries()) {
+                if(agentAcl!=null && !agentAcl.allowsResource(run.id(),"knowledge:library:"+name,"read"))continue;
                 var library=library(client,name,false);revisions.put(name,library.revision());String tenant=library.scope().equals("APPLICATION")?"":caller.businessTenant();String subject=library.scope().equals("SUBJECT")?caller.businessSubject():"";
                 candidates.addAll(db.query("SELECT c.chunk_id,c.document_id,c.body,c.sha256,c.term_frequencies,c.token_count,d.business_tenant,d.business_subject,d.title,d.source,d.index_version FROM agent_api_knowledge_chunk c JOIN agent_api_knowledge_document d ON d.document_id=c.document_id WHERE d.client_id=? AND d.library_id=? AND d.tenant_hash=? AND d.subject_hash=? AND d.deleted_at=0 ORDER BY c.chunk_id LIMIT ?",(r,n)->{
                     if(!tenant.equals(r.getString("business_tenant")) || !subject.equals(r.getString("business_subject")))throw new IllegalStateException("knowledge scope hash collision");
@@ -292,7 +294,10 @@ public final class ApplicationKnowledge {
             }
             if(candidates.size()>MAX_CHUNKS)throw new IllegalStateException("knowledge candidate budget exceeded");
             int limit=Math.min(topK,profile.topK()),budget=Math.min(characterBudget,profile.maxCharacters());var hits=rank(candidates,query,profile,limit,budget);
-            var lookup=new HashMap<String,String>();candidates.forEach(c->lookup.put(c.id(),c.library()));var sources=new LinkedHashMap<String,String>();hits.forEach(hit->sources.put(hit.chunk_id(),lookup.get(hit.chunk_id())));
+            var lookup=new HashMap<String,String>();candidates.forEach(c->lookup.put(c.id(),c.library()));
+            if(agentAcl!=null){var recheck=new HashMap<String,Boolean>();hits=hits.stream().filter(hit->recheck.computeIfAbsent(lookup.get(hit.chunk_id()),library->agentAcl.allowsResource(run.id(),"knowledge:library:"+library,"read"))).toList();}
+            var sources=new LinkedHashMap<String,String>();hits.forEach(hit->sources.put(hit.chunk_id(),lookup.get(hit.chunk_id())));
+            if(agentAcl!=null)agentAcl.recordReads(run,"context",sources.values().stream().map(library->"knowledge:library:"+library).distinct().toList());
             return new Retrieval(hits,Map.of("profile",profile.ref(),"strategy",profile.strategy(),"top_k",limit,"max_characters",budget,"library_revisions",Map.copyOf(revisions),"chunk_libraries",Map.copyOf(sources),"min_score",profile.minScore(),"min_coverage",profile.minCoverage(),"relative_score",profile.relativeScore(),"max_per_document",profile.maxPerDocument()));
         }));
     }

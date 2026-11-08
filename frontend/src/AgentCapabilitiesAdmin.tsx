@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState,type FormEvent} from "react";
-import {AdminApiError,adminError,type AdminApi,type AgentConfiguration} from "./admin-api";
+import {modelToolNames,AdminApiError,adminError,type AdminApi,type AgentConfiguration} from "./admin-api";
 import {useCatalog} from "./admin-catalog";
 import {RetrievalProfileBinding,retrievalReference,type RetrievalProfileRef} from "./RetrievalProfileBinding";
 
@@ -50,7 +50,7 @@ function SandboxCapabilityEditor({api,published}:{api:AdminApi;published:()=>voi
   const [busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[completed,setCompleted]=useState("");
   const active=useRef(true),pending=useRef(false);useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
   const policy=policies.data?.items.find(entry=>`${entry.policy.id}@${entry.policy.version}`===policyId);
-  const eligibleAgents=agents.data?.items.filter(agent=>agent.enabled&&agent.historyTurns===0&&agent.allowedTools.includes("sandbox_execute"))||[];
+  const eligibleAgents=agents.data?.items.filter(agent=>agent.enabled&&agent.historyTurns===0&&modelToolNames(agent).includes("sandbox_execute"))||[];
   const agent=eligibleAgents.find(agent=>agent.id===agentId);
   const available=!!policy&&!!agent&&Number.isSafeInteger(agent.revision)&&agent.revision>=0&&(!modelBindingId||models.data?.items.some(model=>model.id===modelBindingId&&model.enabled))&&(!executionProfileId||profiles.data?.items.some(profile=>profile.id===executionProfileId&&profile.enabled));
   const blocked=busy||uncertain||policies.busy||agents.busy||models.busy||profiles.busy||!available||completed===`${id.trim()}@${version.trim()}`;

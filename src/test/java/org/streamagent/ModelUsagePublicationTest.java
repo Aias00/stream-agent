@@ -12,7 +12,7 @@ import static org.mockito.Mockito.*;
 
 class ModelUsagePublicationTest {
     static final ObjectMapper JSON=new ObjectMapper();
-    static final String UPDATE="UPDATE agent_model_usage SET actual_input_tokens=?,actual_output_tokens=? WHERE call_id=? AND run_id=?";
+    static final String UPDATE="UPDATE agent_model_usage SET actual_input_tokens=?,actual_output_tokens=?,cached_input_tokens=?,cache_write_input_tokens=?,cache_usage_status=? WHERE call_id=? AND run_id=?";
     static com.fasterxml.jackson.databind.JsonNode usage(long output){return JSON.createObjectNode().put("prompt_tokens",output*2).put("completion_tokens",output);}
     @Test void finishAndClosePersistEachReportedVersionOnlyOnceAndIgnoreLateCallbacks() {
         try(var f=new DurableStoreTest.Fixture("h2")) {

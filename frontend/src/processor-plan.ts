@@ -1,3 +1,4 @@
+import { agentTools } from "./admin-api";
 import type { AgentConfiguration, ExecutionProcessor, ProcessorBinding, ProcessorKind } from "./admin-api";
 
 export const processorKinds: Record<ProcessorKind, string> = {
@@ -24,6 +25,6 @@ function canonical(value: unknown): string {
 /** A missing processor must not prevent an administrator from disabling an otherwise unchanged Agent. */
 export function onlyDisablesAgent(draft: AgentConfiguration, previous: AgentConfiguration | null): boolean {
   if (!previous?.enabled || draft.enabled) return false;
-  const policy = (value: AgentConfiguration) => ({ ...value, enabled: undefined, updatedAt: undefined, processors: value.processors ?? null });
+  const policy = (value: AgentConfiguration) => ({ ...value, enabled: undefined, updatedAt: undefined, allowedTools: undefined, tools: agentTools(value), processors: value.processors ?? null });
   return canonical(policy(draft)) === canonical(policy(previous));
 }

@@ -17,6 +17,7 @@ import threading
 import time
 
 import triage
+import integration
 
 
 def repository_window(value):
@@ -70,7 +71,7 @@ class Schedule:
             delay = max(interval, min(1800, 30 * 2 ** min(failures - 1, 6)), result.get("retry_after") or 0)
             delay += min(30, delay * .1) * jitter()
         with self.db:
-            self.db.execute("INSERT INTO jobs VALUES(?,?,?,?) ON CONFLICT(job) DO UPDATE SET next_run=excluded.next_run,failures=excluded.failures,last_outcome=excluded.last_outcome", (job, now + delay, failures, "OK" if result["ok"] else result["code"]))
+            self.db.execute("INSERT INTO jobs VALUES(?,?,?,?) ON CONFLICT(job) DO UPDATE SET next_run=excluded.next_run,failures=excluded.failures,last_outcome=excluded.last_outcome", (job, now + delay, failures, result.get('code','OK') if result["ok"] else result["code"]))
         return now + delay
 
 
@@ -108,6 +109,9 @@ def run_child(command, stop, timeout):
         counts = dict(collections.Counter("ALREADY_PUBLISHED" if x.get("state")=="PUBLISHED" and x.get("replayed") else x.get("state", "UNKNOWN") for x in value)) if isinstance(value, list) else (value["usage_sync"] if "usage_sync" in value else {"new_events": value.get("new_events", 0)})
         return {"ok": True, "code": "OK", "counts": counts}
     errors = value if isinstance(value, list) else [value]
+    item_errors=[x for x in errors if isinstance(x,dict) and x.get('state') in ('RETRY_REQUIRED','OPERATOR_REQUIRED')]
+    if child.returncode==2 and isinstance(value,list) and item_errors and all(x.get('isolated') is True for x in item_errors):
+        return {'ok':True,'code':'ITEMS_REQUIRE_ATTENTION','counts':dict(collections.Counter(x.get('state','UNKNOWN') for x in value))}
     retries = [x.get("retry_after") for x in errors if isinstance(x, dict)]
     retries = [x for x in retries if type(x) is int and 0 <= x <= 10 ** 12]
     codes = [x.get("error_code", x.get("error")) for x in errors if isinstance(x, dict)]
@@ -148,7 +152,7 @@ def main():
     parser.add_argument("--repo-latest-items", action="append", type=repository_window, default=[], help="Per-repository window, e.g. apache/shenyu=5; overrides --latest-items")
     parser.add_argument("--resource-source", action="append", type=triage.resource_source, default=[], help="Repository-to-platform-source binding, e.g. apache/shenyu=source-1")
     parser.add_argument("--capability", default="repo.triage")
-    parser.add_argument("--version", default="1")
+    parser.add_argument("--version", default="10")
     parser.add_argument("--followup-ci-seconds", type=int, default=0, help="Opt-in persistent pending-CI followups; 0 disables, otherwise 60..86400 seconds, v4/v5/v6/v7 only")
     parser.add_argument("--once", action="store_true", help="Run due jobs once, for cron/systemd timers")
     parser.add_argument("--publish-reviews", action="store_true", help="Publish validated PR results as GitHub COMMENT reviews (requires write permission)")
@@ -166,7 +170,7 @@ def main():
     triage.load_environment(args.env_file)
     if min(args.collect_interval, args.review_interval, args.process_interval, args.job_timeout) < 1:
         parser.error("Intervals and timeout must be positive seconds")
-    if args.followup_ci_seconds and (not 60 <= args.followup_ci_seconds <= 86400 or args.version not in ("4", "5", "6", "7", "8")):
+    if args.followup_ci_seconds and (not 60 <= args.followup_ci_seconds <= 86400 or not integration.profile(args.version)["evidence"]):
         parser.error("CI followups require v4/v5/v6/v7 and delay 60..86400 seconds")
     database = str(Path(args.db).expanduser().absolute())
     stop = threading.Event()

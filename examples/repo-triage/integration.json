@@ -1,0 +1,197 @@
+{
+  "schema_version": 1,
+  "profiles": {
+    "1": {
+      "evidence": false,
+      "partitioned": false,
+      "evidence_characters": 10000,
+      "retry_delays": [
+        30,
+        120,
+        600,
+        1800
+      ],
+      "publication": "auto",
+      "files": {
+        "agent": "agent.json",
+        "capability": "capability.json",
+        "client": "client.json",
+        "tenant_policy": "business-tenants.json",
+        "execution_profile": null
+      }
+    },
+    "2": {
+      "evidence": false,
+      "partitioned": false,
+      "evidence_characters": 10000,
+      "retry_delays": [
+        30,
+        120,
+        600,
+        1800
+      ],
+      "publication": "auto",
+      "files": {
+        "agent": "agent-v2.json",
+        "capability": "capability-v2.json",
+        "client": "client.json",
+        "tenant_policy": "business-tenants.json",
+        "execution_profile": null
+      }
+    },
+    "3": {
+      "evidence": false,
+      "partitioned": false,
+      "evidence_characters": 10000,
+      "retry_delays": [
+        30,
+        120,
+        600,
+        1800
+      ],
+      "publication": "auto",
+      "files": {
+        "agent": "agent-v2.json",
+        "capability": "capability-v3.json",
+        "client": "client.json",
+        "tenant_policy": "business-tenants.json",
+        "execution_profile": "execution-profile.json"
+      }
+    },
+    "4": {
+      "evidence": true,
+      "partitioned": false,
+      "evidence_characters": 10000,
+      "retry_delays": [
+        30,
+        120,
+        600,
+        1800
+      ],
+      "publication": "auto",
+      "files": {
+        "agent": "agent-v4.json",
+        "capability": "capability-v4.json",
+        "client": "client.json",
+        "tenant_policy": "business-tenants.json",
+        "execution_profile": "execution-profile.json"
+      }
+    },
+    "5": {
+      "evidence": true,
+      "partitioned": true,
+      "evidence_characters": 10000,
+      "retry_delays": [
+        30,
+        120,
+        600,
+        1800
+      ],
+      "publication": "auto",
+      "files": {
+        "agent": "agent-v5.json",
+        "capability": "capability-v5.json",
+        "client": "client.json",
+        "tenant_policy": "business-tenants.json",
+        "execution_profile": "execution-profile.json"
+      }
+    },
+    "6": {
+      "evidence": true,
+      "partitioned": true,
+      "evidence_characters": 48000,
+      "retry_delays": [
+        30,
+        120,
+        600,
+        1800
+      ],
+      "publication": "auto",
+      "files": {
+        "agent": "agent-v6.json",
+        "capability": "capability-v6.json",
+        "client": "client.json",
+        "tenant_policy": "business-tenants.json",
+        "execution_profile": "execution-profile-v6.json"
+      }
+    },
+    "7": {
+      "evidence": true,
+      "partitioned": true,
+      "evidence_characters": 48000,
+      "retry_delays": [
+        30,
+        120,
+        600,
+        1800
+      ],
+      "publication": "auto",
+      "files": {
+        "agent": "agent-v7.json",
+        "capability": "capability-v7.json",
+        "client": "client.json",
+        "tenant_policy": "business-tenants.json",
+        "execution_profile": "execution-profile-v7.json"
+      }
+    },
+    "8": {
+      "evidence": true,
+      "partitioned": true,
+      "evidence_characters": 48000,
+      "retry_delays": [
+        30,
+        120,
+        600,
+        1800
+      ],
+      "publication": "auto",
+      "files": {
+        "agent": "agent-v8.json",
+        "capability": "capability-v8.json",
+        "client": "client.json",
+        "tenant_policy": "business-tenants.json",
+        "execution_profile": "execution-profile-v8.json"
+      }
+    },
+    "9": {
+      "evidence": true,
+      "partitioned": true,
+      "evidence_characters": 48000,
+      "retry_delays": [
+        30,
+        120,
+        600,
+        1800
+      ],
+      "publication": "auto",
+      "files": {
+        "agent": "agent-v9.json",
+        "capability": "capability-v9.json",
+        "client": "client.json",
+        "tenant_policy": "business-tenants.json",
+        "execution_profile": "execution-profile-v9.json"
+      }
+    },
+    "10": {
+      "evidence": true,
+      "partitioned": false,
+      "evidence_characters": 16000,
+      "retry_delays": [
+        30,
+        120,
+        600,
+        1800
+      ],
+      "publication": "auto",
+      "files": {
+        "agent": "agent-v10.json",
+        "capability": "capability-v10.json",
+        "client": "client.json",
+        "tenant_policy": "business-tenants.json",
+        "execution_profile": "execution-profile-v10.json",
+        "tool_policy": "tool-policy-v10.json"
+      },
+      "review_mode": "single"
+    }
+  }
+}

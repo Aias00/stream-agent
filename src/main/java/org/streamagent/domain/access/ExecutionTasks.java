@@ -15,6 +15,7 @@ import java.util.*;
 @Component
 @ConditionalOnProperty(name={"agent.api.enabled","agent.api.executions-enabled"},havingValue="true")
 public class ExecutionTasks {
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
     public record Request(String capabilityId,String capabilityVersion,JsonNode input,JsonNode businessReference,
                           @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String capabilityBinding,
                           @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String delegationId,
@@ -121,8 +122,7 @@ public class ExecutionTasks {
                 if(published.mode()==ExecutionDefinitions.Mode.MULTI_AGENT && !multiAgentEnabled)throw new ApiProblem(409,"MULTI_AGENT_DISABLED");
                 try{new BoundedJsonSchema(published.inputSchema()).parse(request.input().toString(),16000);}catch(IllegalArgumentException invalid){throw new ApiProblem(422,"INPUT_SCHEMA_INVALID");}
                 if(limits.deadlineSeconds()>client.maxTaskSeconds())throw new ApiProblem(422,"EXECUTION_DEADLINE_TOO_LARGE");
-                int pending=db.queryForObject("SELECT COUNT(*) FROM agent_api_workflow WHERE client_id=? AND status IN ('QUEUED','RUNNING')",Integer.class,client.id());
-                if(pending>=Math.min(64,client.maxPending()))throw new ApiProblem(429,"EXECUTION_QUEUE_LIMITED");
+                new ExecutionAdmission(db).requireExecutions(client,"EXECUTION_QUEUE_LIMITED");
                 WorkflowPlan plan=published.mode()==ExecutionDefinitions.Mode.MULTI_AGENT?null:definitions.resolve(definition,request.input(),request.businessReference());
                 long tokens=plan==null?definition.leaf(published.multiAgent().planner()).agent().maxRunTokens():0;
                 if(plan!=null)for(var node:plan.nodes())if(node.humanInput()==null)tokens=Math.addExact(tokens,definition.leaf(new ExecutionDefinitions.CapabilityRef(node.capabilityId(),node.capabilityVersion())).agent().maxRunTokens());
@@ -148,10 +148,19 @@ public class ExecutionTasks {
                     observation.tag("api.capability_id",published.id());observation.tag("api.capability_version",published.version());
                     observation.tag("langfuse.trace.metadata.workflow_id",id);observation.tag("langfuse.observation.metadata.workflow_id",id);
                 }
+                if(agentAcl!=null)agentAcl.freezeWorkflow(id,caller.clientId(),caller.businessTenant(),aclMembers(definition));
                 workflows.createdEventsLocked(id);workflows.wakeAfterCommit();return workflows.executionView(caller,id);
             });
         }catch(RuntimeException | Error failure){if(observation!=null)observation.error(failure);throw failure;}
         finally{workflows.finishAfterTransaction(observation);}
+    }
+    private static Set<String> aclMembers(ExecutionDefinitions.Definition definition){
+        var members=new TreeSet<String>();collectAclMembers(definition,members,new HashSet<>());return members;
+    }
+    private static void collectAclMembers(ExecutionDefinitions.Definition definition,Set<String> members,Set<String> visited){
+        if(!visited.add(definition.publication().id()+"@"+definition.publication().version()))return;
+        definition.leaves().forEach(leaf->members.add(leaf.definition().agent().id()));
+        if(definition.compiled()!=null)definition.compiled().frozenSubflows().forEach(child->collectAclMembers(child.definition(),members,visited));
     }
     private void requireOwned(ApiAccess.Principal caller,String id) {
         if(id==null || !id.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"))throw new ApiProblem(404,"TASK_NOT_FOUND");

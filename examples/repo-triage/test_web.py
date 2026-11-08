@@ -28,6 +28,14 @@ class Api:
 
     def request(self, method, path, body=None, idem=None):
         self.calls.append((method,path))
+        if path.endswith('/delivery-tools'):
+            return {'operation_id':'authorized-operation','status':'PREPARED'}
+        if path.endswith('/delivery-tools/authorized-operation/start'):
+            return {'status':'STARTED','execute_once':True}
+        if path.endswith('/delivery-tools/authorized-operation/receipt'):
+            return {'status':'COMPLETED'}
+        if path.endswith('/observations'):
+            return {'accepted':True,'observation_id':body['observation_id']}
         if path.endswith('/usage'):
             return {'task_id':TASK,'complete':True,'model_calls':1,'missing_usage_calls':0,
                     'known_input_tokens':10,'known_output_tokens':20,'known_total_tokens':30,
@@ -68,6 +76,18 @@ def fixture(directory, waiting=False, automatic=False):
 
 
 class WebTest(unittest.TestCase):
+    def test_analytics_requires_login_filters_repository_and_never_calls_upstream(self):
+        self.assertEqual(401,self.call('/api/analytics')[0])
+        self.login();before=list(self.app.api.calls)
+        code,raw,_=self.call('/api/analytics?repository=example%2Fproject')
+        self.assertEqual(200,code);data=json.loads(raw)
+        self.assertEqual('adapter_database_lifetime_snapshot',data['scope'])
+        self.assertFalse(data['usage_refreshed']);self.assertEqual(before,self.app.api.calls)
+        self.assertEqual(400,self.call('/api/analytics?repository=invalid')[0])
+        self.assertEqual(400,self.call('/api/analytics?unknown=1')[0])
+        self.assertNotIn('fixture-platform-key',raw.decode())
+        self.assertEqual(200,self.call('/assets/analytics.js')[0])
+
     def setUp(self):
         self.directory=tempfile.TemporaryDirectory();self.app,self.server=fixture(self.directory.name)
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
@@ -126,6 +146,20 @@ class WebTest(unittest.TestCase):
         self.assertEqual(200,status);self.assertEqual('PUBLISHED',json.loads(raw)['state'])
         self.assertEqual(200,self.call('/api/events/1/publish',{})[0]);self.assertEqual(1,github.posts)
         self.assertEqual(1,json.loads(self.call('/api/items/1')[1])['latest']['review']['review_id'])
+
+    def test_password_verifier_login_and_rotation(self):
+        import hashlib
+        self.login()
+        auth=Path(self.directory.name)/'web-login.json'
+        salt='ab'*16
+        verifier={'algorithm':'pbkdf2-sha256','iterations':100000,'salt':salt,'hash':hashlib.pbkdf2_hmac('sha256',b'fixture-password',bytes.fromhex(salt),100000).hex()}
+        auth.write_text(json.dumps({'password':verifier}))
+        app=web.Application(self.app.database,auth,self.app.api,self.app.origin)
+        self.assertEqual(401,self.call('/api/items')[0])
+        with self.assertRaises(web.Problem):app.login('incorrect')
+        with self.assertRaises(web.Problem):app.login(ACCESS)
+        token,csrf=app.login('fixture-password')
+        self.assertTrue(token);self.assertTrue(csrf)
 
     def test_access_key_rotation_revokes_old_sessions(self):
         self.login()

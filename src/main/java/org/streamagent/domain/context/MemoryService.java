@@ -11,6 +11,7 @@ import java.util.*;
 public class MemoryService {
     public record Memory(String memory_id,String key,String text,double importance,long version,long expires_at,long updated_at){}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.conversation.UserMemories> userMemories;
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
     private final JdbcTemplate db;
     private final DurableStore store;
     private final DeploymentSettings deployment;
@@ -32,11 +33,21 @@ public class MemoryService {
         return db.query("SELECT memory_id,memory_key,body,importance,version,expires_at,updated_at FROM agent_memory WHERE session_id=? AND (expires_at=0 OR expires_at>?) ORDER BY updated_at DESC,memory_id LIMIT 128",(r,i)->new Memory(r.getString(1),r.getString(2),r.getString(3),r.getDouble(4),r.getLong(5),r.getLong(6),r.getLong(7)),session,store.now());
     }
     public boolean delete(String session,String key){return store.sessionTransaction(session,()->db.update("DELETE FROM agent_memory WHERE session_id=? AND memory_key=?",session,key)>0);}
-    public List<Memory> retrieve(String session,String query,int topK,int characterBudget) {
+    public List<Memory> retrieve(String session,String query,int topK,int characterBudget) {return retrieve(session,query,topK,characterBudget,true,true);}
+    public List<Memory> retrieveForRun(DurableStore.Run run,String query,int topK,int characterBudget){return retrieveForOwner(run,"context",query,topK,characterBudget);}
+    public List<Memory> retrieveForTool(DurableStore.Run run,String call,String query,int topK,int characterBudget){return retrieveForOwner(run,call,query,topK,characterBudget);}
+    private List<Memory> retrieveForOwner(DurableStore.Run run,String owner,String query,int topK,int characterBudget){
+        if(agentAcl==null)return retrieve(run.sessionId(),query,topK,characterBudget);
+        var result=retrieve(run.sessionId(),query,topK,characterBudget,agentAcl.allowsResource(run.id(),"memory:session:self","read"),agentAcl.allowsResource(run.id(),"memory:user:self","read"));
+        boolean local=agentAcl.allowsResource(run.id(),"memory:session:self","read"),user=agentAcl.allowsResource(run.id(),"memory:user:self","read");
+        var visible=result.stream().filter(m->m.memory_id().startsWith("user:")?user:local).toList();
+        agentAcl.recordReads(run,owner,visible.stream().map(m->m.memory_id().startsWith("user:")?"memory:user:self":"memory:session:self").distinct().toList());return visible;
+    }
+    private List<Memory> retrieve(String session,String query,int topK,int characterBudget,boolean local,boolean user) {
         if(query==null || TextTerms.characters(query)>4000 || topK<1 || topK>16 || characterBudget<1 || characterBudget>4000)throw new IllegalArgumentException("invalid memory retrieval");
         var terms=TextTerms.frequencies(query).keySet();
-        var ranked=new ArrayList<>(list(session));
-        var shared=userMemories==null?null:userMemories.getIfAvailable();if(shared!=null)ranked.addAll(shared.forSession(session,query,topK,characterBudget));
+        var ranked=new ArrayList<>(local?list(session):List.<Memory>of());
+        var shared=userMemories==null?null:userMemories.getIfAvailable();if(shared!=null && user)ranked.addAll(shared.forSession(session,query,topK,characterBudget));
         java.util.function.ToDoubleFunction<Memory> score=memory->{var found=TextTerms.frequencies(memory.text());double relevance=terms.stream().filter(found::containsKey).count()/(double)Math.max(1,terms.size());return relevance+memory.importance()*0.25;};
         ranked.sort(Comparator.comparingDouble(score).reversed().thenComparing(Comparator.comparingLong(Memory::updated_at).reversed()).thenComparing(Memory::memory_id));
         var result=new ArrayList<Memory>();int remaining=characterBudget;

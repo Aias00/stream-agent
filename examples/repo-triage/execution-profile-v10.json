@@ -1,0 +1,13 @@
+{
+  "id": "repo-review-single",
+  "revision": 0,
+  "name": "Single Agent whole PR review",
+  "enabled": true,
+  "maxTaskSeconds": 3600,
+  "generationSeconds": 3500,
+  "firstResponseSeconds": 60,
+  "idleSeconds": 60,
+  "maxInputTokens": 64000,
+  "maxOutputTokens": 24000,
+  "maxRunTokens": 88000
+}

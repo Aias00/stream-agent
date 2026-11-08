@@ -1,0 +1,163 @@
+{
+  "tools": [
+    {
+      "name": "resource_list",
+      "version": "1",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "resource_id": {
+            "type": "string",
+            "minLength": 36,
+            "maxLength": 36
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20000
+          }
+        },
+        "required": [
+          "resource_id",
+          "offset"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "required": [
+          "resource_id",
+          "version",
+          "entries",
+          "next_offset",
+          "has_more"
+        ]
+      }
+    },
+    {
+      "name": "resource_read",
+      "version": "1",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "resource_id": {
+            "type": "string",
+            "minLength": 36,
+            "maxLength": 36
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "start_line": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000
+          }
+        },
+        "required": [
+          "resource_id",
+          "path",
+          "start_line"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "required": [
+          "resource_id",
+          "version",
+          "path",
+          "text",
+          "truncated"
+        ]
+      }
+    },
+    {
+      "name": "resource_search",
+      "version": "1",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "resource_id": {
+            "type": "string",
+            "minLength": 36,
+            "maxLength": 36
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "resource_id",
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "required": [
+          "resource_id",
+          "version",
+          "matches",
+          "truncated",
+          "coverage"
+        ]
+      }
+    },
+    {
+      "name": "resource_diff",
+      "version": "1",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "resource_id": {
+            "type": "string",
+            "minLength": 36,
+            "maxLength": 36
+          },
+          "base_resource_id": {
+            "type": "string",
+            "minLength": 36,
+            "maxLength": 36
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4194304
+          }
+        },
+        "required": [
+          "resource_id",
+          "base_resource_id",
+          "path",
+          "offset"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "required": [
+          "base_resource_id",
+          "resource_id",
+          "base_version",
+          "version",
+          "path",
+          "offset",
+          "next_offset",
+          "has_more",
+          "text",
+          "sha256",
+          "total_characters"
+        ]
+      }
+    }
+  ]
+}

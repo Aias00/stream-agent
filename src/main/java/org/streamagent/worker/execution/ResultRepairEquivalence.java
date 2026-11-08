@@ -73,6 +73,27 @@ final class ResultRepairEquivalence {
         .enable(JsonReadFeature.ALLOW_TRAILING_COMMA,JsonReadFeature.ALLOW_SINGLE_QUOTES,JsonReadFeature.ALLOW_UNQUOTED_FIELD_NAMES)
         .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(32).maxStringLength(16000).build()).build())
         .readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    /** Only one complete outer object is eligible; nested objects are never independent candidates. */
+    static JsonNode uniqueObject(String text) {
+        if(text==null || text.length()>65536)return null;
+        JsonNode found=null;int starts=0;
+        for(int i=0;i<text.length();i++) {
+            if(text.charAt(i)!='{')continue;
+            if(++starts>32)return null;
+            int start=i,depth=0;boolean quoted=false,escaped=false;int end=-1;
+            for(;i<text.length();i++) {
+                char c=text.charAt(i);
+                if(quoted){if(escaped)escaped=false;else if(c=='\\')escaped=true;else if(c=='"')quoted=false;continue;}
+                if(c=='"'){quoted=true;continue;}
+                if(c=='{')depth++;else if(c=='}' && --depth==0){end=i+1;break;}
+            }
+            if(end<0)return null;
+            JsonNode value=read(text.substring(start,end));
+            if(value==null || found!=null)return null;
+            found=value;
+        }
+        return found;
+    }
     static JsonNode read(String candidate) {
         try{if(candidate==null || candidate.length()>16000)return null;JsonNode value=READER.readValue(candidate);return value!=null&&value.isObject()?value:null;}
         catch(Exception invalid){return null;}

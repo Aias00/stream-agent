@@ -30,6 +30,9 @@ class AdminConsoleHttpTest {
         assertTrue(login.headers().firstValue("cache-control").orElse("").contains("no-store"));String cookie=login.headers().firstValue("set-cookie").orElseThrow().split(";",2)[0];String csrf=JSON.readTree(login.body()).path("csrfToken").asText();assertFalse(csrf.isBlank());
         var restored=call("GET","/session",null,cookie,null,null);assertEquals(200,restored.statusCode());assertEquals(csrf,JSON.readTree(restored.body()).path("csrfToken").asText());
         var config=JSON.readTree(call("GET","/agents/default",null,cookie,null,null).body());
+        assertTrue(config.path("tools").isArray());assertFalse(config.has("allowedTools"));assertFalse(config.has("toolConfiguration"));
+        assertEquals(401,call("GET","/tools",null,null,null,null).statusCode());
+        var toolCatalog=call("GET","/tools",null,cookie,null,null);assertEquals(200,toolCatalog.statusCode());assertTrue(JSON.readTree(toolCatalog.body()).path("items").isArray());
         var assist=Map.of("requirements","Create a helpful assistant","configuration",config);
         assertEquals(401,call("POST","/agents/assist",assist,null,null,base()).statusCode());
         assertEquals(403,call("POST","/agents/assist",assist,cookie,null,base()).statusCode());
@@ -45,6 +48,15 @@ class AdminConsoleHttpTest {
         assertEquals(409,call("PUT","/agents/default",updated,cookie,csrf,base()).statusCode());assertEquals(400,call("PUT","/agents/different",updated,cookie,csrf,base()).statusCode());
         updated.put("id","custom_agent");updated.put("name","Second Agent");updated.put("revision",0);var created=call("POST","/agents",updated,cookie,csrf,base());assertEquals(201,created.statusCode());
         assertEquals(2,JSON.readTree(call("GET","/agents",null,cookie,null,null).body()).path("items").size());assertEquals(404,call("GET","/agents/missing",null,cookie,null,null).statusCode());
+        var aclBody=Map.of("agentId","custom_agent","clientId","","businessTenant","TenantA","revision",0,"permissions",List.of(Map.of("resource","tool:clock_now","actions",List.of("invoke"))));
+        assertEquals(401,call("GET","/agents/custom_agent/permissions",null,null,null,null).statusCode());
+        assertEquals(403,call("PUT","/agents/custom_agent/permissions",aclBody,cookie,null,base()).statusCode());
+        assertEquals(200,call("PUT","/agents/custom_agent/permissions",aclBody,cookie,csrf,base()).statusCode());
+        assertEquals(409,call("PUT","/agents/custom_agent/permissions",aclBody,cookie,csrf,base()).statusCode());
+        assertEquals(0,JSON.readTree(call("GET","/agents/custom_agent/permissions?businessTenant=tenanta",null,cookie,null,null).body()).path("permissions").size());
+        assertEquals(1,JSON.readTree(call("GET","/agents/custom_agent/permissions?businessTenant=TenantA",null,cookie,null,null).body()).path("permissions").size());
+        assertEquals(1,JSON.readTree(call("GET","/agents/custom_agent",null,cookie,null,null).body()).path("revision").asLong(),"ACL revisions do not modify Agent definitions");
+
         assertEquals(409,call("PUT","/tenants/tenant/users/user/permissions",Map.of("revision",0,"permissions",List.of("runs:read")),cookie,csrf,base()).statusCode());
         assertEquals(409,call("PUT","/tenants/tenant/quota",Map.of("maxActiveRuns",1,"dailyTokens",100,"monthlyTokens",1000),cookie,csrf,base()).statusCode());
         assertEquals(409,call("PUT","/tenants/tenant/resources",Map.of("maxConnections",1,"maxRunningRuns",1),cookie,csrf,base()).statusCode());

@@ -28,8 +28,10 @@ class SandboxAgentIntegrationTest {
     }
     @LocalServerPort int port;
     @Autowired ToolLedger ledger;
+    @Autowired org.streamagent.domain.security.AgentAcl agentAcl;
     @Autowired org.streamagent.worker.tools.SandboxBackend sandboxBackend;
     @Test void executesModelSandboxRequestAndAuditsResult()throws Exception {
+        AgentAclTestSupport.grant(agentAcl,"default","","",java.util.List.of("sandbox_execute"));
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(30)).until(sandboxBackend::ready);
         try(var peer=new WirePeer(port)){peer.text("计算 6 * 7");String run=peer.await("generation.started").path("run_id").asText();assertEquals("42",peer.await("text.final").path("text").asText());peer.await("generation.completed");var calls=ledger.calls(peer.credentials.path("session_id").asText(),run);assertEquals("COMPLETED",calls.getFirst().get("status"));assertTrue(calls.getFirst().get("result_json").toString().contains("42"));}
     }

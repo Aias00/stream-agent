@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @EnabledRole("worker")
 public class ModelUsageRetries implements SmartLifecycle,AutoCloseable {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(ModelUsageRetries.class);
-    private record Pending(String callId,String runId,long input,long output,int attempts){}
+    private record Pending(String callId,String runId,long input,long output,Long cachedInput,Long cacheWrite,String cacheStatus,int attempts){}
     private final ConcurrentLinkedQueue<Pending> pending=new ConcurrentLinkedQueue<>();
     private final Semaphore capacity=new Semaphore(1024);
     private final AtomicBoolean processing=new AtomicBoolean();
@@ -28,9 +28,12 @@ public class ModelUsageRetries implements SmartLifecycle,AutoCloseable {
         meters.gauge("agent.model.usage.retry.pending",capacity,value->1024-value.availablePermits());
     }
     public synchronized boolean defer(String callId,String runId,long input,long output) {
+        return defer(callId,runId,input,output,null,null,"UNKNOWN");
+    }
+    public synchronized boolean defer(String callId,String runId,long input,long output,Long cachedInput,Long cacheWrite,String cacheStatus) {
         if(input<0 || output<0 || callId==null || runId==null)throw new IllegalArgumentException("invalid frozen usage");
         if(closed || !capacity.tryAcquire()){event("rejected");return false;}
-        pending.add(new Pending(callId,runId,input,output,0));event("deferred");return true;
+        pending.add(new Pending(callId,runId,input,output,cachedInput,cacheWrite,cacheStatus,0));event("deferred");return true;
     }
     public void retry() {
         if(closed || !processing.compareAndSet(false,true))return;
@@ -41,12 +44,12 @@ public class ModelUsageRetries implements SmartLifecycle,AutoCloseable {
             for(int i=0;i<batch && !closed;i++) {
                 var item=pending.poll();if(item==null)break;
                 try {
-                    int written=db.update("UPDATE agent_model_usage SET actual_input_tokens=?,actual_output_tokens=? WHERE call_id=? AND run_id=?",item.input(),item.output(),item.callId(),item.runId());
+                    int written=db.update("UPDATE agent_model_usage SET actual_input_tokens=?,actual_output_tokens=?,cached_input_tokens=?,cache_write_input_tokens=?,cache_usage_status=? WHERE call_id=? AND run_id=?",item.input(),item.output(),item.cachedInput(),item.cacheWrite(),item.cacheStatus(),item.callId(),item.runId());
                     capacity.release();event(written==1?"recovered":"missing_row");
                     if(written!=1)LOG.warn("Usage retry row missing run_id={} call_id={}",item.runId(),item.callId());
                 }catch(RuntimeException failure) {
                     event("retry_error");
-                    if(item.attempts()+1<3)pending.add(new Pending(item.callId(),item.runId(),item.input(),item.output(),item.attempts()+1));
+                    if(item.attempts()+1<3)pending.add(new Pending(item.callId(),item.runId(),item.input(),item.output(),item.cachedInput(),item.cacheWrite(),item.cacheStatus(),item.attempts()+1));
                     else {capacity.release();event("exhausted");LOG.warn("Usage retry exhausted run_id={} call_id={} error_detail={}",item.runId(),item.callId(),FailureDiagnostics.describe(failure));}
                 }
             }

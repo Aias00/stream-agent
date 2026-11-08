@@ -1,0 +1,8 @@
+{
+  "snapshot": "8653fb8f8e9cd1e9cb4658aab00d9cfe0fbebbeb",
+  "archify_version": "3.2.0",
+  "automated_checks": "all three native artifacts passed finalize including browser-check",
+  "visual_review": "light and dark 1440x900 captures inspected",
+  "known_layout_note": "Lifecycle has two renderer-routed shared-endpoint crossings; transitions retained and labels readable.",
+  "scope": "Committed snapshot only; pending accounting and client-observation changes excluded."
+}

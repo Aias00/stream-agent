@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.*;
     "agent.models.tts-enabled=false","agent.context.rag-enabled=false","agent.context.memory-enabled=false","agent.examples.business.enabled=true","agent.worker.drain-ms=0"})
 @Import(ScenarioBusinessIntegrationTest.Planning.class)
 class ScenarioBusinessIntegrationTest {
+    @Autowired org.streamagent.domain.security.AgentAcl agentAcl;
     static final ObjectMapper JSON=new ObjectMapper();
     static final ReferenceBusinessFixture BACKEND=backend();
     static ReferenceBusinessFixture backend(){try{return new ReferenceBusinessFixture();}catch(Exception e){throw new ExceptionInInitializerError(e);}}
@@ -60,6 +61,7 @@ class ScenarioBusinessIntegrationTest {
     @BeforeAll void definitions()throws Exception {for(String name:List.of("resource","notification","quota"))agents.create(JSON.readValue(Path.of("examples/business-reference/"+name+"-agent.json").toFile(),AgentConfiguration.Configuration.class),"fixture-admin");}
     @AfterAll void close(){BACKEND.close();}
     WirePeer peer(String agent,String tenant,String user)throws Exception {
+        AgentAclTestSupport.grant(agentAcl,agent+"-business","",tenant,agents.get(agent+"-business").allowedTools());
         String scopes="runs:read runs:execute tools:write tool:example_resource_reserve tool:example_resource_operation_get tool:example_notification_send tool:example_notification_operation_get tool:example_quota_consume tool:example_quota_operation_get";
         String jwt=SessionSecurityTest.token(tenant,user,scopes,"test-issuer","test-app",System.currentTimeMillis()+120000);
         try(var http=HttpClient.newHttpClient()) {

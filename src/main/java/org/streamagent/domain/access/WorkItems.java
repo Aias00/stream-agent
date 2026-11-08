@@ -45,7 +45,7 @@ public final class WorkItems {
     void advance(String work){if(db.update("UPDATE agent_work_item SET revision=revision+1 WHERE work_id=? AND revision<?",work,MAX_REVISION)!=1)throw new ApiProblem(409,"WORK_REVISION_EXHAUSTED");}
     void open(Map<String,Object> work){if(!"OPEN".equals(work.get("status")))throw new ApiProblem(409,"WORK_NOT_OPEN");if(number(work,"deadline")<=store.now())throw new ApiProblem(409,"WORK_DEADLINE_EXCEEDED");}
     void inputQuota(String work){if(db.queryForObject("SELECT COUNT(*) FROM agent_work_input WHERE origin_work_id=? OR work_id=?",Integer.class,work,work)>=MAX_INPUTS)throw new ApiProblem(429,"WORK_INPUT_LIMITED");}
-    private List<Map<String,Object>> executions(String work){return rows("SELECT a.attempt_id,a.input_id,a.task_id,a.attempt_no,a.created_at,r.status AS run_status,t.error_code FROM agent_work_attempt a JOIN agent_api_task t ON t.task_id=a.task_id JOIN agent_run r ON r.run_id=t.run_id WHERE a.work_id=? ORDER BY a.attempt_no",work);}
+    private List<Map<String,Object>> executions(String work){return rows("SELECT a.attempt_id,a.input_id,a.task_id,a.attempt_no,a.created_at,r.status AS run_status,t.error_code,t.protocol_version FROM agent_work_attempt a JOIN agent_api_task t ON t.task_id=a.task_id JOIN agent_run r ON r.run_id=t.run_id WHERE a.work_id=? ORDER BY a.attempt_no",work);}
     private boolean active(String work){return executions(work).stream().anyMatch(row->Set.of("CREATED","RUNNING").contains(row.get("run_status")));}
     private Map<String,Object> viewLocked(ApiAccess.Principal caller,String id) {
         var work=owned(caller,id);var result=new LinkedHashMap<String,Object>();
@@ -150,7 +150,7 @@ public final class WorkItems {
         Objects.requireNonNull(request);return command(caller,"work:execute",()->{
             var parent=owned(caller,work);var item=inputLocked(work,input);String fingerprint=hash(request);
             var prior=rows("SELECT attempt_id,task_id,request_hash FROM agent_work_attempt WHERE input_id=?",input);
-            if(!prior.isEmpty()){if(!fingerprint.equals(prior.getFirst().get("request_hash")))throw new ApiProblem(409,"IDEMPOTENCY_CONFLICT");return Map.of("attempt_id",prior.getFirst().get("attempt_id"),"task",tasks.view(caller,(String)prior.getFirst().get("task_id")));}
+            if(!prior.isEmpty()){if(!fingerprint.equals(prior.getFirst().get("request_hash")))throw new ApiProblem(409,"IDEMPOTENCY_CONFLICT");return Map.of("attempt_id",prior.getFirst().get("attempt_id"),"task",tasks.viewWorkInput(caller,(String)prior.getFirst().get("task_id")));}
             revision(parent,expected);open(parent);
             if(!"PENDING".equals(item.get("state")))throw new ApiProblem(409,"WORK_INPUT_NOT_PENDING");
             if(active(work))throw new ApiProblem(409,"WORK_EXECUTION_ACTIVE");
@@ -165,7 +165,7 @@ public final class WorkItems {
     /** A routing hand-back is not execution or new authority; transfer requires the same exact business scope. */
     /** Backend orchestration metadata; never grants model or tool authority or answers attention. */
     public Map<String,Object> recovery(ApiAccess.Principal caller,String work,String idem,long expected,String status,String code,long retryAt,int attempts) {
-        if(!Set.of("RECOVERING","BLOCKED","RESOLVED").contains(status) || !Set.of("NONE","EXECUTION_FAILED","MODEL_UPSTREAM_ERROR","MODEL_RATE_LIMITED","MODEL_UPSTREAM_UNAVAILABLE","MODEL_OUTPUT_LIMIT","MODEL_AUTH_REJECTED","MODEL_REQUEST_REJECTED","MODEL_CONTENT_FILTERED","RESULT_SCHEMA_INVALID","TASK_DEADLINE_EXCEEDED","CONTEXT_RESOURCE_DELETED").contains(code)
+        if(!Set.of("RECOVERING","BLOCKED","RESOLVED").contains(status) || !Set.of("NONE","EXECUTION_FAILED","MODEL_UPSTREAM_ERROR","MODEL_RATE_LIMITED","MODEL_UPSTREAM_UNAVAILABLE","MODEL_OUTPUT_LIMIT","MODEL_AUTH_REJECTED","MODEL_REQUEST_REJECTED","MODEL_CONTENT_FILTERED","RESULT_SCHEMA_INVALID","TASK_DEADLINE_EXCEEDED","CONTEXT_RESOURCE_DELETED","MODEL_FIRST_RESPONSE_TIMEOUT","MODEL_IDLE_TIMEOUT","MODEL_GENERATION_TIMEOUT").contains(code)
             || attempts<0 || attempts>32 || retryAt<0 || status.equals("RESOLVED")!=code.equals("NONE") || !status.equals("RECOVERING") && retryAt!=0)throw new ApiProblem(400,"INVALID_WORK_RECOVERY");
         return command(caller,"work:write",()->{
             var parent=owned(caller,work);return journal(work,idem,List.of("recovery",expected,status,code,retryAt,attempts),()->{
@@ -188,7 +188,9 @@ public final class WorkItems {
                 var attempts=executions(work);
                 if(attempts.isEmpty() || !attempts.getLast().get("input_id").equals(input))throw new ApiProblem(409,"WORK_STALE_ATTEMPT");
                 var last=attempts.getLast();
-                if(!tasks.view(caller,(String)last.get("task_id")).get("status").equals("FAILED") || active(work))throw new ApiProblem(409,"WORK_RETRY_STATE_MISMATCH");
+                var task=tasks.viewWorkInput(caller,(String)last.get("task_id"));
+                boolean technicalFailure="FAILED".equals(task.get("status")) || "EXPIRED".equals(task.get("status")) && "TASK_DEADLINE_EXCEEDED".equals(task.get("error"));
+                if(!technicalFailure || active(work))throw new ApiProblem(409,"WORK_RETRY_STATE_MISMATCH");
                 if(db.queryForObject("SELECT COUNT(*) FROM agent_tool_call c JOIN agent_api_task t ON c.run_id=t.run_id WHERE t.task_id=? AND (c.status='UNKNOWN' OR c.is_write=1 AND c.status IN ('STARTED','COMPLETED'))",Integer.class,last.get("task_id"))>0)throw new ApiProblem(409,"WORK_RETRY_OUTCOME_UNKNOWN");
                 if(db.queryForObject("SELECT COUNT(*) FROM agent_work_input WHERE work_id=? AND parent_input_id=?",Integer.class,work,input)>0)throw new ApiProblem(409,"WORK_RETRY_ALREADY_CREATED");
                 if(db.queryForObject("SELECT COUNT(*) FROM agent_work_attention WHERE work_id=? AND state='OPEN'",Integer.class,work)>0)throw new ApiProblem(409,"WORK_AWAITING_INPUT");
@@ -263,7 +265,7 @@ public final class WorkItems {
                     if(action.equals("STOP")){if(!parent.get("status").equals("OPEN"))throw new ApiProblem(409,"WORK_NOT_OPEN");}else open(parent);
                     if(action.equals("STOP")) {
                         access.requireKey(caller,"tasks:cancel");
-                        for(var execution:executions(work))if(Set.of("CREATED","RUNNING").contains(execution.get("run_status")))tasks.cancel(caller,(String)execution.get("task_id"));
+                        for(var execution:executions(work))if(Set.of("CREATED","RUNNING").contains(execution.get("run_status")))tasks.cancelWorkInput(caller,(String)execution.get("task_id"));
                         db.update("UPDATE agent_work_input SET state='IGNORED' WHERE work_id=? AND state IN ('PENDING','RETURNED')",work);
                         db.update("UPDATE agent_work_wakeup SET status='CANCELLED',last_error='WORK_STOPPED',finished_at=? WHERE work_id=? AND status='SCHEDULED'",store.now(),work);
                         db.update("UPDATE agent_work_attention SET state='CANCELLED' WHERE work_id=? AND state='OPEN'",work);

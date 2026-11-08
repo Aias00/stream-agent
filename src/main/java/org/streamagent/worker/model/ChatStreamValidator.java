@@ -25,11 +25,21 @@ final class ChatStreamValidator {
         if(!finishReason.isEmpty() && (!text.isEmpty() || !fragments.isMissingNode() && !fragments.isNull()))throw new IllegalStateException("delta after turn completion");
         textLength+=text.length();if(textLength>65536)throw new IllegalStateException("oversized model turn");
         if(!fragments.isMissingNode() && !fragments.isNull()) {
-            if(!toolsAllowed || !fragments.isArray() || fragments.size()>4)throw new IllegalStateException("invalid tool calls");
+            if(!toolsAllowed || !fragments.isArray() || fragments.size()>16)throw new IllegalStateException("invalid tool calls");
             for(var fragment:fragments) {
                 var index=fragment.path("index");
-                if(!index.isIntegralNumber() || !index.canConvertToInt() || index.asInt()<0 || index.asInt()>3)throw new IllegalStateException("invalid tool call index");
-                var call=calls.computeIfAbsent(index.asInt(),ignored->new CallParts());
+                int slot;
+                if(index.isMissingNode() || index.isNull()) {
+                    // Some Chat gateways omit index on a single initial call or
+                    // argument-only continuation. Never guess among parallel calls.
+                    if(fragments.size()==1 && calls.isEmpty())slot=0;
+                    else if(fragments.size()==1 && calls.size()==1 && calls.get(calls.firstKey()).sameMetadata(fragment))slot=calls.firstKey();
+                    else throw new org.streamagent.domain.model.ModelProtocolViolation("AMBIGUOUS_TOOL_INDEX");
+                } else if(index.isIntegralNumber() && index.canConvertToInt())slot=index.intValue();
+                else if(index.isTextual() && index.textValue().matches("[0-9]|1[0-5]"))slot=Integer.parseInt(index.textValue());
+                else throw new org.streamagent.domain.model.ModelProtocolViolation("INVALID_TOOL_INDEX_TYPE");
+                if(slot<0 || slot>15)throw new org.streamagent.domain.model.ModelProtocolViolation("TOOL_INDEX_OUT_OF_RANGE");
+                var call=calls.computeIfAbsent(slot,ignored->new CallParts());
                 call.append(fragment);
             }
         }
@@ -56,9 +66,15 @@ final class ChatStreamValidator {
     }
     private static final class CallParts {
         final StringBuilder id=new StringBuilder(),type=new StringBuilder(),name=new StringBuilder(),arguments=new StringBuilder();
+        boolean sameMetadata(JsonNode delta) {
+            return same(id,delta.path("id")) && same(type,delta.path("type")) && same(name,delta.path("function").path("name"));
+        }
+        static boolean same(StringBuilder target,JsonNode value){return value.isMissingNode() || value.isNull() || value.isTextual() && target.length()>0 && target.toString().equals(value.textValue());}
         void append(JsonNode delta) {
-            append(id,delta.path("id"),128);append(type,delta.path("type"),16);
-            append(name,delta.path("function").path("name"),64);append(arguments,delta.path("function").path("arguments"),16384);
+            boolean echo=type.toString().equals("function") && delta.path("type").asText().equals("function") && sameMetadata(delta);
+            if(!echo){append(id,delta.path("id"),128);append(type,delta.path("type"),16);append(name,delta.path("function").path("name"),64);}
+            // Arguments are deltas, never de-duplicated: repeated text may be valid JSON data.
+            append(arguments,delta.path("function").path("arguments"),16384);
         }
         static void append(StringBuilder target,JsonNode part,int limit) {
             if(part.isMissingNode() || part.isNull())return;

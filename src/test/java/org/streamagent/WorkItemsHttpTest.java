@@ -87,6 +87,15 @@ class WorkItemsHttpTest {
   ok("POST",path+"/recovery","clear-recovery",Map.of("expected_revision",revision(path),"status","RESOLVED","error_code","NONE","retry_at",0,"attempt_count",1));
   assertEquals("IDLE",ok("GET",path,null,null).path("stage").asText());
  }
+ @Test void typedModelTimeoutRecoveryCodesRemainAuthorizedWithoutDispatch()throws Exception {
+  int before=CALLS.get();var item=ok("POST","/api/v1/work-items","typed-timeout-recovery",Map.of("goal","wait for model recovery"));String path="/api/v1/work-items/"+item.path("id").asText();
+  for(String code:List.of("MODEL_FIRST_RESPONSE_TIMEOUT","MODEL_IDLE_TIMEOUT")) {
+   ok("POST",path+"/recovery",code,Map.of("expected_revision",revision(path),"status","RECOVERING","error_code",code,"retry_at",System.currentTimeMillis()+60000,"attempt_count",1));
+   assertEquals(code,ok("GET",path,null,null).path("recovery").path("error_code").asText());
+  }
+  assertEquals(before,CALLS.get());
+  ok("POST",path+"/recovery","clear-typed-timeout",Map.of("expected_revision",revision(path),"status","RESOLVED","error_code","NONE","retry_at",0,"attempt_count",1));
+ }
  @Test void scheduledFollowUpCreatesInputWithoutModelAndCancellationIsIdempotent()throws Exception {
   int before=CALLS.get();var item=ok("POST","/api/v1/work-items","timer-work",Map.of("goal","wait for a business event"));String path="/api/v1/work-items/"+item.path("id").asText();
   var input=ok("POST",path+"/inputs","timer-root",Map.of("expected_revision",revision(path),"text","initial request"));

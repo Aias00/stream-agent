@@ -99,6 +99,18 @@ public final class ResourceSnapshots {
         if(startLine<1 || startLine>100000)throw new IllegalArgumentException("invalid resource line");guard.run();var b=bound(run,id);String text=b.source().provider().read(b.source().location(),b.version(),path,guard);String[] lines=text.split("\n",-1);if(startLine>lines.length)throw new IllegalArgumentException("resource line unavailable");int end=Math.min(lines.length,startLine+39);String selected=String.join("\n",Arrays.copyOfRange(lines,startLine-1,end));String result=clip(selected,3000);guard.run();bound(run,id);
         return Map.of("resource_id",id,"version",b.version(),"path",path,"start_line",startLine,"end_line",end,"text",result,"truncated",end<lines.length || result.length()<selected.length());
     }
+    public Map<String,Object> diff(DurableStore.Run run,String baseId,String headId,String path,int offset,Runnable guard) {
+        if(offset<0 || offset>4*1024*1024)throw new IllegalArgumentException("invalid diff cursor");
+        guard.run();var base=bound(run,baseId);var head=bound(run,headId);
+        if(!base.source().fingerprint().equals(head.source().fingerprint()))throw new ApiProblem(403,"RESOURCE_SOURCE_MISMATCH");
+        String text=head.source().provider().diff(head.source().location(),base.version(),head.version(),path,guard);
+        if(offset>text.length() || offset>0 && offset<text.length() && Character.isLowSurrogate(text.charAt(offset)))throw new IllegalArgumentException("invalid diff cursor");
+        int end=Math.min(text.length(),offset+7000);if(end<text.length() && end>offset && Character.isHighSurrogate(text.charAt(end-1)))end--;
+        guard.run();bound(run,baseId);bound(run,headId);
+        var result=new LinkedHashMap<String,Object>();result.put("total_characters",text.length());result.putAll(Map.of("base_resource_id",baseId,"resource_id",headId,"base_version",base.version(),"version",head.version(),"path",path,"offset",offset,"next_offset",end,"has_more",end<text.length(),"text",text.substring(offset,end),"sha256",ApiAccess.hash(text)));
+        while(access.encode(result).length()>15000 && end>offset){end=Math.max(offset,end-500);if(end>offset && end<text.length() && Character.isLowSurrogate(text.charAt(end)))end--;result.put("text",text.substring(offset,end));result.put("next_offset",end);result.put("has_more",end<text.length());}
+        return result;
+    }
     public Map<String,Object> search(DurableStore.Run run,String id,String query,Runnable guard){
         guard.run();var b=bound(run,id);var result=b.source().provider().search(b.source().location(),b.version(),query,guard);guard.run();bound(run,id);String text=clip(result.text(),3000);
         return Map.of("resource_id",id,"version",b.version(),"matches",text,"truncated",result.truncated() || text.length()<result.text().length(),"coverage","literal search, max 2 matches per file; not semantic retrieval");

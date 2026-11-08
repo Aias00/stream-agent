@@ -6,6 +6,13 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ResultRepairEquivalenceTest {
     private final ObjectMapper json=new ObjectMapper();
+    @Test void uniqueOuterObjectAllowsProseAndFencesButNeverSelectsBetweenAlternatives() {
+        assertEquals(read("{\"answer\":{\"text\":\"brace } inside\"}}"),ResultRepairEquivalence.uniqueObject("Summary\n```json\n{\"answer\":{\"text\":\"brace } inside\"}}\n```"));
+        assertNull(ResultRepairEquivalence.uniqueObject("{\"answer\":\"a\"} then {\"answer\":\"b\"}"));
+        assertNull(ResultRepairEquivalence.uniqueObject("{\"answer\":\"a\",\"answer\":\"b\"}"));
+        assertNull(ResultRepairEquivalence.uniqueObject("unfinished { followed by {\"answer\":\"a\"}"));
+    }
+    private JsonNode read(String value){try{return json.readTree(value);}catch(Exception e){throw new AssertionError(e);}}
     @Test void nestedProjectionPreservesArraysAndUsesOnlyPublishedDefaults()throws Exception {
         var schema=json.readTree("""
             {"type":"object","additionalProperties":false,"required":["items","status"],"properties":{

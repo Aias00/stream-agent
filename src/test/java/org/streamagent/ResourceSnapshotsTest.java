@@ -44,6 +44,21 @@ class ResourceSnapshotsTest {
             assertFalse(Files.exists(cache.path().resolve("sample.txt")));assertEquals(cache.after(),git(cache.path(),"rev-parse","HEAD"));
         }
     }
+    @Test void pinnedDiffAndExecutionCoverageRequireBothTaskBindings()throws Exception {
+        var cache=cache();try(var f=new ApiPlatformTest.Fixture("h2")) {
+            f.client("alpha");var caller=f.access.authenticate(f.key("alpha").apiKey(),"tasks:create");var snapshots=service(f,env(cache));
+            var a=ref(snapshots.create(caller,"a",new ResourceSnapshots.Request("code",cache.before(),List.of())));
+            var b=ref(snapshots.create(caller,"b",new ResourceSnapshots.Request("code",cache.after(),List.of())));
+            String id=(String)f.tasks.submit(caller,"diff",ContextResourcesTest.request(f,a,b)).get("id");var run=ContextResourcesTest.run(f,id);
+            var diff=snapshots.diff(run,a.resource_id(),b.resource_id(),"",0,()->{});
+            assertTrue(diff.get("text").toString().contains("-first version"));assertTrue(diff.get("text").toString().contains("+second version"));assertEquals(false,diff.get("has_more"));
+            String foreign=(String)f.tasks.submit(caller,"only-head",ContextResourcesTest.request(f,b)).get("id");
+            assertEquals(404,assertThrows(ApiProblem.class,()->snapshots.diff(ContextResourcesTest.run(f,foreign),a.resource_id(),b.resource_id(),"",0,()->{})).status);
+            assertThrows(IllegalArgumentException.class,()->snapshots.diff(run,a.resource_id(),b.resource_id(),"../escape",0,()->{}));
+            f.base.db.update("INSERT INTO agent_tool_call(call_id,run_id,session_id,execution_epoch,ordinal,provider_call_id,tool_name,arguments_hash,schema_hash,is_write,status,result_json,created_at) VALUES(?,?,?,1,1,'diff','resource_diff','a','s',0,'COMPLETED',?,1)",UUID.randomUUID().toString(),run.id(),run.sessionId(),ApiPlatformTest.JSON.writeValueAsString(Map.of("ok",true,"value",diff)));
+            var evidence=f.tasks.execution(caller,id,1);var coverage=(List<Map<String,Object>>)evidence.get("resource_diff_coverage");assertEquals(true,coverage.getFirst().get("complete"));
+        }
+    }
     @Test void sourceAuthorityAndIdempotencyDoNotDependOnModelSuppliedIdentityOrMutableBranch()throws Exception {
         var cache=cache();try(var f=new ApiPlatformTest.Fixture("h2")){
             f.client("alpha");f.client("beta");var caller=f.access.authenticate(f.key("alpha").apiKey(),"tasks:create");var foreign=f.access.authenticate(f.key("beta").apiKey(),"tasks:create");var env=env(cache);var snapshots=service(f,env);var request=new ResourceSnapshots.Request("code",cache.before(),List.of("sample.txt"));

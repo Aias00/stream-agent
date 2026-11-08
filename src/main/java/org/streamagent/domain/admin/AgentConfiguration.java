@@ -12,6 +12,7 @@ import org.streamagent.infrastructure.persistence.DurableStore;
 import org.streamagent.domain.model.ModelSettings;
 import org.streamagent.domain.tools.ToolSettings;
 import java.util.*;
+import org.streamagent.domain.tools.AgentToolBinding;
 
 /** Persisted policy is copied once when execution starts; deployment secrets remain immutable. */
 @Service
@@ -19,7 +20,13 @@ public class AgentConfiguration {
     public record Configuration(String id,long revision,String name,String systemPrompt,boolean enabled,
         int contextMaxCharacters,int historyTurns,int ragTopK,int maxInputTokens,int maxOutputTokens,int maxRunTokens,
         List<String> allowedTools,int maxToolCalls,int maxToolRetries,long updatedAt,
-        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) ProcessorPlan processors) {
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) ProcessorPlan processors,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) List<AgentToolBinding> tools) {
+        public Configuration(String id,long revision,String name,String systemPrompt,boolean enabled,
+            int contextMaxCharacters,int historyTurns,int ragTopK,int maxInputTokens,int maxOutputTokens,int maxRunTokens,
+            List<String> allowedTools,int maxToolCalls,int maxToolRetries,long updatedAt,ProcessorPlan processors) {
+            this(id,revision,name,systemPrompt,enabled,contextMaxCharacters,historyTurns,ragTopK,maxInputTokens,maxOutputTokens,maxRunTokens,allowedTools,maxToolCalls,maxToolRetries,updatedAt,processors,null);
+        }
         public Configuration(String id,long revision,String name,String systemPrompt,boolean enabled,
             int contextMaxCharacters,int historyTurns,int ragTopK,int maxInputTokens,int maxOutputTokens,int maxRunTokens,
             List<String> allowedTools,int maxToolCalls,int maxToolRetries,long updatedAt) {
@@ -27,17 +34,24 @@ public class AgentConfiguration {
                 allowedTools,maxToolCalls,maxToolRetries,updatedAt,null);
         }
         public Configuration {
+            if(tools!=null){
+                tools=List.copyOf(tools);
+                if(tools.size()>80 || tools.stream().map(AgentToolBinding::name).distinct().count()!=tools.size())throw new IllegalArgumentException("duplicate or excessive tools");
+                var projection=tools.stream().filter(t->t.enabled() && t.modelAuthority()).map(AgentToolBinding::name).toList();
+                if(allowedTools!=null && !new HashSet<>(allowedTools).equals(new HashSet<>(projection)))throw new IllegalArgumentException("legacy tool list conflicts with tools");
+                allowedTools=projection;
+            }
             if(id==null || !id.matches("[A-Za-z0-9_-]{1,64}") || revision<0 || revision==Long.MAX_VALUE || name==null || name.isBlank() || name.length()>100 || name.codePoints().anyMatch(Character::isISOControl)
                 || systemPrompt==null || TextTerms.characters(systemPrompt)>8000 || contextMaxCharacters<4000 || contextMaxCharacters>64000
                 || TextTerms.characters(systemPrompt)>contextMaxCharacters-1000 || historyTurns<0 || historyTurns>10 || ragTopK<1 || ragTopK>10
                 || maxInputTokens<64 || maxInputTokens>1000000 || maxOutputTokens<1 || maxOutputTokens>128000
                 || maxRunTokens<maxOutputTokens || maxRunTokens>10000000 || allowedTools==null || allowedTools.size()>64
                 || allowedTools.stream().anyMatch(t->t==null || !t.matches("[A-Za-z0-9_-]{1,64}"))
-                || new HashSet<>(allowedTools).size()!=allowedTools.size() || maxToolCalls<1 || maxToolCalls>16
+                || new HashSet<>(allowedTools).size()!=allowedTools.size() || maxToolCalls<1 || maxToolCalls>256
                 || maxToolRetries<0 || maxToolRetries>5 || updatedAt<0)throw new IllegalArgumentException("invalid agent configuration");
             name=name.strip();allowedTools=List.copyOf(allowedTools);
         }
-        Configuration version(long revision,long now){return new Configuration(id,revision,name,systemPrompt,enabled,contextMaxCharacters,historyTurns,ragTopK,maxInputTokens,maxOutputTokens,maxRunTokens,allowedTools,maxToolCalls,maxToolRetries,now,processors);}
+        Configuration version(long revision,long now){return new Configuration(id,revision,name,systemPrompt,enabled,contextMaxCharacters,historyTurns,ragTopK,maxInputTokens,maxOutputTokens,maxRunTokens,allowedTools,maxToolCalls,maxToolRetries,now,processors,tools);}
     }
     public static final class Conflict extends RuntimeException {public Conflict(){super("agent configuration changed; reload before saving");}}
     public static final class Missing extends RuntimeException {public Missing(){super("agent configuration not found");}}
@@ -66,23 +80,25 @@ public class AgentConfiguration {
     public Configuration get(String id) {
         validateId(id);
         var found=db.query("SELECT config_json FROM agent_runtime_config WHERE config_id=?",(r,i)->parse(r.getString(1)),id);
-        if(!found.isEmpty())return found.getFirst();
-        if(ID.equals(id))return defaults;throw new Missing();
+        if(!found.isEmpty())return hydrate(found.getFirst());
+        if(ID.equals(id))return hydrate(defaults);throw new Missing();
     }
     public List<Configuration> list() {
         var result=new ArrayList<>(db.query("SELECT config_json FROM agent_runtime_config ORDER BY config_id",(r,i)->parse(r.getString(1))));
         if(result.stream().noneMatch(config->ID.equals(config.id())))result.add(defaults);
         result.sort(Comparator.comparing((Configuration config)->!ID.equals(config.id())).thenComparing(Configuration::id));
-        return List.copyOf(result);
+        return result.stream().map(this::hydrate).toList();
     }
     public Configuration create(Configuration input,String actor) {
-        Objects.requireNonNull(input,"configuration required");validateAllowed(input);
+        Objects.requireNonNull(input,"configuration required");input=normalize(input,null);validateAllowed(input);
         if(ID.equals(input.id()))throw new Conflict();
         if(input.revision()!=0)throw new IllegalArgumentException("new agent revision must be zero");
+        final var creation=input;
         return tx.execute(status->{
             long now=org.streamagent.infrastructure.persistence.DatabaseClock.now(db);
-            var created=input.version(1,now);
+            var created=creation.version(1,now);
             insert(created);
+            syncAdapterProjection(created,actor);
             if(audit!=null)audit.record(actor,"","","agent_config_created",Map.of("agent_id",created.id(),"revision",created.revision()));
             return created;
         });
@@ -91,17 +107,19 @@ public class AgentConfiguration {
         Objects.requireNonNull(input,"configuration required");
         return tx.execute(status->{
             var current=stored(input.id(),true);
-            if(current==null){if(!ID.equals(input.id()))throw new Missing();current=defaults;}
+            if(current==null){if(!ID.equals(input.id()))throw new Missing();current=hydrate(defaults);}
             if(current.revision()!=input.revision())throw new Conflict();
+            var normalized=normalize(input,current);
             // Revocation must remain possible after this node loses a plugin or tool.
             // Only the exact enabled -> disabled transition bypasses local availability.
-            if(!onlyDisabling(current,input))validateAllowed(input);
+            if(!onlyDisabling(current,normalized))validateAllowed(normalized);
             long now=org.streamagent.infrastructure.persistence.DatabaseClock.now(db);
-            var updated=input.version(Math.addExact(input.revision(),1),now);
+            var updated=normalized.version(Math.addExact(input.revision(),1),now);
             if(input.revision()==0 && ID.equals(input.id()))insert(updated);
             else if(db.update("UPDATE agent_runtime_config SET revision=?,config_json=?,updated_at=? WHERE config_id=? AND revision=?",updated.revision(),write(updated),now,input.id(),input.revision())!=1) {
                 get(input.id());throw new Conflict();
             }
+            syncAdapterProjection(updated,actor);
             if(audit!=null)audit.record(actor,"","","agent_config_updated",Map.of("agent_id",updated.id(),"revision",updated.revision()));
             return updated;
         });
@@ -110,28 +128,69 @@ public class AgentConfiguration {
     /** Read-only preview. Saving repeats all checks against the current locked revision. */
     public Validation validate(Configuration input) {
         Objects.requireNonNull(input,"configuration required");
-        var current=stored(input.id(),false);if(current==null && ID.equals(input.id()))current=defaults;
-        if(current==null){if(input.revision()!=0)throw new Missing();validateAllowed(input);}
+        var current=stored(input.id(),false);if(current==null && ID.equals(input.id()))current=hydrate(defaults);
+        if(current==null){if(input.revision()!=0)throw new Missing();validateAllowed(normalize(input,null));}
         else {
             if(current.revision()!=input.revision())throw new Conflict();
-            if(!onlyDisabling(current,input))validateAllowed(input);
+            var normalized=normalize(input,current);
+            if(!onlyDisabling(current,normalized))validateAllowed(normalized);
         }
         var plan=input.processors();return new Validation(input.id(),input.revision(),plan==null?null:plan.fingerprint(),plan==null?0:plan.bindings().size());
     }
     private Configuration stored(String id,boolean lock) {
         var rows=db.query("SELECT config_json FROM agent_runtime_config WHERE config_id=?"+(lock?" FOR UPDATE":""),(r,n)->parse(r.getString(1)),id);
-        return rows.isEmpty()?null:rows.getFirst();
+        return rows.isEmpty()?null:hydrate(rows.getFirst());
     }
     private boolean onlyDisabling(Configuration current,Configuration input) {
         return current.enabled() && !input.enabled() && input.equals(new Configuration(current.id(),current.revision(),current.name(),current.systemPrompt(),false,
             current.contextMaxCharacters(),current.historyTurns(),current.ragTopK(),current.maxInputTokens(),current.maxOutputTokens(),current.maxRunTokens(),
-            current.allowedTools(),current.maxToolCalls(),current.maxToolRetries(),input.updatedAt(),current.processors()));
+            current.allowedTools(),current.maxToolCalls(),current.maxToolRetries(),input.updatedAt(),current.processors(),current.tools()));
     }
     private void insert(Configuration value) {
         try{db.update("INSERT INTO agent_runtime_config(config_id,revision,config_json,updated_at) VALUES(?,?,?,?)",value.id(),value.revision(),write(value),value.updatedAt());}
         catch(org.springframework.dao.DuplicateKeyException ex){throw new Conflict();}
     }
+    private Configuration withTools(Configuration a,List<AgentToolBinding> bindings){return new Configuration(a.id(),a.revision(),a.name(),a.systemPrompt(),a.enabled(),a.contextMaxCharacters(),a.historyTurns(),a.ragTopK(),a.maxInputTokens(),a.maxOutputTokens(),a.maxRunTokens(),null,a.maxToolCalls(),a.maxToolRetries(),a.updatedAt(),a.processors(),bindings);}
+    private Configuration hydrate(Configuration a){
+        if(a.tools()!=null)return a;
+        var bindings=new ArrayList<AgentToolBinding>();a.allowedTools().forEach(n->bindings.add(AgentToolBinding.model(n)));
+        // One-time lazy import of the legacy projection; subsequent saves persist tools in the Agent JSON.
+        var rows=db.queryForList("SELECT definition_json FROM agent_delivery_tool_policy WHERE agent_id=?",String.class,a.id());
+        if(!rows.isEmpty())try{
+            var p=json.readValue(rows.getFirst(),org.streamagent.domain.access.TaskDeliveryTools.Policy.class);
+            p.tools().forEach(g->bindings.add(new AgentToolBinding(g.tool(),g.version(),p.enabled(),g.operations(),g.resources(),g.clients())));
+        }catch(java.io.IOException invalid){throw new IllegalStateException("invalid legacy tool configuration",invalid);}
+        return withTools(a,bindings);
+    }
+    private Configuration normalize(Configuration input,Configuration previous){
+        if(input.tools()!=null)return input;
+        var bindings=new ArrayList<AgentToolBinding>();input.allowedTools().forEach(n->bindings.add(AgentToolBinding.model(n)));
+        if(previous!=null && previous.tools()!=null)previous.tools().stream().filter(t->!t.modelAuthority()).forEach(bindings::add);
+        return withTools(input,bindings);
+    }
+    private void syncAdapterProjection(Configuration a,String actor){
+        var grants=a.tools().stream().filter(t->t.enabled() && !t.modelAuthority() && !t.operations().isEmpty() && !t.resources().isEmpty() && !t.clients().isEmpty()).map(t->new org.streamagent.domain.access.TaskDeliveryTools.Grant(t.name(),t.version(),t.operations(),t.resources(),t.clients())).toList();
+        var rows=db.queryForList("SELECT revision,definition_json FROM agent_delivery_tool_policy WHERE agent_id=? FOR UPDATE",a.id());
+        org.streamagent.domain.access.TaskDeliveryTools.Policy previous=null;
+        if(!rows.isEmpty())try{previous=json.readValue((String)rows.getFirst().get("definition_json"),org.streamagent.domain.access.TaskDeliveryTools.Policy.class);}catch(java.io.IOException invalid){throw new IllegalStateException(invalid);}
+        boolean enabled=!grants.isEmpty();
+        if(previous!=null && previous.enabled()==enabled && previous.tools().equals(grants) || previous==null && grants.isEmpty())return;
+        var policy=new org.streamagent.domain.access.TaskDeliveryTools.Policy(a.id(),previous==null?1:previous.revision()+1,enabled,grants);
+        if(previous==null)db.update("INSERT INTO agent_delivery_tool_policy VALUES(?,?,?)",a.id(),policy.revision(),writePolicy(policy));
+        else db.update("UPDATE agent_delivery_tool_policy SET revision=?,definition_json=? WHERE agent_id=?",policy.revision(),writePolicy(policy),a.id());
+        if(audit!=null)audit.record(actor,"","","delivery_tools_updated",Map.of("agent_id",a.id(),"revision",policy.revision(),"enabled",policy.enabled()));
+    }
+    private String writePolicy(Object value){try{return json.writeValueAsString(value);}catch(Exception invalid){throw new IllegalStateException(invalid);}}
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.access.DeliveryToolCatalog adapterCatalog;
     private void validateAllowed(Configuration input){
+        if(input.tools()!=null)for(var binding:input.tools()){
+            if(!binding.enabled())continue;
+            var installed=adapterCatalog==null?null:adapterCatalog.list().stream().filter(t->t.name().equals(binding.name()) && t.version().equals(binding.version())).findFirst().orElse(null);
+            if(installed!=null){
+                if(tools.allowed().contains(binding.name()) || binding.modelAuthority() || !installed.operations().containsAll(binding.operations()))throw new IllegalArgumentException("invalid adapter authority");
+            }else if(!binding.modelAuthority() || !"1".equals(binding.version()) || !tools.allowed().contains(binding.name()))throw new IllegalArgumentException("tool contract is not installed or unsupported authority");
+        }
+
         if(!tools.allowed().containsAll(input.allowedTools()))throw new IllegalArgumentException("tool must be permitted by deployment configuration");
         validateProcessors(input.processors());
     }

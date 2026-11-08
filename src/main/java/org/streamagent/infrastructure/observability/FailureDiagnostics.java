@@ -24,9 +24,12 @@ public final class FailureDiagnostics {
         while(!pending.isEmpty() && visited.size()<MAX_THROWABLES) {
             var node=pending.removeFirst();var current=node.failure();
             if(!visited.add(current))continue;
+            if(current instanceof org.streamagent.domain.model.ModelProtocolViolation protocol)values.put("error.protocol_reason",protocol.reason());
             if(current instanceof org.streamagent.domain.model.ModelFailure model) {
                 values.put("error.model_code",model.code());
                 if(model.httpStatus()>0)values.put("error.http_status",Integer.toString(model.httpStatus()));
+            }else if(current instanceof org.streamagent.domain.model.ModelStreamTimeout timeout) {
+                values.put("error.model_code",timeout.kind().name());
             }
             if(node.depth()>rootDepth){root=className(current);rootDepth=node.depth();}
             if(node.depth()>sourceDepth) {

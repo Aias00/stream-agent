@@ -22,6 +22,20 @@ import static org.junit.jupiter.api.Assertions.*;
     "agent.admin.console-enabled=true","agent.admin.cookie-secure=false","agent.admin.key="+AdminConsoleSecurityTest.KEY,
     "agent.organization.require-managed=true","agent.worker.poll-ms=600000","agent.worker.drain-ms=0"})
 class UserLoginHttpTest {
+    @org.springframework.beans.factory.annotation.Autowired org.streamagent.infrastructure.persistence.DurableStore nativeStore;
+    @Test void accountHistoryWorksAcrossLoginSessionsAndHidesOtherUsers()throws Exception {
+        var admin=admin();String tenant="account-history-http";provision(admin,tenant,"Alice",false);assertEquals(201,manage(admin,"POST","/tenants/"+tenant+"/accounts",Map.of("loginName","Bob","displayName","Bob","password",PASSWORD,"mustChangePassword",false,"roleIds",List.of("member"))).statusCode());
+        var alice=login(tenant,"Alice");var second=login(tenant,"Alice");var bob=login(tenant,"Bob");
+        var created=request("POST","/api/sessions",Map.of("client_stream_id",java.util.UUID.randomUUID().toString()),Map.of("Authorization",alice.bearer()));assertEquals(200,created.statusCode());var c=JSON.readTree(created.body());String id=c.path("session_id").asText();
+        var binding=nativeStore.attach(id,c.path("resume_token").asText(),c.path("client_stream_id").asText(),0);nativeStore.accept(binding,DurableStoreTest.command(1,"Cross-device history fixture"));
+        var list=request("GET","/api/account/conversations",null,Map.of("Authorization",second.bearer()));assertEquals(200,list.statusCode());assertEquals(id,JSON.readTree(list.body()).path("items").get(0).path("id").asText());assertEquals("no-store",list.headers().firstValue("cache-control").orElseThrow());assertFalse(list.body().contains("resume_token"));
+        var history=request("GET","/api/account/conversations/"+id+"/history",null,Map.of("Authorization",second.bearer()));assertEquals(200,history.statusCode());assertTrue(history.body().contains("Cross-device history fixture"));assertTrue(JSON.readTree(history.body()).path("runs").get(0).path("run_id").isTextual());
+        assertEquals(404,request("GET","/api/account/conversations/"+id+"/history",null,Map.of("Authorization",bob.bearer())).statusCode());
+        var body=Map.of("client_stream_id","second-device","resume_token",java.util.UUID.randomUUID()+"-"+java.util.UUID.randomUUID(),"expected_connection_epoch",JSON.readTree(history.body()).path("connection_epoch").asLong());
+        assertEquals(200,request("POST","/api/account/conversations/"+id+"/restore",body,Map.of("Authorization",second.bearer())).statusCode());
+        assertEquals(200,request("POST","/api/account/conversations/"+id+"/restore",body,Map.of("Authorization",second.bearer())).statusCode());
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_run WHERE session_id=?",Integer.class,id));
+    }
     @Test void scimIsDisabledByDefaultAndDoesNotAcceptBrowserOrAdminProofs()throws Exception{
         var response=request("POST","/api/scim/v2/unknown/Users",Map.of(),Map.of("Cookie","stream_user_login=anything","Authorization","Bearer anything"));assertEquals(404,response.statusCode(),response.body());assertEquals("urn:ietf:params:scim:api:messages:2.0:Error",JSON.readTree(response.body()).path("schemas").get(0).asText());assertTrue(response.headers().allValues("set-cookie").isEmpty());assertEquals("no-store",response.headers().firstValue("cache-control").orElseThrow());
     }

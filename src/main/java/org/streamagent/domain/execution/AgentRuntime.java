@@ -41,7 +41,11 @@ public interface AgentRuntime {
     Conversation open(ExecutionContext context,List<Models.Message> messages);
     interface Conversation {
         Flux<Models.ChatChunk> next();
+        /** Retry an unobserved transport attempt without advancing a reasoning round. */
+        default Flux<Models.ChatChunk> retryNext(){return next();}
         boolean continueWith(String content,List<Models.ToolCall> calls);
         FinalTextMode finalTextMode();
+        /** Immutable, bounded current conversation for a tool-free result-only finalization. */
+        default List<Models.Message> resultContext(){return List.of();}
     }
 }

@@ -34,7 +34,7 @@ public class CredentialHasher {
         try{return action.get();}finally{admission.release();if(meters!=null)durations.get(operation).record(System.nanoTime()-started,java.util.concurrent.TimeUnit.NANOSECONDS);}
     }
     public static void validate(String password) {
-        if(password==null || password.codePointCount(0,password.length())<15 || password.codePointCount(0,password.length())>128 || password.getBytes(StandardCharsets.UTF_8).length>512 || password.isBlank() || password.codePoints().anyMatch(Character::isISOControl))throw new IllegalArgumentException("password must contain 15 to 128 characters without control characters");
+        if(password==null || password.codePointCount(0,password.length())<10 || password.codePointCount(0,password.length())>128 || password.getBytes(StandardCharsets.UTF_8).length>512 || password.isBlank() || password.codePoints().anyMatch(Character::isISOControl))throw new IllegalArgumentException("password must contain 10 to 128 characters without control characters");
     }
     public String encode(String password) {
         validate(password);return hash("encode",()->PREFIX+encoder.encode(password));

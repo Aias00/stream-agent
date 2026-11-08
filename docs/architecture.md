@@ -323,3 +323,70 @@ JWT 身份、租户 / 用户绑定、权限工具裁剪、结果校验及用户�
 已实现的[管理后台](admin-console.md)可配置多个 Agent，共用部署模型供应商、分别设置提示词、上下文 / token 预算与工具范围。Session 在创建时固定绑定 Agent，执行开始固定读取一次配置；用户服务端策略仍逐次与原始 JWT scope 取交集，Agent 访问撤权会即时取消并 fence 对应会话。后台使用独立 Cookie、Origin 与 CSRF 校验，默认关闭；另有[租户管理员委派](tenant-administration.md)，通过当前用户身份维护受限的组织成员和角色。内置密码与 OIDC 登录已接入；独立的[有界工作流 API](workflows.md)保留固定图调用；新增 [v3 统一执行](executions.md)以不可变版本发布单 Agent、固定工作流模板和限定成员 / 轮次 / 步骤 / 预算的动态协作。三者共用持久子任务及 Worker，父协调不占执行槽，独立顶层、全部传递子定义与基础授权取交集；可引用已授权的固定策略 Sandbox 基础能力，静态 WORKFLOW 已有持久人工输入，V53 支持可选的受信应用委派；应用外部业务写入仍未实现。
 
 认证会话还要求当前登录 JWT 与 Session 所有者一致：HTTP 使用额外身份请求头，WebSocket / gRPC resume 携带身份凭证；仅恢复 token 不再放行。V12 保存 Run 提交者权限上限，Worker 对 Session / 用户策略与该上限取交集。浏览器在验证身份前不读取聊天分区，按账号保存历史与发件箱，退出清理内存并保留同账号可恢复数据，详见[多用户隔离](user-isolation.md)。
+
+## 领域模型与状态归属
+
+中台以六类聚合入口组织概念，不以数据库表数量或 Java 类数量定义业务模型。103 张迁移表包含日志、索引投影、关联、租约、配额与审计，并不代表 103 类业务对象；部分会计结构虽已迁移，其完整代码仍不是当前运行制品的一部分。
+
+| 聚合入口 | 负责的生命周期 | 下属或关联对象 |
+|---|---|---|
+| 应用接入 | 应用身份、授权及资源配额 | Client、API Key、业务租户、Subject、委派 |
+| 能力定义与发布 | 编辑、校验、发布版本与活动绑定 | AgentConfiguration、Capability、ExecutionDefinition、Binding |
+| 持久工作 | 长期目标的输入、执行、反馈及人工等待 | WorkItem、WorkInput、WorkAttempt、Report、Attention、Wakeup |
+| 对话 | 持久多轮交互与输入／输出轮次 | Conversation、Turn、Input、关联 Session |
+| 执行 | 一次调用及其编排、底层运行与恢复 | Task／v3 Execution、Workflow、Node、NodeAttempt、Run、RunAttempt |
+| 知识与资源 | 可授权、可引用、可保留／删除的上下文资源 | KnowledgeLibrary、Document、Chunk、ContextResource、ResourceSnapshot、Memory |
+
+执行台账、工具调用、事件、消费者 ACK、用量、租约和审计是支撑模型。它们可以有独立记录和查询接口，但不因此成为新的业务目标或新的执行入口。
+
+### 名称与身份边界
+
+- **WorkItem** 是长期业务目标；输入、恢复或重新分析可以产生多次执行。PR／Issue 是业务实体，不能直接等同于一次 Task。
+- **Task** 是 v1／v2 对外调用身份。**v3 Execution** 是统一对外执行入口；当前由 `agent_api_workflow` 承载其父状态，SINGLE_AGENT 也可以使用该技术结构。“Execution”在这里是领域总称，不新增一张与 Task／Workflow 重复的主表。
+- **Workflow** 持有编排状态，协调器按依赖推进，等待子任务时不占一个模型 Worker。不同 Node 可以引用不同发布能力。
+- **NodeAttempt** 表示某个节点的一次子 Task 尝试。技术重试可以创建新的 Task／Run，旧 Task ID 保留用于审计和成本汇总。
+- **Run** 是 Worker 的实际运行身份。**RunAttempt** 表示同一个 Run 的执行 epoch／恢复尝试；不能与 NodeAttempt 或 WorkAttempt 混为一个计数。
+- **Session** 是承载原生输入顺序、上下文、连接 epoch 和 Run 的基础结构。**Conversation** 增加应用归属、持久多轮及语音策略；原生 Session 可以独立存在，不能仅改名后把两者合表。
+- **AgentConfiguration** 是可编辑配置；**Capability／ExecutionDefinition 的发布版本**是受理时冻结的执行契约。运行中的任务使用接受时的快照。
+- **Memory** 存放会话摘要或授权的用户记忆；实时业务事实仍由业务库／工具提供，不能把业务数据库内容隐式合并成共享记忆。
+
+```mermaid
+flowchart LR
+    WorkItem --> WorkInput --> WorkAttempt --> Task
+    Capability[发布能力版本] --> Task
+    Workflow[父执行／Workflow] --> Node --> NodeAttempt --> Task
+    Conversation --> Session --> Run
+    Task --> Run --> RunAttempt[Run epoch／恢复尝试]
+    Run --> Calls[模型调用／工具调用]
+    Run --> Events[持久事件与交付]
+```
+
+该图描述执行关联，不表示所有 Run 都有外部 Task，也不表示所有 Session 都必须创建 Conversation。
+
+### 状态的唯一归属
+
+| 状态 | 权威来源 | 其他位置的用途 |
+|---|---|---|
+| 任务／节点运行、重试、取消、期限与恢复 | 中台 Task、Workflow、Run 台账 | 业务仅保存执行引用和可重建的查询投影 |
+| PR head、证据覆盖、审阅结论是否符合业务要求 | PR 业务适配器 | 中台只校验发布契约，不理解 GitHub 业务语义 |
+| GitHub Review 是否实际提交 | 业务交付回执与 GitHub 对账 | Task COMPLETED、业务事件 DONE 均不能替代交付回执 |
+| Session 顺序与连接 epoch | 中台 Session 持久状态 | Conversation 关联使用，不维护第二份连接权威状态 |
+| 调用消耗与尝试身份 | 中台调用／运行台账 | 业务用量缓存用于查询汇总，缺失用量仍标记不完整 |
+
+### PR 业务执行投影
+
+`review_plans` 是业务证据计划；`review_nodes` 在旧链路中仍承载业务执行兼容状态，在平台链路中是中台节点的查询缓存。由持久的 `review_workflow_backend` 明确区分来源，不根据当前开关重新推断。
+
+平台链路由 `review_execution_projection.py` 统一更新缓存：先校验父执行归属、输入分区覆盖、节点及尝试身份，拉取并完成业务结果校验，再在一个 SQLite 事务内写入全部节点、尝试引用及观察 revision。它不重建中台 DAG，不派发节点，不修改中台重试序号。
+
+- 旧 revision 不回写；相同 revision 的执行内容变化会明确报冲突。
+- 同一节点／尝试序号不能被替换为另一个 Task ID。
+- 任意结果拉取失败或投影事务失败，保留上一份完整投影，不呈现半份新状态。
+- 重复快照不重复更新投影；`observed_at` 表示最近接受的新 revision，不代表实时心跳。
+- 业务状态接口暴露 `state_owner`、`is_projection`、`workflow_id`、`observed_revision` 和 `observed_at`，平台状态以对应中台 Workflow 为准。
+
+本轮保留原数据库表名、Task API、已有事件和尝试记录，采用增量 `projection_json` 元数据。旧链路继续收敛，不能为减少表数而删除其历史或把执行状态迁回业务端。未来旧链路完全退出后，才能按留存策略清理兼容写入路径。
+
+结果生成后的外部写入使用[任务交付工具授权](task-delivery-tools.md)，由 Agent 显式工具策略、任务接受时快照、应用／Key scope、工具契约与业务资源校验共同控制。它与推理循环内 ToolEngine 的执行位置不同，但同样不能由模型结果或业务自动提交开关隐式授予。旧 v1 任务不追授新权限。
+
+工具目录、Agent 内嵌工具授权及管理页面见 [Agent 工具管理](agent-tool-management.md)。

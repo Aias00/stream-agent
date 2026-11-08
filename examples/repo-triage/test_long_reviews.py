@@ -1,3 +1,4 @@
+from testing_delivery_tools import AllowedTools
 import contextlib
 import json
 from pathlib import Path
@@ -27,7 +28,7 @@ class LongReviewTest(unittest.TestCase):
             store.enqueue({'repository':'example/project','number':12,'kind':'PR','title':'Long review','state':'open','head_sha':'a'*40})
             value=result()|{'summary':'摘要'*1000,'review_reason':'理由'*1000,'reply_draft':'正文'*3998+'END!','review_verdict':'INCONCLUSIVE'}
             store.update(1,state='DONE',result=triage.encoded(value),task_id='task')
-            github=GitHub();publisher=Publisher(store,github)
+            github=GitHub();publisher=Publisher(store,github,tools=AllowedTools())
             self.assertEqual('PUBLISHED',publisher.publish('example/project',12)['state'])
             body=github.reviews[0]['body']
             for name in ('summary','review_reason','reply_draft'):self.assertIn(value[name],body)
@@ -45,6 +46,9 @@ class LongReviewTest(unittest.TestCase):
             store.enqueue({'repository':'example/project','number':1,'kind':'PR','title':'Long review','state':'open','head_sha':'a'*40})
             row=store.db.execute('SELECT e.*,i.kind FROM events e JOIN items i ON i.repo=e.repo AND i.number=e.number').fetchone()
             api=LongApi();processor=triage.Processor(store,api,version='6');raw=plan(files=6,lines=700)
+            # Keep separate module scopes so full child results still exercise
+            # hierarchical reduction with the larger partition input window.
+            for index,file in enumerate(raw['files']):file['path']=f'module{index}/source.py'
             with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=raw):
                 for _ in range(100):
                     final=batch.advance(processor,row)

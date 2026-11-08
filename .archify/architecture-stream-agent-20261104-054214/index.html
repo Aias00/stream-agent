@@ -1,0 +1,35 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>stream-agent · 架构图集</title><style>
+:root{color-scheme:dark light;--bg:#0c1322;--panel:#141e31;--fg:#edf3fb;--muted:#a9b8cd;--line:#2d3b53;--accent:#7dd3fc}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.75 system-ui,-apple-system,"PingFang SC",sans-serif}main{max-width:1160px;margin:auto;padding:58px 28px}header{margin-bottom:32px}.eyebrow{color:var(--accent);letter-spacing:.14em;font-size:12px}h1{font-size:clamp(30px,5vw,48px);margin:8px 0 12px;line-height:1.3}header p{color:var(--muted);max-width:760px}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}article{border:1px solid var(--line);background:var(--panel);padding:26px;border-radius:18px}article p{color:var(--muted);min-height:90px;font-size:15px}h2{margin:10px 0;font-size:22px}.num{font:24px ui-monospace,monospace;color:var(--accent)}a{color:var(--accent);text-decoration:none;display:inline-block;margin:6px 12px 6px 0}a:hover{text-decoration:underline}a:focus-visible{outline:3px solid var(--accent);outline-offset:4px}.primary{display:block;width:max-content;border:1px solid var(--accent);border-radius:8px;padding:8px 14px}.notes{border-top:1px solid var(--line);padding-top:22px;margin-top:36px;color:var(--muted);font-size:14px}.notes strong{color:var(--fg)}code{font:13px ui-monospace,monospace}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px}details{margin-top:16px}footer{margin-top:25px;font-size:12px;color:var(--muted)}@media(max-width:800px){.grid{grid-template-columns:1fr}article p{min-height:0}main{padding:30px 18px}}@media(prefers-color-scheme:light){:root{--bg:#f4f7fb;--panel:#fff;--fg:#17243b;--muted:#52637b;--line:#d6deea;--accent:#086c94}}
+</style><main><header><div class="eyebrow">STREAM-AGENT / ARCHITECTURE ATLAS</div><h1>架构、执行与恢复</h1><p>三张可独立打开的交互图，按已提交代码核对。点击节点查看源码证据，使用图内工具聚焦路径、搜索和切换主题。</p></header><div class="grid"><article><div class="num">01</div><h2>整体架构</h2><p>业务边界、接入授权、持久任务、Worker、模型、工具和结果交付。</p><a class="primary" href="architecture/architecture.html">打开交互图 ↗</a> <a href="architecture/candidate.json" download="stream-agent-architecture.json">JSON 图源 ↓</a></article><article><div class="num">02</div><h2>任务执行链路</h2><p>从请求接纳到上下文、模型／工具、流式预览、结果校验和业务消费。</p><a class="primary" href="workflow/workflow.html">打开交互图 ↗</a> <a href="workflow/candidate.json" download="stream-agent-workflow.json">JSON 图源 ↓</a></article><article><div class="num">03</div><h2>技术失败恢复</h2><p>技术恢复、运维受阻、业务待补输入和交付对账分别处理。</p><a class="primary" href="recovery/recovery.html">打开交互图 ↗</a> <a href="recovery/candidate.json" download="stream-agent-recovery.json">JSON 图源 ↓</a></article></div><section class="notes"><strong>阅读范围</strong><p>依据 <a href="https://github.com/Aias00/stream-agent/tree/8653fb8f8e9cd1e9cb4658aab00d9cfe0fbebbeb">提交 8653fb8</a>。整体图为逻辑职责，不代表每个节点都独立部署；执行图聚焦共享 Task 内核；恢复图是审阅业务的复合状态投影，不是单一数据库状态机。</p><p>这是静态代码快照，不展示实时负载或实测耗时。尚未提交的成本／客户端观测改动未纳入，也未将规划能力绘制成已实现能力。图源和 HTML 均保留，可继续修改和重新生成。</p><details><summary>工作区未纳入本次图集的改动路径</summary><pre> M deploy/observability/collector.langfuse-local.yml
+ M deploy/observability/collector.langfuse.yml
+ M examples/repo-triage/test_web.py
+ M examples/repo-triage/triage.py
+ M examples/repo-triage/web.py
+ M examples/repo-triage/web/app.js
+ M sdk/typescript/src/durable.ts
+ M sdk/typescript/src/index.ts
+ M sdk/typescript/src/transport.ts
+ M sdk/typescript/test/core.test.mjs
+ M src/main/java/org/streamagent/domain/access/ApiTasks.java
+ M src/main/java/org/streamagent/gateway/api/ApiProblems.java
+ M src/main/java/org/streamagent/gateway/api/TaskApiController.java
+ M src/main/java/org/streamagent/gateway/api/TaskApiV2Controller.java
+ M src/main/java/org/streamagent/infrastructure/persistence/ModelUsageRetries.java
+ M src/main/java/org/streamagent/infrastructure/persistence/ToolLedger.java
+ M src/main/java/org/streamagent/worker/model/CompatibleModels.java
+ M src/main/java/org/streamagent/worker/model/ConnectChatProtocol.java
+ M src/main/java/org/streamagent/worker/model/ModelBudget.java
+ M src/main/java/org/streamagent/worker/tools/ToolEngine.java
+ M src/main/resources/application.properties
+ M src/test/java/org/streamagent/ModelUsagePublicationTest.java
+?? .archify/
+?? deploy/observability/cost-policy.example.json
+?? sdk/typescript/src/telemetry.ts
+?? sdk/typescript/test/telemetry.test.mjs
+?? src/main/java/org/streamagent/domain/access/ClientObservations.java
+?? src/main/java/org/streamagent/domain/accounting/
+?? src/main/java/org/streamagent/worker/execution/ClientObservationMaintenance.java
+?? src/main/resources/db/migration/V70__execution_accounting.sql
+?? src/test/java/org/streamagent/ClientObservationsTest.java
+?? src/test/java/org/streamagent/TaskAccountingTest.java
+</pre></details></section><footer>由 Archify 3.2.0 生成交互图；源码证据固定到提交版本。图中来源可点击核对，页面不包含密钥或运行时请求正文。</footer></main></html>

@@ -12,12 +12,13 @@ import java.util.concurrent.atomic.AtomicReference;
 public class ToolLedger {
     public static class UncertainOutcome extends RuntimeException {public UncertainOutcome(){super("tool outcome uncertain; reconcile before retrying");}}
     public record Started(String id,boolean cached,String result){}
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.accounting.CostPolicy costs;
     private final JdbcTemplate db;
     private final DurableStore store;
     public ToolLedger(JdbcTemplate db,DurableStore store){this.db=db;this.store=store;}
     public Started start(DurableStore.Run run,int ordinal,String providerId,String name,String arguments,String schemaHash){return start(run,ordinal,providerId,name,arguments,schemaHash,false);}
     public Started start(DurableStore.Run run,int ordinal,String providerId,String name,String arguments,String schemaHash,boolean writes) {
-        if(ordinal<1 || ordinal>16 || !providerId.matches("[A-Za-z0-9_-]{1,128}") || !name.matches("[A-Za-z0-9_-]{1,64}"))throw new IllegalArgumentException("invalid tool identity");
+        if(ordinal<1 || ordinal>256 || !providerId.matches("[A-Za-z0-9_-]{1,128}") || !name.matches("[A-Za-z0-9_-]{1,64}"))throw new IllegalArgumentException("invalid tool identity");
         String id=UUID.nameUUIDFromBytes((run.id()+":"+ordinal).getBytes(StandardCharsets.UTF_8)).toString();String hash=TextTerms.hash(name+":"+canonicalArguments(arguments));
         var result=new AtomicReference<Started>();
         boolean active=store.fenced(run,()-> {
@@ -54,7 +55,11 @@ public class ToolLedger {
         if(node.isNumber())return node.decimalValue().stripTrailingZeros();if(node.isBoolean())return node.asBoolean();if(node.isNull())return null;return node.asText();
     }
     public void attempt(DurableStore.Run run,String id,int attempt) {
-        if(!store.fenced(run,()-> {if(db.update("UPDATE agent_tool_call SET attempts=? WHERE call_id=? AND run_id=? AND execution_epoch=? AND status='STARTED'",attempt,id,run.id(),run.epoch())!=1)throw new IllegalStateException("tool attempt already finalized");}))throw new CancellationException("tool retry fenced");
+        if(!store.fenced(run,()-> {
+            if(db.update("UPDATE agent_tool_call SET attempts=? WHERE call_id=? AND run_id=? AND execution_epoch=? AND status='STARTED'",attempt,id,run.id(),run.epoch())!=1)throw new IllegalStateException("tool attempt already finalized");
+            String name=db.queryForObject("SELECT tool_name FROM agent_tool_call WHERE call_id=?",String.class,id);
+            db.update("INSERT INTO agent_tool_usage(call_id,execution_epoch,attempt_no,run_id,tool_name,price_snapshot,created_at) VALUES(?,?,?,?,?,?,?)",id,run.epoch(),attempt,run.id(),name,costs==null?null:costs.tool(name),store.now());
+        }))throw new CancellationException("tool retry fenced");
     }
     public void finish(DurableStore.Run run,String id,String status,String body,String error) {
         if(!Set.of("COMPLETED","FAILED","UNKNOWN").contains(status))throw new IllegalArgumentException("invalid tool status");
@@ -66,7 +71,7 @@ public class ToolLedger {
         if(!active)throw new CancellationException("tool result fenced");
     }
     public List<Map<String,Object>> calls(String session,String run) {
-        return db.query("SELECT call_id,tool_name,ordinal,attempts,status,arguments_hash,schema_hash,result_json,error_code,created_at,finished_at FROM agent_tool_call WHERE session_id=? AND run_id=? ORDER BY ordinal LIMIT 16",(r,i)-> {
+        return db.query("SELECT call_id,tool_name,ordinal,attempts,status,arguments_hash,schema_hash,result_json,error_code,created_at,finished_at FROM agent_tool_call WHERE session_id=? AND run_id=? ORDER BY ordinal LIMIT 256",(r,i)-> {
             var row=new LinkedHashMap<String,Object>();for(String key:List.of("call_id","tool_name","status","arguments_hash","schema_hash","result_json","error_code"))row.put(key,r.getString(key));row.put("ordinal",r.getInt("ordinal"));row.put("attempts",r.getInt("attempts"));row.put("created_at",r.getLong("created_at"));row.put("finished_at",r.getLong("finished_at"));return row;
         },session,run);
     }

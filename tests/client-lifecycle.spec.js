@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 let server,origin;
 test.beforeAll(async()=>{
   server=http.createServer((request,response)=>{
+    if(request.url==='/channel-transport.js'){response.writeHead(200,{'Content-Type':'text/javascript'});response.end(readFileSync('src/main/resources/static/channel-transport.js'));return;}
     if(request.url==='/durable-client.js'){response.writeHead(200,{'Content-Type':'text/javascript'});response.end(readFileSync('src/main/resources/static/durable-client.js'));return;}
     if(request.url==='/account-storage.js'){response.writeHead(200,{'Content-Type':'text/javascript'});response.end(readFileSync('src/main/resources/static/account-storage.js'));return;}
     if(request.url==='/api/identity'){response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify({tenant:'fixture-tenant',user:'fixture-user',displayName:'Fixture',accountKey:'a'.repeat(64),expiresAt:Date.now()+3600000}));return;}

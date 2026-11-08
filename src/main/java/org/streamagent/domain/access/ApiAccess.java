@@ -14,7 +14,7 @@ import java.security.*;
 @Component
 @ConditionalOnProperty(name="agent.api.enabled",havingValue="true")
 public class ApiAccess {
-    public static final Set<String> SCOPES=Set.of("tasks:create","tasks:read","tasks:cancel","tasks:respond","capabilities:read","delegations:create","delegations:read","delegations:revoke","context:write","context:read","work:read","work:write","work:execute","work:report","conversations:create","conversations:read","conversations:write");
+    public static final Set<String> SCOPES=Set.of("tools:execute","tasks:create","tasks:read","tasks:cancel","tasks:respond","capabilities:read","delegations:create","delegations:read","delegations:revoke","context:write","context:read","work:read","work:write","work:execute","work:report","conversations:create","conversations:read","conversations:write");
     private static final Set<String> RUN_SCOPES=Set.of("runs:read","runs:execute","runs:cancel");
     private static final String RESULT_CONSTRAINTS="Enum/const values must match exactly; never substitute synonyms or other business dimensions. Before responding, check required, additionalProperties, and numeric, string and array bounds. ";
     public record Client(String id,String name,String environment,boolean enabled,long revision,Set<String> grants,Set<String> scopes,
@@ -23,7 +23,7 @@ public class ApiAccess {
             if(id==null || !id.matches("[a-zA-Z0-9_-]{1,64}") || name==null || name.isBlank() || name.length()>100 || environment==null || !Set.of("development","test","production").contains(environment)
                 || revision<0 || grants==null || grants.size()>64 || scopes==null || scopes.isEmpty() || !SCOPES.containsAll(scopes)
                 || maxPending<1 || maxPending>10000 || maxRunning<1 || maxRunning>maxPending || requestsPerMinute<1 || requestsPerMinute>10000
-                || dailyTokens<1 || dailyTokens>1000000000L || maxTaskSeconds<10 || maxTaskSeconds>300)throw new IllegalArgumentException("invalid client configuration");
+                || dailyTokens<1 || dailyTokens>1000000000L || maxTaskSeconds<10 || maxTaskSeconds>3600)throw new IllegalArgumentException("invalid client configuration");
             grants=Set.copyOf(grants);scopes=Set.copyOf(scopes);
             for(String grant:grants)if(!grant.matches("[a-zA-Z0-9_.-]{1,100}@[a-zA-Z0-9_.-]{1,32}"))throw new IllegalArgumentException("invalid capability grant");
         }
@@ -32,7 +32,7 @@ public class ApiAccess {
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) ApplicationKnowledge.Ref retrievalProfile) {
         public Capability(String id,String version,String agentId,JsonNode inputSchema,JsonNode resultSchema,int deadlineSeconds){this(id,version,agentId,inputSchema,resultSchema,deadlineSeconds,null,null);}
         public Capability(String id,String version,String agentId,JsonNode inputSchema,JsonNode resultSchema,int deadlineSeconds,String modelBindingId,String executionProfileId){this(id,version,agentId,inputSchema,resultSchema,deadlineSeconds,modelBindingId,executionProfileId,null);}
-        public Capability {if(id==null || !id.matches("[a-zA-Z0-9_.-]{1,100}") || version==null || !version.matches("[a-zA-Z0-9_.-]{1,32}") || deadlineSeconds<10 || deadlineSeconds>300)throw new IllegalArgumentException("invalid capability");AgentConfiguration.validateId(agentId);if(modelBindingId!=null)AgentConfiguration.validateId(modelBindingId);if(executionProfileId!=null)AgentConfiguration.validateId(executionProfileId);}
+        public Capability {if(id==null || !id.matches("[a-zA-Z0-9_.-]{1,100}") || version==null || !version.matches("[a-zA-Z0-9_.-]{1,32}") || deadlineSeconds<10 || deadlineSeconds>3600)throw new IllegalArgumentException("invalid capability");AgentConfiguration.validateId(agentId);if(modelBindingId!=null)AgentConfiguration.validateId(modelBindingId);if(executionProfileId!=null)AgentConfiguration.validateId(executionProfileId);}
     }
     public record Definition(Capability capability,AgentConfiguration.Configuration agent,String schemaHash,org.streamagent.domain.model.ExecutionSelection.ModelBinding modelBinding,org.streamagent.domain.model.ExecutionSelection.ExecutionProfile executionProfile,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) AgentTaskPolicy agentTaskPolicy,
@@ -221,6 +221,7 @@ public class ApiAccess {
         if(expectedAgentRevision!=null && source.revision()!=expectedAgentRevision)throw new ApiProblem(409,"AGENT_REVISION_CONFLICT");
         var retrieval=value.retrievalProfile()==null?null:knowledge().freeze(value.retrievalProfile(),source.id());
         if(policy==null) {
+            if(value.deadlineSeconds()>300)throw new IllegalArgumentException("v1 deadline cannot exceed 300 seconds");
             if(!source.enabled() || !source.allowedTools().isEmpty() || source.historyTurns()!=0)
                 throw new IllegalArgumentException("v1 generated-result capabilities require no tools and zero history");
         }else {

@@ -1,0 +1,360 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Agent tool management",
+    "version": "1.0.0",
+    "description": "Agent tool references and independent, application/tenant scoped direct ACL grants. Admin mutations require CSRF and same-origin validation."
+  },
+  "security": [
+    {
+      "AdminSession": []
+    }
+  ],
+  "paths": {
+    "/api/admin/console/tools": {
+      "get": {
+        "summary": "List deployment-installed tools without granting access",
+        "responses": {
+          "200": {
+            "description": "Tool directory; executor is directory metadata"
+          }
+        }
+      }
+    },
+    "/api/admin/console/agents/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read Agent including tools and one revision",
+        "responses": {
+          "200": {
+            "description": "Agent definition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Atomically replace Agent and its tool bindings",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Agent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Agent definition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid tool contract or configuration"
+          },
+          "409": {
+            "description": "Stale Agent revision"
+          }
+        }
+      }
+    },
+    "/api/admin/console/agents/{id}/permissions": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read exact scoped grants; missing records deny by default",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "clientId",
+            "schema": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          {
+            "in": "query",
+            "name": "businessTenant",
+            "schema": {
+              "type": "string",
+              "default": ""
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Agent ACL record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentAcl"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Replace Agent ACL independently of Agent definition revision",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentAcl"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Agent ACL record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentAcl"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid resource, action, scope or application"
+          },
+          "409": {
+            "description": "Stale ACL revision"
+          }
+        }
+      }
+    },
+    "/api/admin/console/agents/{id}/permissions/scopes": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "List configured ACL scopes, at most 100",
+        "responses": {
+          "200": {
+            "description": "items: configured ACL records"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "AdminSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "stream_agent_admin"
+      }
+    },
+    "schemas": {
+      "ToolBinding": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ref"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}@[A-Za-z0-9_.-]{1,32}$"
+          }
+        }
+      },
+      "Agent": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "contextMaxCharacters": {
+            "type": "integer"
+          },
+          "historyTurns": {
+            "type": "integer"
+          },
+          "ragTopK": {
+            "type": "integer"
+          },
+          "maxInputTokens": {
+            "type": "integer"
+          },
+          "maxOutputTokens": {
+            "type": "integer"
+          },
+          "maxRunTokens": {
+            "type": "integer"
+          },
+          "maxToolCalls": {
+            "type": "integer"
+          },
+          "maxToolRetries": {
+            "type": "integer"
+          },
+          "updatedAt": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "systemPrompt": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "processors": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "tools": {
+            "type": "array",
+            "maxItems": 80,
+            "items": {
+              "$ref": "#/components/schemas/ToolBinding"
+            }
+          }
+        },
+        "required": [
+          "revision",
+          "contextMaxCharacters",
+          "historyTurns",
+          "ragTopK",
+          "maxInputTokens",
+          "maxOutputTokens",
+          "maxRunTokens",
+          "maxToolCalls",
+          "maxToolRetries",
+          "updatedAt",
+          "id",
+          "name",
+          "systemPrompt",
+          "enabled",
+          "tools"
+        ]
+      },
+      "AgentPermission": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "actions"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,255}$"
+          },
+          "actions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            }
+          }
+        }
+      },
+      "AgentAcl": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "clientId",
+          "businessTenant",
+          "revision",
+          "permissions"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "clientId": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Empty only for native sessions, not a wildcard."
+          },
+          "businessTenant": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Exact application business tenant or native session tenant. Empty is not a wildcard."
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "permissions": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/AgentPermission"
+            }
+          }
+        }
+      }
+    }
+  }
+}

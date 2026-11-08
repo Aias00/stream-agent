@@ -59,3 +59,7 @@ Cancelling a subscription or closing `AgentHttp` stops local transport only. Rem
 会话增强接口（流式输入记录、业务操作、用户 Memory、预约/投递 ACK）由 `conversationRequest` 提供受限路径传输；不扩大旧 Task 请求入口。详见仓库 `docs/conversation-extensions.md`。音频 WebSocket 状态机与供应商桥接需要接入方实现。
 
 已识别完成的输入可 POST `/api/v1/conversations/{id}/inputs/{input}/submit`，携带原 audio.end 的 Idempotency-Key，不重新发送音频。TS 提供 `submitConversationInput`。完成事件中的 `output_text_included=false` 表示从同源 `result_ref` 获取完整回答；按实际正文大小配置有界 HTTP 响应预算，不把元数据事件当截断的回答。
+
+Read-only execution evidence is available through `AgentHttp.request("GET", "/api/v1/tasks/" + taskId + "/execution", null, null, identity, timeout)`. Decode using the host JSON codec. This reports server boundaries and bounded attempt/call details; it does not estimate client TTFT or retry execution. The transport refuses writes to this path.
+
+公共容量：`AgentHttp.capacity(identity, timeout)` 只允许 GET；用宿主 `JsonCodec` 解码后交给 `ExecutionCapacity.parse`。`CapacityFeedback.read(response, codec)` 提取有界、脱敏的错误原因、可重试性和等待建议，不自行重新提交任务。保持原幂等键与正文；容量快照只是建议，不是预留。

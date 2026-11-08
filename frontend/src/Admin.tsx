@@ -29,6 +29,8 @@ import {
   Waves,
 } from "lucide-react";
 import {
+  agentTools,
+  modelToolNames,
   AdminApiError,
   adminError,
   createAdminApi,
@@ -50,6 +52,8 @@ import {
   type UserPolicy,
 } from "./admin-api";
 import "./admin.css";
+import { AgentAclEditor } from "./AgentAclEditor";
+import { AgentToolsEditor } from "./AgentToolsEditor";
 import { useResource } from "./admin-resource";
 import { OrganizationAdmin } from "./OrganizationAdmin";
 import { AccountAdmin } from "./AccountAdmin";
@@ -303,7 +307,7 @@ export function AgentEditor({
     setError(null);
     setSaveDetail("");
     setSaved(false);
-    const draft = form;
+    const draft = {...form, tools: agentTools(form), allowedTools: undefined};
     const needsPreflight = true;
     let mutationStarted = false;
     try {
@@ -477,7 +481,7 @@ export function AgentEditor({
         {limits.data ? <><dl className="admin-definition">{Object.entries({contextMaxCharacters:"上下文字符",ragTopK:"知识召回条数",maxInputTokens:"单次输入 Token",maxOutputTokens:"单次输出 Token",maxRunTokens:"任务 Token",maxToolCalls:"工具调用次数",maxToolRetries:"工具重试次数"}).map(([key,label])=><div key={key}><dt>{label}</dt><dd>{Math.min(Number(form[key as keyof AgentConfiguration]),limits.data![key])} <small>（设置 {String(form[key as keyof AgentConfiguration])} / 部署 {limits.data![key]}）</small></dd></div>)}</dl>
           <button type="button" className="admin-button secondary" onClick={()=>{if(window.confirm("将高级预算恢复为部署默认值，保留名称、提示词及工具选择？")){setForm({...form,...limits.data,historyTurns:10});setSaved(false);}}}>使用部署默认预算</button></>
           : <Notice>部署上限{limits.busy?"加载中":"读取失败，暂时无法展示生效值"}。<button type="button" onClick={limits.reload}>重新读取</button></Notice>}
-        <p className="admin-footnote">当前可用工具：{overview.deploymentTools.enabled?form.allowedTools.filter(tool=>overview.deploymentTools.allowed.includes(tool)).join("、") || "无":"工具执行已关闭"}。写操作仍受部署开关与用户权限限制。</p>
+        <p className="admin-footnote">当前可用模型工具：{overview.deploymentTools.enabled?modelToolNames(form).filter(tool=>overview.deploymentTools.allowed.includes(tool)).join("、") || "无":"工具执行已关闭"}。写操作仍受部署开关与用户权限限制。</p>
       </Card>
       <details className="admin-advanced"><summary>高级设置 · 上下文与费用预算</summary><Card
         title="上下文与 Token 预算"
@@ -505,47 +509,21 @@ export function AgentEditor({
       </details>
       <Card
         title="可用工具"
-        description="管理后台只能在部署允许的工具范围内进一步收紧权限。"
+        description="选择 Agent 可使用的工具。资源和动作权限在下方独立授权。"
       >
         {!overview.deploymentTools.enabled && (
           <Notice>
-            当前部署已关闭工具执行。下方选择会保存，但需在部署配置启用工具后才能执行。
+            当前部署已关闭模型工具执行；这不影响单独授权的适配器工具。
           </Notice>
         )}
-        <div className="admin-tool-list">
-          {overview.deploymentTools.allowed.length ? (
-            overview.deploymentTools.allowed.map((tool) => (
-              <label className="admin-check" key={tool}>
-                <input
-                  type="checkbox"
-                  name="allowedTools"
-                  value={tool}
-                  checked={form.allowedTools.includes(tool)}
-                  onChange={(event) =>
-                    update(
-                      "allowedTools",
-                      event.target.checked
-                        ? [...form.allowedTools, tool]
-                        : form.allowedTools.filter((value) => value !== tool),
-                    )
-                  }
-                />
-                <span>
-                  <strong>{tool}</strong>
-                  <small>部署允许的工具</small>
-                </span>
-              </label>
-            ))
-          ) : (
-            <p className="admin-muted">部署尚未允许任何工具。</p>
-          )}
-        </div>
+        <AgentToolsEditor api={api} value={agentTools(form)} fallback={overview.deploymentTools.allowed} onChange={tools=>{setForm(previous=>previous?{...previous,tools,allowedTools:undefined}:previous);setSaved(false);}} />
+        {!creation && <AgentAclEditor key={agentId} api={api} agentId={agentId} />}
         <details className="admin-advanced"><summary>高级设置 · 工具调用与重试</summary><div className="admin-field-grid two">
-          {numeric("maxToolCalls", "每任务工具调用上限", 1, 16)}
-          {numeric("maxToolRetries", "工具最大重试次数", 0, 5)}
+          {numeric("maxToolCalls", "模型循环工具调用上限", 1, 256)}
+          {numeric("maxToolRetries", "模型工具最大重试次数", 0, 5)}
         </div></details>
         <p className="admin-footnote">
-          写入型工具：
+          模型写入型工具：
           {overview.deploymentTools.allowWrites
             ? "部署已允许，仍受用户权限限制"
             : "部署已禁止"}
@@ -662,7 +640,8 @@ function AgentSettings({
       revision: 0,
       updatedAt: 0,
       enabled: true,
-      allowedTools: [...seed.allowedTools],
+      tools: [],
+      allowedTools: undefined,
     });
     setMessage("");
   }
@@ -714,7 +693,7 @@ function AgentSettings({
                 <strong>{agent.name}</strong>
                 <code>{agent.id}</code>
                 <small>
-                  {agent.allowedTools.length} 个工具 · 输出上限{" "}
+                  {agentTools(agent).length} 个工具 · 输出上限{" "}
                   {agent.maxOutputTokens.toLocaleString()} Token
                 </small>
               </span>
@@ -1838,7 +1817,7 @@ export default function Admin() {
     } catch (reason) {
       setError(
         reason instanceof AdminApiError && reason.status === 401
-          ? "管理密钥不正确，请重新输入。"
+          ? "管理密码不正确，请重新输入。"
           : adminError(reason),
       );
     } finally {
@@ -1865,7 +1844,7 @@ export default function Admin() {
           <Busy>正在验证管理会话…</Busy>
         ) : state === "disabled" ? (
           <Notice>
-            管理后台尚未启用。请在部署环境中配置管理密钥并启用 Admin
+            管理后台尚未启用。请在部署环境中配置管理密码并启用 Admin
             API，然后重启服务。
           </Notice>
         ) : state === "error" ? (
@@ -1882,8 +1861,8 @@ export default function Admin() {
         ) : (
           <form onSubmit={login}>
             <Field
-              label="管理密钥"
-              hint="使用部署管理员提供的 Bootstrap Key。密钥不保存在页面存储中。"
+              label="管理密码"
+              hint="使用部署管理员设置的密码。密码不保存在页面存储中。"
             >
               <div className="admin-secret-input">
                 <KeyRound size={17} />
@@ -1896,7 +1875,7 @@ export default function Admin() {
                   autoCapitalize="none"
                   required
                   value={key}
-                  placeholder="输入管理密钥"
+                  placeholder="输入管理密码"
                   disabled={busy}
                   onChange={(event) => setKey(event.target.value)}
                 />

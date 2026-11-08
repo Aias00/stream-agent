@@ -66,7 +66,13 @@ def cleanup(store,days=None,now=None,limit=8,merged_pairs=None,forgotten_resourc
         with store.db:
             for owner in group:
                 store.db.execute('INSERT INTO review_evidence_expiry VALUES(?,?)',(owner,now))
-                for key in operations[owner]:store.db.execute('DELETE FROM operations WHERE op_key=?',(key,))
+                intents=store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_dispatch_intents'").fetchone()
+                for key in operations[owner]:
+                    store.db.execute('DELETE FROM operations WHERE op_key=?',(key,))
+                    if intents:store.db.execute('DELETE FROM review_dispatch_intents WHERE op_key=?',(key,))
+                if intents:
+                    prefix=by_id[owner]['event_key']+'.final.'
+                    store.db.execute('DELETE FROM review_dispatch_intents WHERE substr(op_key,1,?)=?',(len(prefix),prefix))
                 if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_plans'").fetchone():
                     store.db.execute('DELETE FROM review_plans WHERE event_id=?',(owner,))
                     store.db.execute("UPDATE review_nodes SET document='{}' WHERE event_id=?",(owner,))

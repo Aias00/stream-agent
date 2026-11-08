@@ -2,6 +2,7 @@
 import json
 import time
 import triage
+import integration
 
 TERMINAL = {'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'}
 
@@ -33,10 +34,10 @@ def refresh(store, api, limit=32, clock=time.time):
         incomplete_attempts=0
         next_check=now
         try:
-            view = api.request('GET', '/api/v1/tasks/' + task)
+            view = api.request('GET', integration.task_path(store,task))
             if view.get('id') != task or not isinstance(view.get('status'), str):
                 raise ValueError('Invalid task response')
-            value = api.request('GET', '/api/v1/tasks/' + task + '/usage')
+            value = api.request('GET', integration.task_path(store,task) + '/usage')
             triage.validate_usage(value, task)
             final = view['status'] in TERMINAL and value['complete']
             if view['status'] in TERMINAL and not value['complete']:

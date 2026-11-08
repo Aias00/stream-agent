@@ -537,3 +537,31 @@ SSE / WebSocket 的既有事件增加 PROCESSING 组件、父子关系和 Plan �
 `GET /api/v1/tasks/{id}/usage` 与 `/api/v2/tasks/{id}/usage` 使用对应版本 Task 的 `tasks:read` 权限和相同应用、业务租户及用户归属检查；不暴露 Run ID、会话 ID 或其他任务数据。
 
 响应包含 `task_id`、`scope=task_run`、`observed_at`、`model_calls`、`missing_usage_calls`、`complete`、`known_input_tokens`、`known_output_tokens`、`known_total_tokens` 和 `input_tokens` / `output_tokens` / `total_tokens`。以 `agent_model_usage` 已持久化记录为依据，包含同一 Run 所有 epoch 和调用种类，不将预留 token 当作实际消耗。任务未终止或任一调用缺少输入/输出 usage 时，`complete=false`，后三个完整用量字段为 null，已知部分保留在 `known_*` 中。任务结束后仍可刷新以观察延迟补记。终止且没有模型调用记录的任务计为零调用；接口无法还原上游未报告或尚未持久化的用量。`billing=false`，不代表费用结算。独立 Workflow 子 Task 需由调用方分别统计并去重。
+
+## Task 执行概况
+
+`GET /api/v1/tasks/{id}/execution`、`GET /api/v2/tasks/{id}/execution` 提供中台通用的只读持久执行证据，要求 `tasks:read`，沿用对应协议的应用、业务租户及用户归属检查；其他身份或协议访问返回 404。GET 不领取任务、不修复结果、不刷新用量、不触发模型、工具或业务写入。响应在只读一致性事务内构建。
+
+响应包含 `task_id`、能力绑定、Task `status`、`run_status`、`result_status`、`error` 和数据库时钟的 `observed_at`。例如 Run 已完成但 JSON 结果不合法时，返回 `run_status=COMPLETED`、`status=FAILED`、`error=RESULT_SCHEMA_INVALID`，不能把它算成业务成功。
+
+`timing` 使用毫秒，返回受理时间、最近一次开始、首个持久输出、结束、最近一次领取排队、从受理到首输出、服务端总耗时和当前已过时间。未开始／未结束／历史缺失的边界为 null；终态缺少结束时间时，不按当前时间继续增长。首个持久输出不等于模型首字或客户端 TTFT，故 `client_ttft_ms`、`business_delivery_ms` 固定为 null，不能推算。
+
+`attempts` 返回 Run 的执行 epoch、状态、原因码及已完成耗时；`steps` 返回步骤的最新投影和时间，不保证覆盖所有 epoch，也不能相加作为总耗时；`model_calls` 返回调用 ID、epoch、类型、调用创建时间和实际输入／输出计量。该表没有可靠的每次调用完成边界，不伪造模型耗时。明细各最多 100 条，附截断标志及 `detail_limit`；attempts/model_calls 为最新优先，steps 按开始顺序。`usage` 始终聚合该 Run 全部已记录模型调用；缺失用量或尚在执行时完整总量为 null，已知量仍可查看，`billing=false`。业务创建的后继 Task 是独立资源，不混入原 Run 的 epoch。
+
+TypeScript SDK 提供 `getExecution(binding, identity)`，校验任务与能力绑定；Java SDK 可通过 `AgentHttp.request("GET", "/api/v1/tasks/{id}/execution", null, null, identity, timeout)` 读取。SDK 不将该路径开放为写接口。服务端 v2 同样支持该接口；当前 SDK 高层便利方法仍属于 v1。SDK 源码更新需业务方显式升级依赖，平台部署不会自动替换外部工程的 SDK。
+
+这不是整条业务链路的时延报告：模型首正文、每次生成、协议实际交付仍需 Trace 或客户端观测；业务等待派发、业务验收及发布回执由业务侧记录。原始提示、回答正文、工具参数和隐藏推理不在此响应中。
+
+## 公共执行容量与拒绝反馈
+
+`GET /api/v1/capacity` 使用同一应用 API Key 与业务身份，需要 `tasks:create`。返回本应用聚合的 `tasks`、`executions` 队列 active/limit/available/can_submit，以及 `max_running`、`dispatch_available`。不返回 Task ID、业务正文或其他应用信息。它不创建任务、不占槽位；`advisory=true` 明确表示快照并非原子预留，也不是供应商吞吐保证。
+
+Task v1/v2、工作流 v2、统一执行 v3 和通过 Task 派发的 WorkItem 共用 `ExecutionAdmission` 的队列容量判断；保持既有幂等重放先于新增准入、原队列限额与错误码。业务租户、授权、Worker 和模型路由限制继续在各自边界执行，快照不能绕过它们。
+
+队列拒绝保持原 `QUEUE_LIMITED`／`WORKFLOW_QUEUE_LIMITED`／`EXECUTION_QUEUE_LIMITED`，追加可公开的 `capacity` 数据。容量类错误提供 `retryable` 和 `retry_after_seconds`，可立即重试者同时提供 Retry-After；存储等非瞬时限额不再统一承诺 1 秒后重试。客户端必须保留原操作身份，未知结果不能当作已失败重新建任务。
+
+外部结果交付写操作必须经过显式 Agent 工具授权，协议与配置见 [任务交付工具授权](task-delivery-tools.md)。登记工具不等于授权；历史任务不能追授权限。
+
+Agent 工具可用性与资源授权分别管理，执行前检查 ACL，见 [Agent ACL](agent-acl.md)。
+
+WorkItem 的 execute 根据已发布能力契约选择 v1 或 v2 Task；重放、停止和技术重试使用对应协议，执行列表包含 protocol_version。v1 发布期限仍不超过 300 秒；v2 可显式发布最长 3600 秒的工具型任务，并同时受应用和执行配置期限限制。

@@ -1,4 +1,5 @@
 package org.streamagent.worker.tools;
+import org.streamagent.domain.tools.ToolTimeouts;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -51,8 +52,8 @@ public class ToolConcurrency {
                 long checkedAt=store.now();
                 long remaining=deadlineNanos-System.nanoTime();
                 if(remaining<=0 || Thread.currentThread().isInterrupted())throw new CancellationException("tool admission expired or interrupted");
-                // Planning budgets are <=60s. Reject malformed callers rather than creating unbounded crash leases.
-                if(remaining>TimeUnit.SECONDS.toNanos(60))throw new IllegalArgumentException("tool permit deadline exceeds budget");
+                // Match the bounded per-attempt ToolEngine/MCP ceiling, including long checkpointed reads.
+                if(remaining>TimeUnit.MILLISECONDS.toNanos(ToolTimeouts.MAX_ATTEMPT_MS))throw new ToolFailure("tool_deadline_invalid",false);
                 long until=checkedAt+TimeUnit.NANOSECONDS.toMillis(deadlineNanos-beforeClock)+1+capacity.grace();
                 String token=UUID.randomUUID().toString();
                 db.update("INSERT INTO agent_tool_permit(call_id,permit_token,run_id,execution_epoch,tenant_key,tool_key,lease_until) VALUES(?,?,?,?,?,?,?)",

@@ -23,6 +23,13 @@ import static org.junit.jupiter.api.Assertions.*;
 class DemandAwareTimeoutTest {
     private static final Duration FIRST=Duration.ofSeconds(5),IDLE=Duration.ofSeconds(2),VERIFY=Duration.ofSeconds(5);
 
+    @Test void firstAndIdleTimeoutsCarryDifferentPublicFailureCodes() {
+        StepVerifier.withVirtualTime(()->DemandAwareTimeout.apply(Flux.never(),FIRST,IDLE),1)
+            .thenAwait(FIRST).expectErrorSatisfies(e->assertEquals("MODEL_FIRST_RESPONSE_TIMEOUT",org.streamagent.domain.model.ModelFailure.find(e).code())).verify(VERIFY);
+        StepVerifier.withVirtualTime(()->DemandAwareTimeout.apply(Flux.concat(Flux.just(1),Flux.never()),FIRST,IDLE),2)
+            .expectNext(1).thenAwait(IDLE).expectErrorSatisfies(e->assertEquals("MODEL_IDLE_TIMEOUT",org.streamagent.domain.model.ModelFailure.find(e).code())).verify(VERIFY);
+    }
+
     @Test void additionalDemandDoesNotRestartTheFirstResponseDeadline() {
         StepVerifier.withVirtualTime(()->DemandAwareTimeout.apply(Flux.never(),FIRST,IDLE),1)
             .thenAwait(Duration.ofSeconds(3)).thenRequest(7)

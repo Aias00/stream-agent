@@ -22,6 +22,8 @@ public class TaskApiController {
     private final DatabaseTasks database;private final ApiAccess access;private final ApiTasks tasks;private final ApiTransport transport;
     public TaskApiController(DatabaseTasks database,ApiAccess access,ApiTasks tasks,ApiTransport transport){this.database=database;this.access=access;this.tasks=tasks;this.transport=transport;}
     @ModelAttribute void headers(ServerHttpResponse response){response.getHeaders().setCacheControl("no-store");response.getHeaders().set("X-Content-Type-Options","nosniff");}
+    @GetMapping("/capacity")
+    public Mono<Map<String,Object>> capacity(ServerHttpRequest request){return database.call(()->tasks.capacity(caller(request,"tasks:create")));}
     private ApiAccess.Principal caller(ServerHttpRequest request,String scope) {
         return transport.authenticate(request,access,scope);
     }
@@ -40,6 +42,9 @@ public class TaskApiController {
         });});
     }
     @GetMapping("/tasks/{id}") public Mono<Map<String,Object>> task(ServerHttpRequest request,@PathVariable String id){return database.call(()->tasks.view(caller(request,"tasks:read"),id));}
+    @GetMapping("/tasks/{id}/execution") public Mono<Map<String,Object>> execution(ServerHttpRequest request,@PathVariable String id){return database.call(()->tasks.execution(caller(request,"tasks:read"),id,1));}
+    @PostMapping(value="/tasks/{id}/observations",consumes=MediaType.APPLICATION_JSON_VALUE)
+    public Mono<Map<String,Object>> observation(ServerHttpRequest request,@PathVariable String id,@RequestBody byte[] body){return database.call(()->tasks.clientObservation(caller(request,"tasks:read"),id,1,body));}
     @GetMapping("/tasks/{id}/usage") public Mono<Map<String,Object>> usage(ServerHttpRequest request,@PathVariable String id){return database.call(()->tasks.taskUsage(caller(request,"tasks:read"),id,1));}
     @GetMapping("/tasks/{id}/result") public Mono<Map<String,Object>> result(ServerHttpRequest request,@PathVariable String id){return database.call(()->tasks.result(caller(request,"tasks:read"),id));}
     @GetMapping(value="/tasks/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)

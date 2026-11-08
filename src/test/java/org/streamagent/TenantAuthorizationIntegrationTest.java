@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:tenant-authorization;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.admin.key=fixture-admin-key","agent.auth.enabled=true","agent.auth.jwt-secret="+SessionSecurityTest.SECRET,"agent.auth.issuer=test-issuer","agent.auth.audience=test-app","agent.tools.enabled=true","agent.tools.allowed=math_calculate,memory_put","agent.tools.allow-writes=true"})
 @Import(TenantAuthorizationIntegrationTest.Planning.class)
 class TenantAuthorizationIntegrationTest {
+    @Autowired org.streamagent.domain.security.AgentAcl agentAcl;
     static final List<List<Models.Message>> PROMPTS=new CopyOnWriteArrayList<>();
     static final List<List<Models.ToolSpec>> CATALOGS=new CopyOnWriteArrayList<>();
     @TestConfiguration static class Planning {
@@ -47,6 +48,8 @@ class TenantAuthorizationIntegrationTest {
         return http.send(request.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(body)).build(),HttpResponse.BodyHandlers.ofString());
     }
     JsonNode create(String tenant,String user,String scopes)throws Exception {
+        AgentAclTestSupport.grant(agentAcl,"default","",tenant,List.of("math_calculate","memory_put"));
+        AgentAclTestSupport.data(agentAcl,"default","",tenant,new org.streamagent.domain.security.AgentAcl.Permission("knowledge:session:self",Set.of("read")),new org.streamagent.domain.security.AgentAcl.Permission("memory:session:self",Set.of("read","write")));
         String token=SessionSecurityTest.token(tenant,user,scopes,"test-issuer","test-app",System.currentTimeMillis()+60000);
         var response=request("POST","/api/sessions",token,null,"{\"client_stream_id\":\""+UUID.randomUUID()+"\"}");assertEquals(200,response.statusCode(),response.body());var credentials=(com.fasterxml.jackson.databind.node.ObjectNode)json.readTree(response.body());credentials.put("identity_token",token);callerTokens.put("Bearer "+credentials.path("resume_token").asText(),token);return credentials;
     }

@@ -184,3 +184,31 @@ test('historical legal origin trailing slash resumes without rewriting frozen or
   for (const origin of ['http://127.0.0.1/a/..', 'http://127.0.0.1\\', ' http://127.0.0.1/ ']) assert.throws(() => client(async () => Response.json(task()), { origin }), { code: 'INVALID_CONFIGURATION' });
   assert.equal(calls, 1);
 });
+
+test('timing reports survive callback failures without changing committed cursor or business result',async()=>{
+ const observations=[],reports=[];
+ const c=client(async(url,init)=>{
+  if(url.endsWith('/observations')){reports.push(JSON.parse(init.body));return Response.json({accepted:true,observation_id:JSON.parse(init.body).observation_id});}
+  return new Response(frame(1,'task.preview',{validation:'UNVALIDATED',delta:'text'})+frame(2,'task.completed',{status:'COMPLETED',result:result()}),{headers:{'content-type':'text/event-stream'}});
+ });
+ const saved=store(record());const before=performance.now();
+ await new DurableOperations(c).observe(saved,{timing:{requestStartedAt:before,report:true,onObservation:value=>{observations.push(value);throw Error('private telemetry failure');}}});
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert.equal(saved.current.status,'COMPLETED');assert.equal(observations.length,1);assert.equal(reports.length,1);
+ assert.equal(observations[0].basis,'request');assert.equal(observations[0].outcome,'completed');assert.ok(observations[0].first_content_ms<=observations[0].business_commit_ms);
+ assert.equal(reports[0].observation_id,observations[0].observation_id);
+});
+
+test('execution report is scoped GET and rejects foreign task receipts and writes', async () => {
+  let count=0;
+  const http=client(async (url,options)=>{
+    count++;assert.ok(url.endsWith('/'+binding.taskId+'/execution'));assert.equal(options.method,'GET');
+    return new Response(JSON.stringify({task_id:binding.taskId,capability_id:binding.capabilityId,capability_version:binding.capabilityVersion,source:'durable_database',timing:{client_ttft_ms:null},usage:{complete:false,total_tokens:null}}),{headers:{'Content-Type':'application/json'}});
+  });
+  const value=await http.getExecution(binding,{tenant:'workspace:a',subject:'user:a'});
+  assert.equal(value.timing.client_ttft_ms,null);assert.equal(value.usage.total_tokens,null);
+  await assert.rejects(http.requestJson('/api/v1/tasks/'+binding.taskId+'/execution',null,{body:{},idempotencyKey:'write'}));
+  assert.equal(count,1);
+  const foreign=client(async()=>new Response(JSON.stringify({task_id:'foreign',source:'durable_database',timing:{},usage:{}}),{headers:{'Content-Type':'application/json'}}));
+  await assert.rejects(foreign.getExecution(binding,null),error=>error.code==='INVALID_TASK');
+});

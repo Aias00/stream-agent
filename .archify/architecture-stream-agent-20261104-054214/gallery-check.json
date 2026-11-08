@@ -1,0 +1,19 @@
+{
+  "checks": [
+    {
+      "width": 1440,
+      "noHorizontalOverflow": true,
+      "diagrams": 3,
+      "sources": 3
+    },
+    {
+      "width": 390,
+      "noHorizontalOverflow": true,
+      "diagrams": 3,
+      "sources": 3
+    }
+  ],
+  "sourceLinks": 2,
+  "pageErrors": [],
+  "visualReview": "light and dark captures inspected; lifecycle has renderer-routed shared-endpoint crossings; labels readable"
+}

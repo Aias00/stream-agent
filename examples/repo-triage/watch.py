@@ -33,6 +33,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--env-file',default='data/repo-triage/adapter-env.json')
     parser.add_argument('--task',required=True)
+    parser.add_argument('--protocol',type=int,choices=(1,2),default=1)
     parser.add_argument('--timeout',type=int,default=180)
     args=parser.parse_args()
     if not triage.re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',args.task) or args.timeout<1:raise ValueError('Invalid task or timeout')
@@ -40,7 +41,7 @@ def main():
     while time.monotonic()<deadline:
         headers={**api.headers,'Accept':'text/event-stream'}
         if cursor:headers['Last-Event-ID']=cursor
-        request=urllib.request.Request(api.origin+'/api/v1/tasks/'+args.task+'/events?preview=true',headers=headers)
+        request=urllib.request.Request(api.origin+'/api/v'+str(args.protocol)+'/tasks/'+args.task+'/events?preview=true',headers=headers)
         try:
             with api.opener.open(request,timeout=min(20,max(1,deadline-time.monotonic()))) as response:
                 for event,event_id,value in frames(response,deadline):

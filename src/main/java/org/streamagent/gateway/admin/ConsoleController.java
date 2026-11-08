@@ -31,6 +31,11 @@ public class ConsoleController {
     private final AdminSecurity admin;
     private final SessionSecurity identities;
     private final AgentConfiguration agents;
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.admin.AgentToolManagement toolManagement;
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
+    @GetMapping("/agents/{id}/permissions") public Mono<org.streamagent.domain.security.AgentAcl.Policy> permissions(ServerHttpRequest request,@PathVariable String id,@RequestParam(defaultValue="")String clientId,@RequestParam(defaultValue="")String businessTenant){return read(request,()->agentAcl.get(id,clientId,businessTenant));}
+    @GetMapping("/agents/{id}/permissions/scopes") public Mono<Map<String,Object>> permissionScopes(ServerHttpRequest request,@PathVariable String id){return read(request,()->Map.of("items",agentAcl.scopes(id)));}
+    @PutMapping("/agents/{id}/permissions") public Mono<org.streamagent.domain.security.AgentAcl.Policy> permissions(ServerHttpRequest request,@PathVariable String id,@RequestBody org.streamagent.domain.security.AgentAcl.Policy body){return write(request,false,actor->agentAcl.save(id,body,actor));}
     private final AdminDirectory directory;
     private final UserAccessPolicy users;
     private final TenantGovernance governance;
@@ -50,12 +55,12 @@ public class ConsoleController {
         this.tasks=tasks;this.admin=admin;this.identities=identities;this.agents=agents;this.directory=directory;this.users=users;this.governance=governance;this.tools=tools;this.db=db;
     }
     @ModelAttribute void noStore(ServerHttpResponse response){response.getHeaders().setCacheControl("no-store");response.getHeaders().set("Pragma","no-cache");response.getHeaders().set("X-Content-Type-Options","nosniff");}
-    public record LoginBody(String key){}
+    public record LoginBody(String key,String password){public LoginBody(String key){this(key,null);}}
     public record Permissions(long revision,Set<String> permissions,Set<String> allowedAgents){}
     public record Block(Boolean blocked){}
     private Map<String,Object> session(AdminSecurity.Session session){return Map.of("authenticated",true,"csrfToken",session.csrfToken(),"expiresAt",session.expiresAt(),"authenticationEnabled",identities.enabled(),"userAuthenticationEnabled",identities.enabled());}
     @PostMapping("/login") public Mono<ResponseEntity<Map<String,Object>>> login(ServerHttpRequest request,@RequestBody LoginBody body) {
-        return tasks.call(()->{var login=admin.login(request,body.key());return ResponseEntity.ok().header(HttpHeaders.SET_COOKIE,login.cookie().toString()).body(session(login.session()));});
+        return tasks.call(()->{var login=admin.login(request,body.password()!=null?body.password():body.key());return ResponseEntity.ok().header(HttpHeaders.SET_COOKIE,login.cookie().toString()).body(session(login.session()));});
     }
     @GetMapping("/session") public Mono<Map<String,Object>> session(ServerHttpRequest request){return tasks.call(()->session(admin.authenticate(request,false)));}
     @PostMapping("/logout") public Mono<ResponseEntity<Void>> logout(ServerHttpRequest request){return tasks.call(()->ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE,admin.logout(request).toString()).build());}
@@ -66,20 +71,21 @@ public class ConsoleController {
     @GetMapping("/overview") public Mono<Map<String,Object>> overview(ServerHttpRequest request) {
         return read(request,()->Map.of("authenticationEnabled",identities.enabled(),"userAuthenticationEnabled",identities.enabled(),"userLoginEnabled",logins.enabled(),"oidcConfigured",logins.oidcConfigured(),"organizationRequired",organizations.requiresManaged(),"provider",agents.providerOverview(),"deploymentTools",Map.of("enabled",tools.enabled(),"allowWrites",tools.allowWrites(),"allowed",tools.allowed()),"counts",directory.overviewCounts(),"permissions",permissions()));
     }
-    @GetMapping("/agents") public Mono<Map<String,Object>> agents(ServerHttpRequest request){return read(request,()->Map.of("items",agents.list()));}
+    @GetMapping("/tools") public Mono<Map<String,Object>> toolCatalog(ServerHttpRequest request){return read(request,()->Map.of("items",toolManagement.catalog()));}
+    @GetMapping("/agents") public Mono<Map<String,Object>> agents(ServerHttpRequest request){return read(request,()->Map.of("items",toolManagement.list()));}
     @org.springframework.beans.factory.annotation.Autowired private AgentAssistant assistant;
     @GetMapping("/agents/limits") public Mono<Map<String,Integer>> agentLimits(ServerHttpRequest request){return read(request,agents::limits);}
-    @PostMapping("/agents/assist") public Mono<AgentAssistant.Draft> assist(ServerHttpRequest request,@RequestBody AgentAssistant.Request body) {
+    @PostMapping("/agents/assist") public Mono<Map<String,Object>> assist(ServerHttpRequest request,@RequestBody AgentAssistant.Request body) {
         return tasks.call(()->{admin.authenticate(request,true);if(body==null || body.configuration()==null)throw new IllegalArgumentException();if(!body.creation())agents.validate(assistant.baseline(body));return true;})
             .flatMap(ignored->assistant.suggest(body))
-            .flatMap(draft->tasks.call(()->{admin.authenticate(request,true);agents.validate(draft.configuration());return draft;}));
+            .flatMap(draft->tasks.call(()->{admin.authenticate(request,true);agents.validate(draft.configuration());return Map.<String,Object>of("configuration",toolManagement.view(draft.configuration()),"summary",draft.summary());}));
     }
     public record ProcessorCatalog(List<org.streamagent.domain.execution.ExecutionProcessors.CatalogEntry> items,String nextCursor) {}
     @GetMapping("/execution-processors") public Mono<ProcessorCatalog> executionProcessors(ServerHttpRequest request){return read(request,()->new ProcessorCatalog(agents.processorCatalog(),null));}
-    @PostMapping("/agents/validate") public Mono<AgentConfiguration.Validation> validateAgent(ServerHttpRequest request,@RequestBody AgentConfiguration.Configuration configuration){return write(request,false,actor->agents.validate(configuration));}
-    @GetMapping("/agents/{id}") public Mono<AgentConfiguration.Configuration> agent(ServerHttpRequest request,@PathVariable String id){return read(request,()->agents.get(id));}
-    @PostMapping("/agents") @ResponseStatus(HttpStatus.CREATED) public Mono<AgentConfiguration.Configuration> createAgent(ServerHttpRequest request,@RequestBody AgentConfiguration.Configuration configuration){return write(request,false,actor->agents.create(configuration,actor));}
-    @PutMapping("/agents/{id}") public Mono<AgentConfiguration.Configuration> updateAgent(ServerHttpRequest request,@PathVariable String id,@RequestBody AgentConfiguration.Configuration configuration){return write(request,false,actor->{if(!id.equals(configuration.id()))throw new IllegalArgumentException("agent id is immutable");return agents.update(configuration,actor);});}
+    @PostMapping("/agents/validate") public Mono<AgentConfiguration.Validation> validateAgent(ServerHttpRequest request,@RequestBody com.fasterxml.jackson.databind.JsonNode configuration){return write(request,false,actor->agents.validate(toolManagement.configuration(configuration)));}
+    @GetMapping("/agents/{id}") public Mono<com.fasterxml.jackson.databind.node.ObjectNode> agent(ServerHttpRequest request,@PathVariable String id){return read(request,()->toolManagement.get(id));}
+    @PostMapping("/agents") @ResponseStatus(HttpStatus.CREATED) public Mono<com.fasterxml.jackson.databind.node.ObjectNode> createAgent(ServerHttpRequest request,@RequestBody com.fasterxml.jackson.databind.JsonNode configuration){return write(request,false,actor->toolManagement.view(agents.create(toolManagement.configuration(configuration),actor)));}
+    @PutMapping("/agents/{id}") public Mono<com.fasterxml.jackson.databind.node.ObjectNode> updateAgent(ServerHttpRequest request,@PathVariable String id,@RequestBody com.fasterxml.jackson.databind.JsonNode body){return write(request,false,actor->{var configuration=toolManagement.configuration(body);if(!id.equals(configuration.id()))throw new IllegalArgumentException("agent id is immutable");return toolManagement.view(agents.update(configuration,actor));});}
     @GetMapping("/tenants") public Mono<Map<String,Object>> tenants(ServerHttpRequest request,@RequestParam(defaultValue="50")int limit,@RequestParam(defaultValue="0")int offset){return read(request,()->directory.tenants(limit,offset));}
     @GetMapping("/tenants/{tenant}/users") public Mono<Map<String,Object>> users(ServerHttpRequest request,@PathVariable String tenant,@RequestParam(defaultValue="50")int limit,@RequestParam(defaultValue="0")int offset){return read(request,()->directory.users(tenant,limit,offset));}
     @GetMapping("/tenants/{tenant}/users/{user}/permissions") public Mono<UserAccessPolicy.Policy> permissions(ServerHttpRequest request,@PathVariable String tenant,@PathVariable String user){return read(request,()->users.get(tenant,user));}

@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "workflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/candidate.json",
+    "sha256": "94d2de13694823bebda2809c0a93ed534b4fd786a3168c6ade26ba9e602c7b40",
+    "bytes": 8147
+  },
+  "artifact": {
+    "path": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/workflow.html"
+  },
+  "gates": {
+    "validate": "fail",
+    "deliver": "not-run",
+    "check": "not-run",
+    "browser-check": "not-run"
+  },
+  "failedStage": "validate",
+  "diagnostics": [
+    {
+      "code": "repository-evidence/line-out-of-range",
+      "severity": "error",
+      "message": "/nodes/7/sources/1 requests line 439, but src/main/java/org/streamagent/domain/access/ApiTasks.java has 427 lines at revision 8653fb8f8e9cd1e9cb4658aab00d9cfe0fbebbeb.",
+      "subject": {
+        "surface": "repository-evidence",
+        "path": "/nodes/7/sources/1",
+        "diagramType": "workflow",
+        "collection": "nodes",
+        "nodeId": "validate"
+      },
+      "evidence": {
+        "sourcePath": "src/main/java/org/streamagent/domain/access/ApiTasks.java",
+        "requestedLine": 439,
+        "lineCount": 427,
+        "revision": "8653fb8f8e9cd1e9cb4658aab00d9cfe0fbebbeb"
+      },
+      "supportedFixes": [
+        "use a line range that exists at the pinned revision"
+      ]
+    }
+  ],
+  "diagnosticSummary": {
+    "total": 1,
+    "shown": 1,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/review-2/workflow.finalize.json",
+    "summaryReceipt": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/review-2/workflow.finalize-summary.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.2.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-11-04T13:42:22.886Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 220,
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "nextAction": {
+    "action": "edit-in-place",
+    "candidate": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/workflow/candidate.json",
+    "constraint": "Preserve unaffected semantics and geometry; apply each diagnostic's supportedFixes, or the fix its message names, and do not replace the whole candidate.",
+    "then": "finalize-once"
+  }
+}

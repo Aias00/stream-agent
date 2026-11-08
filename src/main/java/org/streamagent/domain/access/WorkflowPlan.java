@@ -9,7 +9,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 /** A bounded, immutable plan. Nodes select published capabilities; model output never changes the graph. */
-public record WorkflowPlan(List<Node> nodes,String resultNode,int maxParallel,long maxTokens,int deadlineSeconds,JsonNode businessReference) {
+public record WorkflowPlan(List<Node> nodes,String resultNode,int maxParallel,long maxTokens,int deadlineSeconds,JsonNode businessReference,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) WorkflowBatch.Policy batch) {
+    public WorkflowPlan(List<Node> nodes,String resultNode,int maxParallel,long maxTokens,int deadlineSeconds,JsonNode businessReference){this(nodes,resultNode,maxParallel,maxTokens,deadlineSeconds,businessReference,null);}
     private static final JsonNodeFactory JSON=JsonNodeFactory.instance;
     private static final Set<String> PLAN_FIELDS=Set.of("nodes","result_node","max_parallel","max_tokens","deadline_seconds","business_reference");
     private static final Set<String> NODE_FIELDS=Set.of("id","capability_id","capability_version","input","depends_on","bindings");
@@ -95,8 +97,8 @@ public record WorkflowPlan(List<Node> nodes,String resultNode,int maxParallel,lo
     }
 
     public WorkflowPlan {
-        if(nodes==null || nodes.isEmpty() || nodes.size()>8 || maxParallel<1 || maxParallel>4
-                || maxTokens<1 || maxTokens>10000000 || deadlineSeconds<1 || deadlineSeconds>300)throw invalid();
+        if(nodes==null || nodes.isEmpty() || nodes.size()>(batch==null?8:WorkflowBatch.MAX_NODES) || maxParallel<1 || maxParallel>4
+                || maxTokens<1 || maxTokens>(batch==null?10000000L:1000000000L) || deadlineSeconds<1 || deadlineSeconds>(batch==null?300:WorkflowBatch.MAX_SECONDS))throw invalid();
         requireNodeId(resultNode);var indexed=new HashMap<String,Node>();
         for(var node:nodes)if(node==null || indexed.putIfAbsent(node.id(),node)!=null)throw invalid();
         nodes=List.copyOf(nodes);
@@ -115,7 +117,10 @@ public record WorkflowPlan(List<Node> nodes,String resultNode,int maxParallel,lo
             if(!entry.getKey().matches("[A-Za-z0-9_.-]{1,64}") || !entry.getValue().isTextual() || entry.getValue().textValue().length()>256)throw invalid();
         }
         if(bytes(businessReference)>1024)throw invalid();businessReference=businessReference.deepCopy();
-        if(bytes(canonicalPlan(nodes,resultNode,maxParallel,maxTokens,deadlineSeconds,businessReference))>65536)throw invalid();
+        if(batch!=null && (!indexed.keySet().containsAll(batch.contexts().keySet()) || !indexed.keySet().containsAll(batch.reducers())))throw invalid();
+        var bounded=canonicalPlan(nodes,resultNode,maxParallel,maxTokens,deadlineSeconds,businessReference);
+        if(batch!=null)bounded.set("batch",new ObjectMapper().valueToTree(batch));
+        if(bytes(bounded)>(batch==null?65536:1024*1024))throw invalid();
     }
     @Override public JsonNode businessReference(){return businessReference.deepCopy();}
 
@@ -148,7 +153,9 @@ public record WorkflowPlan(List<Node> nodes,String resultNode,int maxParallel,lo
     public String fingerprint(ObjectMapper mapper) {
         Objects.requireNonNull(mapper,"mapper");
         // JsonNode serialization is independent of caller mapper ordering/modules.
-        return ApiAccess.hash(canonicalPlan(nodes,resultNode,maxParallel,maxTokens,deadlineSeconds,businessReference).toString());
+        var value=canonicalPlan(nodes,resultNode,maxParallel,maxTokens,deadlineSeconds,businessReference);
+        if(batch!=null)value.set("batch",canonical(mapper.valueToTree(batch)));
+        return ApiAccess.hash(value.toString());
     }
     private static Set<String> dependenciesOf(Node node) {
         var result=new TreeSet<>(node.dependsOn());for(var binding:node.bindings())result.add(binding.fromNode());
@@ -195,7 +202,7 @@ public record WorkflowPlan(List<Node> nodes,String resultNode,int maxParallel,lo
         if(!body.has(field)){if(fallback==null)throw invalid();return fallback;}
         var value=body.get(field);if(!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue()<minimum || value.intValue()>maximum)throw invalid();return value.intValue();
     }
-    private static void requireNodeId(String id){if(id==null || !id.matches("[a-z][a-z0-9_-]{0,31}"))throw invalid();}
+    static void requireNodeId(String id){if(id==null || !id.matches("[a-z][a-z0-9_-]{0,31}"))throw invalid();}
     private static int bytes(JsonNode node){return node.toString().getBytes(StandardCharsets.UTF_8).length;}
     private static void requireJson(JsonNode node,int depth,int maximumDepth) {
         if(depth>maximumDepth || node.isMissingNode() || node.isPojo() || node.isBinary() || node.isFloatingPointNumber() && !Double.isFinite(node.doubleValue()))throw invalid();

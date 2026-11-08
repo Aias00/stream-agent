@@ -1940,6 +1940,777 @@
           }
         }
       }
+    },
+    "/api/v1/tasks/{id}/execution": {
+      "get": {
+        "operationId": "getTaskExecutionV1",
+        "description": "Read-only consistent snapshot. Task status differs from Run status when result validation fails. Timing is server-only, not model TTFT or client/business delivery. At most 100 detail rows; usage totals cover all recorded model calls. Missing timings and total usage are null, never fabricated zero.",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Durable execution evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "task_id",
+                    "status",
+                    "run_status",
+                    "result_status",
+                    "observed_at",
+                    "source",
+                    "timing",
+                    "attempts",
+                    "steps",
+                    "model_calls",
+                    "usage",
+                    "capability_id",
+                    "capability_version"
+                  ],
+                  "properties": {
+                    "task_id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "run_status": {
+                      "type": "string"
+                    },
+                    "result_status": {
+                      "type": "string"
+                    },
+                    "observed_at": {
+                      "type": "integer"
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "durable_database"
+                      ]
+                    },
+                    "timing": {
+                      "type": "object"
+                    },
+                    "attempts": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "steps": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "model_calls": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "usage": {
+                      "type": "object"
+                    },
+                    "capability_id": {
+                      "type": "string"
+                    },
+                    "capability_version": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem details; inspect code. Never contains credentials, prompts or SQL.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "summary": "Read scoped durable server execution evidence without mutating tasks"
+      }
+    },
+    "/api/v1/capacity": {
+      "get": {
+        "operationId": "executionCapacity",
+        "summary": "Read shared application execution capacity",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "x-required-scope": "tasks:create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "description": "Authenticated application aggregate only. Read-only advisory snapshot, not a reservation, provider capacity promise or tenant-quota authorization. Final Task/Workflow/v3/WorkItem admission remains authoritative. Does not expose task IDs or other applications.",
+        "responses": {
+          "200": {
+            "description": "Current application task and execution queue capacity. dispatch_available conservatively deducts all accepted active tasks from max_running.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionCapacity"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid application identity"
+          },
+          "403": {
+            "description": "Scope or business identity denied"
+          },
+          "429": {
+            "description": "Rate limited"
+          },
+          "503": {
+            "description": "Capacity read unavailable"
+          }
+        }
+      }
+    },
+    "/api/account/conversations": {
+      "get": {
+        "summary": "List current account native conversations",
+        "description": "Current account identity Bearer token required. Application API keys are not accepted. See docs/account-history.md.",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Conversation unavailable to caller"
+          }
+        },
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 30
+            }
+          }
+        ]
+      }
+    },
+    "/api/account/conversations/{id}/history": {
+      "get": {
+        "summary": "Read a page of owned conversation messages",
+        "description": "Current account identity Bearer token required. Application API keys are not accepted. See docs/account-history.md.",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Conversation unavailable to caller"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20
+            }
+          }
+        ]
+      }
+    },
+    "/api/account/conversations/{id}/restore": {
+      "post": {
+        "summary": "Explicitly restore an owned native conversation",
+        "description": "Current account identity Bearer token required. Application API keys are not accepted. See docs/account-history.md.",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Conversation unavailable to caller"
+          },
+          "409": {
+            "description": "Connection changed; explicitly retry ownership recovery"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "client_stream_id",
+                  "resume_token",
+                  "expected_connection_epoch"
+                ],
+                "properties": {
+                  "client_stream_id": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "resume_token": {
+                    "type": "string",
+                    "minLength": 48,
+                    "maxLength": 128,
+                    "writeOnly": true
+                  },
+                  "expected_connection_epoch": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/conversations/{id}": {
+      "patch": {
+        "summary": "Rename an owned native conversation",
+        "description": "Current account identity Bearer token required. Application API keys are not accepted. See docs/account-history.md.",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Conversation unavailable to caller"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "title"
+                ],
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/conversations/{id}/channels/{channel}/devices/{device}/open": {
+      "post": {
+        "summary": "Open an independent device/channel connection",
+        "tags": [
+          "Account conversations"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Bearer current account identity token"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Accepted or event stream"
+          },
+          "404": {
+            "description": "Account ownership denied"
+          },
+          "409": {
+            "description": "Stale connection or command conflict"
+          },
+          "429": {
+            "description": "Channel or subscription capacity reached"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "pending_command_ids": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/conversations/{id}/channels/{channel}/devices/{device}/commands": {
+      "post": {
+        "summary": "Submit an idempotent channel command",
+        "tags": [
+          "Account conversations"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Bearer current account identity token"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Accepted or event stream"
+          },
+          "404": {
+            "description": "Account ownership denied"
+          },
+          "409": {
+            "description": "Stale connection or command conflict"
+          },
+          "429": {
+            "description": "Channel or subscription capacity reached"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "command_id": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "run_id": {
+                    "type": "string"
+                  },
+                  "connection_epoch": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "client_seq": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/conversations/{id}/channels/{channel}/devices/{device}/events": {
+      "get": {
+        "summary": "Stream durable conversation events for this device",
+        "tags": [
+          "Account conversations"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Bearer current account identity token"
+          },
+          {
+            "name": "connection_epoch",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Numeric event cursor, used when after is absent"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Accepted or event stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account ownership denied"
+          },
+          "409": {
+            "description": "Stale connection or command conflict"
+          },
+          "429": {
+            "description": "Channel or subscription capacity reached"
+          }
+        }
+      }
+    },
+    "/api/account/conversations/{id}/channels/{channel}/devices/{device}/ack": {
+      "post": {
+        "summary": "Acknowledge this device delivery and playback",
+        "tags": [
+          "Account conversations"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Bearer current account identity token"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Accepted or event stream"
+          },
+          "404": {
+            "description": "Account ownership denied"
+          },
+          "409": {
+            "description": "Stale connection or command conflict"
+          },
+          "429": {
+            "description": "Channel or subscription capacity reached"
+          },
+          "204": {
+            "description": "Device acknowledgement persisted"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "connection_epoch": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "server_seq": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "output_seq": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "run_id": {
+                    "type": "string"
+                  },
+                  "discarded": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2824,6 +3595,109 @@
           }
         },
         "description": "Metadata only, never includes original text. POST, GET and DELETE use this shape. GET and idempotent POST may return a deleted/expired tombstone. Original revision/hash/counts stay frozen after body purge. V59 adds deployment-controlled body retention, disabled by default: never-bound resources may expire from created_at; bound resources may expire only after every referenced Run is COMPLETED, FAILED or CANCELLED, every referenced workflow is COMPLETED, FAILED, CANCELLED or EXPIRED, each has a recorded finished_at, and every Run lease has expired. The terminal retention anchor is the maximum of resource creation and all completion times. RECOVERY_REQUIRED, active/waiting/unknown states, missing references or missing completion times retain the body. Policies apply to existing resources and can automatically soft-delete eligible resources even without DELETE. Dry-run previews eligibility without purging bodies; maintenance scan cursors may advance. Purging releases only body-count and byte quotas, preserving metadata, reference rows and upload idempotency tombstones; metadata limits do not replenish."
+      },
+      "ExecutionCapacity": {
+        "type": "object",
+        "required": [
+          "protocol_version",
+          "advisory",
+          "tasks",
+          "executions",
+          "max_running",
+          "dispatch_available",
+          "retry_after_seconds"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "advisory": {
+            "const": true
+          },
+          "tasks": {
+            "type": "object",
+            "required": [
+              "resource",
+              "active",
+              "limit",
+              "available",
+              "can_submit"
+            ],
+            "properties": {
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "tasks",
+                  "executions"
+                ]
+              },
+              "active": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "available": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "can_submit": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "executions": {
+            "type": "object",
+            "required": [
+              "resource",
+              "active",
+              "limit",
+              "available",
+              "can_submit"
+            ],
+            "properties": {
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "tasks",
+                  "executions"
+                ]
+              },
+              "active": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "available": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "can_submit": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "max_running": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "dispatch_available": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retry_after_seconds": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       }
     },
     "parameters": {

@@ -139,7 +139,7 @@ final class DemandAwareTimeout<T> extends Flux<T> {
             Terminal signal;
             synchronized(this) {
                 if(done || delivering!=0 || requested==0 || version!=timerVersion)return;
-                done=true;disarm();terminal=new Terminal(new TimeoutException(firstSeen?"model stream idle timeout":"model stream first response timeout"));
+                done=true;disarm();terminal=new Terminal(new org.streamagent.domain.model.ModelStreamTimeout(!firstSeen));
                 signal=takeTerminal();
             }
             upstream.cancel();worker.dispose();emit(signal);

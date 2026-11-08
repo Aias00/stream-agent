@@ -17,7 +17,9 @@ public class ApiResponseHeaders implements WebFilter {
         var first=exchange.getRequest().getPath().pathWithinApplication().elements().stream()
             .filter(PathContainer.PathSegment.class::isInstance)
             .map(PathContainer.PathSegment.class::cast).findFirst();
-        if(first.isPresent() && first.get().valueToMatch().equals("api")) {
+        String path=exchange.getRequest().getPath().pathWithinApplication().value();
+        boolean mutableEntry=java.util.Set.of("/","/index.html","/chat-controller.js","/durable-client.js","/channel-transport.js","/client-ownership.js","/account-storage.js","/pcm-worklet.js").contains(path);
+        if(mutableEntry || first.isPresent() && first.get().valueToMatch().equals("api")) {
             exchange.getResponse().beforeCommit(()->{
                 var headers=exchange.getResponse().getHeaders();
                 headers.setCacheControl("no-store");headers.setPragma("no-cache");

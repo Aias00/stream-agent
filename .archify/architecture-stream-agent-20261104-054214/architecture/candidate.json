@@ -1,0 +1,376 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "stream-agent · 已实现架构",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/Aias00/stream-agent.git",
+      "revision": "8653fb8f8e9cd1e9cb4658aab00d9cfe0fbebbeb"
+    },
+    "output": ".archify/architecture-stream-agent-20261104-054214/architecture/architecture.html"
+  },
+  "components": [
+    {
+      "id": "business",
+      "type": "external",
+      "label": "业务接入后端",
+      "sublabel": "Food / Interview / PR 适配器",
+      "pos": [
+        40,
+        40
+      ],
+      "size": [
+        176,
+        76
+      ],
+      "sources": [
+        {
+          "path": "examples/repo-triage/triage.py",
+          "line": 609,
+          "end_line": 627
+        }
+      ]
+    },
+    {
+      "id": "gateway",
+      "type": "security",
+      "label": "接入与权限",
+      "sublabel": "API Key · 业务身份 · 版本授权",
+      "pos": [
+        350,
+        40
+      ],
+      "size": [
+        176,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/gateway/api/TaskApiController.java",
+          "line": 25,
+          "end_line": 39
+        },
+        {
+          "path": "src/main/java/org/streamagent/domain/access/ApiTasks.java",
+          "line": 128,
+          "end_line": 149
+        }
+      ]
+    },
+    {
+      "id": "admission",
+      "type": "backend",
+      "label": "持久任务接纳",
+      "sublabel": "幂等 · Task / Run · 期限",
+      "pos": [
+        650,
+        40
+      ],
+      "size": [
+        176,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/domain/access/ApiTasks.java",
+          "line": 187,
+          "end_line": 204
+        }
+      ]
+    },
+    {
+      "id": "database",
+      "type": "database",
+      "label": "权威数据库",
+      "sublabel": "任务 · 事件 · 工具回执",
+      "pos": [
+        970,
+        40
+      ],
+      "size": [
+        176,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/domain/access/ApiTasks.java",
+          "line": 187,
+          "end_line": 204
+        },
+        {
+          "path": "src/main/java/org/streamagent/domain/access/ApiTaskEvents.java",
+          "line": 90,
+          "end_line": 104
+        }
+      ]
+    },
+    {
+      "id": "model",
+      "type": "cloud",
+      "label": "模型供应商",
+      "sublabel": "路由绑定 · HTTP SSE",
+      "pos": [
+        40,
+        300
+      ],
+      "size": [
+        176,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/worker/model/ChatHttpTransport.java",
+          "line": 39,
+          "end_line": 61
+        }
+      ]
+    },
+    {
+      "id": "runtime",
+      "type": "backend",
+      "label": "Agent 执行器",
+      "sublabel": "对话循环 · 工具调用",
+      "pos": [
+        350,
+        300
+      ],
+      "size": [
+        176,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/worker/execution/NativeAgentRuntime.java",
+          "line": 20,
+          "end_line": 36
+        },
+        {
+          "path": "src/main/java/org/streamagent/worker/tools/AgentTools.java",
+          "line": 52,
+          "end_line": 102
+        }
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "Worker 调度执行",
+      "sublabel": "租约 · epoch · 协作取消",
+      "pos": [
+        650,
+        300
+      ],
+      "size": [
+        176,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/worker/execution/RunWorker.java",
+          "line": 143,
+          "end_line": 176
+        },
+        {
+          "path": "src/main/java/org/streamagent/worker/execution/RunWorker.java",
+          "line": 455,
+          "end_line": 468
+        }
+      ]
+    },
+    {
+      "id": "events",
+      "type": "messagebus",
+      "label": "持久事件交付",
+      "sublabel": "SSE / WebSocket · 游标重放",
+      "pos": [
+        970,
+        300
+      ],
+      "size": [
+        176,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/gateway/api/TaskApiController.java",
+          "line": 42,
+          "end_line": 51
+        },
+        {
+          "path": "src/main/java/org/streamagent/domain/access/ApiTaskEvents.java",
+          "line": 186,
+          "end_line": 206
+        }
+      ]
+    },
+    {
+      "id": "tools",
+      "type": "security",
+      "label": "受控工具与 Sandbox",
+      "sublabel": "权限 · 超时 · 回执",
+      "pos": [
+        350,
+        560
+      ],
+      "size": [
+        176,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/worker/tools/ToolEngine.java",
+          "line": 72,
+          "end_line": 100
+        }
+      ]
+    },
+    {
+      "id": "context",
+      "type": "backend",
+      "label": "上下文处理链",
+      "sublabel": "附件 · Skill · RAG · Memory",
+      "pos": [
+        650,
+        560
+      ],
+      "size": [
+        176,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/main/java/org/streamagent/domain/context/ContextService.java",
+          "line": 47,
+          "end_line": 78
+        }
+      ]
+    },
+    {
+      "id": "consumer",
+      "type": "external",
+      "label": "业务结果消费",
+      "sublabel": "校验结果 · 独立交付对账",
+      "pos": [
+        970,
+        560
+      ],
+      "size": [
+        176,
+        76
+      ],
+      "sources": [
+        {
+          "path": "examples/repo-triage/triage.py",
+          "line": 639,
+          "end_line": 664
+        },
+        {
+          "path": "examples/repo-triage/reviews.py",
+          "line": 79,
+          "end_line": 90
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "business-gateway",
+      "from": "business",
+      "to": "gateway",
+      "label": "HTTPS JSON",
+      "variant": "default"
+    },
+    {
+      "id": "gateway-admission",
+      "from": "gateway",
+      "to": "admission",
+      "label": "校验通过",
+      "variant": "default"
+    },
+    {
+      "id": "admission-database",
+      "from": "admission",
+      "to": "database",
+      "label": "事务写入",
+      "variant": "default"
+    },
+    {
+      "id": "worker-database",
+      "from": "worker",
+      "to": "database",
+      "label": "领取与持久化",
+      "variant": "default"
+    },
+    {
+      "id": "worker-runtime",
+      "from": "worker",
+      "to": "runtime",
+      "label": "执行上下文",
+      "variant": "default"
+    },
+    {
+      "id": "runtime-model",
+      "from": "runtime",
+      "to": "model",
+      "label": "模型流",
+      "variant": "default"
+    },
+    {
+      "id": "worker-context",
+      "from": "worker",
+      "to": "context",
+      "label": "构建输入",
+      "variant": "default"
+    },
+    {
+      "id": "runtime-tools",
+      "from": "runtime",
+      "to": "tools",
+      "label": "允许时调用",
+      "variant": "security"
+    },
+    {
+      "id": "events-database",
+      "from": "events",
+      "to": "database",
+      "label": "读取事件",
+      "variant": "default"
+    },
+    {
+      "id": "events-consumer",
+      "from": "events",
+      "to": "consumer",
+      "label": "增量与重放",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "角色边界",
+      "items": [
+        "图展示逻辑职责，不代表每个框都独立部署。Gateway 与 Worker 可按角色部署，也可合并运行。",
+        "业务侧拥有菜单、面试和 GitHub 规则；中台只维护通用接入、执行、状态与授权。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "持久性与执行策略",
+      "items": [
+        "数据库是任务与事件权威源；通知用于降低领取延迟，周期扫描用于兜底。",
+        "单 Agent、固定 Workflow 与多 Agent 由发布定义选择；图聚焦共享执行内核。",
+        "RAG、Memory、工具、Sandbox 和扩展处理器按授权及配置启用，不是每次调用必经。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "交付与观测",
+      "items": [
+        "可重放流式预览不等于已校验结果，最终业务以结果和回执为准。",
+        "Trace 关联 Run、节点、模型和工具；此图不是实时监控，也不包含未提交的成本／客户端计量。"
+      ]
+    }
+  ]
+}

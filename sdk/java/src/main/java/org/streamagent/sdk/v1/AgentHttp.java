@@ -31,6 +31,9 @@ public final class AgentHttp implements AutoCloseable {
       byte[] json, String idempotencyKey, V1Protocol.Identity identity, Duration timeout) {
     return request(method,path,json,idempotencyKey,identity,timeout,false);
   }
+  public CompletableFuture<HttpResponse<byte[]>> capacity(V1Protocol.Identity identity,Duration timeout) {
+    return request("GET","/api/v1/capacity",null,null,identity,timeout);
+  }
   /** Explicit conversation family. Task paths retain their original allowlist and protocol. */
   public CompletableFuture<HttpResponse<byte[]>> conversationRequest(String method,String path,
       byte[] json,String idempotencyKey,V1Protocol.Identity identity,Duration timeout) {
@@ -40,6 +43,8 @@ public final class AgentHttp implements AutoCloseable {
   private CompletableFuture<HttpResponse<byte[]>> request(String method,String path,byte[] json,String idempotencyKey,
       V1Protocol.Identity identity,Duration timeout,boolean conversation) {
     bounded(timeout, Duration.ofMinutes(10));
+    if("/api/v1/capacity".equals(path) && (!"GET".equals(method) || json!=null || idempotencyKey!=null))throw new ProtocolException("INVALID_REQUEST");
+    if(path!=null && path.endsWith("/execution") && (!method.equals("GET") || json!=null || idempotencyKey!=null))throw new ProtocolException("INVALID_REQUEST");
     if (!(conversation?Set.of("GET", "POST", "PUT", "DELETE"):Set.of("GET", "POST", "DELETE")).contains(method)) throw new ProtocolException("INVALID_METHOD");
     var request = builder(path, identity, timeout,conversation).header("Accept", "application/json");
     if (idempotencyKey != null) {
@@ -105,8 +110,8 @@ public final class AgentHttp implements AutoCloseable {
           || path.matches("/api/v1/conversations/"+uuid+"(?:/(?:turns|close|events|operations|reminders|user-memory|deliveries)|/(?:turns|inputs|operations|reminders)/"+uuid+"(?:/cancel)?|/inputs/"+uuid+"/submit|/deliveries/"+uuid+"/ack|/user-memory/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}(?:\\?expected_version=(?:0|[1-9][0-9]{0,15}))?)?")))
         throw new ProtocolException("INVALID_PATH");
     } else if (path == null || !(path.equals("/api/v1/tasks") || path.equals("/api/v1/context-resources")
-        || path.equals("/api/v1/capabilities") || path.matches("/api/v1/tasks/" + uuid
-            + "(?:/(?:result|cancel)|/events\\?preview=true)?"))) {
+        || path.equals("/api/v1/capacity") || path.equals("/api/v1/capabilities") || path.matches("/api/v1/tasks/" + uuid
+            + "(?:/(?:result|cancel|execution)|/events\\?preview=true)?"))) {
       throw new ProtocolException("INVALID_PATH");
     }
     if (identity == null) throw new ProtocolException("INVALID_IDENTITY");

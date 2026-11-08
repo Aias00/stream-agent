@@ -24,6 +24,7 @@ public class ModelBudget {
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.SessionSecurity security;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.context.Skills skills;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private ModelCapacity capacity;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.accounting.CostPolicy costs;
     private final JdbcTemplate db;
     private final DurableStore store;
     private final ModelSettings settings;
@@ -50,16 +51,33 @@ public class ModelBudget {
         catch(RuntimeException ex){if(skillScope!=null)skillScope.close();if(policy!=null)policy.close();if(permissions!=null)permissions.close();throw ex;}
     }
     public static Ticket reserve(int input,int output,String kind) {
-        return reserve(input,output,kind,"default","default");
+        return reserve(input,output,kind,"default","default",null);
     }
     public static Ticket reserve(int input,int output,String kind,String route,String bucket) {
+        return reserve(input,output,kind,route,bucket,null);
+    }
+    public static Ticket reserve(int input,int output,String kind,String route,String bucket,String model) {
         if(input<0 || output<0 || (long)input+output>Integer.MAX_VALUE)throw new IllegalArgumentException("invalid model token reservation");
-        var scope=CURRENT.get();return scope==null?new Ticket(null):scope.reserve(input,output,kind,route,bucket);
+        var scope=CURRENT.get();return scope==null?new Ticket(null):scope.reserve(input,output,kind,route,bucket,model);
     }
     public static boolean enforcesTokenBudget() {
         var scope=CURRENT.get();return scope==null || !scope.observeOnly;
     }
-    public record Usage(long input,long output){}
+    public record Usage(long input,long output,Long cachedInput,Long cacheWrite,String cacheStatus) {
+        public Usage(long input,long output){this(input,output,null,null,"UNKNOWN");}
+    }
+    private static Long count(JsonNode node){return node.isIntegralNumber() && node.canConvertToLong() && node.longValue()>=0?node.longValue():null;}
+    private static Usage reported(JsonNode usage,long in,long out) {
+        JsonNode read=usage.path("prompt_tokens_details").path("cached_tokens");if(read.isMissingNode())read=usage.path("input_tokens_details").path("cached_tokens");
+        if(read.isMissingNode())read=usage.path("prompt_cache_hit_tokens");
+        if(read.isMissingNode())read=usage.path("cache_read_input_tokens");
+        JsonNode write=usage.path("cache_write_input_tokens");
+        Long cached=count(read),written=count(write);
+        boolean invalid=(!read.isMissingNode() && cached==null) || (!write.isMissingNode() && written==null)
+            || cached!=null && cached>in || written!=null && written>in || cached!=null && written!=null && cached>in-written;
+        if(invalid)return new Usage(in,out,null,null,"INVALID");
+        return new Usage(in,out,cached,written,cached!=null && written!=null?"COMPLETE":cached==null && written==null?"UNKNOWN":"PARTIAL");
+    }
     public static final class Ticket {
         final String id;
         private volatile Usage reported;
@@ -92,7 +110,7 @@ public class ModelBudget {
             if(sealed)return;
             if(usage.path("prompt_tokens").isIntegralNumber() && usage.path("completion_tokens").isIntegralNumber() && usage.path("prompt_tokens").canConvertToLong() && usage.path("completion_tokens").canConvertToLong()) {
                 long in=usage.path("prompt_tokens").asLong(),out=usage.path("completion_tokens").asLong();
-                if(in>=0 && out>=0){usageDetails.merge(usage);reported=new Usage(in,out);}
+                if(in>=0 && out>=0)reported=reported(usageDetails.merge(usage),in,out);
             }
         }
         private synchronized void seal(){sealed=true;}
@@ -118,12 +136,15 @@ public class ModelBudget {
             int output=current==null?settings.getMaxOutputTokens():Math.min(settings.getMaxOutputTokens(),current.maxOutputTokens());
             mainTurnHeadroom=(long)input+output;
         }
-        Ticket reserve(int input,int output,String kind,String route,String bucket) {
+        Ticket reserve(int input,int output,String kind,String route,String bucket,String model) {
             if(closed || finished)throw new IllegalStateException("model budget already finalized");
             if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
                 throw new IllegalStateException("model invocation cannot hold an outer database transaction");
             releaseTerminated();
             var ticket=new Ticket(UUID.randomUUID().toString());
+            String selected=model==null?settings.getChatModel():model;
+            if(selected==null || selected.isBlank())selected="unknown";
+            final String modelName=selected;final String price=costs==null?null:costs.model(route,modelName,kind);
             java.util.function.Supplier<Boolean> reservation=()->store.fenced(run,()-> {
                 Long used=db.queryForObject("SELECT COALESCE(SUM(reserved_tokens),0) FROM agent_model_usage WHERE run_id=?",Long.class,run.id());
                 // Keep the check inside the fenced reservation, before tenant/model admission or usage writes.
@@ -132,7 +153,7 @@ public class ModelBudget {
                 if(!observeOnly && used+input+output>maxRunTokens)throw new Exceeded("run token reservation budget exceeded");
                 if(governance!=null)governance.reserve(run.sessionId(),(long)input+output,store.now());
                 if(capacity!=null)ticket.permit=capacity.admit(run,ticket.id,route,bucket,(long)input+output);
-                db.update("INSERT INTO agent_model_usage(call_id,run_id,session_id,execution_epoch,kind,estimated_input_tokens,reserved_tokens,created_at) VALUES(?,?,?,?,?,?,?,?)",ticket.id,run.id(),run.sessionId(),run.epoch(),kind,input,input+output,store.now());
+                db.update("INSERT INTO agent_model_usage(call_id,run_id,session_id,execution_epoch,kind,estimated_input_tokens,reserved_tokens,created_at,route_id,model_name,price_snapshot) VALUES(?,?,?,?,?,?,?,?,?,?,?)",ticket.id,run.id(),run.sessionId(),run.epoch(),kind,input,input+output,store.now(),route,modelName,price);
             });
             boolean active=governance==null?reservation.get():governance.session(run.sessionId(),reservation);
             if(!active)throw new java.util.concurrent.CancellationException("model budget fenced");
@@ -167,7 +188,7 @@ public class ModelBudget {
             for(var ticket:tickets) {
                 var usage=ticket.reported;
                 if(usage!=null && !usage.equals(ticket.persisted)) {
-                    db.update("UPDATE agent_model_usage SET actual_input_tokens=?,actual_output_tokens=? WHERE call_id=? AND run_id=?",usage.input(),usage.output(),ticket.id,run.id());
+                    db.update("UPDATE agent_model_usage SET actual_input_tokens=?,actual_output_tokens=?,cached_input_tokens=?,cache_write_input_tokens=?,cache_usage_status=? WHERE call_id=? AND run_id=?",usage.input(),usage.output(),usage.cachedInput(),usage.cacheWrite(),usage.cacheStatus(),ticket.id,run.id());
                     ticket.persisted=usage;
                 }
             }
@@ -187,7 +208,7 @@ public class ModelBudget {
                 for(var ticket:tickets) {
                     var usage=ticket.reported;
                     if(usage!=null && !usage.equals(ticket.persisted)) {
-                        boolean deferred=usageRetries!=null && usageRetries.defer(ticket.id,run.id(),usage.input(),usage.output());
+                        boolean deferred=usageRetries!=null && usageRetries.defer(ticket.id,run.id(),usage.input(),usage.output(),usage.cachedInput(),usage.cacheWrite(),usage.cacheStatus());
                         if(!deferred)org.slf4j.LoggerFactory.getLogger(ModelBudget.class).warn("Usage compensation unavailable run_id={} call_id={}",run.id(),ticket.id);
                     }
                 }

@@ -6,7 +6,8 @@ import java.util.*;
 /** Public, finite failure categories. Never retain provider messages, bodies or reasoning. */
 public final class ModelFailure extends IllegalStateException {
     public enum Kind { MODEL_UPSTREAM_ERROR, MODEL_RATE_LIMITED, MODEL_UPSTREAM_UNAVAILABLE,
-        MODEL_AUTH_REJECTED, MODEL_REQUEST_REJECTED, MODEL_OUTPUT_LIMIT, MODEL_CONTENT_FILTERED }
+        MODEL_AUTH_REJECTED, MODEL_REQUEST_REJECTED, MODEL_OUTPUT_LIMIT, MODEL_CONTENT_FILTERED,
+        MODEL_FIRST_RESPONSE_TIMEOUT, MODEL_IDLE_TIMEOUT, MODEL_GENERATION_TIMEOUT }
     private final Kind kind;
     private final int httpStatus;
     public ModelFailure(Kind kind) { this(kind,0); }
@@ -27,8 +28,11 @@ public final class ModelFailure extends IllegalStateException {
     }
     public static ModelFailure find(Throwable failure) {
         var seen=Collections.newSetFromMap(new IdentityHashMap<Throwable,Boolean>());
-        for(int i=0;failure!=null && i<32 && seen.add(failure);i++,failure=failure.getCause())
+        for(int i=0;failure!=null && i<32 && seen.add(failure);i++,failure=failure.getCause()) {
             if(failure instanceof ModelFailure model)return model;
+            if(failure instanceof ModelProtocolViolation)return new ModelFailure(Kind.MODEL_UPSTREAM_ERROR);
+            if(failure instanceof ModelStreamTimeout timeout)return new ModelFailure(timeout.kind());
+        }
         return null;
     }
 }

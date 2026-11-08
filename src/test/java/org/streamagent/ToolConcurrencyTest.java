@@ -29,6 +29,20 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ToolConcurrencyTest {
+    @ParameterizedTest @MethodSource("databases")
+    void longReadAdmissionMatchesAttemptDeadlineAndStillRejectsUnboundedLeases(String backend) {
+        try(var n=new Nodes(backend,2,2,2)) {
+            var call=n.call("tenant","mcp_community_collect");
+            try(var permit=n.first.acquire(call.run(),call.id(),"mcp_community_collect",System.nanoTime()+TimeUnit.SECONDS.toNanos(540))) {
+                assertEquals(1,n.size());
+                long lease=n.f.db.queryForObject("SELECT lease_until FROM agent_tool_permit WHERE call_id=?",Long.class,call.id());
+                assertTrue(lease>n.f.store.now()+TimeUnit.SECONDS.toMillis(530));
+            }
+            assertEquals(0,n.size());
+            var error=assertThrows(ToolFailure.class,()->n.first.acquire(call.run(),call.id(),"mcp_community_collect",System.nanoTime()+TimeUnit.SECONDS.toNanos(601)));
+            assertEquals("tool_deadline_invalid",error.code());assertEquals(0,n.size());
+        }
+    }
     static Stream<String> databases(){return DurableStoreTest.databases();}
     static long deadline(){return System.nanoTime()+TimeUnit.SECONDS.toNanos(20);}
     static ExecutionTelemetry unavailableTelemetry() {
@@ -388,7 +402,7 @@ class ToolConcurrencyTest {
         try(var n=new Nodes(backend,2,2,2)) {
             var a=n.call("a","read_fixture");var b=n.call("b","read_fixture");
             assertThrows(CancellationException.class,()->n.first.acquire(a.run(),a.id(),"read_fixture",System.nanoTime()-1));
-            assertThrows(IllegalArgumentException.class,()->n.first.acquire(a.run(),a.id(),"read_fixture",System.nanoTime()+TimeUnit.SECONDS.toNanos(70)));
+            assertThrows(ToolFailure.class,()->n.first.acquire(a.run(),a.id(),"read_fixture",System.nanoTime()+TimeUnit.SECONDS.toNanos(601)));
             assertThrows(IllegalStateException.class,()->n.first.acquire(b.run(),a.id(),"read_fixture",deadline()));
             assertThrows(IllegalStateException.class,()->n.first.acquire(a.run(),a.id(),"other_fixture",deadline()));
             assertEquals(0,n.size());

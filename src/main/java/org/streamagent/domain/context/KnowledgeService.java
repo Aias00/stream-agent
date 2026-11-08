@@ -168,10 +168,30 @@ public class KnowledgeService implements Retriever {
         if(sharedKnowledge!=null)return sharedKnowledge.retrieve(session,shared->rank(session,terms,topK,characterBudget,shared));
         return rank(session,terms,topK,characterBudget,List.of());
     }
-    private List<Hit> rank(String session,Set<String> terms,int topK,int characterBudget,List<org.streamagent.domain.security.SharedKnowledge.Chunk> shared) {
-        var candidates=db.query("SELECT c.chunk_id,c.document_id,d.title,d.source,c.body,c.term_frequencies,c.token_count,d.revision,d.index_version FROM agent_chunk c JOIN agent_document d ON c.document_id=d.document_id AND c.session_id=d.session_id WHERE c.session_id=? ORDER BY c.chunk_id LIMIT ?",(r,i)-> {
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
+    @Override public List<Hit> retrieveForRun(org.streamagent.infrastructure.persistence.DurableStore.Run run,String query,int topK,int characterBudget){return retrieveForOwner(run,"context",query,topK,characterBudget);}
+    public List<Hit> retrieveForTool(org.streamagent.infrastructure.persistence.DurableStore.Run run,String call,String query,int topK,int characterBudget){return retrieveForOwner(run,call,query,topK,characterBudget);}
+    private List<Hit> retrieveForOwner(org.streamagent.infrastructure.persistence.DurableStore.Run run,String owner,String query,int topK,int characterBudget){
+        if(agentAcl==null)return retrieve(run.sessionId(),query,topK,characterBudget);
+        if(query==null || query.isBlank() || TextTerms.characters(query)>4000 || topK<1 || topK>10 || characterBudget<1 || characterBudget>8000)throw new IllegalArgumentException("invalid retrieval request");
+        var terms=TextTerms.frequencies(query).keySet();var sources=new HashMap<String,String>();
+        boolean local=agentAcl.allowsResource(run.id(),"knowledge:session:self","read");
+        var decisions=new HashMap<String,Boolean>();
+        java.util.function.Function<List<org.streamagent.domain.security.SharedKnowledge.Chunk>,List<Hit>> select=shared->{
+            var allowed=shared.stream().filter(c->decisions.computeIfAbsent(c.library(),id->agentAcl.allowsResource(run.id(),"knowledge:library:"+id,"read"))).toList();
+            allowed.forEach(c->sources.put(c.id(),"knowledge:library:"+c.library()));
+            return rank(run.sessionId(),terms,topK,characterBudget,allowed,local);
+        };
+        var hits=sharedKnowledge==null?select.apply(List.of()):sharedKnowledge.retrieve(run.sessionId(),library->decisions.computeIfAbsent(library,id->agentAcl.allowsResource(run.id(),"knowledge:library:"+id,"read")),select);
+        var recheck=new HashMap<String,Boolean>();
+        var visible=hits.stream().filter(hit->recheck.computeIfAbsent(sources.getOrDefault(hit.chunk_id(),"knowledge:session:self"),resource->agentAcl.allowsResource(run.id(),resource,"read"))).toList();
+        agentAcl.recordReads(run,owner,visible.stream().map(hit->sources.getOrDefault(hit.chunk_id(),"knowledge:session:self")).distinct().toList());return visible;
+    }
+    private List<Hit> rank(String session,Set<String> terms,int topK,int characterBudget,List<org.streamagent.domain.security.SharedKnowledge.Chunk> shared) {return rank(session,terms,topK,characterBudget,shared,true);}
+    private List<Hit> rank(String session,Set<String> terms,int topK,int characterBudget,List<org.streamagent.domain.security.SharedKnowledge.Chunk> shared,boolean local) {
+        var candidates=local?db.query("SELECT c.chunk_id,c.document_id,d.title,d.source,c.body,c.term_frequencies,c.token_count,d.revision,d.index_version FROM agent_chunk c JOIN agent_document d ON c.document_id=d.document_id AND c.session_id=d.session_id WHERE c.session_id=? ORDER BY c.chunk_id LIMIT ?",(r,i)-> {
             try{return new Candidate(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),json.readValue(r.getString(6),new TypeReference<Map<String,Integer>>(){}),r.getInt(7),r.getLong(8),r.getString(9));}catch(Exception ex){throw new IllegalStateException("invalid retrieval index",ex);}
-        },session,MAX_CHUNKS);
+        },session,MAX_CHUNKS):List.<Candidate>of();
         candidates=new ArrayList<>(candidates);
         for(var chunk:shared)candidates.add(new Candidate(chunk.id(),chunk.document(),chunk.title(),chunk.source(),chunk.body(),chunk.terms(),chunk.count(),0,"unknown"));
         if(candidates.isEmpty())return List.of();

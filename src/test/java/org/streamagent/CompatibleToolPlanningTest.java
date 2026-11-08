@@ -19,6 +19,10 @@ import static org.junit.jupiter.api.Assertions.*;
 @org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:compatible-tools;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.models.mode=compatible","agent.models.chat-model=fixture-tools","agent.tools.enabled=true","agent.tools.allowed=math_calculate","agent.tools.budget-ms=15000"})
 class CompatibleToolPlanningTest {
+    @Autowired org.streamagent.domain.security.AgentAcl agentAcl;
+    @Autowired org.streamagent.domain.tools.ToolSettings aclToolSettings;
+    @org.junit.jupiter.api.BeforeEach void authorizeAclFixture(){AgentAclTestSupport.grant(agentAcl,"default","","",aclToolSettings.allowed());}
+
     static final ObjectMapper JSON=new ObjectMapper();static final List<JsonNode> REQUESTS=new CopyOnWriteArrayList<>();
     static final AtomicInteger planningCancelled=new AtomicInteger();
     static volatile Sinks.Empty<Void> finishPlain=Sinks.empty();

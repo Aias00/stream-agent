@@ -1,0 +1,315 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Task delivery tools",
+    "version": "1"
+  },
+  "security": [
+    {
+      "ApplicationApiKey": []
+    }
+  ],
+  "paths": {
+    "/api/v{protocol}/tasks/{task}/delivery-tools": {
+      "parameters": [
+        {
+          "name": "protocol",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          }
+        },
+        {
+          "name": "task",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "prepareDeliveryTool",
+        "summary": "Prepare an explicitly authorized task delivery action",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "tool",
+                  "version",
+                  "operation",
+                  "resource",
+                  "parameters"
+                ],
+                "properties": {
+                  "tool": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "type": "string"
+                  },
+                  "resource": {
+                    "type": "string"
+                  },
+                  "parameters": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Operation state or one-time start permission"
+          },
+          "400": {
+            "description": "Invalid tool request or receipt"
+          },
+          "401": {
+            "description": "Invalid application identity"
+          },
+          "403": {
+            "description": "Tool, scope, resource, application or current authority denied"
+          },
+          "404": {
+            "description": "Task or operation not visible in this identity"
+          },
+          "409": {
+            "description": "Idempotency conflict, revoked contract or outcome requires reconciliation"
+          }
+        }
+      }
+    },
+    "/api/v{protocol}/tasks/{task}/delivery-tools/{operation}": {
+      "parameters": [
+        {
+          "name": "protocol",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          }
+        },
+        {
+          "name": "task",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "operation",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getDeliveryOperation",
+        "summary": "Read delivery state and receipt",
+        "responses": {
+          "200": {
+            "description": "Operation state or one-time start permission"
+          },
+          "400": {
+            "description": "Invalid tool request or receipt"
+          },
+          "401": {
+            "description": "Invalid application identity"
+          },
+          "403": {
+            "description": "Tool, scope, resource, application or current authority denied"
+          },
+          "404": {
+            "description": "Task or operation not visible in this identity"
+          },
+          "409": {
+            "description": "Idempotency conflict, revoked contract or outcome requires reconciliation"
+          }
+        }
+      }
+    },
+    "/api/v{protocol}/tasks/{task}/delivery-tools/{operation}/start": {
+      "parameters": [
+        {
+          "name": "protocol",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          }
+        },
+        {
+          "name": "task",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "operation",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "startDeliveryOperation",
+        "summary": "Revalidate and start exactly once",
+        "responses": {
+          "200": {
+            "description": "Operation state or one-time start permission"
+          },
+          "400": {
+            "description": "Invalid tool request or receipt"
+          },
+          "401": {
+            "description": "Invalid application identity"
+          },
+          "403": {
+            "description": "Tool, scope, resource, application or current authority denied"
+          },
+          "404": {
+            "description": "Task or operation not visible in this identity"
+          },
+          "409": {
+            "description": "Idempotency conflict, revoked contract or outcome requires reconciliation"
+          }
+        }
+      }
+    },
+    "/api/v{protocol}/tasks/{task}/delivery-tools/{operation}/receipt": {
+      "parameters": [
+        {
+          "name": "protocol",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          }
+        },
+        {
+          "name": "task",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "operation",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "recordDeliveryReceipt",
+        "summary": "Record idempotent external receipt",
+        "responses": {
+          "200": {
+            "description": "Operation state or one-time start permission"
+          },
+          "400": {
+            "description": "Invalid tool request or receipt"
+          },
+          "401": {
+            "description": "Invalid application identity"
+          },
+          "403": {
+            "description": "Tool, scope, resource, application or current authority denied"
+          },
+          "404": {
+            "description": "Task or operation not visible in this identity"
+          },
+          "409": {
+            "description": "Idempotency conflict, revoked contract or outcome requires reconciliation"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "external_id"
+                ],
+                "properties": {
+                  "external_id": {
+                    "type": "string",
+                    "maxLength": 128
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ApplicationApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key"
+      }
+    }
+  },
+  "x-business-identity-headers": [
+    "X-Agent-Tenant",
+    "X-Agent-Subject"
+  ],
+  "x-authorization": "prepare/start require tasks:create and tools:execute; receipt requires tasks:read and tools:execute; GET requires tasks:read; all enforce original task ownership. Deployment tool contract and Agent policy frozen at task acceptance are mandatory."
+}

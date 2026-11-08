@@ -28,6 +28,10 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:mcp-integration;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.tools.enabled=true","agent.tools.allowed=mcp_fixture_echo"})
 @Import(McpIntegrationTest.Planner.class)
 class McpIntegrationTest {
+    @Autowired org.streamagent.domain.security.AgentAcl agentAcl;
+    @Autowired org.streamagent.domain.tools.ToolSettings aclToolSettings;
+    @org.junit.jupiter.api.BeforeEach void authorizeAclFixture(){AgentAclTestSupport.grant(agentAcl,"default","","",aclToolSettings.allowed());AgentAclTestSupport.data(agentAcl,"default","","",new org.streamagent.domain.security.AgentAcl.Permission("knowledge:session:self",Set.of("read")),new org.streamagent.domain.security.AgentAcl.Permission("memory:session:self",Set.of("read")));}
+
     static final ObjectMapper JSON=new ObjectMapper();
     static final Set<String> SESSIONS=ConcurrentHashMap.newKeySet();
     static final List<JsonNode> CALLS=new CopyOnWriteArrayList<>();

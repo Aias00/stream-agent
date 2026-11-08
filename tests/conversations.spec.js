@@ -189,6 +189,9 @@ test('a phone closes navigation when creating another conversation in the same a
 });
 
 test('reauthenticating with another account cannot overwrite a saved conversation owner',async({page})=>{
+  // Preserve the legacy-server path; account-history recovery is covered independently.
+  await page.route('**/api/config',async route=>{const response=await route.fetch();const config=await response.json();delete config.account_history;await route.fulfill({response,json:config});});
+
   await page.goto(authenticated.origin);await expect(page.locator('#identity-login')).toBeVisible();
   await page.locator('#identity-token').fill(token('alice'));await page.locator('#identity-login button[type="submit"]').click();
   await expect(page.locator('#status')).toContainText('已连接');await submit(page,'Alice的已保存历史');await completed(page);
@@ -207,6 +210,9 @@ test('reauthenticating with another account cannot overwrite a saved conversatio
 });
 
 test('cancelling old-session reauthentication preserves its pending command and permits switching to another saved conversation',async({page})=>{
+  // Preserve the legacy-server path; account-history recovery is covered independently.
+  await page.route('**/api/config',async route=>{const response=await route.fetch();const config=await response.json();delete config.account_history;await route.fulfill({response,json:config});});
+
   let aliceId;const commands=[];await captureCommands(page,commands,{holdCommand:(event,sessionId)=>sessionId===aliceId && event.type==='text.submit' && event.client_seq===2});
   await page.goto(authenticated.origin);await expect(page.locator('#identity-login')).toBeVisible();
   // First login still requires an identity: there is no existing conversation

@@ -1,3 +1,4 @@
+from testing_delivery_tools import AllowedTools
 import contextlib
 import json
 from pathlib import Path
@@ -36,7 +37,7 @@ class ReviewTest(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.store = triage.Store(Path(self.directory.name) / 'inbox.sqlite')
         self.github = GitHub()
-        self.publisher = Publisher(self.store, self.github)
+        self.publisher = Publisher(self.store, self.github,tools=AllowedTools())
         self.payload = {'repository': 'example/project', 'number': 12, 'kind': 'PR',
                         'title': 'Change', 'body': '', 'state': 'open', 'head_sha': 'a' * 40}
         self.add_event()
@@ -57,6 +58,21 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual('PUBLISHED', self.publisher.publish('example/project', 12)['state'])
         self.publisher.publish('example/project', 12)
         self.assertEqual(1, self.github.posts)
+
+    def test_confirmed_event_replay_needs_no_github_access(self):
+        self.publisher.publish('example/project',12)
+        with patch.object(self.github,'request',side_effect=AssertionError('No remote I/O for confirmed receipt')):
+            result=self.publisher.publish_one('example/project',12)
+        self.assertEqual('LOCAL_RECEIPT',result['source'])
+        self.assertTrue(result['replayed']);self.assertEqual(1,self.github.posts)
+
+    def test_unknown_effect_does_not_use_cached_receipt(self):
+        self.publisher.publish('example/project',12)
+        event=self.store.db.execute('SELECT MAX(id) FROM events').fetchone()[0]
+        self.store.db.execute("UPDATE github_review_deliveries SET state='SUBMITTING',review_id=NULL,url=NULL WHERE event_id=?",(event,))
+        self.assertIsNone(self.publisher.local_receipt('example/project',12,event))
+        result=self.publisher.publish_one('example/project',12)
+        self.assertEqual('PUBLISHED',result['state']);self.assertEqual(1,self.github.posts)
 
     def test_lost_response_reconciles(self):
         self.github.lose_receipt = True
@@ -143,3 +159,20 @@ class ReviewTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+    def test_frozen_comment_only_policy_restricts_approval(self):
+        with self.store.db:
+            self.store.db.execute('CREATE TABLE review_integration_policy(event_id INTEGER PRIMARY KEY,document TEXT NOT NULL)')
+            event=self.store.db.execute('SELECT MAX(id) FROM events').fetchone()[0]
+            self.store.db.execute('INSERT INTO review_integration_policy VALUES(?,?)',(event,triage.encoded({'publication':'comment_only'})))
+        with patch('approval.proposed',return_value=('APPROVE','EXPLICIT_PASS')):
+            self.assertEqual('PUBLISHED',self.publisher.publish('example/project',12)['state'])
+        policy=self.store.db.execute('SELECT effective,reason FROM github_review_policy WHERE event_id=?',(event,)).fetchone()
+        self.assertEqual('COMMENT',policy['effective']);self.assertEqual('CONFIGURED_COMMENT_ONLY',policy['reason'])
+
+    def test_unconfigured_tool_never_creates_github_write_or_local_submit_intent(self):
+        from reviews import Publisher
+        publisher=Publisher(self.store,self.github)
+        with self.assertRaisesRegex(triage.AdapterError,'DELIVERY_TOOL_NOT_AUTHORIZED'):publisher.publish('example/project',12)
+        self.assertEqual(0,self.github.posts)
+        self.assertIsNone(self.store.db.execute("SELECT 1 FROM github_review_deliveries WHERE state='SUBMITTING'").fetchone())

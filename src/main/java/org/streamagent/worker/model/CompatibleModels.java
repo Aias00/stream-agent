@@ -55,7 +55,7 @@ public final class CompatibleModels implements Models {
         var body=ChatRequestBudget.body(settings,messages,tools);
         int estimated=ChatRequestBudget.estimate(mapper,body,messages.size(),tools.size());
         if(ModelBudget.enforcesTokenBudget() && estimated>ChatRequestBudget.maxInput(settings))throw new ModelBudget.Exceeded("model input token estimate exceeds budget");
-        return new Request(body,ModelBudget.reserve(estimated,(int)body.get("max_completion_tokens"),"chat",settings.getRouteId(),settings.getCapacityBucket()));
+        return new Request(body,ModelBudget.reserve(estimated,(int)body.get("max_completion_tokens"),"chat",settings.getRouteId(),settings.getCapacityBucket(),settings.getChatModel()));
     }
     public String mode() { return "compatible"; }
     public Flux<String> chat(List<Message> messages) {

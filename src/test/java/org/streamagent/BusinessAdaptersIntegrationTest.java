@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Import(BusinessAdaptersIntegrationTest.Planning.class)
 @Tag("business-reference")
 class BusinessAdaptersIntegrationTest {
+    @Autowired org.streamagent.domain.security.AgentAcl agentAcl;
     static final ObjectMapper JSON=new ObjectMapper();
     static final ReferenceBusinessFixture BACKEND=startBackend();
     static ReferenceBusinessFixture startBackend(){try{return new ReferenceBusinessFixture();}catch(Exception e){throw new ExceptionInInitializerError(e);}}
@@ -83,6 +84,7 @@ class BusinessAdaptersIntegrationTest {
     }
     @AfterAll void stopBackend(){BACKEND.close();}
     WirePeer peer(String agent,String tenant,String user,boolean write)throws Exception {
+        AgentAclTestSupport.grant(agentAcl,agent,"",tenant,agents.get(agent).allowedTools());
         String scopes="runs:read runs:execute runs:cancel tool:example_faq_search tool:example_ticket_get tool:example_ticket_add_note tool:example_ticket_operation_get"+(write?" tools:write":"");
         String jwt=SessionSecurityTest.token(tenant,user,scopes,"test-issuer","test-app",System.currentTimeMillis()+120000);
         try(var http=HttpClient.newHttpClient()) {

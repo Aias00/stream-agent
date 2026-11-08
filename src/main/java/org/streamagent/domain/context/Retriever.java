@@ -13,4 +13,5 @@ public interface Retriever {
         }
     }
     List<Hit> retrieve(String session,String query,int topK,int characterBudget);
+    default List<Hit> retrieveForRun(org.streamagent.infrastructure.persistence.DurableStore.Run run,String query,int topK,int characterBudget){return retrieve(run.sessionId(),query,topK,characterBudget);}
 }

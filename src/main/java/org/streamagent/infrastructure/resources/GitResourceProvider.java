@@ -62,6 +62,12 @@ public final class GitResourceProvider implements VersionedResourceProvider {
         if(entry.bytes()>65536)throw new IllegalArgumentException("resource file exceeds 64KiB");
         String value=text(command(location,guard,65536,false,"cat-file","blob",entry.objectId()).bytes());if(value.codePoints().anyMatch(c->Character.isISOControl(c) && c!=10 && c!=13 && c!=9))throw new IllegalArgumentException("binary resource file");return value;
     }
+    public String diff(Path location,String base,String head,String name,Runnable guard) {
+        version(base);version(head);if(name==null)throw new IllegalArgumentException("resource path required");if(!name.isEmpty())path(name);
+        var args=new ArrayList<>(List.of("diff","--no-ext-diff","--no-textconv","--no-color","--no-renames","--unified=3",base,head,"--"));
+        if(!name.isEmpty())args.add(":(literal)"+name);
+        return text(command(location,guard,4*1024*1024,false,args.toArray(String[]::new)).bytes());
+    }
     public Search search(Path location,String revision,String query,Runnable guard){
         version(revision);if(query==null || query.isBlank() || query.length()>200 || query.codePoints().anyMatch(Character::isISOControl))throw new IllegalArgumentException("invalid resource query");
         var output=command(location,guard,8000,true,"grep","--no-textconv","-I","-n","-F","-m","2","-e",query,revision,"--");

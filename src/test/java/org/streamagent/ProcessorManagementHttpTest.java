@@ -67,7 +67,7 @@ class ProcessorManagementHttpTest {
         var config=JSON.readTree(call("GET","/agents/default",null,cookie,null,null).body()).deepCopy();
         var object=(com.fasterxml.jackson.databind.node.ObjectNode)config;
         object.put("id","preview-http").put("name","Preview HTTP").put("revision",0).put("historyTurns",0);
-        object.set("allowedTools",JSON.createArrayNode());
+        object.remove("allowedTools");object.set("tools",JSON.createArrayNode());
         object.set("processors",JSON.valueToTree(Map.of("bindings",List.of(Map.of("kind","CONTEXT","id","fixture.preview","version","1","config",Map.of("text","PRIVATE_PREVIEW_INPUT"))))));
         int agents=count("agent_runtime_config"),audit=count("agent_admin_audit"),runs=count("agent_run"),sessions=count("agent_session");
         assertEquals(401,call("POST","/agents/validate",config,null,null,base()).statusCode());
@@ -96,7 +96,7 @@ class ProcessorManagementHttpTest {
             String id="publish-http-"+protocol,route=protocol==1?"/integrations/capabilities":"/integrations/agent-capabilities";
             var draft=(com.fasterxml.jackson.databind.node.ObjectNode)JSON.readTree(call("GET","/agents/default",null,cookie,null,null).body());
             draft.put("id",id).put("name",id).put("revision",0).put("historyTurns",0);
-            draft.set("allowedTools",JSON.valueToTree(protocol==1?List.of():List.of("math_calculate")));
+            draft.remove("allowedTools");draft.set("tools",JSON.valueToTree(protocol==1?List.of():List.of(Map.of("ref","math_calculate@1"))));
             draft.set("processors",JSON.valueToTree(Map.of("bindings",List.of(Map.of("kind","CONTEXT","id","fixture.preview","version","1","config",Map.of("text","PRIVATE_PUBLICATION_PREVIEW"))))));
             var created=call("POST","/agents",draft,cookie,csrf,base());assertEquals(201,created.statusCode(),created.body());
             var source=(com.fasterxml.jackson.databind.node.ObjectNode)JSON.readTree(created.body());long revision=source.path("revision").asLong();

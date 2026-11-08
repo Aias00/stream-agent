@@ -844,6 +844,117 @@
           "url": "../application-api.md"
         }
       }
+    },
+    "/api/v2/tasks/{id}/execution": {
+      "get": {
+        "operationId": "getTaskExecutionV2",
+        "summary": "Read scoped durable server execution evidence without mutating tasks",
+        "x-required-scope": "tasks:read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/BusinessTenant"
+          },
+          {
+            "$ref": "#/components/parameters/BusinessSubject"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Durable execution evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "task_id",
+                    "status",
+                    "run_status",
+                    "result_status",
+                    "observed_at",
+                    "source",
+                    "timing",
+                    "attempts",
+                    "steps",
+                    "model_calls",
+                    "usage",
+                    "capability_id",
+                    "capability_version"
+                  ],
+                  "properties": {
+                    "task_id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "run_status": {
+                      "type": "string"
+                    },
+                    "result_status": {
+                      "type": "string"
+                    },
+                    "observed_at": {
+                      "type": "integer"
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "durable_database"
+                      ]
+                    },
+                    "timing": {
+                      "type": "object"
+                    },
+                    "attempts": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "steps": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "model_calls": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "usage": {
+                      "type": "object"
+                    },
+                    "capability_id": {
+                      "type": "string"
+                    },
+                    "capability_version": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "description": "Read-only consistent snapshot. Task status differs from Run status when result validation fails. Timing is server-only, not model TTFT or client/business delivery. At most 100 detail rows; usage totals cover all recorded model calls. Missing timings and total usage are null, never fabricated zero."
+      }
     }
   },
   "components": {
@@ -919,7 +1030,7 @@
           "deadline_seconds": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 300,
+            "maximum": 3600,
             "description": "May only shorten the effective capability, application and execution-profile deadline."
           },
           "context_refs": {

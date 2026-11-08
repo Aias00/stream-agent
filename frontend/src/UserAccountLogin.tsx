@@ -23,7 +23,7 @@ function message(error: unknown): string {
     if(error.code==="login_account_changed")return "浏览器登录状态属于其他账户，请重新输入当前账户的登录信息。";
     if(error.code==="login_session_not_found")return "该登录已不可用，请刷新登录会话列表。";
     if(error.code==="use_logout_for_current_session")return "请使用侧栏退出当前登录。";
-    if(error.code==="invalid_login_request")return "请检查输入；新密码须为 15–128 个字符。";
+    if(error.code==="invalid_login_request")return "请检查输入；新密码须为 10–128 个字符。";
     if(error.code==="invalid_login_origin" || error.code==="secure_login_transport_required")return "请通过管理员配置的安全登录地址访问。";
     if(error.code==="login_session_expired" || error.code==="login_session_required")return "登录会话已失效，请重新登录。";
   }
@@ -100,7 +100,7 @@ export function UserAccountLogin({ controller, snapshot, visible, cancellable, c
   async function submit(event: FormEvent) {
     event.preventDefault();if(busy)return;
     if(manual){const value=token;setToken("");await controller.login(value).catch(()=>{});return;}
-    if(change && (next!==confirm || Array.from(next).length<15 || Array.from(next).length>128)){setError("请确认两次新密码一致，长度为 15–128 个字符。");return;}
+    if(change && (next!==confirm || Array.from(next).length<10 || Array.from(next).length>128)){setError("请确认两次新密码一致，长度为 10–128 个字符。");return;}
     pending.current?.abort();const action=new AbortController();pending.current=action;setBusy(true);setError("");
     const current=password,newPassword=next;setPassword("");setNext("");setConfirm("");
     try{

@@ -26,7 +26,8 @@ if __name__ == "__main__":
 
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
 ROOT = "/api/v1/work-items"
-PARTITIONED_REVIEW_VERSIONS=frozenset({"5","6","7","8"})
+import integration
+PARTITIONED_REVIEW_VERSIONS=frozenset(v for v,p in integration.document(integration.DEFAULT)[1]["profiles"].items() if p["partitioned"])
 MAX_EVENTS = 4096
 MAX_ITEMS = 128
 
@@ -90,8 +91,9 @@ class AdapterError(RuntimeError):
 
 
 class RemoteError(RuntimeError):
-    def __init__(self, status, code, retry_after=None):
+    def __init__(self, status, code, retry_after=None, retryable=None):
         self.status, self.code, self.retry_after = status, code, retry_after
+        self.retryable=retryable
         delay = f"; retry after {retry_after} seconds" if retry_after is not None else ""
         super().__init__(f"Remote HTTP {status}: {code}{delay}; retain this database and rerun the same command")
 
@@ -140,8 +142,10 @@ class Http:
                 except ValueError:raise AdapterError("REMOTE_INVALID_JSON") from None
         except urllib.error.HTTPError as error:
             retry_after = retry_delay(error.headers)
+            retryable=None
             try:
                 value = json.loads(error.read(8192))
+                if type(value.get("retryable")) is bool:retryable=value["retryable"]
                 code = value.get("code", "REQUEST_REJECTED")
                 if not isinstance(code, str) or not re.fullmatch(r"[A-Z_]{1,100}", code):
                     code = "REQUEST_REJECTED"
@@ -149,7 +153,7 @@ class Http:
                 code = "REQUEST_REJECTED"
             finally:
                 error.close()
-            raise RemoteError(error.code, code, retry_after) from None
+            raise RemoteError(error.code, code, retry_after,retryable) from None
         except (OSError, http.client.HTTPException):
             raise AdapterError("REMOTE_TRANSPORT_FAILED") from None
 
@@ -288,6 +292,7 @@ class Store:
                 result TEXT, report_body TEXT, attention_id TEXT,
                 FOREIGN KEY(repo,number) REFERENCES items(repo,number));
               CREATE TABLE IF NOT EXISTS event_diagnostics(event_id INTEGER PRIMARY KEY,code TEXT NOT NULL,checked_at REAL NOT NULL);
+              CREATE TABLE IF NOT EXISTS event_processing(event_id INTEGER PRIMARY KEY REFERENCES events(id),attempts INTEGER NOT NULL,retry_at REAL,code TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS task_usage(task_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS operations(op_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
                 path TEXT NOT NULL, body TEXT NOT NULL, receipt TEXT);
@@ -343,6 +348,8 @@ class Store:
                 # Modification time alone is not new evidence, including our own Review delivery.
                 if digest(source_evidence(previous)) == digest(source_evidence(snapshot)):
                     return False
+            import backpressure
+            if input_id is None and not backpressure.Control(self).intake():raise AdapterError('INTAKE_BACKPRESSURE')
             if not existing and self.db.execute("SELECT COUNT(*) FROM items").fetchone()[0] >= MAX_ITEMS:
                 raise ValueError("Local item capacity reached (128); plan a new explicitly managed scope/archive")
             if self.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] >= MAX_EVENTS:
@@ -468,9 +475,13 @@ class Processor:
         self.source_caches = dict(source_caches or {})
         self.coalesce = coalesce_pending
         self.publisher = publisher
+        self.policy = integration.profile(version)
 
     def source_refs(self, row):
-        if self.version in ("4", "5", "6", "7", "8") and row["kind"] == "PR":
+        if self.policy.get('review_mode')=='single' and row['kind']=='PR':
+            import single_review
+            return single_review.context_refs(self,row)
+        if self.policy["evidence"] and row["kind"] == "PR":
             import approval
             from reviews import github_from_env
             key = row["event_key"] + ".review-evidence"
@@ -518,6 +529,8 @@ class Processor:
         try:
             receipt = self.api.request("POST", path, body, key)
         except RemoteError as error:
+            import backpressure
+            backpressure.Control(self.store).rejected(error,key)
             if error.code == "WORK_REVISION_CONFLICT":
                 # Known rejection: no receipt was committed. Preserve intent/key, refresh only CAS.
                 work_path = path.split("/recovery")[0].split("/inputs")[0].split("/reports")[0].split("/attention")[0].split("/transitions")[0].split("/wakeups")[0]
@@ -531,32 +544,81 @@ class Processor:
 
     def process(self):
         outcomes = []
-        if self.version in PARTITIONED_REVIEW_VERSIONS:
+        import platform_workflow
+        outcomes.extend(platform_workflow.reconcile_terminals(self))
+        partitioned=self.policy["partitioned"]
+        if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name='review_plans'").fetchone():
+            partitioned=partitioned or bool(self.store.db.execute('SELECT 1 FROM review_plans LIMIT 1').fetchone())
+        if partitioned:
             import context_lifecycle,review_history,merged_lifecycle
             merged_pairs=merged_lifecycle.maintain(self)
             context_lifecycle.maintain(self)
             forgotten=merged_lifecycle.forget_archived(self,merged_pairs)
             review_history.cleanup(self.store,merged_pairs=merged_pairs,forgotten_resources=forgotten)
         if self.coalesce:self.store.coalesce_pending()
+        self.admission=None
+        if partitioned:
+            import dispatch_admission
+            outcomes.extend(dispatch_admission.reconcile_blocked(self))
+            self.admission=dispatch_admission.Admission(self)
         # At most one event per item per invocation, so a hot PR cannot starve all other items.
         rows = self.store.db.execute("SELECT i.*, e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number WHERE e.id=(SELECT x.id FROM events x WHERE x.repo=i.repo AND x.number=i.number AND x.state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED','MERGED','RECOVERY_BLOCKED') ORDER BY (x.input_id IS NULL),x.id LIMIT 1) ORDER BY e.id").fetchall()
+        if self.admission is not None:rows=self.admission.ordered(rows)
         for row in rows:
+            delayed=self.store.db.execute('SELECT * FROM event_processing WHERE event_id=?',(row['id'],)).fetchone()
+            if delayed and (delayed['retry_at'] is None or delayed['retry_at']>time.time()):continue
             try:
                 outcome = self.one(row)
+                with self.store.db:
+                    self.store.db.execute('DELETE FROM event_processing WHERE event_id=?',(row['id'],))
+                    if outcome['state']=='OPERATOR_REQUIRED':
+                        self.store.db.execute('INSERT INTO event_processing VALUES(?,?,?,?)',(row['id'],1,None,'WORK_NOT_OPEN'))
+                        outcome=outcome|{'isolated':True,'event_id':row['id']}
                 self.store.diagnose(row["id"], "WAITING_INPUT" if outcome["state"] in ("WAITING_INPUT", "WAITING") else "TASK_FAILED" if outcome["state"] == "FAILED" else "OK")
                 outcomes.append(outcome)
             except (RuntimeError, ValueError) as error:
                 permanent = isinstance(error, ValueError) or isinstance(error, RemoteError) and (error.status in (401, 403, 404, 422) or error.code in {"WORK_INPUT_LIMITED", "WORK_ATTEMPT_LIMITED", "WORK_REPORT_LIMITED", "WORK_COMMAND_LIMITED", "WORK_STORAGE_LIMITED", "WORK_DEADLINE_EXCEEDED", "WORK_NOT_OPEN", "WORK_REVISION_EXHAUSTED"})
+                import backpressure
+                backpressure.Control(self.store).rejected(error)
                 code = error.code if isinstance(error, (RemoteError, AdapterError)) else "INVALID_LOCAL_STATE" if isinstance(error, ValueError) else "PROCESSING_FAILED"
+                if code in ('REVIEW_PLATFORM_WORKFLOW_FAILED','REVIEW_PLATFORM_WORKFLOW_CANCELLED','REVIEW_PLATFORM_WORKFLOW_EXPIRED'):
+                    outcomes.append({'event_id':row['id'],'state':'FAILED','error_code':code,'isolated':True});continue
+                if code=='REVIEW_NO_DIFF':
+                    with self.store.db:
+                        self.store.db.execute("UPDATE events SET state='DONE' WHERE id=?",(row['id'],))
+                        self.store.db.execute('DELETE FROM event_processing WHERE event_id=?',(row['id'],))
+                    self.store.diagnose(row['id'],code)
+                    outcomes.append({'item':f"{row['repo']}#{row['number']}",'state':'SKIPPED','reason':code})
+                    continue
+                shared=isinstance(error,RemoteError) and error.status in (401,403,429,503) and code!='CONTEXT_STORAGE_LIMITED'
+                attempts=(delayed['attempts'] if delayed else 0)+1
+                permanent=permanent or attempts>=8
+                retry_after=error.retry_after if isinstance(error,RemoteError) else None
+                if not shared:
+                    due=None if permanent else time.time()+max(min(1800,30*2**min(attempts-1,6)),retry_after or 0)
+                    with self.store.db:
+                        self.store.db.execute('INSERT OR REPLACE INTO event_processing VALUES(?,?,?,?)',(row['id'],attempts,due,code))
                 self.store.diagnose(row["id"], code)
-                outcomes.append({"error_code": code, "item": f"{row['repo']}#{row['number']}", "state": "OPERATOR_REQUIRED" if permanent else "RETRY_REQUIRED", "error": str(error), "retry_after": error.retry_after if isinstance(error, RemoteError) else None})
-                if isinstance(error, RemoteError) and error.status in (429, 503) and error.code != "CONTEXT_STORAGE_LIMITED":
+                outcomes.append({"error_code": code, "item": f"{row['repo']}#{row['number']}", "state": "OPERATOR_REQUIRED" if permanent else "RETRY_REQUIRED", "error": str(error), "retry_after": retry_after,'isolated':not shared,'event_id':row['id']})
+                if shared and isinstance(error,RemoteError) and error.status in (401,403):
                     break
         return outcomes
 
     def one(self, row):
+        previous=self.policy;previous_version=self.version
+        self.policy=integration.frozen(self,row)
+        version=self.policy.get('_execution_version')
+        if version is None:
+            name=self.policy.get('files',{}).get('capability','')
+            candidate=Path(__file__).parent/name
+            if name and candidate.is_file() and candidate.resolve().is_relative_to(Path(__file__).parent.resolve()):version=json.loads(candidate.read_text()).get('version')
+        if version:self.version=version
+        try:return self._one(row)
+        finally:self.policy=previous;self.version=previous_version
+
+    def _one(self, row):
         item = f"{row['repo']}#{row['number']}"
-        if self.version in PARTITIONED_REVIEW_VERSIONS and row['kind']=='PR':
+        if (self.policy["partitioned"] or self.policy.get("review_mode")=="single") and row['kind']=='PR':
             import merged_lifecycle
             if merged_lifecycle.merged(self.store,row['repo'],row['number']):
                 return {'item':item,'state':'MERGE_CLEANUP_PENDING'}
@@ -572,7 +634,7 @@ class Processor:
         path = ROOT + "/" + work_id
         view = self.api.request("GET", path)
         if view["stage"] == "EXPIRED" or view["status"] == "STOPPED":
-            if self.version in PARTITIONED_REVIEW_VERSIONS and row['kind']=='PR':
+            if (self.policy["partitioned"] or self.policy.get("review_mode")=="single") and row['kind']=='PR':
                 import batched_review
                 batched_review.cancel(self,row)
             return {"item": item, "state": "OPERATOR_REQUIRED", "work_id": work_id, "reason": view["stage"]}
@@ -581,7 +643,7 @@ class Processor:
         if view["status"] == "ENDED":
             self.mutation(row["event_key"] + ".resume", path + "/transitions", {"expected_revision": view["revision"], "action": "RESUME", "reason": "New collected repository update"})
             view = self.api.request("GET", path)
-        if self.version in PARTITIONED_REVIEW_VERSIONS and row['kind'] == "PR" and not row['task_id']:
+        if self.policy["partitioned"] and row['kind'] == "PR" and not row['task_id']:
             import batched_review
             try:
                 document = batched_review.advance(self,row)
@@ -597,13 +659,16 @@ class Processor:
                 import recovery
                 recovery_state=recovery.partition_state(self,row)
                 if recovery_state:return recovery_state
+                admission=getattr(self,'admission',None)
+                if admission is not None and not admission.available(row['event_key']+'.unreserved') and not self.store.db.execute("SELECT 1 FROM review_nodes WHERE event_id=? AND state='RUNNING' LIMIT 1",(row['id'],)).fetchone():
+                    return {'item':item,'state':'WAITING_CAPACITY','work_id':row['work_id'],'review_phase':'PARTITIONS'}
                 return {'item':item,'state':'RUNNING','work_id':row['work_id'],'review_phase':'PARTITIONS'}
             key=row['event_key']+'.review-evidence'
             previous=self.store.db.execute('SELECT body FROM operations WHERE op_key=?',(key,)).fetchone()
             body=json.loads(previous['body']) if previous else {'name':'PR cross-file review','media_type':'text/plain','text':encoded(document)}
             self.mutation(key,'/api/v1/context-resources',body)
         snapshot = json.loads(row["payload"])
-        text = ("Review " + row["repo"] + "#" + str(row["number"]) + " at " + snapshot.get("head_sha", "") + ". Inspect the frozen review evidence attachment and its scope. Return an explicit verdict; incomplete evidence must be INCONCLUSIVE.") if self.version in ("4", "5", "6", "7", "8") and row["kind"] == "PR" else task_text(snapshot)
+        text = ("Review " + row["repo"] + "#" + str(row["number"]) + " at " + snapshot.get("head_sha", "") + ". Inspect the frozen review evidence attachment and its scope. Return an explicit verdict; incomplete evidence must be INCONCLUSIVE.") if self.policy["evidence"] and row["kind"] == "PR" else task_text(snapshot)
         input_id = row["input_id"]
         if not input_id:
             receipt = self.api.request("POST", path + "/inputs", {"expected_revision": view["revision"], "text": text}, row["event_key"])
@@ -612,6 +677,10 @@ class Processor:
             view = self.api.request("GET", path)
         task_id, attempt = row["task_id"], row["attempt_id"]
         if not task_id:
+            admission=getattr(self,'admission',None)
+            if admission is not None:
+                admission_key=admission.final_key(row,input_id)
+                if not admission.available(admission_key,retry=__import__('backpressure').is_retry(self.store,row['id'])):return {'item':item,'state':'WAITING_CAPACITY','work_id':work_id}
             task = {"capability_id": self.capability, "capability_version": self.version,
                     "input": {"text": text}, "business_reference": {"repository": row["repo"], "number": str(row["number"]), "event": row["event_key"]}}
             import correlation
@@ -624,21 +693,28 @@ class Processor:
             # The POST may commit even if its response is lost. Persist the boundary first;
             # such an input must never be coalesced or switched to a new capability version.
             self.store.update(row["id"], state="DISPATCHING")
-            dispatched = self.api.request("POST", path + f"/inputs/{input_id}/execute", {"expected_revision": view["revision"], "task": task})
+            if admission is not None:admission.reserve(admission_key,retry=__import__('backpressure').is_retry(self.store,row['id']))
+            try:dispatched = self.api.request("POST", path + f"/inputs/{input_id}/execute", {"expected_revision": view["revision"], "task": task})
+            except RemoteError as error:
+                import backpressure
+                backpressure.Control(self.store).rejected(error,admission_key if admission is not None else None)
+                raise
             task_id, attempt = dispatched["task"]["id"], dispatched["attempt_id"]
+            integration.remember_protocol(self.store,task_id,int(dispatched["task"].get("protocol_version",1)))
             self.store.update(row["id"], task_id=task_id, attempt_id=attempt, state="RUNNING")
+            if admission is not None:admission.accepted(admission_key,task_id,row['id'])
         row=dict(row)|{"task_id":task_id,"attempt_id":attempt,"input_id":input_id}
-        task = self.api.request("GET", "/api/v1/tasks/" + task_id)
+        task = self.api.request("GET", integration.task_path(self.store,task_id))
         if task["status"] in ("QUEUED", "RUNNING"):
             return {"item": item, "state": "RUNNING", "task_id": task_id, "work_id": work_id}
-        if not row['report_body'] and task['status']=='FAILED':
+        if not row['report_body'] and task['status'] in ('FAILED','EXPIRED'):
             import recovery
             return recovery.root(self,row,task)
         report_body = json.loads(row["report_body"]) if row["report_body"] else None
         result = json.loads(row["result"]) if row["result"] else None
         if not report_body:
             if task["status"] == "COMPLETED":
-                response = self.api.request("GET", "/api/v1/tasks/" + task_id + "/result")
+                response = self.api.request("GET", integration.task_path(self.store,task_id) + "/result")
                 try:
                     if response.get("validation") != "VALIDATED":
                         raise ValueError("Result is not schema validated")
@@ -728,12 +804,30 @@ def aggregate_usage(ids,cached):
     for name in ('input_tokens','output_tokens','total_tokens'):
         known=sum(x['known_'+name] for x in values)
         result['known_'+name]=known;result[name]=known if complete else None
+    from decimal import Decimal, localcontext
+    amounts={};unknown=len(ids)-len(values);estimated=False;versions=set()
+    with localcontext() as context:
+        context.prec=80
+        for value in values:
+            cost=value.get('cost')
+            if not isinstance(cost,dict):unknown+=1;continue
+            if cost.get('complete') is not True:unknown+=1
+            estimated |= cost.get('quality')=='ESTIMATED'
+            versions.update(cost.get('price_versions',[]))
+            for currency,amount in cost.get('known_amounts',{}).items():
+                amounts[currency]=amounts.get(currency,Decimal(0))+Decimal(amount)
+    result['cost']={'scope':'unique_task_graph_recorded_attempts','complete':bool(ids) and unknown==0,'quality':'UNKNOWN' if unknown else 'ESTIMATED' if estimated else 'CALCULATED',
+                    'known_amounts':{currency:format(amount,'f') for currency,amount in sorted(amounts.items())},'unavailable_or_incomplete_tasks':unknown,'price_versions':sorted(versions)}
     return result
 
 
 def display_state(event):
     if event.get('merged'):
         return 'MERGED'
+    if event.get('processing'):
+        return 'OPERATOR_REQUIRED' if event['processing']['retry_at'] is None else 'RETRY_REQUIRED'
+    if (event.get('diagnostic') or {}).get('code')=='REVIEW_NO_DIFF':
+        return 'SKIPPED'
     if event['state'] in ('PENDING', 'WAITING') and (event.get('blocking_question') or (event.get('diagnostic') or {}).get('code') == 'WAITING_INPUT'):
         return 'WAITING'
     return event['state']
@@ -746,11 +840,17 @@ def status(store, api=None):
     if api is not None:
         # Do not overwrite a good cached snapshot with a fabricated zero on failure.
         for task_id in sorted(task_ids):
-            value = api.request("GET", "/api/v1/tasks/" + task_id + "/usage")
+            value = api.request("GET", integration.task_path(store,task_id) + "/usage")
             validate_usage(value, task_id)
             with store.db:
                 store.db.execute("INSERT OR REPLACE INTO task_usage VALUES(?,?)", (task_id, encoded(value)))
     diagnostics = {r["event_id"]: {"code": r["code"], "checked_at": r["checked_at"]} for r in store.db.execute("SELECT * FROM event_diagnostics")} if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_diagnostics'").fetchone() else {}
+    processing={}
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_processing'").fetchone():
+        processing={r['event_id']:{k:r[k] for k in ('attempts','retry_at','code')} for r in store.db.execute('SELECT * FROM event_processing')}
+    planning={}
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_plan_metrics'").fetchone():
+        planning={r['event_id']:json.loads(r['document']) for r in store.db.execute('SELECT event_id,document FROM review_plan_metrics')}
     recoveries={}
     if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='event_recovery' AND type='table'").fetchone():
         recoveries={r['event_id']:{k:r[k] for k in ('status','error_code','retry_at','attempt')} for r in store.db.execute('SELECT * FROM event_recovery')}
@@ -783,6 +883,14 @@ def status(store, api=None):
             value=executions.setdefault(node['event_id'],{'total':0,'completed':0,'tasks':[]})
             value['total']+=1;value['completed']+=int(node['state']=='DONE')
             value['tasks'].append({k:node[k] for k in ('node','level','task_id','state','reused_from')} | ({k:node[k] for k in ('retry','retry_at','failure_code')} if extra else {}) | {'verdict':json.loads(node['result']).get('review_verdict') if node['result'] else None})
+    for value in executions.values():value.update(state_owner='business',orchestration_owner='business',runtime_owner='platform',is_projection=False,attempt_kind='node_task')
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='review_workflow_backend'").fetchone():
+        columns={r['name'] for r in store.db.execute('PRAGMA table_info(review_workflow_backend)')}
+        for backend in store.db.execute('SELECT * FROM review_workflow_backend'):
+            value=executions.get(backend['event_id'])
+            if value is not None and backend['backend']=='platform':
+                metadata=json.loads(backend['projection_json']) if 'projection_json' in columns and backend['projection_json'] else {}
+                value.update(state_owner='platform',orchestration_owner='platform',is_projection=True,workflow_id=backend['workflow_id'],observed_revision=metadata.get('revision'),observed_at=metadata.get('observed_at'),platform_status=metadata.get('status'))
     groups = {}
     for row in rows:
         groups.setdefault((row["repo"], row["number"]), set())
@@ -792,6 +900,7 @@ def status(store, api=None):
     return [dict(row) | {"merged":(row["repo"],row["number"]) in merged_pairs, "evidence_expired_at":review_history.expired(store,row["id"]), "result": json.loads(row["result"]) if row["result"] else None,
                          "usage": cached.get(row["task_id"]),
                          "review_execution": executions.get(row["id"]), "recovery":recoveries.get(row["id"]),
+                         'processing':processing.get(row['id']),'review_plan':planning.get(row['id']),
                          "review_usage": aggregate_usage(event_tasks[row["id"]],cached) if row["id"] in executions else None,
                          "item_usage": totals[(row["repo"], row["number"])],
                          "review": reviews.get(row["id"]), "review_policy": policies.get(row["id"]), "diagnostic": diagnostics.get(row["id"]),
@@ -820,7 +929,10 @@ def load_environment(path):
     if file.stat().st_size > 16384:
         raise ValueError("Adapter environment file too large")
     value = json.loads(file.read_text())
-    allowed = {"AGENT_API_URL", "AGENT_API_KEY", "AGENT_BUSINESS_TENANT", "AGENT_BUSINESS_SUBJECT", "GITHUB_TOKEN", "GH_TOKEN", "REPO_TRIAGE_EVIDENCE_RETENTION_DAYS"}
+    allowed = {"AGENT_API_URL", "AGENT_API_KEY", "AGENT_BUSINESS_TENANT", "AGENT_BUSINESS_SUBJECT", "GITHUB_TOKEN", "GH_TOKEN", "REPO_TRIAGE_EVIDENCE_RETENTION_DAYS", "REPO_TRIAGE_MAX_INFLIGHT"}
+    from platform_workflow import ENVIRONMENT_KEYS
+    from backpressure import KEYS
+    allowed |= ENVIRONMENT_KEYS | KEYS | {"REPO_TRIAGE_INTEGRATION_CONFIG","REPO_TRIAGE_ADMISSION_MODE"}
     if not isinstance(value, dict) or not set(value) <= allowed or any(not isinstance(v, str) for v in value.values()):
         raise ValueError("Invalid adapter environment file")
     os.environ.update(value)
@@ -850,6 +962,7 @@ def main():
     collect.add_argument("--latest-items", type=int, choices=range(1, 101), help="Explicit recent-item window; does not collect full repository history")
     sub.add_parser("import").add_argument("file")
     sub.add_parser("use-version").add_argument("--version", required=True)
+    sub.add_parser('resume-processing',help='Clear one event processing quarantine/backoff after correcting its cause; does not execute or publish').add_argument('--event-id',required=True,type=int)
     sub.add_parser("status").add_argument("--refresh-usage", action="store_true", help="Refresh task token usage through the scoped task API; default reads cached usage")
     sub.add_parser("sync-usage", help="Refresh a bounded batch of task usage without executing tasks").add_argument("--limit", type=int, choices=range(1,129), default=32)
     reanalyze = sub.add_parser("reanalyze", help="Explicit additional analysis of the last collected snapshot; never an automatic retry")
@@ -907,6 +1020,10 @@ def main():
             print(encoded({"usage_sync": counts, **({"error_code": "USAGE_REFRESH_INCOMPLETE", "retry_after": counts["retry_after"]} if counts["failed"] else {})}))
             if counts["failed"]:
                 return 2
+        elif args.command == 'resume-processing':
+            with store.db:
+                count=store.db.execute('DELETE FROM event_processing WHERE event_id=?',(args.event_id,)).rowcount
+            print(encoded({'event_id':args.event_id,'state':'RESUMED' if count else 'UNCHANGED'}))
         elif args.command == "status":
             api = api_from_env() if args.refresh_usage else None
             if api is not None:
@@ -925,7 +1042,8 @@ def main():
             if any(value[k] != v for k, v in {"origin": api.origin, "tenant": api.headers["X-Agent-Tenant"], "subject": api.headers["X-Agent-Subject"]}.items()):
                 raise ValueError("Credential scope differs from database binding")
             if not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", args.version):raise ValueError("Invalid capability version")
-            definition = api.request("GET", "/api/v1/capabilities/"+value["capability"]+"?version="+args.version)
+            protocol=2 if integration.profile(args.version).get("files",{}).get("tool_policy") else 1
+            definition = api.request("GET", "/api/v"+str(protocol)+"/capabilities/"+value["capability"]+"?version="+args.version)
             if not isinstance(definition, dict) or definition.get("id") != value["capability"] or definition.get("version") != args.version:raise ValueError("Capability version mismatch")
             print(encoded({"state":"READY","binding":store.use_version(args.version)}))
         elif args.command == "reanalyze":
@@ -946,7 +1064,7 @@ def main():
             publisher = None
             if args.command == "process" and args.publish_reviews:
                 import reviews
-                publisher = reviews.Publisher(store, reviews.github_from_env(), refresh_on_change=True)
+                publisher = reviews.Publisher(store, reviews.github_from_env(), refresh_on_change=True,tools=__import__('delivery_tools').Tools(store,api))
             processor = Processor(store, api, cap, version, sources, caches, args.coalesce_pending if args.command == "process" else False, publisher)
             if args.command == "followups":
                 import followups, reviews

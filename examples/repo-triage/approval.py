@@ -71,7 +71,11 @@ def frozen_document(store, row):
     body=json.loads(operation['body']);receipt=json.loads(operation['receipt'])
     text=body.get('text','')
     if receipt.get('sha256') != hashlib.sha256(text.encode()).hexdigest():return None
-    return json.loads(text)
+    evidence=json.loads(text)
+    if 'single_review' in evidence:
+        import single_review
+        return single_review.verified(store,row,evidence)
+    return evidence
 
 
 def finding_in_diff(finding, evidence):

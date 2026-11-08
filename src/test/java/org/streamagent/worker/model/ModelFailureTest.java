@@ -4,10 +4,21 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.streamagent.domain.model.ModelFailure;
 import org.streamagent.infrastructure.observability.FailureDiagnostics;
+import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ModelFailureTest {
     final ObjectMapper json=new ObjectMapper();
+    @Test void streamTimeoutsRemainTimeoutExceptionsAndExposeFiniteRecoveryCodes() {
+        for(boolean first:List.of(true,false)) {
+            var timeout=new org.streamagent.domain.model.ModelStreamTimeout(first);
+            assertInstanceOf(java.util.concurrent.TimeoutException.class,timeout);
+            var wrapped=new IllegalStateException("not exported",timeout);
+            String expected=first?"MODEL_FIRST_RESPONSE_TIMEOUT":"MODEL_IDLE_TIMEOUT";
+            assertEquals(expected,ModelFailure.find(wrapped).code());
+            assertEquals(expected,FailureDiagnostics.describe(wrapped).get("error.model_code"));
+        }
+    }
     @Test void upstreamCodesAreFiniteAndNeverRetainMessages() throws Exception {
         var failure=ModelFailure.upstream(json.readTree("{\"type\":\"rate_limit_error\",\"message\":\"private prompt and secret\"}"));
         assertEquals("MODEL_RATE_LIMITED",failure.code());

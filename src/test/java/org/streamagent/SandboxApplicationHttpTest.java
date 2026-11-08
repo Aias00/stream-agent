@@ -41,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @DirtiesContext(classMode=DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SandboxApplicationHttpTest {
+    @Autowired org.streamagent.domain.security.AgentAcl agentAcl;
     static final ObjectMapper JSON=new ObjectMapper();
     static final String CONSOLE="/api/admin/console",INTEGRATIONS=CONSOLE+"/integrations";
     static final Map<String,AtomicInteger> CALLS=new ConcurrentHashMap<>(),EXITS=new ConcurrentHashMap<>();
@@ -136,6 +137,7 @@ class SandboxApplicationHttpTest {
         }
         definitions.register(new ExecutionDefinitions.Publication(client,"1",mode,input,output,new ExecutionDefinitions.Limits(192000,120,1,3),single,workflow,multi));
         access.save(new ApiAccess.Client(client,client,"test",true,0,grants,ApiAccess.SCOPES,16,4,1000,1000000,120),"fixture");definitions.saveGrants(client,0,Set.of(client+"@1"));
+        AgentAclTestSupport.grant(agentAcl,member,client,"",List.of("sandbox_execute"));
         return new Fixture(client,access.issue(client,new ApiAccess.KeyRequest(ApiAccess.SCOPES,System.currentTimeMillis()+3600000),"fixture"),member);
     }
     JsonNode finish(Fixture f,String path,boolean admin)throws Exception {

@@ -188,6 +188,18 @@ public final class ContextResources {
         var values=refs(input);if(values.isEmpty())return;transaction();requireWorkflow(caller,workflow);
         for(int i=0;i<values.size();i++){var ref=values.get(i);db.update("INSERT INTO agent_api_workflow_context(workflow_id,ordinal,resource_id,revision,sha256) VALUES(?,?,?,?,?)",workflow,i,ref.resource_id(),ref.revision(),ref.sha256());}
     }
+    /** Batch-wide retention edges; each leaf still has the ordinary four-ref/64k limit. */
+    void bindBatchWorkflow(ApiAccess.Principal caller,String workflow,Collection<Ref> input) {
+        transaction();requireWorkflow(caller,workflow);
+        var values=input.stream().distinct().sorted(Comparator.comparing(Ref::resource_id)).toList();
+        if(values.size()>WorkflowBatch.MAX_NODES*MAX_REFS)throw new ApiProblem(400,"INVALID_CONTEXT_REFS");
+        long ordinal=db.queryForObject("SELECT COALESCE(MAX(ordinal),-1)+1 FROM agent_api_workflow_context WHERE workflow_id=?",Long.class,workflow);
+        for(var ref:values) {
+            freeze(caller,List.of(ref));
+            if(db.queryForObject("SELECT COUNT(*) FROM agent_api_workflow_context WHERE workflow_id=? AND resource_id=?",Integer.class,workflow,ref.resource_id())==0)
+                db.update("INSERT INTO agent_api_workflow_context(workflow_id,ordinal,resource_id,revision,sha256) VALUES(?,?,?,?,?)",workflow,ordinal++,ref.resource_id(),ref.revision(),ref.sha256());
+        }
+    }
     /** Accepted input survives resource deletion and key rotation; parent execution authority is rechecked by dispatch. */
     public List<Ref> inherited(ApiAccess.Principal caller,String workflow) {
         transaction();requireWorkflow(caller,workflow);

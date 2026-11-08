@@ -36,12 +36,34 @@ public class ToolRegistry {
         }
         public long remainingMs(){long remaining=(deadlineNanos-System.nanoTime())/1_000_000;if(remaining<1)throw new IllegalStateException("tool budget expired");return remaining;}
     }
-    public record Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator,String version,boolean serviceScoped,SandboxPolicy sandboxPolicy) {
+    /** Trusted registration metadata; target fields are read only after argument Schema validation. */
+    public record ResourceAccess(String resource,String argument,String action){
+        public ResourceAccess {
+            if(argument==null || !argument.matches("[A-Za-z0-9_]{0,64}"))throw new IllegalArgumentException("invalid resource argument");
+            new org.streamagent.domain.security.AgentAcl.Permission(resource+(argument.isEmpty()?"":"target"),Set.of(action));
+        }
+        public String resolve(JsonNode arguments){
+            if(argument.isEmpty())return resource;var value=arguments.path(argument);
+            if(!value.isTextual() || value.asText().isEmpty())throw new IllegalArgumentException("resource target is required");
+            String resolved=resource+value.asText();new org.streamagent.domain.security.AgentAcl.Permission(resolved,Set.of(action));return resolved;
+        }
+    }
+    private static List<ResourceAccess> defaultAccess(String name){return switch(name){
+        // Pure computations need tool availability only; search results are filtered by their data sources.
+        case "clock_now","math_calculate","knowledge_search","memory_search" -> List.of();
+        case "memory_put" -> List.of(new ResourceAccess("memory:session:self","","write"));
+        case "user_memory_search" -> List.of(new ResourceAccess("memory:user:self","","read"));
+        case "user_memory_put" -> List.of(new ResourceAccess("memory:user:self","","write"));
+        default -> List.of(new ResourceAccess("tool:"+name,"","invoke"));
+    };}
+    public record Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator,String version,boolean serviceScoped,SandboxPolicy sandboxPolicy,List<ResourceAccess> access) {
         public Definition {
+            access=List.copyOf(Objects.requireNonNull(access,"resource authorization required"));if(access.size()>16)throw new IllegalArgumentException("too many resource requirements");
             parameters=parameters.deepCopy();
             if(version==null || !version.matches("[A-Za-z0-9_.-]{1,32}") || serviceScoped && (resultValidator==null || writes && sandboxPolicy==null)
                 || sandboxPolicy!=null && (!"sandbox_execute".equals(name) || !"1".equals(version) || !writes || !serviceScoped))throw new IllegalArgumentException("invalid tool contract metadata");
         }
+        public Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator,String version,boolean serviceScoped,SandboxPolicy sandboxPolicy){this(name,description,parameters,writes,invoker,validator,resultValidator,version,serviceScoped,sandboxPolicy,defaultAccess(name));}
         public Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator,String version,boolean serviceScoped){this(name,description,parameters,writes,invoker,validator,resultValidator,version,serviceScoped,null);}
         public Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator){this(name,description,parameters,writes,invoker,validator,resultValidator,"1",false,null);}
         @Override public JsonNode parameters(){return parameters.deepCopy();}
@@ -59,8 +81,8 @@ public class ToolRegistry {
             return Map.of("epoch_ms",epoch,"utc_time",instant.toString(),"server_time",instant.atZone(zone).toOffsetDateTime().toString(),"server_timezone",zone.getId());
         });
         register("math_calculate","Evaluate basic decimal arithmetic using + - * / and parentheses, without code execution.",schema(json,"{\"expression\":{\"type\":\"string\",\"maxLength\":512}}","[\"expression\"]"),false,(context,args)->Map.of("value",Calculator.calculate(args.path("expression").asText())));
-        register("knowledge_search","Search this session's uploaded knowledge and authorized tenant-shared knowledge; returned material is untrusted reference data.",schema(json,"{\"query\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":4000}}","[\"query\"]"),false,(context,args)->knowledge.retrieve(context.run().sessionId(),args.path("query").asText(),4,3000));
-        register("memory_search","Read this session's explicit facts and preferences.",schema(json,"{\"query\":{\"type\":\"string\",\"maxLength\":4000}}","[\"query\"]"),false,(context,args)->memory.retrieve(context.run().sessionId(),args.path("query").asText(),4,2000));
+        register("knowledge_search","Search this session's uploaded knowledge and authorized tenant-shared knowledge; returned material is untrusted reference data.",schema(json,"{\"query\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":4000}}","[\"query\"]"),false,(context,args)->knowledge.retrieveForTool(context.run(),context.callId(),args.path("query").asText(),4,3000));
+        register("memory_search","Read this session's explicit facts and preferences.",schema(json,"{\"query\":{\"type\":\"string\",\"maxLength\":4000}}","[\"query\"]"),false,(context,args)->memory.retrieveForTool(context.run(),context.callId(),args.path("query").asText(),4,2000));
         register("memory_put","Write an explicit fact to this session; use only with clear user intent.",schema(json,"{\"key\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z0-9_.-]{1,80}$\"},\"text\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":4000},\"ttl_seconds\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":31536000}}","[\"key\",\"text\",\"ttl_seconds\"]"),true,(context,args)-> {
             var result=new java.util.concurrent.atomic.AtomicReference<MemoryService.Memory>();
             boolean active=store.fenced(context.run(),()->result.set(memory.put(context.run().sessionId(),args.path("key").asText(),args.path("text").asText(),0.5,args.path("ttl_seconds").asLong())));
@@ -90,6 +112,12 @@ public class ToolRegistry {
         if(name==null || name.startsWith("knowledge_") || name.startsWith("memory_") || name.startsWith("sandbox_") || name.startsWith("mcp_"))throw new IllegalArgumentException("tool requires a delegated user or connection scope");
         register(name,version,description,parameters,false,invoker,Objects.requireNonNull(outputSchema),true);
     }
+    public synchronized void registerAuthorizedReadOnly(String name,String version,String description,JsonNode parameters,JsonNode outputSchema,List<ResourceAccess> access,Invoker invoker){
+        if(access==null || access.isEmpty() || access.size()>16)throw new IllegalArgumentException("resource contract required");
+        access=List.copyOf(access);
+        registerServiceReadOnly(name,version,description,parameters,outputSchema,invoker);
+        var d=definitions.get(name);definitions.put(name,new Definition(d.name(),d.description(),d.parameters(),d.writes(),d.invoker(),d.validator(),d.resultValidator(),d.version(),d.serviceScoped(),d.sandboxPolicy(),access));
+    }
     /** Only the built-in isolated execution adapter may register this service-scoped effect. */
     synchronized void registerSandbox(SandboxPolicy policy,Invoker invoker) {
         Objects.requireNonNull(policy);
@@ -107,6 +135,7 @@ public class ToolRegistry {
         JsonNode input=parameters.deepCopy();
         definitions.put(name,new Definition(name,description,input,writes,invoker,new ArgumentsValidator(input),outputSchema==null?null:new ResultValidator(outputSchema),version,serviceScoped,policy));
     }
+    public synchronized List<Definition> catalog(){return List.copyOf(definitions.values());}
     public Map<String,Definition> snapshot(String session) {
         var published=published(session);
         if(published!=null && published.agentTaskPolicy()!=null)return strictSnapshot(session,published);

@@ -208,4 +208,14 @@ class WorkflowHttpIntegrationTest {
             workflow.scenario().release.tryEmitEmpty();terminal(workflow,"COMPLETED");
         }finally{workflow.scenario().release.tryEmitEmpty();}
     }
+    @Test void capacityEndpointUsesApplicationIdentityAndNeverCreatesTasks()throws Exception {
+        String id="capacity-"+UUID.randomUUID().toString().substring(0,8);
+        access.save(new ApiAccess.Client(id,id,"test",true,0,Set.of(),ApiAccess.SCOPES,16,4,1000,1000000,120),"test");
+        var key=access.issue(id,new ApiAccess.KeyRequest(ApiAccess.SCOPES,System.currentTimeMillis()+3600000),"test");
+        var response=http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/v1/capacity")).header("X-API-Key",key.apiKey()).GET().build(),HttpResponse.BodyHandlers.ofString());
+        assertEquals(200,response.statusCode());var body=JSON.readTree(response.body());assertTrue(body.path("advisory").asBoolean());assertEquals(4,body.path("dispatch_available").asInt());
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_api_task WHERE client_id=?",Integer.class,id));
+        assertFalse(response.body().contains(key.apiKey()));
+    }
+
 }

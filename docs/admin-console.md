@@ -239,3 +239,13 @@ V24 为 `agent_admin_audit` 增加 `(tenant_id, created_at, audit_id)` 复合索
 当前本机规范入口为 `https://agent.aias.eu.org/admin/`。输入管理密钥后若 POST 的网络响应丢失，前端只额外查询一次 `/api/admin/console/session` 核对是否已建立合法会话，不自动重发带密钥的 POST；明确的401仍提示密钥错误。
 
 登录错误区分浏览器未收到响应（`network`）、代理返回非JSON响应（显示HTTP状态及可用的Cloudflare Ray）和成功响应格式异常。页面不显示原始错误响应正文、提交密钥或Cookie。若仍失败，可提供错误类别和Ray用于排查，不应发送管理密钥。一次成功的本机浏览器验收不能证明所有客户端网络均可达。
+
+### 管理页面密码登录
+
+部署可设置 `AGENT_ADMIN_CONSOLE_PASSWORD`（12–128 字符）。启用后，浏览器控制台仅验证该密码，原管理 API Key 不再能用于网页登录，旧浏览器会话失效。`AGENT_ADMIN_KEY` 继续作为独立的机器管理凭证及会话签名材料，不应替换成网页登录密码。密码仅配置在部署环境，不写入仓库；登录继续受限流、同源、Cookie 和 CSRF 校验保护。Review 工作台使用自己的密码哈希配置，两者可以设置为相同的人工登录密码。
+
+### 同时启用公网与本机用户登录
+
+公网保持 `AGENT_LOGIN_PUBLIC_ORIGIN=https://agent.example` 和 `AGENT_LOGIN_COOKIE_SECURE=true`。如需本机密码登录，可显式设置 `AGENT_LOGIN_LOCAL_ORIGINS=http://127.0.0.1:18080,http://localhost:18080`（默认空）。本机例外要求 TCP 对端为回环地址，Origin 与实际请求 origin 完全一致；不信任转发头，不支持通配符或 Tailscale/LAN HTTP 地址。仅本机登录 Cookie 不带 Secure，仍为 HttpOnly/SameSite=Lax，续期、改密和退出继续校验来源与 CSRF。OIDC 仍使用公网 HTTPS 入口。此项配置不开放管理后台的本地登录。
+
+若配置了 `AGENT_GATEWAY_ALLOWED_ORIGINS`，同时加入这些精确的本机 origin，确保密码登录后 WebSocket 可以建立连接；保留原有公网 HTTPS origin。

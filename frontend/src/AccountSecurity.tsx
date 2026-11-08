@@ -27,7 +27,7 @@ function SecurityDialog({accountKey,close}:{accountKey:string;close:()=>void}) {
   useEffect(()=>()=>pending.current?.abort(),[]);
   async function submit(event:FormEvent) {
     event.preventDefault();if(busy||!session?.hasPassword)return;
-    if(next!==confirm||Array.from(next).length<15||Array.from(next).length>128){setError("请确认两次新密码一致，长度为 15–128 个字符。");return;}
+    if(next!==confirm||Array.from(next).length<10||Array.from(next).length>128){setError("请确认两次新密码一致，长度为 10–128 个字符。");return;}
     if(current===next){setError("新密码须与当前密码不同。");return;}
     pending.current?.abort();const action=new AbortController();pending.current=action;setBusy(true);setError("");
     const password=current,newPassword=next;setCurrent("");setNext("");setConfirm("");

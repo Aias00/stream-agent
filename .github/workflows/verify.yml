@@ -208,6 +208,10 @@ jobs:
           cache-dependency-path: sdk/typescript/package-lock.json
       - name: Verify Java SDK and shared v1 conformance cases
         run: mvn -B -f sdk/java/pom.xml verify
+      - name: Verify shared Python admission and PR adapter integration
+        run: |
+          PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests
+          python3 -m unittest discover -s examples/repo-triage -p 'test_*.py'
       - name: Install TypeScript SDK build dependencies
         run: npm ci
         working-directory: sdk/typescript

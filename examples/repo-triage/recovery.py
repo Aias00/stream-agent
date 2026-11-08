@@ -10,16 +10,21 @@ import triage
 
 DELAYS=(30,120,600,1800)
 PERMANENT={'MODEL_AUTH_REJECTED','MODEL_REQUEST_REJECTED','MODEL_CONTENT_FILTERED','CONTEXT_RESOURCE_DELETED'}
-CODES=PERMANENT|{'EXECUTION_FAILED','MODEL_UPSTREAM_ERROR','MODEL_RATE_LIMITED','MODEL_UPSTREAM_UNAVAILABLE','MODEL_OUTPUT_LIMIT','RESULT_SCHEMA_INVALID','TASK_DEADLINE_EXCEEDED'}
+CODES=PERMANENT|{'EXECUTION_FAILED','MODEL_UPSTREAM_ERROR','MODEL_RATE_LIMITED','MODEL_UPSTREAM_UNAVAILABLE','MODEL_OUTPUT_LIMIT','RESULT_SCHEMA_INVALID','TASK_DEADLINE_EXCEEDED','MODEL_FIRST_RESPONSE_TIMEOUT','MODEL_IDLE_TIMEOUT','MODEL_GENERATION_TIMEOUT'}
+
+
+def retryable(task):
+    # Expiry is a technical deadline, never an explicit user cancellation.
+    return task['status']=='FAILED' or task['status']=='EXPIRED' and task.get('error')=='TASK_DEADLINE_EXCEEDED'
 
 
 def code(task):
     return task.get('error') if task.get('error') in CODES else 'EXECUTION_FAILED'
 
 
-def due(event,node,attempt):
+def due(event,node,attempt,delays=None):
     jitter=int(hashlib.sha256((event+node+str(attempt)).encode()).hexdigest()[:4],16)%31
-    return time.time()+DELAYS[attempt]+jitter
+    return time.time()+(DELAYS if delays is None else delays)[attempt]+jitter
 
 
 def initialize(store):
@@ -69,13 +74,19 @@ def remember(processor,row):
 
 def root(processor,row,task):
     """Return a recovery outcome for terminal technical failure; never manufacture a business result."""
+    import integration
+    policy=integration.frozen(processor,row)
+    __import__('backpressure').Control(processor.store).failed_task(row['task_id'],code(task))
     remember(processor,row)
     store=processor.store
     attempt=store.db.execute('SELECT MAX(attempt) FROM event_execution_attempts WHERE event_id=?',(row['id'],)).fetchone()[0]
     saved=store.db.execute('SELECT * FROM event_recovery WHERE event_id=?',(row['id'],)).fetchone()
+    if saved and saved['status']=='BLOCKED' and task['status']=='EXPIRED' and code(task)=='TASK_DEADLINE_EXCEEDED' and attempt<len(policy['retry_delays']):
+        with store.db:store.db.execute('DELETE FROM event_recovery WHERE event_id=?',(row['id'],))
+        saved=None
     if not saved or saved['task_id']!=row['task_id']:
-        error=code(task);blocked=error in PERMANENT or attempt>=len(DELAYS) or task['status']!='FAILED'
-        status='BLOCKED' if blocked else 'RECOVERING';retry_at=0 if blocked else due(row['event_key'],'final',attempt)
+        error=code(task);blocked=error in PERMANENT or attempt>=len(policy['retry_delays']) or not retryable(task)
+        status='BLOCKED' if blocked else 'RECOVERING';retry_at=0 if blocked else due(row['event_key'],'final',attempt,policy['retry_delays'])
         with store.db:store.db.execute('INSERT OR REPLACE INTO event_recovery VALUES(?,?,?,?,?,?)',(row['id'],status,error,retry_at,attempt,row['task_id']))
         saved=store.db.execute('SELECT * FROM event_recovery WHERE event_id=?',(row['id'],)).fetchone()
     status=saved['status'];retry_at=saved['retry_at']
@@ -132,7 +143,7 @@ def resume(processor,repo,number,key,event_id=None):
         if blocked:
             store.db.execute("UPDATE review_nodes SET state='PENDING',task_id=NULL,retry=retry+1,retry_at=0 WHERE event_id=? AND state='RECOVERY_BLOCKED'",(row['id'],))
             store.db.execute("UPDATE events SET state='DISPATCHING' WHERE id=?",(row['id'],))
-        else:store.db.execute("UPDATE events SET state='DISPATCHING',input_id=?,task_id=NULL,attempt_id=NULL WHERE id=?",(next_input,row['id']))
+        else:store.db.execute("UPDATE events SET state='DISPATCHING',input_id=?,task_id=NULL,attempt_id=NULL,report_body=NULL WHERE id=?",(next_input,row['id']))
         store.db.execute('INSERT INTO recovery_commands VALUES(?,?)',(command,row['id']))
     return {'state':'ACCEPTED','event_id':row['id'],'replayed':False}
 

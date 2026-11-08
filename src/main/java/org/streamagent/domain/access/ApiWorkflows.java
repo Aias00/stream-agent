@@ -18,12 +18,17 @@ import java.util.*;
 public class ApiWorkflows {
     private static final Set<String> ACTIVE=Set.of("QUEUED","RUNNING");
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(ApiWorkflows.class);
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
     private final JdbcTemplate db;
     private final ApiAccess access;
     private final ApiTasks tasks;
     private final DurableStore store;
     private final TenantGovernance governance;
     private final ObjectMapper json;
+    @org.springframework.beans.factory.annotation.Value("${agent.api.batch-workflows-enabled:false}") private boolean batchesEnabled;
+    @org.springframework.beans.factory.annotation.Value("${agent.api.workflow-max-parallel-retries:1}") private int maxParallelRetries=1;
+    @jakarta.annotation.PostConstruct void validateRetryCapacity(){if(maxParallelRetries<1 || maxParallelRetries>4)throw new IllegalArgumentException("invalid workflow retry concurrency");}
+    static boolean isBatch(Map<String,Object> row){return Boolean.TRUE.equals(row.get("batch_mode")) || row.get("batch_mode") instanceof Number n && n.intValue()==1;}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private WorkflowNotifications notifications;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private TaskTelemetry telemetry;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private ExecutionDefinitions executions;
@@ -33,6 +38,7 @@ public class ApiWorkflows {
         this.db=db;this.access=access;this.tasks=tasks;this.store=store;this.governance=governance;this.json=json;
     }
     public WorkflowPlan request(JsonNode body){return WorkflowPlan.parse(body);}
+    public WorkflowPlan batchRequest(JsonNode body){if(!batchesEnabled)throw new ApiProblem(404,"BATCH_WORKFLOWS_DISABLED");return WorkflowBatch.compile(body);}
     private long number(Map<String,Object> row,String key){return ((Number)row.get(key)).longValue();}
     private static void commandKey(String key){if(key==null || !key.matches("[a-zA-Z0-9_.:-]{1,128}"))throw new ApiProblem(400,"INVALID_IDEMPOTENCY_KEY");}
     private static void uuid(String id){if(id==null || !id.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"))throw new ApiProblem(404,"WORKFLOW_NOT_FOUND");}
@@ -47,7 +53,7 @@ public class ApiWorkflows {
     /** All callers hold the parent lock; current reads also see dispatches newer than an outer RR snapshot. */
     List<Map<String,Object>> nodes(String id){return db.queryForList("SELECT * FROM agent_api_workflow_node WHERE workflow_id=? ORDER BY ordinal FOR UPDATE",id);}
     public Map<String,Object> submit(ApiAccess.Principal caller,String key,WorkflowPlan plan,String parent) {
-        commandKey(key);Objects.requireNonNull(plan);String fingerprint=plan.fingerprint(json),idempotency=ApiAccess.hash(access.scopeKey(caller,"workflow.create\n"+key));
+        commandKey(key);Objects.requireNonNull(plan);if(plan.batch()!=null && !batchesEnabled)throw new ApiProblem(404,"BATCH_WORKFLOWS_DISABLED");String fingerprint=plan.fingerprint(json),idempotency=ApiAccess.hash(access.scopeKey(caller,"workflow.create\n"+key));
         if(plan.nodes().stream().anyMatch(node->node.subflow()!=null || node.when()!=null || node.skippedResult()!=null || node.humanInput()!=null))throw new ApiProblem(400,"WORKFLOW_EXTENSIONS_UNSUPPORTED");
         var observation=telemetry==null?null:telemetry.start("agent.workflow.submit",TaskTelemetry.emptyLink(parent),Map.of("api.client_id",caller.clientId()));
         try {
@@ -60,9 +66,9 @@ public class ApiWorkflows {
                     return view(caller,(String)previous.getFirst().get("workflow_id"));
                 }
                 access.admitBusinessWorkflow(caller);
-                if(plan.deadlineSeconds()>client.maxTaskSeconds())throw new ApiProblem(422,"WORKFLOW_DEADLINE_TOO_LARGE");
-                int pending=db.queryForObject("SELECT COUNT(*) FROM agent_api_workflow WHERE client_id=? AND status IN ('QUEUED','RUNNING')",Integer.class,client.id());
-                if(pending>=Math.min(64,client.maxPending()))throw new ApiProblem(429,"WORKFLOW_QUEUE_LIMITED");
+                if(plan.batch()!=null){access.requireKey(caller,"context:read");access.requireKey(caller,"context:write");}
+                if(plan.batch()==null && plan.deadlineSeconds()>client.maxTaskSeconds())throw new ApiProblem(422,"WORKFLOW_DEADLINE_TOO_LARGE");
+                new ExecutionAdmission(db).requireExecutions(client,"WORKFLOW_QUEUE_LIMITED");
                 var definitions=new LinkedHashMap<String,ApiAccess.Definition>();long tokens=0;
                 for(var node:plan.nodes()) {
                     access.requireGrant(client,node.capabilityId(),node.capabilityVersion());
@@ -81,6 +87,8 @@ public class ApiWorkflows {
                     var definition=definitions.get(node.id());
                     db.update("INSERT INTO agent_api_workflow_node(workflow_id,node_id,ordinal,plan_json,definition_json,max_tokens) VALUES(?,?,?,?,?,?)",id,node.id(),ordinal++,access.encode(node),access.encode(definition),definition.agent().maxRunTokens());
                 }
+                if(agentAcl!=null)agentAcl.freezeWorkflow(id,caller.clientId(),caller.businessTenant(),definitions.values().stream().map(d->d.agent().id()).distinct().toList());
+                if(plan.batch()!=null){db.update("UPDATE agent_api_workflow SET batch_mode=TRUE WHERE workflow_id=?",id);tasks.bindBatchContexts(caller,id,plan);createdEventsLocked(id);}
                 if(observation!=null){observation.tag("workflow.id",id);observation.tag("langfuse.trace.metadata.workflow_id",id);observation.tag("langfuse.observation.metadata.workflow_id",id);}
                 afterCommit(()->{if(notifications!=null)notifications.committed();});
                 return view(caller,id);
@@ -132,8 +140,16 @@ public class ApiWorkflows {
                 String task=(String)node.get("task_id"),path="/api/v"+protocol+"/tasks/"+task;
                 var item=new LinkedHashMap<String,Object>();item.put("id",node.get("node_id"));item.put("status",node.get("status"));item.put("task_id",task);item.put("protocol_version",protocol);
                 for(String field:List.of("source_path","skip_reason"))if(node.get(field)!=null)item.put(field,node.get(field));
+                if(isBatch(row)){item.put("attempt",node.get("attempt_no"));item.put("next_attempt_at",node.get("next_attempt_at"));item.put("error",node.get("error_code"));}
                 item.put("links",task==null?Map.of():Map.of("self",path,"result",path+"/result","events",path+"/events","websocket_events",path+"/events/ws"));items.add(item);
             }
+        }
+        if(isBatch(row)) {
+            value.put("event_sequence",Long.toString(number(row,"event_seq")));
+            value.put("mode","BATCH");
+            var usage=db.queryForMap("SELECT COUNT(*) AS model_calls,COALESCE(SUM(u.actual_input_tokens),0) AS known_input_tokens,COALESCE(SUM(u.actual_output_tokens),0) AS known_output_tokens,COALESCE(SUM(CASE WHEN u.actual_input_tokens IS NULL OR u.actual_output_tokens IS NULL THEN 1 ELSE 0 END),0) AS missing_usage_calls FROM agent_api_workflow_node_attempt a JOIN agent_api_task t ON t.task_id=a.task_id JOIN agent_model_usage u ON u.run_id=t.run_id WHERE a.workflow_id=?",id);
+            usage.put("lower_bound",ACTIVE.contains(row.get("status")) || number(usage,"missing_usage_calls")>0);value.put("usage",usage);
+            value.put("attempts",db.queryForList("SELECT node_id,attempt_no,task_id,status,error_code,created_at,finished_at FROM agent_api_workflow_node_attempt WHERE workflow_id=? ORDER BY node_id,attempt_no",id));
         }
         value.put("nodes",List.copyOf(items));String path="/api/v2/workflows/"+id;
         if(row.get("execution_definition_json")!=null) {
@@ -144,7 +160,7 @@ public class ApiWorkflows {
             value.put("events_expires_at",row.get("events_expires_at"));
             path="/api/v3/tasks/"+id;
         }
-        value.put("links",row.get("execution_definition_json")!=null?ExecutionEventJournal.links(id):Map.of("self",path,"result",path+"/result"));return value;
+        value.put("links",row.get("execution_definition_json")!=null || isBatch(row)?ExecutionEventJournal.links(id,isBatch(row)):Map.of("self",path,"result",path+"/result"));return value;
     }
     public Map<String,Object> result(ApiAccess.Principal caller,String id) {
         var row=owned(caller,id,false);requireKind(row,false);if(!"COMPLETED".equals(row.get("status")))throw new ApiProblem(409,ACTIVE.contains(row.get("status"))?"RESULT_NOT_READY":"WORKFLOW_HAS_NO_RESULT");
@@ -181,6 +197,7 @@ public class ApiWorkflows {
             catch(org.streamagent.domain.execution.ExecutionCapabilities.Unavailable unavailable){defer(client,id);}
             catch(ApiProblem rejected){if(rejected.status==429)defer(client,id);else fail(client,id,rejected.code);}
             catch(TenantGovernance.Limited limited){defer(client,id);}
+            catch(org.streamagent.domain.security.AgentAcl.Denied denied){fail(client,id,"AGENT_PERMISSION_DENIED");}
             catch(RuntimeException failure){LOG.warn("Workflow scan deferred workflow_id={} error_type={}",id,failure.getClass().getSimpleName());try{defer(client,id);}catch(RuntimeException ignored){}}
         }
     }
@@ -217,7 +234,8 @@ public class ApiWorkflows {
             if("QUEUED".equals(row.get("status"))){db.update("UPDATE agent_api_workflow SET status='RUNNING' WHERE workflow_id=?",id);row.put("status","RUNNING");changed=true;}
             var byId=new HashMap<String,Map<String,Object>>();state.forEach(n->byId.put((String)n.get("node_id"),n));
             int active=(int)state.stream().filter(n->"DISPATCHED".equals(n.get("status"))).count();
-            int capacity=db.queryForObject("SELECT COUNT(*) FROM agent_api_task t JOIN agent_run r ON t.run_id=r.run_id WHERE t.client_id=? AND r.status IN ('CREATED','RUNNING')",Integer.class,client);
+            int retryActive=(int)state.stream().filter(n->"DISPATCHED".equals(n.get("status")) && number(n,"attempt_no")>0).count();
+            int capacity=new ExecutionAdmission(db).tasks(current).active();
             for(var node:plan.nodes()) {
                 if(!"WAITING".equals(byId.get(node.id()).get("status")) || plan.dependencies(node).stream().anyMatch(dep->!ApiTasks.successfulWorkflowNode(byId.get(dep))))continue;
                 var resolved=tasks.resolveWorkflowInputLocked(row,plan,node);
@@ -232,8 +250,10 @@ public class ApiWorkflows {
                     if(db.update("UPDATE agent_api_workflow_node SET status='SKIPPED',skip_reason='CONDITION_FALSE',result_json=?,finished_at=? WHERE workflow_id=? AND node_id=? AND status='WAITING' AND task_id IS NULL",access.encode(fallback),finished,id,node.id())!=1)throw new IllegalStateException("workflow skip lost its locked node");
                     var skipped=byId.get(node.id());skipped.put("status","SKIPPED");skipped.put("skip_reason","CONDITION_FALSE");skipped.put("result_json",access.encode(fallback));skipped.put("finished_at",finished);changed=true;continue;
                 }
-                if(active>=plan.maxParallel() || capacity>=current.maxPending())continue;
-                tasks.submitWorkflowNode(id,node.id(),resolved);changed=true;active++;capacity++;
+                if(active>=plan.maxParallel() || capacity>=current.maxPending() || number(byId.get(node.id()),"next_attempt_at")>now)continue;
+                boolean retry=number(byId.get(node.id()),"attempt_no")>0;
+                if(retry && retryActive>=maxParallelRetries)continue;
+                tasks.submitWorkflowNode(id,node.id(),resolved);changed=true;active++;capacity++;if(retry)retryActive++;
             }
             changed|=pauseWaitingLocked(row,plan);
             if(changed)db.update("UPDATE agent_api_workflow SET revision=revision+1,updated_at=? WHERE workflow_id=?",store.now(),id);
@@ -266,16 +286,20 @@ public class ApiWorkflows {
     }
     boolean refresh(String id,List<Map<String,Object>> nodes) {
         boolean changed=false;
+        var parent=db.queryForMap("SELECT * FROM agent_api_workflow WHERE workflow_id=?",id);
+        var policy=isBatch(parent)?access.decode((String)parent.get("plan_json"),WorkflowPlan.class).batch():null;
         for(var node:nodes)if(node.get("task_id")!=null) {
             String session=db.queryForObject("SELECT session_id FROM agent_api_task WHERE task_id=?",String.class,node.get("task_id"));
-            var child=store.sessionTransaction(session,()->db.queryForMap("SELECT r.status,r.finished_at,t.deadline,t.result_status,t.result_json,t.error_code FROM agent_api_task t JOIN agent_run r ON r.run_id=t.run_id WHERE t.task_id=? FOR UPDATE",node.get("task_id")));
+            var child=store.sessionTransaction(session,()->db.queryForMap("SELECT r.run_id,r.status,r.finished_at,t.deadline,t.result_status,t.result_json,t.error_code FROM agent_api_task t JOIN agent_run r ON r.run_id=t.run_id WHERE t.task_id=? FOR UPDATE",node.get("task_id")));
             String run=(String)child.get("status"),status=switch(run){case "COMPLETED"->"VALIDATED".equals(child.get("result_status"))?"COMPLETED":"FAILED";case "FAILED","RECOVERY_REQUIRED"->"FAILED";case "CANCELLED"->"TASK_DEADLINE_EXCEEDED".equals(child.get("error_code"))?"EXPIRED":"CANCELLED";default->"DISPATCHED";};
             long finished=number(child,"finished_at");
             if("COMPLETED".equals(status) && finished>number(child,"deadline"))status="EXPIRED";
             String result="COMPLETED".equals(status)?(String)child.get("result_json"):null;
             if(!status.equals(node.get("status")) || !Objects.equals(result,node.get("result_json")) || finished!=number(node,"finished_at")) {
-                db.update("UPDATE agent_api_workflow_node SET status=?,result_json=?,finished_at=?,skip_reason=NULL WHERE workflow_id=? AND node_id=?",status,result,finished,id,node.get("node_id"));changed=true;
+                db.update("UPDATE agent_api_workflow_node SET status=?,result_json=?,finished_at=?,error_code=?,skip_reason=NULL WHERE workflow_id=? AND node_id=?",status,result,finished,child.get("error_code"),id,node.get("node_id"));changed=true;
+                db.update("UPDATE agent_api_workflow_node_attempt SET status=?,error_code=?,finished_at=? WHERE task_id=?",status,child.get("error_code"),finished,node.get("task_id"));
             }
+            if(WorkflowNodeRecovery.schedule(db,parent,node,child,policy,store.now(),executionDeadline(parent)))changed=true;
         }
         return changed;
     }

@@ -1,3 +1,4 @@
+from testing_delivery_tools import AllowedTools
 import contextlib
 import hashlib
 import json
@@ -89,6 +90,19 @@ class BatchTest(unittest.TestCase):
         docs=batch.partitions(raw);self.assertGreater(len(docs),1)
         for doc in docs:self.assertLessEqual(batch.size(doc),batch.BUDGET)
         self.assertEqual({x['path'] for d in docs for x in d['files']},{x['path'] for x in raw['files']})
+
+    def test_existing_legacy_plan_resumes_and_verifies_without_replanning(self):
+        frozen=plan(2,500)|{'partition_strategy':'whole-file-v3'}
+        text=triage.encoded(frozen)
+        with self.store.db:
+            self.store.db.execute('INSERT INTO review_plans VALUES(?,?,?)',(self.row['id'],text,hashlib.sha256(text.encode()).hexdigest()))
+            for index,doc in enumerate(batch.partitions(frozen)):
+                self.store.db.execute('INSERT INTO review_nodes(event_id,node,level,document) VALUES(?,?,0,?)',(self.row['id'],f'part-{index}',triage.encoded(doc)))
+        with patch('batched_review.capture') as capture,patch('review_policy.prepare') as prepare:
+            final=self.complete();capture.assert_not_called();prepare.assert_not_called()
+        self.freeze(final)
+        self.assertTrue(batch.verified(self.store,self.row,final)['all_parts_passed'])
+        self.assertEqual(text,self.store.db.execute('SELECT document FROM review_plans').fetchone()[0])
     def test_whole_file_first_and_adjacent_context_for_oversize_files(self):
         raw=plan(1,1);raw['files'][0]['patch']='@@ -1 +1 @@\n-a\n+'+'x'*6000+'\n'
         documents=batch.partitions(raw)
@@ -184,6 +198,19 @@ class BatchTest(unittest.TestCase):
         self.assertIn('Previous attempt',bodies[1]['input']['text'])
         self.assertEqual(bodies[0]['context_refs'],bodies[1]['context_refs'])
 
+    def test_v9_doubles_completion_limit_without_changing_result_contract(self):
+        root=Path(__file__).parent
+        old=json.loads((root/'capability-v8.json').read_text())
+        cap=json.loads((root/'capability-v9.json').read_text())
+        agent=json.loads((root/'agent-v9.json').read_text())
+        profile=json.loads((root/'execution-profile-v9.json').read_text())
+        self.assertEqual(old['resultSchema'],cap['resultSchema'])
+        self.assertEqual(old['inputSchema'],cap['inputSchema'])
+        self.assertEqual(24000,agent['maxOutputTokens']);self.assertEqual(24000,profile['maxOutputTokens'])
+        self.assertEqual(88000,agent['maxRunTokens']);self.assertEqual(88000,profile['maxRunTokens'])
+        self.assertEqual(profile['id'],cap['executionProfileId'])
+        self.assertIn('9',triage.PARTITIONED_REVIEW_VERSIONS)
+
     def test_v7_publication_preserves_schema_and_adds_reasoning_headroom(self):
         root=Path(__file__).parent
         previous=json.loads((root/'capability-v6.json').read_text())
@@ -236,7 +263,7 @@ class BatchTest(unittest.TestCase):
                 return {'state':'open','head':{'sha':'a'*40},'base':{'sha':'b'*40},'user':{'id':8},'mergeable':True}
         github=GitHub()
         with patch('approval.ci',return_value={'passed':True}):
-            receipt=Publisher(self.store,github).publish('example/project',1)
+            receipt=Publisher(self.store,github,tools=AllowedTools()).publish('example/project',1)
         self.assertEqual('APPROVE',receipt['action']);self.assertEqual('APPROVED',github.reviews[0]['state'])
 
     def test_missing_partition_or_tampered_plan_cannot_pass_coverage_gate(self):
@@ -265,9 +292,10 @@ class BatchTest(unittest.TestCase):
         with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=frozen):doc=self.advance()
         self.assertIsNotNone(doc);self.assertEqual(before,self.api.calls)
         self.assertTrue(all(n[0] for n in self.store.db.execute('SELECT reused_from FROM review_nodes WHERE event_id=?',(self.row['id'],))))
-        self.store.reanalyze('example/project',1,'changed-evidence','CI changed')
+        self.store.reanalyze('example/project',1,'changed-evidence','Source changed')
         self.row=self.store.db.execute('SELECT e.*,i.kind,i.work_id,i.create_key FROM events e JOIN items i ON i.repo=e.repo AND i.number=e.number ORDER BY e.id DESC LIMIT 1').fetchone()
-        with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=frozen|{'ci':{'passed':False}}):self.advance()
+        changed=frozen|{'files':[f|{'patch':f['patch']+'+new evidence\n'} for f in frozen['files']]}
+        with patch('reviews.github_from_env',return_value=object()),patch('batched_review.capture',return_value=changed):self.advance()
         self.assertGreater(self.api.calls,before)
 
     def test_budget_counts_utf8_and_http_json_escaping(self):

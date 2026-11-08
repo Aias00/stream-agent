@@ -16,6 +16,16 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SharedKnowledgeTest {
+    @ParameterizedTest @MethodSource("databases") void agentLibraryFilterNarrowsUserAuthorizedLibrariesBeforeRanking(String backend)throws Exception {
+        try(var f=new DurableStoreTest.Fixture(backend)){
+            var x=new Setup(f);x.library("a","one",Set.of("alice"),Set.of());x.library("a","two",Set.of("alice"),Set.of());
+            x.ingest("a","one","orchid permitted");x.ingest("a","two","orchid excluded");var c=x.session("a","alice");
+            var hits=x.shared.retrieve(c.session_id(),id->id.equals("one"),chunks->{
+                assertEquals(1,chunks.size());assertEquals("one",chunks.getFirst().library());var chunk=chunks.getFirst();
+                return List.of(new org.streamagent.domain.context.Retriever.Hit(chunk.id(),chunk.document(),chunk.title(),chunk.source(),1,chunk.body()));
+            });assertEquals(1,hits.size());assertFalse(hits.getFirst().text().contains("excluded"));
+        }
+    }
     @ParameterizedTest @MethodSource("databases") void concurrentLibraryImportsShareTenantCapacityWithoutBlockingAnotherTenant(String backend)throws Exception {
         try(var f=new DurableStoreTest.Fixture(backend);var pool=Executors.newVirtualThreadPerTaskExecutor()) {
             var x=new Setup(f);x.library("a","one",Set.of(),Set.of("reader"));x.library("a","two",Set.of(),Set.of("reader"));

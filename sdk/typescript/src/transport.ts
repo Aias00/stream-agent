@@ -1,3 +1,5 @@
+import { capacityFeedback, validateCapacity, type ExecutionCapacity } from './capacity.js';
+import type { ClientObservation } from './telemetry.js';
 import {validateConversation, validateConversationTurn, type ConversationReceipt, type ConversationTurnReceipt} from './conversations.js';
 import { BusinessIdentity, CreateTaskRequest, cursorSequence, identityHeaders, JsonObject, object, sameJson, parseJson, StreamAgentError,
   TaskBinding, TaskReceipt, taskIdentifier, validateBinding, validateResult, validateTask } from './protocol.js';
@@ -68,13 +70,24 @@ export class StreamAgentClient {
     return { 'X-API-Key': this.#key, ...identityHeaders(identity), Accept: accept };
   }
   /** V1 locally constructed paths only; not a general authenticated HTTP proxy. */
+  async recordObservation(binding: TaskBinding, identity: BusinessIdentity, observation: Readonly<ClientObservation>): Promise<unknown> {
+    validateBinding(binding);
+    if (!binding.taskId) throw new StreamAgentError('INVALID_STATE');
+    return this.requestJson('/api/v1/tasks/' + binding.taskId + '/observations', identity, { body: observation, idempotencyKey: observation.observation_id });
+  }
+  async capacity(identity: BusinessIdentity, signal?: AbortSignal): Promise<ExecutionCapacity> {
+    return validateCapacity(await this.#json('/api/v1/capacity',identity,{signal},false));
+  }
   async requestJson(path: string, identity: BusinessIdentity, options: RequestOptions = {}): Promise<unknown> {
     return this.#json(path, identity, options, false);
   }
   async #json(path: string, identity: BusinessIdentity, options: RequestOptions, cancel: boolean, conversation = false, conversationMethod?: 'GET' | 'POST' | 'PUT' | 'DELETE'): Promise<unknown> {
     const parts = path.split('/');
+    const capacity=path==='/api/v1/capacity';
+    if(capacity && (cancel || options.body!==undefined || options.idempotencyKey!==undefined))throw new StreamAgentError('INVALID_REQUEST');
     const valid = cancel ? parts.length === 6 && parts[5] === 'cancel'
-      : path === '/api/v1/tasks' || (parts.length === 5 || (parts.length === 6 && parts[5] === 'result'));
+      : path === '/api/v1/tasks' || (parts.length === 5 || (parts.length === 6 && ['result','usage','observations','execution'].includes(parts[5]!)));
+    if(parts[5]==='execution' && (options.body!==undefined || options.idempotencyKey!==undefined))throw new StreamAgentError('INVALID_REQUEST');
     if (conversation) {
       const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
       const child = `/api/v1/conversations/${uuid}`;
@@ -88,9 +101,9 @@ export class StreamAgentClient {
       if (!routes[method]?.some(rule => rule.test(path)) || (options.body !== undefined && !['POST', 'PUT'].includes(method)))
         throw new StreamAgentError('INVALID_REQUEST');
       if (!identity?.tenant || !identity.subject) throw new StreamAgentError('INVALID_IDENTITY');
-    } else if (!valid || parts.slice(0, 4).join('/') !== '/api/v1/tasks'
+    } else if (!capacity && (!valid || parts.slice(0, 4).join('/') !== '/api/v1/tasks'
       || (parts.length > 4 && !taskIdentifier(parts[4]))
-      || (options.body !== undefined && path !== '/api/v1/tasks')) throw new StreamAgentError('INVALID_REQUEST');
+      || (options.body !== undefined && path !== '/api/v1/tasks' && parts[5] !== 'observations'))) throw new StreamAgentError('INVALID_REQUEST');
     const headers = this.#headers(identity, 'application/json');
     let payload: string | undefined;
     if (options.body !== undefined) {
@@ -119,15 +132,11 @@ export class StreamAgentClient {
         response = await this.#fetch(this.origin + path, { method: conversationMethod ?? (payload === undefined && !cancel ? 'GET' : 'POST'),
           headers, body: payload, signal, redirect: 'error' });
         if (!response.ok) {
-          await response.body?.cancel().catch(() => {});
-          if ([429, 502, 503, 504].includes(response.status) && attempt + 1 < this.#attempts) {
-            const retry = response.headers.get('retry-after');
-            const seconds = retry == null ? 1 : /^\d+$/.test(retry) ? Number(retry) : (Date.parse(retry) - Date.now()) / 1000;
-            if (!Number.isFinite(seconds) || seconds > 5) throw new StreamAgentError('HTTP_ERROR', true, response.status);
-            await wait(Math.max(0, seconds) * 1000);
-            continue;
+          const feedback=await capacityFeedback(response);
+          if (feedback.retryable && attempt + 1 < this.#attempts && feedback.retryAfterMs<=5000) {
+            await wait(feedback.retryAfterMs);continue;
           }
-          throw new StreamAgentError('HTTP_ERROR', [429, 502, 503, 504].includes(response.status), response.status);
+          throw new StreamAgentError('HTTP_ERROR',feedback.retryable,response.status,feedback.retryAfterMs,feedback.reason);
         }
         if (response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') throw new StreamAgentError('INVALID_JSON');
         const reader = response.body?.getReader();
@@ -170,6 +179,14 @@ export class StreamAgentClient {
   async getTask(binding: TaskBinding, identity: BusinessIdentity, signal?: AbortSignal): Promise<TaskReceipt> {
     if (!taskIdentifier(binding.taskId)) throw new StreamAgentError('INVALID_STATE');
     return validateTask(await this.requestJson('/api/v1/tasks/' + binding.taskId, identity, { signal }), binding);
+  }
+  /** Durable server evidence; never model/client TTFT inferred from server timestamps. */
+  async getExecution(binding: TaskBinding, identity: BusinessIdentity, signal?: AbortSignal): Promise<JsonObject> {
+    validateBinding(binding);
+    if(!taskIdentifier(binding.taskId))throw new StreamAgentError('INVALID_STATE');
+    const value=await this.requestJson('/api/v1/tasks/'+binding.taskId+'/execution',identity,{signal});
+    if(!object(value) || value.task_id!==binding.taskId || value.capability_id!==binding.capabilityId || value.capability_version!==binding.capabilityVersion || value.source!=='durable_database' || !object(value.timing) || !object(value.usage))throw new StreamAgentError('INVALID_TASK');
+    return value as JsonObject;
   }
   async getResult<T = JsonObject>(binding: TaskBinding, identity: BusinessIdentity,
     decode?: (data: JsonObject) => T, signal?: AbortSignal) {

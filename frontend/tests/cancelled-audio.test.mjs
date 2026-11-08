@@ -6,7 +6,7 @@ import {chromium} from '@playwright/test';
 
 // Real IndexedDB transactions and production browser modules; no backend or audio device.
 async function withClient(run) {
-  const modules=new Set(['durable-client.js','chat-controller.js','client-ownership.js','account-storage.js']);
+  const modules=new Set(['durable-client.js','chat-controller.js','client-ownership.js','account-storage.js','channel-transport.js']);
   const server=createServer(async(request,response)=>{
     const name=request.url.slice(1);
     if(request.url==='/'){response.setHeader('Content-Type','text/html');response.end('<!doctype html><title>Audio cancellation regression</title>');return;}

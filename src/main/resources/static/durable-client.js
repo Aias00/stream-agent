@@ -1,3 +1,4 @@
+import {ConversationChannelSocket} from './channel-transport.js';
 import {uuid,WriterLease,WriterOwnershipError} from './client-ownership.js';
 import {openChatDatabase,migrateLegacyAccount} from './account-storage.js';
 
@@ -36,7 +37,7 @@ const metadata = state => {
   const latest=state.runs.at(-1);
   return {id,title:info.title || '新对话',created_at:info.created_at,updated_at:info.updated_at,
     preview:compact(latest?.text || latest?.partial_text || latest?.input || state.pending.at(-1)?.text,120),
-    pending_count:state.pending.length,run_count:state.runs.length,status:latest?.status || 'EMPTY'};
+    pending_count:state.pending.length,custom_title:Boolean(info.custom_title),run_count:Math.max(state.runs.length,info.server_run_count || 0),status:latest?.status || 'EMPTY'};
 };
 // A single IndexedDB transaction persists each command or applied event and its cursor.
 export class DurableClient {
@@ -55,7 +56,7 @@ export class DurableClient {
       // writer. A reload never unlocks cached account data without a fresh JWT.
       const {response:config,data:configuration}=await this.request('/api/config',{},true);
       if(!config.ok)throw new Error('读取连接配置失败');
-      this.authRequired=configuration.auth_required;Object.assign(this.transport,configuration.transport || {});this.onConfig?.(configuration);
+      this.channelMode=Boolean(configuration.account_channels && configuration.auth_required);this.channelId=configuration.transport?.account_channel || 'web';this.historyEnabled=Boolean(configuration.account_history && configuration.auth_required);this.authRequired=configuration.auth_required;Object.assign(this.transport,configuration.transport || {});this.onConfig?.(configuration);
       if(this.authRequired){
         this.loginController=new AbortController();
         while(!this.stopped && !this.account){
@@ -67,8 +68,9 @@ export class DurableClient {
         if(this.stopped)return;
         this.installAccountBroadcast();
       }
+      const channelSuffix=this.channelMode && this.channelId!=='web'?`:channel:${this.channelId}`:'';
       const run=async()=>{
-      this.db=await openChatDatabase(this.authRequired?`stream-agent-account-${this.account.accountKey}`:'stream-agent-v2');
+      this.db=await openChatDatabase(this.authRequired?`stream-agent-account-${this.account.accountKey}${channelSuffix}`:'stream-agent-v2');
       if(this.stopped)return;
       this.writer=new WriterLease(this.db,{onLost:error=>{this.onError?.(error);this.onStatus?.('会话写入权已失效，请刷新页面；消息已保留');this.stop();}});
       await this.writer.acquire();if(this.stopped)return;
@@ -82,16 +84,16 @@ export class DurableClient {
         }
       }
       if(this.stopped)return;
-      await this.change(s => s,{sessionId:null});this.halted=Boolean(this.state.rejection);if(this.stopped)return;
+      await this.change(s => s,{sessionId:null});if(this.channelMode)await this.initializeChannelDevice();this.halted=Boolean(this.state.rejection);if(this.stopped)return;
       if (!this.state.credentials) {
         this.loginController=new AbortController();
         const credentials=await this.createCredentials({signal:this.loginController.signal});
         await this.change(s => { s.credentials = credentials; return s; });
       }
-      if(this.stopped)return;this.onState(this.state); this.connect();
+      if(this.stopped)return;this.onState(this.state); this.connect();this.startHistorySync();
       await stopped;
       };
-      if(navigator.locks?.request)await navigator.locks.request(this.authRequired?`stream-agent-session-writer:${this.account.accountKey}`:'stream-agent-session-writer',{ifAvailable:true},lock=>{
+      if(navigator.locks?.request)await navigator.locks.request(this.authRequired?`stream-agent-session-writer:${this.account.accountKey}${channelSuffix}`:'stream-agent-session-writer',{ifAvailable:true},lock=>{
         if(!lock)throw new Error('当前会话已在另一个标签页打开，请只保留一个写入页面');
         return run();
       });
@@ -138,6 +140,101 @@ export class DurableClient {
     if(this.stopped)return false;
     if(this.authRequired && this.account && this.account.expiresAt<=Date.now()){this.logoutAccount({expired:true});return false;}
     return !this.writer || this.writer.check();
+  }
+  async initializeChannelDevice() {
+    this.channelDeviceId=await new Promise((resolve,reject)=>{
+      const tx=this.db.transaction('state','readwrite'),store=tx.objectStore('state');let id,failure;
+      this.writer.assert(tx,()=>{const read=store.get('channel-device-id');read.onsuccess=()=>{id=read.result || uuid();if(!read.result)store.put(id,'channel-device-id');};},error=>{failure=error;});
+      tx.oncomplete=()=>resolve(id);tx.onabort=tx.onerror=()=>reject(failure || tx.error);
+    });
+  }
+  async prepareChannel(opened,sessionId) {
+    await this.change(state=>{
+      const accepted=new Set(opened.accepted_command_ids || []);const same=state.channel_identity===this.channelId+':'+this.channelDeviceId;let next=opened.expected_client_seq;
+      state.pending=state.pending.filter(command=>!accepted.has(command.command_id)).map(command=>({...command,client_seq:next++,delivery:'never_sent'}));state.next_seq=next;
+      if(!same || !state.rejection || !state.pending.some(command=>command.command_id===state.rejection.command_id))state.rejection=null;
+      else state.rejection={...state.rejection,expected:opened.expected_client_seq,epoch:opened.connection_epoch};
+      state.history_read_only=false;state.channel_identity=this.channelId+':'+this.channelDeviceId;state.restore_candidate=null;return state;
+    },{sessionId});this.onState(this.state);
+  }
+  async accountHistoryRequest(path='',options={},signal) {
+    const result=await this.request('/api/account/conversations'+path,{...options,headers:{'Content-Type':'application/json',Authorization:'Bearer '+this.identityToken,...options.headers}},true,signal);
+    if(!result.response.ok)throw Object.assign(new Error(result.response.status===409?'对话连接已变化，请重新选择后接管':result.response.status===404?'当前账号无法访问此历史对话':'历史同步暂不可用，请重试'),{status:result.response.status});
+    return result.data;
+  }
+  async syncConversations({more=false}={}) {
+    if(!this.historyEnabled || !this.db || !this.account || this.stopped || this.historySyncing)return;
+    this.historySyncing=true;this.onConversations?.(this.conversations);
+    try {
+      const page=await this.accountHistoryRequest('?limit=30'+(more && this.historyCursor?'&cursor='+encodeURIComponent(this.historyCursor):''));
+      if(this.stopped)return;
+      const items=[];
+      for(const item of page.items) {
+        const local=this.conversations.find(entry=>entry.id===item.id);
+        if(local?.custom_title && !item.custom_title) {
+          await this.accountHistoryRequest('/'+item.id,{method:'PATCH',body:JSON.stringify({title:local.title})});item.title=local.title;item.custom_title=true;
+        }
+        items.push({...item,remote:local?Boolean(local.remote):true});
+      }
+      await new Promise((resolve,reject)=>{
+        const tx=this.db.transaction('state','readwrite'),store=tx.objectStore('state');let catalogue,failure;
+        this.writer.assert(tx,()=>{const read=store.get('conversations');read.onsuccess=()=>{try{catalogue=[...(read.result || []).filter(entry=>!items.some(item=>item.id===entry.id)),...items];store.put(catalogue,'conversations');}catch(error){failure=error;tx.abort();}};},error=>{failure=error;});
+        tx.oncomplete=()=>{if(!this.stopped)this.publishConversations(catalogue);resolve();};tx.onabort=tx.onerror=()=>reject(failure || tx.error);
+      });
+      const current=items.find(item=>item.id===this.state?.credentials?.session_id);
+      if(current){await this.change(state=>{state.conversation={...state.conversation,title:current.title,custom_title:current.custom_title,created_at:current.created_at,updated_at:Math.max(state.conversation?.updated_at || 0,current.updated_at),server_run_count:current.run_count};return state;});this.onState(this.state);}
+      this.historyCursor=page.next_cursor || '';this.historyError=null;
+      if(this.connectionBlocked && this.state?.credentials && !this.state.pending.length)await this.refreshReadOnlyHistory();
+    }catch(error){this.historyError='历史同步暂不可用，可点击重试';throw error;}
+    finally{this.historySyncing=false;this.onConversations?.(this.conversations);}
+  }
+  startHistorySync() {
+    if(!this.historyEnabled)return;
+    this.historyFocus=()=>{if(document.visibilityState!=='hidden' && !this.stopped)this.syncConversations().catch(()=>{});};
+    this.historyTimer=setInterval(this.historyFocus,15000);window.addEventListener('focus',this.historyFocus);document.addEventListener('visibilitychange',this.historyFocus);this.historyFocus();
+  }
+  async cachedConversation(id) {
+    return new Promise((resolve,reject)=>{const tx=this.db.transaction('state');const value=tx.objectStore('state').get(conversationKey(id));tx.oncomplete=()=>resolve(value.result);tx.onabort=tx.onerror=()=>reject(tx.error);});
+  }
+  historyRuns(rows){return rows.map(row=>({id:row.run_id,status:row.status,input:row.input_text,text:row.output_text,last_output_seq:row.output_seq || 0,source_channel:row.source_channel,source_device:row.source_device}));}
+  async refreshReadOnlyHistory() {
+    const id=this.state.credentials.session_id,epoch=this.sessionEpoch;const page=await this.accountHistoryRequest('/'+id+'/history');
+    if(this.stopped || epoch!==this.sessionEpoch)return;
+    await this.change(state=>{if(state.pending.length)return state;const latest=this.historyRuns(page.runs);const overlap=latest.some(item=>state.runs.some(run=>run.id===item.id));const hadHistory=state.runs.length>0;state.runs=[...state.runs.filter(run=>!latest.some(item=>item.id===run.id)),...latest];if(!overlap || !hadHistory || state.history_before===undefined)state.history_before=page.next_before;if(state.conversation?.server_run_count<=state.runs.length)state.history_before=0;return state;},{sessionId:id});this.onState(this.state);
+  }
+  async loadOlderMessages() {
+    if(!this.historyEnabled || !this.state?.history_before)return;
+    const id=this.state.credentials.session_id,epoch=this.sessionEpoch;const page=await this.accountHistoryRequest('/'+id+'/history?before='+this.state.history_before);
+    if(this.stopped || epoch!==this.sessionEpoch)return;
+    await this.change(state=>{const older=this.historyRuns(page.runs).filter(run=>!state.runs.some(item=>item.id===run.id));state.runs=[...older,...state.runs];state.history_before=page.next_before;return state;},{sessionId:id});this.onState(this.state);
+  }
+  async viewConversation(id,signal) {
+    const cached=await this.cachedConversation(id);
+    if(cached?.pending?.length){await this.activateConversation(id,{signal});return id;}
+    const page=await this.accountHistoryRequest('/'+id+'/history',{},signal);
+    const info=this.conversations.find(item=>item.id===id);
+    const state={...emptyState(),credentials:{session_id:id,agent_id:info?.agent_id || 'default',resume_token:'',client_stream_id:''},cursor:page.server_seq || 0,history_read_only:!this.channelMode,runs:this.historyRuns(page.runs),history_before:page.next_before,
+      conversation:{title:info?.title || '新对话',custom_title:Boolean(info?.custom_title),created_at:info?.created_at || Date.now(),updated_at:info?.updated_at || Date.now(),server_run_count:info?.run_count || page.runs.length}};
+    await this.activateConversation(id,{state,signal});return id;
+  }
+  continueConversation() {
+    return this.transition(signal=>this.restoreConversation(this.state.credentials.session_id,signal));
+  }
+  async restoreConversation(id,signal) {
+    const cached=await this.cachedConversation(id);
+    if(cached?.pending?.length)throw new Error('此对话在本机仍有未确认消息，已保留；请先处理这些消息后再接管');
+    let candidate=this.state.restore_candidate;
+    if(candidate?.id!==id) {
+      const page=await this.accountHistoryRequest('/'+id+'/history',{},signal);
+      candidate={id,client_stream_id:uuid(),resume_token:uuid()+'-'+uuid(),expected_connection_epoch:page.connection_epoch};
+      await this.change(state=>{state.restore_candidate=candidate;return state;});
+    }
+    let result;try{const {id:ignored,...request}=candidate;result=await this.accountHistoryRequest('/'+id+'/restore',{method:'POST',body:JSON.stringify(request)},signal);}catch(error){if(error.status===409)await this.change(state=>{state.restore_candidate=null;return state;});throw error;}
+    if(signal?.aborted || this.stopped)throw signal?.reason || sessionChanged();
+    const info=this.conversations.find(item=>item.id===id);
+    const state={...emptyState(),credentials:result.credentials,cursor:result.server_seq,next_seq:result.expected_client_seq,runs:this.historyRuns(result.runs),history_before:result.next_before,
+      conversation:{title:info?.title || '新对话',custom_title:Boolean(info?.custom_title),created_at:info?.created_at || Date.now(),updated_at:info?.updated_at || Date.now(),server_run_count:info?.run_count || result.runs.length}};
+    await this.activateConversation(id,{state,signal});return id;
   }
   publishConversations(list) {
     this.conversations=Object.freeze(list.map(item=>Object.freeze({...item})).sort((a,b)=>b.updated_at-a.updated_at || b.created_at-a.created_at || a.id.localeCompare(b.id)));
@@ -214,7 +311,7 @@ export class DurableClient {
     const credentials=this.state?.credentials;
     if(!credentials)return;
     const epoch=this.sessionEpoch;
-    const {response,data}=await this.request(`/api/sessions/${credentials.session_id}/agents`,{headers:{Authorization:'Bearer '+credentials.resume_token,'X-Client-Stream':credentials.client_stream_id}},true,signal);
+    const {response,data}=this.channelMode?{response:{ok:true},data:await this.accountHistoryRequest('/'+credentials.session_id+'/agents',{},signal)}:await this.request(`/api/sessions/${credentials.session_id}/agents`,{headers:{Authorization:'Bearer '+credentials.resume_token,'X-Client-Stream':credentials.client_stream_id}},true,signal);
     if(this.stopped || epoch!==this.sessionEpoch || credentials.session_id!==this.state?.credentials?.session_id)return;
     if(!response.ok)throw new Error('读取 Agent 列表失败，请重新连接后重试');
     if(!Array.isArray(data?.items) || data.items.some(item=>typeof item?.id!=='string' || !/^[A-Za-z0-9_-]{1,64}$/.test(item.id) || typeof item.name!=='string'))throw new Error('Agent 列表格式无效');
@@ -266,6 +363,7 @@ export class DurableClient {
   switchConversation(id) {
     return this.transition(async signal=>{
       if(typeof id!=='string' || !this.conversations.some(item=>item.id===id))throw new Error('本机未保存此会话');
+      if(this.historyEnabled && (this.state.credentials.session_id!==id || this.connectionBlocked))return this.viewConversation(id,signal);
       if(this.state.credentials.session_id!==id)await this.activateConversation(id,{signal});
       return id;
     });
@@ -274,6 +372,7 @@ export class DurableClient {
     const clean=compact(title,80);
     if(!clean)return Promise.reject(new Error('对话名称不能为空'));
     return this.transition(async signal=>{
+      if(this.historyEnabled){await this.accountHistoryRequest('/'+id,{method:'PATCH',body:JSON.stringify({title:clean})},signal);const cached=await this.cachedConversation(id);if(cached)await this.writeConversation(id,{title:clean,signal});await this.syncConversations();return id;}
       await this.writeConversation(id,{title:clean,signal});return id;
     });
   }
@@ -363,6 +462,7 @@ export class DurableClient {
   }
   stop() {
     if(this.stopped)return;
+    clearInterval(this.historyTimer);if(this.historyFocus){window.removeEventListener('focus',this.historyFocus);document.removeEventListener('visibilitychange',this.historyFocus);}
     this.stopped=true;this.accountEpoch++;this.sessionEpoch++;this.connectController?.abort();this.loginController?.abort();this.transitionController?.abort();
     clearTimeout(this.identityExpiry);this.identityToken=null;this.account=null;this.accountChannel?.close();
     if(this.accountStorageListener)window.removeEventListener('storage',this.accountStorageListener);
@@ -373,13 +473,14 @@ export class DurableClient {
   }
   async connect({refreshIdentity=false,renewIdentity=false}={}) {
     if(this.transitioning || !this.ownsWriter())return;
+    if(this.state?.history_read_only && !this.channelMode){this.ready=false;this.connectionBlocked=true;this.onStatus('正在浏览历史；点击“在此设备继续”发送消息');return;}
     this.connectController?.abort();const attempt=this.connectController=new AbortController();
     const sessionEpoch=this.sessionEpoch;
     const current=()=>this.ownsWriter() && this.connectController===attempt && !attempt.signal.aborted && this.sessionEpoch===sessionEpoch;
     this.clearTimers();this.connectionBlocked=false;
     this.agents=Object.freeze([]);this.onAgents?.(this.agents);
     const previous=this.ws;this.ws=null;this.ready=false;previous?.close();if(previous)this.onDisconnect?.();
-    if(this.authRequired){
+    if(this.authRequired && !this.channelMode){
       this.identityCheck=true;
       try {
         const c=this.state.credentials;
@@ -394,6 +495,10 @@ export class DurableClient {
           if(!refreshIdentity && this.identityToken){
             ({response:refreshed}=await refresh(this.identityToken));if(!current())return;
             if(!refreshed.ok && refreshed.status>=500)throw new Error('身份服务暂时不可用，正在重试；消息已保留');
+          }
+          if(!refreshed?.ok && this.historyEnabled && refreshed?.status===401){
+            try{await this.accountHistoryRequest('/'+c.session_id+'/history',{},attempt.signal);this.connectionBlocked=true;this.onStatus('此对话已在另一处继续，当前可查看历史；点击“在此设备继续”恢复发送');}catch(error){if(this.connectionBlocked)throw error;}
+            if(this.connectionBlocked)throw Object.assign(new Error('此对话已在另一处继续；消息已保留，点击“在此设备继续”恢复发送'),{recovery:'takeover'});
           }
           if(!refreshed?.ok){
             this.onStatus('登录已过期，请重新认证；未确认消息仍保留');
@@ -415,7 +520,8 @@ export class DurableClient {
         }
       }catch(error){
         if(!current())return;
-        this.onError(error);this.onState(this.state);
+        const reported=this.connectionBlocked?error:Object.assign(new Error(error.message),{name:error.name || 'Error',recovery:'connection'});
+        this.onError(reported);this.onState(this.state);
         if(!this.connectionBlocked){
           this.onStatus('连接中断，正在重试身份验证；消息已保留');
           this.retryTimer=setTimeout(()=>{if(current())this.connect({renewIdentity:renewIdentity || refreshIdentity});},reconnectDelay(this.retryAttempt++));
@@ -431,7 +537,8 @@ export class DurableClient {
   openSocket() {
     if (!this.ownsWriter()) return;
     this.clearTimers();
-    const ws = this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
+    const sessionId=this.state.credentials.session_id;
+    const ws = this.ws = this.channelMode?new ConversationChannelSocket({sessionId,channel:this.channelId,device:this.channelDeviceId,token:()=>this.identityToken,pending:()=>this.state.pending,cursor:()=>this.state.cursor,prepare:async opened=>{if(ws!==this.ws || this.stopped)throw sessionChanged();await this.prepareChannel(opened,sessionId);},settled:()=>this.chain}):new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
     ws.binaryType = 'arraybuffer';
     let queuedEvents = 0, queuedBytes = 0, ping = null;
     this.connectTimer = setTimeout(() => this.reconnect(ws),this.transport.connect_timeout_ms); this.ready = false; this.inflight = null; this.chain = Promise.resolve();
@@ -468,6 +575,7 @@ export class DurableClient {
         if (ws !== this.ws) return;
         if (data instanceof ArrayBuffer) { await this.receiveAudio(data,ws); return; }
 
+        if(event.type==='channel.blocked'){this.connectionBlocked=true;this.ready=false;this.clearTimers();this.ws=null;ws.close();this.onDisconnect?.();this.onStatus(event.text);return;}
         if (event.type === 'session.ready') {
           this.expected = event.expected_client_seq;this.connectionEpoch=event.connection_epoch;this.halted=Boolean(this.state.rejection); this.ready = true;clearTimeout(this.connectTimer);
           this.stableTimer = setTimeout(() => { this.retryAttempt = 0; },30000); this.onState(this.state); this.onStatus('已连接 · 历史已恢复'); this.ack(); for (const [id,seq] of Object.entries(this.state.played)) this.playAck(id,seq); for (const id of Object.keys(this.state.discarded)) this.discardAck(id); this.flush(); return;
@@ -496,7 +604,7 @@ export class DurableClient {
             s.cursor = event.state.server_seq;
             const snapshot = event.state.runs.map(r => ({id:r.run_id,status:r.status,input:r.input_text,text:r.output_text,last_output_seq:r.output_seq || 0}));
             for(const run of snapshot)if(run.status==='CANCELLED')discardGenerationAudio(s,tx,run.id);
-            s.runs = [...s.runs.filter(r => !snapshot.some(n => n.id === r.id) && s.audio_pending.some(a => a.generation === r.id)),...snapshot.reverse()];return s;
+            s.runs = [...s.runs.filter(r => !snapshot.some(n => n.id === r.id) && (['COMPLETED','CANCELLED','FAILED','RECOVERY_REQUIRED'].includes(r.status) || s.audio_pending.some(a => a.generation === r.id))),...snapshot.reverse()];return s;
           });
           if(ws!==this.ws)return;
           this.ack();for(const id of Object.keys(this.state.discarded))this.discardAck(id);this.onState(this.state);this.onError(new Error('历史逐片输出已超出保留期，已恢复任务快照'));return;
@@ -513,6 +621,7 @@ export class DurableClient {
             if (run) {
               if (event.output_seq > 0) { if (event.output_seq !== (run.last_output_seq || 0) + 1) throw new Error('输出序号缺口'); run.last_output_seq = event.output_seq; }
               if (event.type === 'text.delta') run.partial_text = (run.partial_text || '') + event.text;
+              if(event.source_channel)run.source_channel=event.source_channel;if(event.source_device)run.source_device=event.source_device;
               if (event.type === 'run.created') { run.input = event.text || s.pending.find(c => c.command_id === event.command_id)?.text || ''; }
               if (event.type === 'run.requeued') run.status = 'CREATED';
               if (event.type === 'generation.started') run.status = 'RUNNING';
@@ -616,6 +725,7 @@ export class DurableClient {
     return command;
   }
   async enqueue(type, fields = {}) {
+    if(this.state?.history_read_only && !this.channelMode)throw new Error('正在浏览历史，请先点击“在此设备继续”再发送消息');
     if(this.transitioning)throw new Error('正在切换对话，请稍候');
     this.validateCommand(type,fields);
     if (!this.db || !this.state?.credentials) throw new Error('会话尚未初始化');
@@ -633,6 +743,7 @@ export class DurableClient {
   canDiscardRejected(){return this.canResolveRejected() && this.state.pending.slice(1).every(command=>command.delivery==='never_sent');}
   async retryPending({refreshIdentity=false}={}) {
     if(this.transitioning)throw new Error('正在切换对话，请稍候');
+    if(this.historyEnabled && !this.channelMode && this.connectionBlocked)return this.continueConversation();
     if(this.inflight)throw new Error('命令正在等待确认，请稍后重试');
     await this.change(s=>{s.rejection=null;return s;});this.halted=false;this.onState(this.state);
     if(refreshIdentity || !this.ready)await this.connect({refreshIdentity});else this.flush();

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "17af3142-4d31-4b7d-8e69-a8b9b84cb39a",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/architecture/candidate.json",
+  "output": "/Volumes/data/stream-agent/.archify/architecture-stream-agent-20261104-054214/architecture/architecture.html",
+  "specification": {
+    "sha256": "782ab7e24bd3d4fe88c7bb223015bb7885c50fa53a889fbecaed4dd8c43a3ccd",
+    "bytes": 8622
+  },
+  "artifact": {
+    "sha256": "d3c99f2ca21cd9c63bdd29eadf7db5defa2c97177779a0938ad6a1490c0e5020",
+    "bytes": 854393
+  }
+}

@@ -74,6 +74,21 @@ class ApiAgentTaskAccessTest {
         public void close(){base.close();}
     }
 
+    @Test void workItemDispatchReplayAndStopSupportToolTasks()throws Exception {
+        try(var f=new Fixture("h2")) {
+            var governance=(TenantGovernance)ReflectionTestUtils.getField(f.tasks,"governance");var tenants=new ApplicationTenants(f.base.db,governance,new AdminAudit(f.base.db,JSON));
+            var beans=new StaticListableBeanFactory();beans.addBean("tenants",tenants);ReflectionTestUtils.setField(f.access,"applicationTenants",beans.getBeanProvider(ApplicationTenants.class));ReflectionTestUtils.setField(governance,"applicationTenants",beans.getBeanProvider(ApplicationTenants.class));
+            var old=tenants.get("alpha");tenants.save(new ApplicationTenants.Policy("alpha",true,false,old.revision(),old.tenant(),old.subject(),100,100),"fixture");
+            var caller=f.access.authenticate(f.key().apiKey(),"work:write");var work=new WorkItems(f.access,f.tasks,f.base.db,governance,f.base.store);
+            String id=(String)work.create(caller,"work","review").get("id");long revision=((Number)work.view(caller,id).get("revision")).longValue();
+            String input=(String)work.append(caller,id,"input",revision,"review").get("input_id");revision=((Number)work.view(caller,id).get("revision")).longValue();
+            var request=new ApiTasks.Request("read.public","2",JSON.valueToTree(Map.of("text","review")),JSON.createObjectNode());
+            var receipt=work.dispatch(caller,id,input,revision,request);String task=(String)((Map<?,?>)receipt.get("task")).get("id");
+            assertEquals("2",((Map<?,?>)work.dispatch(caller,id,input,revision,request).get("task")).get("protocol_version"));
+            work.transition(caller,id,"stop",((Number)work.view(caller,id).get("revision")).longValue(),"STOP","cancel");
+            assertEquals("CANCELLED",f.tasks.view(caller,task,2).get("status"));assertEquals(1,f.base.db.queryForObject("SELECT COUNT(*) FROM agent_api_task",Integer.class));
+        }
+    }
     @Test void oldDefinitionJsonAndConstructorsKeepProtocolOneShape()throws Exception {
         var capability=new ApiAccess.Capability("generated","1","generate",INPUT,OUTPUT,120);
         var old=new ApiAccess.Definition(capability,agent("generate",List.of(),0),"hash");

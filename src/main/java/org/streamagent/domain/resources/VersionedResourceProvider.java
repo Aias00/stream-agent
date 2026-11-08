@@ -11,5 +11,6 @@ public interface VersionedResourceProvider {
     void validateVersion(Path location,String version,Runnable guard);
     List<Entry> entries(Path location,String version,Runnable guard);
     String read(Path location,String version,String path,Runnable guard);
+    default String diff(Path location,String base,String head,String path,Runnable guard){throw new UnsupportedOperationException("resource provider does not support version comparison");}
     Search search(Path location,String version,String query,Runnable guard);
 }

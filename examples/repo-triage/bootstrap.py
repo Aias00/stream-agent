@@ -88,14 +88,24 @@ def matches(actual, desired):
     return all(actual.get(key) is None for key in ("processors", "modelBindingId", "executionProfileId", "retrievalProfile") if key not in desired)
 
 
-def provision(admin, directory, state, save, tenant, subject, resource_access=False, publication_version="1"):
-    source = Path(__file__).parent
-    suffix = "-v"+publication_version if publication_version in ("4", "5", "6", "7", "8") else "-v2" if publication_version in ("2", "3") else ""
-    if publication_version not in ("1", "2", "3", "4", "5", "6", "7", "8"):raise ValueError("Unsupported publication version")
-    agent, capability, client, policy = [json.loads((source / file).read_text()) for file in ("agent"+suffix+".json", "capability-v"+publication_version+".json" if publication_version in ("3", "4", "5", "6", "7", "8") else "capability"+suffix+".json", "client.json", "business-tenants.json")]
-    client["grants"] = ["repo.triage@"+publication_version]
-    if resource_access or publication_version in ("4", "5", "6", "7", "8"):
-        client["scopes"] = sorted(set(client["scopes"]) | {"context:read", "context:write"})
+def provision(admin, directory, state, save, tenant, subject, resource_access=False, publication_version="1",manifest_path=None):
+    import integration
+    manifest, _ = integration.document(manifest_path)
+    contract = integration.profile(publication_version, manifest)
+    source = manifest.parent
+    files = contract.get('files', {})
+    def load(name):
+        value=files.get(name)
+        if not isinstance(value,str) or not value:raise ValueError('Missing integration file: '+name)
+        path=(source/value).resolve()
+        if not path.is_relative_to(source) or path.stat().st_size>262144:raise ValueError('Invalid integration file')
+        return json.loads(path.read_text())
+    agent,capability,client,policy=[load(name) for name in ('agent','capability','client','tenant_policy')]
+    if capability['version']!=publication_version or capability['agentId']!=agent['id']:raise ValueError('Integration capability binding mismatch')
+    client['grants'] = [capability['id']+'@'+publication_version]
+    if contract.get('review_mode')=='single':client['maxTaskSeconds']=capability['deadlineSeconds']
+    if resource_access or contract['evidence']:
+        client['scopes'] = sorted(set(client['scopes']) | {'context:read', 'context:write'})
     # Check the feature before registering anything. Missing client is valid only when the route exists.
     path = "/integrations/clients/" + client["id"]
     try:
@@ -108,14 +118,16 @@ def provision(admin, directory, state, save, tenant, subject, resource_access=Fa
         old = admin.call("POST", "/agents", agent)
     if not matches(old, agent):
         raise ValueError("Existing repo-triage Agent differs; bootstrap will not overwrite it")
-    if publication_version in ("3", "4", "5", "6", "7", "8"):
-        profile = json.loads((source / ("execution-profile-v"+publication_version+".json" if publication_version in ("6","7","8") else "execution-profile.json")).read_text())
+    if files.get("execution_profile"):
+        profile = load("execution_profile")
         current_profile = next((item for item in admin.pages("/integrations/execution-profiles") if item["id"] == profile["id"]), None)
         if current_profile is None:admin.call("PUT", "/integrations/execution-profiles/"+profile["id"], profile)
         elif not matches(current_profile, profile):raise ValueError("Existing execution profile differs; bootstrap will not overwrite it")
     published = next((item for item in admin.pages("/integrations/capabilities") if item["definition"]["capability"]["id"] == capability["id"] and item["definition"]["capability"]["version"] == capability["version"]), None)
     if published is None:
-        admin.call("POST", "/integrations/capabilities?expectedAgentRevision=" + str(old["revision"]), capability)
+        if files.get('tool_policy'):
+            admin.call("POST", "/integrations/agent-capabilities?expectedAgentRevision="+str(old['revision']),{'capability':capability,'agentTaskPolicy':load('tool_policy')})
+        else:admin.call("POST", "/integrations/capabilities?expectedAgentRevision=" + str(old["revision"]), capability)
     elif not published.get("enabled") or not matches(published["definition"]["capability"], capability) or not matches(published["definition"]["agent"], agent):
         raise ValueError("Existing capability differs or is disabled; publish an explicitly reviewed version")
     old_client = next((item for item in admin.pages("/integrations/clients") if item["id"] == client["id"]), None)
@@ -144,6 +156,8 @@ def provision(admin, directory, state, save, tenant, subject, resource_access=Fa
         issued = admin.call("POST", path + "/keys", {"scopes": client["scopes"], "expiresAt": int(time.time() * 1000) + 30 * 86400000})
         state.update(phase="READY", credential=issued["credential"], api_key=issued["apiKey"]); save(state)
     environment = {"AGENT_API_URL": state["origin"], "AGENT_API_KEY": state["api_key"], "AGENT_BUSINESS_TENANT": tenant, "AGENT_BUSINESS_SUBJECT": subject}
+    environment["REPO_TRIAGE_INTEGRATION_CONFIG"]=str(manifest)
+    state.update(application=client["id"],capability=capability["id"],version=publication_version);save(state)
     private_json(directory / "adapter-env.json", environment)
     return environment
 
@@ -154,7 +168,8 @@ def main():
     parser.add_argument("--tenant", default="engineering")
     parser.add_argument("--subject", default="repo-triage-bot")
     parser.add_argument("--resource-access", action="store_true", help="Explicitly request context:read/write for source snapshots; existing drift still requires operator handling")
-    parser.add_argument("--version", choices=("1", "2", "3", "4", "5", "6", "7", "8"), default="1", help="Use version 7 for partitioned PR reviews with reasoning headroom and bounded retries; existing drift needs explicit upgrade")
+    parser.add_argument("--version", default="10", help="Exact capability version declared in the integration manifest")
+    parser.add_argument("--integration-config", help="Integration manifest with publication files and business execution policy")
     parser.add_argument("--smoke", action="store_true", help="Run the two synthetic fixtures through the configured model")
     parser.add_argument("--timeout", type=int, default=180)
     args = parser.parse_args()
@@ -169,17 +184,17 @@ def main():
         if any(state.get(k) != v for k, v in binding.items()):
             raise ValueError("Bootstrap state belongs to another origin or business identity")
         with contextlib.closing(Admin(origin, os.environ.get("AGENT_ADMIN_KEY"), os.environ.get("AGENT_ADMIN_ORIGIN"))) as admin:
-            environment = provision(admin, directory, state, lambda value: private_json(file, value), args.tenant, args.subject, args.resource_access, args.version)
-        summary = {"application": "repo-triage-development", "capability": "repo.triage@"+args.version, "credential_id": state["credential"]["id"], "environment_file": str(directory / "adapter-env.json"), "status": "READY"}
+            environment = provision(admin, directory, state, lambda value: private_json(file, value), args.tenant, args.subject, args.resource_access, args.version,args.integration_config)
+        summary = {"application": state["application"], "capability": state["capability"]+"@"+args.version, "credential_id": state["credential"]["id"], "environment_file": str(directory / "adapter-env.json"), "status": "READY"}
         if args.smoke:
             with contextlib.closing(triage.Store(directory / "inbox.sqlite")) as inbox:
-                inbox.bind({"origin": origin, "tenant": args.tenant, "subject": args.subject, "capability": "repo.triage", "version": args.version})
+                inbox.bind({"origin": origin, "tenant": args.tenant, "subject": args.subject, "capability": state["capability"], "version": args.version})
                 for item in json.loads(Path(__file__).with_name("sample-snapshots.json").read_text()):
                     inbox.enqueue(item)
                 api = triage.Http(origin, {"X-API-Key": environment["AGENT_API_KEY"], "X-Agent-Tenant": args.tenant, "X-Agent-Subject": args.subject})
                 end = time.monotonic() + args.timeout
                 while True:
-                    outcomes = triage.Processor(inbox, api, version=args.version).process()
+                    outcomes = triage.Processor(inbox, api, capability=state["capability"],version=args.version).process()
                     if any(item["state"] in ("OPERATOR_REQUIRED", "RETRY_REQUIRED", "FAILED") for item in outcomes):
                         raise ValueError("Smoke verification requires attention; private inbox preserved; no replacement tasks were created")
                     pending = inbox.db.execute("SELECT COUNT(*) FROM events WHERE state NOT IN ('DONE','WAITING','ANSWERED','SUPERSEDED')").fetchone()[0]

@@ -27,7 +27,7 @@ public class TaskTelemetry {
             var rows=db.queryForList("""
                 SELECT r.trace_parent,r.session_id,r.created_at,r.execution_epoch,
                        c.conversation_id,c.client_id AS conversation_client_id,c.capability_id AS conversation_capability_id,c.capability_version AS conversation_capability_version,ct.turn_id,
-                       t.task_id,t.client_id,t.capability_id,t.capability_version,t.protocol_version,t.business_reference_json,s.tenant_id,s.user_id,bs.tenant_hash,bs.subject_hash,wa.work_id,wa.input_id AS work_input_id,wa.attempt_id AS work_attempt_id,w.workflow_id,w.node_id,w.node_kind,w.round_no,p.execution_mode,
+                       t.task_id,t.client_id,t.capability_id,t.capability_version,t.protocol_version,t.business_reference_json,s.tenant_id,s.user_id,bs.tenant_hash,bs.subject_hash,wa.work_id,wa.input_id AS work_input_id,wa.attempt_id AS work_attempt_id,w.workflow_id,w.node_id,w.node_kind,w.round_no,wna.attempt_no AS workflow_attempt,p.execution_mode,
                        (SELECT MAX(j.occurred_at) FROM agent_run_transition j
                         WHERE j.run_id=r.run_id AND j.kind='RUN' AND j.to_status='CREATED') AS queued_at
                 FROM agent_run r LEFT JOIN agent_api_task t ON t.run_id=r.run_id
@@ -36,7 +36,8 @@ public class TaskTelemetry {
                 LEFT JOIN agent_conversation_turn ct ON ct.run_id=r.run_id
                 LEFT JOIN agent_api_session_scope bs ON bs.session_id=r.session_id AND bs.client_id=t.client_id
                 LEFT JOIN agent_work_attempt wa ON wa.task_id=t.task_id
-                LEFT JOIN agent_api_workflow_node w ON w.task_id=t.task_id
+                LEFT JOIN agent_api_workflow_node_attempt wna ON wna.task_id=t.task_id
+                LEFT JOIN agent_api_workflow_node w ON w.task_id=t.task_id OR (w.workflow_id=wna.workflow_id AND w.node_id=wna.node_id)
                 LEFT JOIN agent_api_workflow p ON p.workflow_id=w.workflow_id WHERE r.run_id=?
                 """,runId);
             if(rows.isEmpty())return emptyLink("");var row=rows.getFirst();var tags=new LinkedHashMap<String,String>();
@@ -59,6 +60,7 @@ public class TaskTelemetry {
                 tags.put("langfuse.trace.metadata.work_id",row.get("work_id").toString());
             }
             if(row.get("workflow_id")!=null) {
+                if(row.get("workflow_attempt")!=null)tags.put("workflow.attempt",row.get("workflow_attempt").toString());
                 tags.put("workflow.id",row.get("workflow_id").toString());tags.put("workflow.node_id",row.get("node_id").toString());
                 tags.put("langfuse.trace.metadata.workflow_id",row.get("workflow_id").toString());
                 tags.put("langfuse.observation.metadata.workflow_id",row.get("workflow_id").toString());
