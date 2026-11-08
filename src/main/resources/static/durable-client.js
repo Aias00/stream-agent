@@ -11,6 +11,7 @@ const rejectedPermissionCodes=new Set(['unauthorized','forbidden','permission_de
 const rejectionKind=code=>rejectedInputCodes.has(code)?'input':rejectedPermissionCodes.has(code)?'permission':code==='tenant_quota_exceeded'?'quota':'protocol';
 const encodedBytes = value => typeof value === 'string' ? new TextEncoder().encode(value).byteLength : value.byteLength;
 const conversationKey = id => `conversation:${id}`;
+const sequenceGap=(message)=>Object.assign(new Error(message),{code:'SEQUENCE_GAP',recovery:'connection'});
 const sessionChanged = () => new DOMException('会话已切换，操作已取消；原会话数据仍保留','AbortError');
 const compact = (value,limit) => Array.from(String(value || '').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim()).slice(0,limit).join('');
 const emptyState = () => ({next_seq:1,cursor:0,pending:[],runs:[],audio_pending:[],played:{},discarded:{},rejected_history:[]});
@@ -148,13 +149,28 @@ export class DurableClient {
       tx.oncomplete=()=>resolve(id);tx.onabort=tx.onerror=()=>reject(failure || tx.error);
     });
   }
+  async rebuildChannelProjection(sessionId) {
+    // Old read-only history could contain output counters with cursor=0. Rebuild
+    // from the authoritative journal, preserving command IDs and final text.
+    const page=await this.accountHistoryRequest('/'+sessionId+'/history');
+    if(!Number.isSafeInteger(page.server_seq) || page.server_seq<0)throw new Error('会话恢复位置无效');
+    await this.change((state,tx)=>{
+      for(const audio of state.audio_pending || [])tx.objectStore('audio').delete([sessionId,audio.seq]);
+      state.audio_pending=[];state.cursor=0;
+      state.runs=(state.runs || []).map(run=>({...run,last_output_seq:0,partial_text:''}));
+      // Server playback receipts remain intact; stale local ACKs must not precede replay delivery.
+      state.played={};
+      state.channel_replay_until=page.server_seq;state.channel_replay_required=false;return state;
+    },{sessionId});
+  }
   async prepareChannel(opened,sessionId) {
+    if((this.state.channel_projection_version!==1 || this.state.channel_replay_required) && (this.state.cursor>0 || this.state.runs?.length || this.state.channel_replay_required))await this.rebuildChannelProjection(sessionId);
     await this.change(state=>{
       const accepted=new Set(opened.accepted_command_ids || []);const same=state.channel_identity===this.channelId+':'+this.channelDeviceId;let next=opened.expected_client_seq;
       state.pending=state.pending.filter(command=>!accepted.has(command.command_id)).map(command=>({...command,client_seq:next++,delivery:'never_sent'}));state.next_seq=next;
       if(!same || !state.rejection || !state.pending.some(command=>command.command_id===state.rejection.command_id))state.rejection=null;
       else state.rejection={...state.rejection,expected:opened.expected_client_seq,epoch:opened.connection_epoch};
-      state.history_read_only=false;state.channel_identity=this.channelId+':'+this.channelDeviceId;state.restore_candidate=null;return state;
+      state.history_read_only=false;state.channel_projection_version=1;state.channel_identity=this.channelId+':'+this.channelDeviceId;state.restore_candidate=null;return state;
     },{sessionId});this.onState(this.state);
   }
   async accountHistoryRequest(path='',options={},signal) {
@@ -578,7 +594,7 @@ export class DurableClient {
         if(event.type==='channel.blocked'){this.connectionBlocked=true;this.ready=false;this.clearTimers();this.ws=null;ws.close();this.onDisconnect?.();this.onStatus(event.text);return;}
         if (event.type === 'session.ready') {
           this.expected = event.expected_client_seq;this.connectionEpoch=event.connection_epoch;this.halted=Boolean(this.state.rejection); this.ready = true;clearTimeout(this.connectTimer);
-          this.stableTimer = setTimeout(() => { this.retryAttempt = 0; },30000); this.onState(this.state); this.onStatus('已连接 · 历史已恢复'); this.ack(); for (const [id,seq] of Object.entries(this.state.played)) this.playAck(id,seq); for (const id of Object.keys(this.state.discarded)) this.discardAck(id); this.flush(); return;
+          this.stableTimer = setTimeout(() => { this.retryAttempt = 0; },30000); this.onState(this.state); this.onStatus(this.state.channel_replay_until>this.state.cursor?'已连接 · 正在同步历史':'已连接 · 历史已恢复'); this.ack(); for (const [id,seq] of Object.entries(this.state.played)) this.playAck(id,seq); for (const id of Object.keys(this.state.discarded)) this.discardAck(id); this.flush(); return;
         }
         if (event.type === 'command.ack') {
           if(event.connection_epoch!==this.connectionEpoch || event.command_id!==this.inflight || event.command_id!==this.state.pending[0]?.command_id)return;
@@ -601,7 +617,7 @@ export class DurableClient {
         if (event.type === 'recovery.gap') {
           await this.change((s,tx) => {
             if (s.cursor > event.state.server_seq) return s;
-            s.cursor = event.state.server_seq;
+            s.cursor = event.state.server_seq;delete s.channel_replay_until;
             const snapshot = event.state.runs.map(r => ({id:r.run_id,status:r.status,input:r.input_text,text:r.output_text,last_output_seq:r.output_seq || 0}));
             for(const run of snapshot)if(run.status==='CANCELLED')discardGenerationAudio(s,tx,run.id);
             s.runs = [...s.runs.filter(r => !snapshot.some(n => n.id === r.id) && (['COMPLETED','CANCELLED','FAILED','RECOVERY_REQUIRED'].includes(r.status) || s.audio_pending.some(a => a.generation === r.id))),...snapshot.reverse()];return s;
@@ -611,15 +627,16 @@ export class DurableClient {
         }
         if (event.server_seq > 0) {
           if (event.server_seq <= this.state.cursor) { this.ack(); return; }
-          if (event.server_seq !== this.state.cursor + 1) throw new Error('事件有缺口，重新连接补发');
+          if (event.server_seq !== this.state.cursor + 1) throw sequenceGap('事件有缺口，重新连接补发');
+          const replaying=this.state.channel_replay_until!==undefined;
           await this.change((s,tx) => {
             if (event.server_seq <= s.cursor) return s;
-            if (event.server_seq !== s.cursor + 1) throw new Error('事件事务游标有缺口');
+            if (event.server_seq !== s.cursor + 1) throw sequenceGap('事件事务游标有缺口');
             s.cursor = event.server_seq;
             let run = s.runs.find(r => r.id === event.run_id);
             if (!run && event.run_id) { run = {id:event.run_id,input:'',text:'',status:'CREATED'}; s.runs.push(run); }
             if (run) {
-              if (event.output_seq > 0) { if (event.output_seq !== (run.last_output_seq || 0) + 1) throw new Error('输出序号缺口'); run.last_output_seq = event.output_seq; }
+              if (event.output_seq > 0) { if (event.output_seq !== (run.last_output_seq || 0) + 1) throw sequenceGap('输出序号缺口'); run.last_output_seq = event.output_seq; }
               if (event.type === 'text.delta') run.partial_text = (run.partial_text || '') + event.text;
               if(event.source_channel)run.source_channel=event.source_channel;if(event.source_device)run.source_device=event.source_device;
               if (event.type === 'run.created') { run.input = event.text || s.pending.find(c => c.command_id === event.command_id)?.text || ''; }
@@ -635,14 +652,22 @@ export class DurableClient {
             // Cancellation, the replay cursor and PCM removal must commit together.
             // A disconnect after this commit can skip the UI callback permanently.
             if(event.type==='generation.cancelled')discardGenerationAudio(s,tx,event.generation_id || event.run_id);
+            if(s.channel_replay_until!==undefined && event.server_seq>=s.channel_replay_until)delete s.channel_replay_until;
             s.runs = s.runs.filter((r,i) => i >= s.runs.length - 50 || s.audio_pending.some(a => a.generation === r.id)); return s;
           });
           if(ws!==this.ws)return;
-          this.ack();this.onState(this.state);
+          this.ack();this.onState(this.state);if(replaying && this.state.channel_replay_until===undefined)this.onStatus('已连接 · 历史已恢复');
           if(event.type==='generation.cancelled')this.discardAck(event.generation_id || event.run_id);
         }
         await this.onEvent(event);
-      }).catch(error => { if(ws===this.ws && !this.stopped){this.onError(error);this.reconnect(ws);} }).finally(() => { queuedEvents--;queuedBytes -= bytes;this.eventChains.delete(queued); });
+      }).catch(async error => { if(ws===this.ws && !this.stopped){
+        if(this.channelMode && error.code==='SEQUENCE_GAP'){
+          try{await this.change(state=>{state.channel_replay_required=true;return state;},{sessionId});}
+          catch(persistence){this.onError(persistence);this.reconnect(ws);return;}
+          this.onError(Object.assign(new Error('会话输出正在重新同步，消息已保留'),{code:error.code,recovery:'connection'}));
+        }else this.onError(error);
+        this.reconnect(ws);
+      } }).finally(() => { queuedEvents--;queuedBytes -= bytes;this.eventChains.delete(queued); });
       this.eventChains.add(queued);
     };
     ws.onclose = event => this.reconnect(ws,{renewIdentity:event.code===4401});
@@ -664,17 +689,19 @@ export class DurableClient {
     if (seq <= this.state.cursor) { this.ack();return; }
     const sessionId=this.state.credentials.session_id;
     const meta = {session_id:sessionId,seq,output_seq:output,generation,event_id:uuid(56),length,pts_ms:Number(view.getBigUint64(28))};
+    let replayed=false;
     await this.change((s,tx) => {
       if (seq <= s.cursor) return s;
-      if (seq !== s.cursor + 1) throw new Error('音频事件缺口');
-      const run = s.runs.find(r => r.id === generation); if (!run || output !== (run.last_output_seq || 0) + 1) throw new Error('音频输出序号缺口');
-      if (s.audio_pending.reduce((n,a) => n+a.length,0)+length > 16_000_000) throw new Error('未播放音频缓存已满，请先播放或主动丢弃');
-      if (!s.discarded[generation]) tx.objectStore('audio').put({...meta,bytes:data.slice(72)},[sessionId,seq]);
+      if (seq !== s.cursor + 1) throw sequenceGap('音频事件缺口');
+      const run = s.runs.find(r => r.id === generation); if (!run || output !== (run.last_output_seq || 0) + 1) throw sequenceGap('音频输出序号缺口');
+      replayed=s.channel_replay_until!==undefined && seq<=s.channel_replay_until;
+      if (!replayed && s.audio_pending.reduce((n,a) => n+a.length,0)+length > 16_000_000) throw new Error('未播放音频缓存已满，请先播放或主动丢弃');
+      if (!replayed && !s.discarded[generation]) tx.objectStore('audio').put({...meta,bytes:data.slice(72)},[sessionId,seq]);
       run.last_output_seq = output;s.cursor = seq;
-      if (!s.discarded[generation]) s.audio_pending.push(meta);return s;
+      if (!replayed && !s.discarded[generation]) s.audio_pending.push(meta);if(s.channel_replay_until!==undefined && seq>=s.channel_replay_until)delete s.channel_replay_until;return s;
     });
     if(ws!==this.ws)return;
-    this.ack();this.onState(this.state);this.onAudio?.(meta);
+    this.ack();this.onState(this.state);if(replayed && this.state.channel_replay_until===undefined)this.onStatus('已连接 · 历史已恢复');if(!replayed)this.onAudio?.(meta);
   }
   audio(seq) {
     const sessionId=this.state?.credentials?.session_id;

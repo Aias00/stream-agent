@@ -238,3 +238,32 @@ test('an Agent catalog response from the previous conversation cannot publish af
   expect(await page.evaluate(()=>({session:subject.state.credentials.session_id,agents:subject.agents,published,requests:subject.httpControllers.size}))).toEqual({session:'next-session',agents:[{id:'next-agent',name:'新会话的 Agent'}],published:[[],[{id:'next-agent',name:'新会话的 Agent'}]],requests:0});
   await page.evaluate(async()=>{subject.stop();await subject.writer.release();subject.db.close();});
 });
+test('channel adoption repairs old history counters and a later sequence fault rebuilds without submitting tasks',async({page})=>{
+ await subject(page);await page.evaluate(async()=>{
+  const {openChatDatabase}=await import('/account-storage.js');const {WriterLease}=await import('/client-ownership.js');
+  subject.db=await openChatDatabase('sequence-recovery-'+crypto.randomUUID());subject.writer=new WriterLease(subject.db);await subject.writer.acquire();
+  const credentials=subject.state.credentials;
+  await subject.change(state=>({...state,credentials,cursor:0,history_read_only:true,runs:[{id:'same-run',status:'RUNNING',text:'',last_output_seq:2}],pending:[{command_id:'accepted-original',client_seq:1,text:'original'}],audio_pending:[],played:{'same-run':2},discarded:{}}),{sessionId:null});
+  window.head=4;window.streams=[];window.commandPosts=0;window.channelOpens=0;window.statuses=[];
+  const encoder=new TextEncoder();window.pushEvent=event=>streams.at(-1).enqueue(encoder.encode('data: '+JSON.stringify(event)+'\n\n'));
+  subject.accountHistoryRequest=async path=>path.endsWith('/agents')?{items:[]}:{server_seq:head,runs:[]};
+  window.fetch=async(url,options={})=>{
+   if(url.endsWith('/open')){channelOpens++;return Response.json({connection_epoch:channelOpens,expected_client_seq:2,accepted_command_ids:['accepted-original']});}
+   if(url.includes('/events?'))return new Response(new ReadableStream({start(controller){streams.push(controller);options.signal.addEventListener('abort',()=>controller.close(),{once:true});}}),{headers:{'Content-Type':'text/event-stream'}});
+   if(url.endsWith('/commands')){commandPosts++;throw new Error('accepted task must not be resubmitted');}
+   if(url.endsWith('/ack'))return new Response(null,{status:204});throw new Error('unexpected fixture request');
+  };
+  subject.onError=error=>errors.push({message:error.message,code:error.code,recovery:error.recovery});subject.onStatus=status=>statuses.push(status);subject.onEvent=()=>{};
+  subject.authRequired=false;subject.channelMode=true;subject.channelId='web';subject.channelDeviceId='fixture-device';subject.transport.connect_timeout_ms=5000;delete subject.openSocket;subject.openSocket();
+ });
+ await expect.poll(()=>page.evaluate(()=>subject.ready)).toBe(true);
+ expect(await page.evaluate(()=>({cursor:subject.state.cursor,output:subject.state.runs[0].last_output_seq,pending:subject.state.pending,played:subject.state.played}))).toEqual({cursor:0,output:0,pending:[],played:{}});
+ const initial=[{type:'run.created',server_seq:1,text:'original'},{type:'text.delta',server_seq:2,output_seq:1,text:'A'},{type:'text.delta',server_seq:3,output_seq:2,text:'B'},{type:'tool.started',server_seq:4}];
+ for(const e of initial)await page.evaluate(event=>pushEvent({...event,run_id:'same-run'}),e);
+ await expect.poll(()=>page.evaluate(()=>subject.state.cursor)).toBe(4);expect(await page.evaluate(()=>subject.state.runs[0].partial_text)).toBe('AB');expect(await page.evaluate(()=>errors)).toEqual([]);
+ await page.evaluate(async()=>{await subject.change(state=>{state.runs[0].last_output_seq=99;return state;});head=7;pushEvent({type:'text.delta',run_id:'same-run',server_seq:5,output_seq:3,text:'C'});});
+ await expect.poll(()=>page.evaluate(()=>channelOpens)).toBe(2);await expect.poll(()=>page.evaluate(()=>subject.ready)).toBe(true);
+ for(const e of [...initial,{type:'text.delta',server_seq:5,output_seq:3,text:'C'},{type:'text.final',server_seq:6,text:'ABC'},{type:'generation.completed',server_seq:7}])await page.evaluate(event=>pushEvent({...event,run_id:'same-run'}),e);
+ await expect.poll(()=>page.evaluate(()=>({cursor:subject.state.cursor,text:subject.state.runs[0].text,status:subject.state.runs[0].status}))).toEqual({cursor:7,text:'ABC',status:'COMPLETED'});
+ expect(await page.evaluate(()=>commandPosts)).toBe(0);expect(await page.evaluate(()=>errors.length)).toBe(1);expect(await page.evaluate(()=>errors[0].recovery)).toBe('connection');expect(await page.evaluate(()=>subject.state.channel_replay_required)).toBe(false);expect(await page.evaluate(()=>subject.state.channel_replay_until)).toBeUndefined();
+});

@@ -28,3 +28,13 @@ test('passive history refresh preserves pagination progress when the latest page
  client.accountHistoryRequest=async()=>({runs:[{run_id:'latest',status:'COMPLETED',input_text:'input',output_text:'updated',output_seq:1}],next_before:9});
  await client.refreshReadOnlyHistory();expect(client.state.history_before).toBe(5);expect(client.state.runs[0].id).toBe('older');
 });
+test('adopting old read-only history rebuilds cursor/output alignment and preserves pending command identities',async()=>{
+ const client=fixture();client.channelMode=true;client.channelId='web';client.channelDeviceId='desktop';client.onState=()=>{};
+ client.state={credentials:{session_id:'target'},cursor:0,history_read_only:true,runs:[{id:'run',text:'saved answer',last_output_seq:7}],pending:[{command_id:'accepted',client_seq:1},{command_id:'never-sent',client_seq:2}],played:{run:7},audio_pending:[]};
+ let reads=0;client.accountHistoryRequest=async()=>{reads++;return {server_seq:55};};
+ await client.prepareChannel({expected_client_seq:2,accepted_command_ids:['accepted']},'target');
+ expect(reads).toBe(1);expect(client.state.cursor).toBe(0);expect(client.state.runs[0].last_output_seq).toBe(0);expect(client.state.runs[0].text).toBe('saved answer');expect(client.state.channel_replay_until).toBe(55);expect(client.state.played).toEqual({});
+ expect(client.state.pending).toEqual([{command_id:'never-sent',client_seq:2,delivery:'never_sent'}]);expect(client.state.channel_projection_version).toBe(1);
+ await client.prepareChannel({expected_client_seq:2,accepted_command_ids:[]},'target');expect(reads).toBe(1);
+ client.state.channel_replay_required=true;await client.prepareChannel({expected_client_seq:2,accepted_command_ids:[]},'target');expect(reads).toBe(2);
+});

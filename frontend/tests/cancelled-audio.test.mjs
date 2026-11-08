@@ -123,3 +123,16 @@ test('playback checks durable cancellation before and after reading audio',async
   });
   assert.deepEqual(result,{skippedBeforeRead:true,scheduled:0,errors:0});
 }));
+
+test('history rebuild skips replayed audio and still admits new audio from the same Run',async()=>withClient(async page=>{
+ const result=await page.evaluate(async()=>{
+  const f=fixture;const run='12345678-1234-1234-1234-123456789abc';let callbacks=0;f.client.onAudio=()=>callbacks++;
+  await f.commit((state,tx)=>{for(const meta of state.audio_pending)tx.objectStore('audio').delete(['session',meta.seq]);state.audio_pending=[];state.runs=[{id:run,status:'RUNNING',last_output_seq:0}];state.channel_replay_until=3;return state;});
+  const {ConversationChannelSocket}=await import('/channel-transport.js');const adapter=new ConversationChannelSocket({cursor:()=>0});
+  const frame=(seq,output)=>adapter.audioPacket({generation_id:run,event_id:'22345678-1234-1234-1234-123456789abc',audio_base64:'AQI=',server_seq:seq,output_seq:output});
+  await f.client.receiveAudio(frame(3,1));const historical=await f.read();const before=callbacks;
+  await f.client.receiveAudio(frame(4,2));const live=await f.read();adapter.close();
+  return {historical:{cursor:historical.state.cursor,audio:historical.audio,replay:historical.state.channel_replay_until,callbacks:before},live:{cursor:live.state.cursor,audio:live.audio,callbacks,output:live.state.runs[0].last_output_seq}};
+ });
+ assert.deepEqual(result,{historical:{cursor:3,audio:[],replay:undefined,callbacks:0},live:{cursor:4,audio:[['session',4]],callbacks:1,output:2}});
+}));
