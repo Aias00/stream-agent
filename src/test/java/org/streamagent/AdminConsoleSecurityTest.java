@@ -63,6 +63,19 @@ class AdminConsoleSecurityTest {
         }
     }
 
+    @Test void explicitLocalAdminOriginsAllowLoginCsrfAndLogoutWithoutWeakeningPublicCookies() {
+        try(var f=new DurableStoreTest.Fixture("h2")){
+            var security=security(f,true,KEY,true,"https://console.example");security.configureLocalOrigins("http://localhost:18080,http://127.0.0.1:18080");
+            var local=MockServerHttpRequest.post("http://localhost:18080/api/admin/console/login").header("Origin","http://localhost:18080").header("Sec-Fetch-Site","same-origin").remoteAddress(new InetSocketAddress("127.0.0.1",5000)).build();
+            var login=security.login(local,KEY);assertFalse(login.cookie().isSecure());assertTrue(login.cookie().isHttpOnly());
+            var mutation=MockServerHttpRequest.post("http://localhost:18080/api/admin/console/logout").header("Origin","http://localhost:18080").header(AdminSecurity.CSRF_HEADER,login.session().csrfToken()).cookie(new HttpCookie(AdminSecurity.COOKIE,login.cookie().getValue())).remoteAddress(new InetSocketAddress("::1",5000)).build();
+            assertEquals(login.session(),security.authenticate(mutation,true));assertFalse(security.logout(mutation).isSecure());
+            var publicLogin=security.login(AdminConsoleSecurityTest.login("https://console.example"),KEY);assertTrue(publicLogin.cookie().isSecure());
+            var foreign=MockServerHttpRequest.post("http://localhost:18080/api/admin/console/login").header("Origin","http://localhost:18080").remoteAddress(new InetSocketAddress("203.0.113.1",5000)).header("X-Forwarded-For","127.0.0.1").build();rejected(HttpStatus.FORBIDDEN,()->security.login(foreign,KEY));
+            var wrongPort=MockServerHttpRequest.post("http://localhost:18081/api/admin/console/login").header("Origin","http://localhost:18081").remoteAddress(new InetSocketAddress("127.0.0.1",5000)).build();rejected(HttpStatus.FORBIDDEN,()->security.login(wrongPort,KEY));
+            var wrongCsrf=MockServerHttpRequest.post("http://localhost:18080/api/admin/console/agents").header("Origin","http://localhost:18080").cookie(new HttpCookie(AdminSecurity.COOKIE,publicLogin.cookie().getValue())).remoteAddress(new InetSocketAddress("127.0.0.1",5000)).build();rejected(HttpStatus.FORBIDDEN,()->security.authenticate(wrongCsrf,true));
+        }
+    }
     @Test void absoluteExpiryKeyRotationAndLoginRateLimitAreEnforced() {
         try(var f=new DurableStoreTest.Fixture("h2")) {
             var security=security(f,true,KEY,false,"");var first=security.login(login(BASE),KEY);String raw=first.cookie().getValue();

@@ -259,3 +259,15 @@ V24 为 `agent_admin_audit` 增加 `(tenant_id, created_at, audit_id)` 复合索
 ## Agent Provider 选择
 
 Agent 的 `providerBindingId` 引用 Provider＋模型组合；后台“Provider 选择”显示接入身份和模型。未选择时继承部署默认 Provider 和模型，能力／会话显式发布配置优先。通用接口 `/providers` 和 `/provider-bindings` 不依赖应用 API 开关；Provider 端点、凭据及协议由部署方管理。旧 modelBindingId 与模型绑定接口保留兼容，见 [Provider 绑定规则](agent-model-selection.md)。
+
+
+## localhost 管理登录
+
+普通账号和管理员使用独立白名单，复用相同的精确 loopback 校验。若需要本机两个入口都可访问，分别配置：
+
+```properties
+AGENT_LOGIN_LOCAL_ORIGINS=http://localhost:18080,http://127.0.0.1:18080
+AGENT_ADMIN_LOCAL_ORIGINS=http://localhost:18080,http://127.0.0.1:18080
+```
+
+原生聊天地址为 `http://localhost:18080/`，管理后台为 `http://localhost:18080/admin/`；使用半角冒号。仅明确登记的地址、同源请求和真实 loopback 对端可例外使用 HTTP。管理员仍需密码和 CSRF；本机 Cookie 使用 HttpOnly、SameSite=Strict，公网 Cookie 保持 Secure。不信任转发头来判断本机身份，不开放任意 IP 或通配 Origin。公网登录地址继续由原 public-origin 配置控制。

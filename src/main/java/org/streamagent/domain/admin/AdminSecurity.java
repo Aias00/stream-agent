@@ -35,6 +35,9 @@ public class AdminSecurity {
     private final boolean enabled,secure;
     private final String key,publicOrigin;
     private String fingerprint,consolePassword="";
+    private org.streamagent.infrastructure.transport.LoopbackOrigins localOrigins=new org.streamagent.infrastructure.transport.LoopbackOrigins("");
+    @org.springframework.beans.factory.annotation.Autowired
+    public void configureLocalOrigins(@Value("${agent.admin.local-origins:}")String configured){localOrigins=new org.streamagent.infrastructure.transport.LoopbackOrigins(configured);}
     private long globalAt;private int globalCount;
     public AdminSecurity(JdbcTemplate db,TransactionTemplate tx,AdminAudit audit,
         @Value("${agent.admin.console-enabled:false}")boolean enabled,@Value("${agent.admin.key:}")String key,
@@ -64,7 +67,7 @@ public class AdminSecurity {
             db.update("DELETE FROM agent_admin_session WHERE expires_at<=? OR key_fingerprint<>?",now,fingerprint);
             db.update("INSERT INTO agent_admin_session(session_hash,csrf_hash,actor_id,key_fingerprint,expires_at,created_at) VALUES(?,?,?,?,?,?)",hash(raw),hash(csrf),actor,fingerprint,expires,now);
             audit.record(actor,"","","admin_login",Map.of());
-            return new Login(new Session(actor,csrf,expires),cookie(raw,TTL));
+            return new Login(new Session(actor,csrf,expires),cookie(request,raw,TTL));
         });
     }
     public Session authenticate(ServerHttpRequest request,boolean mutation) {
@@ -86,7 +89,7 @@ public class AdminSecurity {
     public ResponseCookie logout(ServerHttpRequest request) {
         var session=authenticate(request,true);String raw=token(request);
         tx.executeWithoutResult(status->{db.update("DELETE FROM agent_admin_session WHERE session_hash=?",hash(raw));audit.record(session.actor(),"","","admin_logout",Map.of());});
-        return cookie("",0);
+        return cookie(request,"",0);
     }
     private String token(ServerHttpRequest request) {
         var cookies=request.getCookies().get(COOKIE);
@@ -97,11 +100,12 @@ public class AdminSecurity {
         var values=request.getHeaders().get(HttpHeaders.ORIGIN);
         if(values==null || values.size()!=1)throw new Rejected(HttpStatus.FORBIDDEN,"invalid_admin_origin");
         String supplied=values.getFirst();String expected=publicOrigin.isEmpty()?origin(request.getURI().toString()):publicOrigin;
-        if(!supplied.equals(expected))throw new Rejected(HttpStatus.FORBIDDEN,"invalid_admin_origin");
+        if(!supplied.equals(expected) && !localOrigins.allows(request))throw new Rejected(HttpStatus.FORBIDDEN,"invalid_admin_origin");
         String fetchSite=request.getHeaders().getFirst("Sec-Fetch-Site");
         if(fetchSite!=null && !Set.of("same-origin","none").contains(fetchSite))throw new Rejected(HttpStatus.FORBIDDEN,"invalid_admin_origin");
     }
     private void requireSecureTransport(ServerHttpRequest request) {
+        if(localOrigins.allows(request))return;
         if(secure && !"https".equalsIgnoreCase(request.getURI().getScheme()) && !(publicOrigin.startsWith("https://") && publicOrigin.equals(request.getHeaders().getOrigin())))throw new Rejected(HttpStatus.FORBIDDEN,"secure_admin_transport_required");
     }
     private static String origin(String value) {
@@ -121,7 +125,7 @@ public class AdminSecurity {
         if(globalCount>=60 || state!=null && state.count>=10 || state==null && attempts.size()>=1024)throw new Rejected(HttpStatus.TOO_MANY_REQUESTS,"admin_login_rate_limited");
         if(state==null){state=new Attempts(now);attempts.put(remote,state);}state.count++;globalCount++;
     }
-    private ResponseCookie cookie(String value,long ttl){return ResponseCookie.from(COOKIE,value).path("/api/admin/console").httpOnly(true).secure(secure).sameSite("Strict").maxAge(Duration.ofMillis(ttl)).build();}
+    private ResponseCookie cookie(ServerHttpRequest request,String value,long ttl){return ResponseCookie.from(COOKIE,value).path("/api/admin/console").httpOnly(true).secure(secure && !localOrigins.allows(request)).sameSite("Strict").maxAge(Duration.ofMillis(ttl)).build();}
     private String csrf(String raw) {
         try{var mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8),"HmacSHA256"));return Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(("csrf:"+raw).getBytes(StandardCharsets.UTF_8)));}
         catch(GeneralSecurityException ex){throw new IllegalStateException("admin CSRF unavailable",ex);}
