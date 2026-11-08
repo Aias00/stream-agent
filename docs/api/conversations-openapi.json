@@ -2616,7 +2616,7 @@
               "string",
               "null"
             ],
-            "description": "Optional explicit publication override. If absent/null, inherit the Agent modelBindingId; if also absent, use the deployment default model. Resolve and freeze a selected binding at publication; credentials and endpoints remain deployment-owned."
+            "description": "Optional explicit Provider/model binding at publication (legacy field name retained). If absent/null, inherit Agent providerBindingId or its legacy modelBindingId; otherwise use deployment default Provider/model. Freeze selected Provider ID and model at publication; endpoints, credentials and protocol remain deployment-owned."
           },
           "executionProfileId": {
             "type": "string"

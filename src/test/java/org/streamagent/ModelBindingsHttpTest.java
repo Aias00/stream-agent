@@ -36,4 +36,14 @@ class ModelBindingsHttpTest {
         assertEquals(204,call("POST","/logout",null,cookie,csrf,base()).statusCode());
     }
 
+    @Test void providerBindingsExposeProviderIdentityAndRejectRequestSuppliedEndpoints()throws Exception {
+        assertEquals(401,call("GET","/providers",null,null,null,null).statusCode());var login=call("POST","/login",Map.of("key",AdminConsoleSecurityTest.KEY),null,null,base());String cookie=login.headers().firstValue("set-cookie").orElseThrow().split(";",2)[0],csrf=JSON.readTree(login.body()).path("csrfToken").asText();
+        var providers=call("GET","/providers",null,cookie,null,null);assertEquals(200,providers.statusCode());assertFalse(providers.body().contains("apiKey"));assertFalse(providers.body().contains("baseUrl"));assertEquals("default",JSON.readTree(providers.body()).path("items").get(0).path("id").asText());
+        var binding=Map.of("id","provider-choice","revision",0,"name","Provider choice","enabled",true,"providerId","default","model","shared-model");assertEquals(403,call("PUT","/provider-bindings/provider-choice",binding,cookie,null,base()).statusCode());
+        var arbitrary=new LinkedHashMap<String,Object>(binding);arbitrary.put("baseUrl","https://untrusted.invalid");assertEquals(400,call("PUT","/provider-bindings/provider-choice",arbitrary,cookie,csrf,base()).statusCode());
+        var saved=call("PUT","/provider-bindings/provider-choice",binding,cookie,csrf,base());assertEquals(200,saved.statusCode(),saved.body());assertEquals("default",JSON.readTree(saved.body()).path("providerId").asText());assertFalse(JSON.readTree(saved.body()).has("route"));assertEquals(409,call("PUT","/provider-bindings/provider-choice",binding,cookie,csrf,base()).statusCode());
+        var draft=(com.fasterxml.jackson.databind.node.ObjectNode)JSON.readTree(call("GET","/agents/default",null,cookie,null,null).body());draft.put("providerBindingId","provider-choice");draft.remove("modelBindingId");var configured=call("PUT","/agents/default",draft,cookie,csrf,base());assertEquals(200,configured.statusCode(),configured.body());var next=(com.fasterxml.jackson.databind.node.ObjectNode)JSON.readTree(configured.body());assertEquals("provider-choice",next.path("providerBindingId").asText());assertFalse(next.has("modelBindingId"));next.putNull("providerBindingId");assertEquals(200,call("PUT","/agents/default",next,cookie,csrf,base()).statusCode());
+        assertEquals(204,call("POST","/logout",null,cookie,csrf,base()).statusCode());
+    }
+
 }

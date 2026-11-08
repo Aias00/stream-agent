@@ -1,0 +1,308 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Stream Agent Provider bindings",
+    "version": "1.0.0",
+    "description": "Native and application Agents share deployed Providers and provider/model bindings. Admin Cookie/Origin/CSRF apply. Provider addresses, credentials and protocol settings remain deployment-owned. Agent providerBindingId selects the full provider/model pair; absent/null uses the deployment default. Existing modelBindingId and model-bindings endpoints remain compatible, accessing the same catalog. Does not require agent.api.enabled. Full contract: docs/agent-model-selection.md."
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "paths": {
+    "/api/admin/console/providers": {
+      "get": {
+        "operationId": "listProviders",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Safe deployment Provider metadata; no endpoints or secrets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "maxItems": 33,
+                      "items": {
+                        "$ref": "#/components/schemas/Provider"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Admin login required"
+          }
+        }
+      }
+    },
+    "/api/admin/console/provider-bindings": {
+      "get": {
+        "operationId": "listProviderBindings",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Same catalog as legacy model bindings, rendered with providerId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ProviderBinding"
+                      }
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Admin login required"
+          }
+        }
+      }
+    },
+    "/api/admin/console/provider-bindings/{id}": {
+      "put": {
+        "operationId": "saveProviderBinding",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderBindingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Provider binding with resolved model and new revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderBinding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid/unknown fields, mismatched identity, unknown or disabled Provider"
+          },
+          "401": {
+            "description": "Admin login required"
+          },
+          "403": {
+            "description": "Origin/CSRF check failed"
+          },
+          "409": {
+            "description": "Revision conflict"
+          },
+          "422": {
+            "description": "PROVIDER_DEFAULT_MODEL_REQUIRED"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "AdminCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "stream_agent_admin"
+      }
+    },
+    "schemas": {
+      "Provider": {
+        "type": "object",
+        "required": [
+          "id",
+          "provider",
+          "protocol",
+          "enabled"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string",
+            "description": "Deployment-supplied vendor/implementation label, not the Provider identity."
+          },
+          "protocol": {
+            "enum": [
+              "openai-chat",
+              "openai-responses",
+              "anthropic",
+              "gemini"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "defaultModel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ProviderBindingRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "enabled",
+          "providerId"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "providerId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200,
+            "description": "Omit/null/blank to use this Provider default model at binding save time. Fails if no default is configured."
+          }
+        }
+      },
+      "ProviderBinding": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProviderBindingRequest"
+          },
+          {
+            "type": "object",
+            "required": [
+              "model"
+            ],
+            "properties": {
+              "model": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            }
+          }
+        ]
+      },
+      "AgentProviderSelectionFields": {
+        "type": "object",
+        "description": "Fields within the existing complete Agent configuration; this is not a partial-update contract. New agents use providerBindingId. Legacy modelBindingId remains accepted, but both cannot be non-null. No field means deployment default Provider/model.",
+        "properties": {
+          "providerBindingId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "modelBindingId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "deprecated": true
+          }
+        }
+      }
+    }
+  }
+}

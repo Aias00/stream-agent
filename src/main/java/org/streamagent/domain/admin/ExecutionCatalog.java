@@ -15,6 +15,34 @@ import java.util.*;
 public class ExecutionCatalog {
     private final JdbcTemplate db;private final ObjectMapper json;private final TenantGovernance governance;private final ModelSettings models;private final AdminAudit audit;
     public ExecutionCatalog(JdbcTemplate db,ObjectMapper json,TenantGovernance governance,ModelSettings models,AdminAudit audit){this.db=db;this.json=json;this.governance=governance;this.models=models;this.audit=audit;}
+    /** A Provider binding reuses the existing catalog identity and immutable publication snapshot machinery. */
+    public record ProviderBinding(String id,long revision,String name,boolean enabled,String providerId,String model) {
+        public ProviderBinding {
+            AgentConfiguration.validateId(id);AgentConfiguration.validateId(providerId);
+            if(revision<0 || revision==Long.MAX_VALUE || name==null || name.isBlank() || name.length()>100 || name.codePoints().anyMatch(Character::isISOControl))throw new IllegalArgumentException("invalid provider binding");
+            if(model!=null && !model.isBlank() && !model.matches("[A-Za-z0-9][A-Za-z0-9_./:@+\\-]{0,199}"))throw new IllegalArgumentException("invalid provider model");
+        }
+    }
+    public ProviderBinding providerBindingRequest(String raw){
+        var value=org.streamagent.infrastructure.validation.BoundedJsonSchema.parseObject(raw,16384);
+        var fields=Set.of("id","revision","name","enabled","providerId","model");value.fieldNames().forEachRemaining(field->{if(!fields.contains(field))throw new IllegalArgumentException("unknown provider binding field");});
+        if(!value.path("id").isTextual() || !value.path("name").isTextual() || !value.path("providerId").isTextual() || !value.path("enabled").isBoolean() || !value.path("revision").isIntegralNumber() || !value.path("revision").canConvertToLong() || value.has("model") && !value.get("model").isNull() && !value.get("model").isTextual())throw new IllegalArgumentException("invalid provider binding fields");
+        return new ProviderBinding(value.get("id").textValue(),value.get("revision").longValue(),value.get("name").textValue(),value.get("enabled").booleanValue(),value.get("providerId").textValue(),value.path("model").isTextual()?value.get("model").textValue():null);
+    }
+    public List<ModelSettings.Provider> providers(){return models.providers();}
+    private static ProviderBinding providerBinding(ModelBinding value){return new ProviderBinding(value.id(),value.revision(),value.name(),value.enabled(),value.route(),value.model());}
+    public CatalogPage<ProviderBinding> providerBindings(int limit,String cursor){
+        var page=models(limit,cursor);return new CatalogPage<>(page.items().stream().map(ExecutionCatalog::providerBinding).toList(),page.nextCursor());
+    }
+    public ProviderBinding save(ProviderBinding value,String actor){
+        String selected=value.model();
+        if(value.enabled() || selected==null || selected.isBlank()){
+            var provider=models.requireProvider(value.providerId());
+            if(selected==null || selected.isBlank())selected=provider.defaultModel();
+        }
+        if(selected==null || selected.isBlank())throw new ApiProblem(422,"PROVIDER_DEFAULT_MODEL_REQUIRED");
+        return providerBinding(save(new ModelBinding(value.id(),value.revision(),value.name(),value.enabled(),value.providerId(),selected),actor));
+    }
     public List<String> routes(){return models.routeNames();}
     public List<ModelBinding> models(){return models(100,null).items();}
     public List<ExecutionProfile> profiles(){return profiles(100,null).items();}

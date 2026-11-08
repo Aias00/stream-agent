@@ -8,6 +8,9 @@ import org.springframework.stereotype.Component;
 public class ModelSettings {
     /** Named routes are provisioned by operators; management APIs never accept endpoints or secrets. */
     public static class Route {
+        private String model="";
+        /** Default inference model for bindings that select only this Provider. */
+        public String getModel(){return model;}public void setModel(String value){model=value;}
         private String baseUrl="",apiKey="",provider="openai-compatible",protocol="openai-chat",providerProfile="none",capacityBucket="default";private boolean enabled=true;
         public String getBaseUrl(){return baseUrl;}public void setBaseUrl(String value){baseUrl=value;}
         public String getApiKey(){return apiKey;}public void setApiKey(String value){apiKey=value;}
@@ -21,6 +24,13 @@ public class ModelSettings {
     public java.util.Map<String,Route> getRoutes(){return routes;}
     public void setRoutes(java.util.Map<String,Route> value){routes=value;}
     public java.util.List<String> routeNames(){var names=new java.util.TreeSet<String>();names.add("default");routes.forEach((id,route)->{if(route.isEnabled())names.add(id);});return java.util.List.copyOf(names);}
+    /** Safe control-plane metadata: IDs, protocol and default model only; never endpoints or credentials. */
+    public record Provider(String id,String provider,String protocol,boolean enabled,String defaultModel) {}
+    public java.util.List<Provider> providers(){
+        var result=new java.util.ArrayList<Provider>();result.add(new Provider("default",provider,protocol,true,chatModel));
+        routes.entrySet().stream().sorted(java.util.Map.Entry.comparingByKey()).forEach(entry->{var route=entry.getValue();result.add(new Provider(entry.getKey(),route.getProvider(),route.getProtocol(),route.isEnabled(),route.getModel()));});return java.util.List.copyOf(result);
+    }
+    public Provider requireProvider(String id){return providers().stream().filter(value->value.id().equals(id) && value.enabled()).findFirst().orElseThrow(()->new IllegalArgumentException("provider is not configured or enabled"));}
     public ModelSettings forBinding(ExecutionSelection.ModelBinding binding){
         var result=new ModelSettings();result.setMode("compatible");result.setChatModel(binding.model());result.routeId=binding.route();
         if(binding.route().equals("default")){
@@ -75,6 +85,7 @@ public class ModelSettings {
         if(maxInputTokens<64 || maxInputTokens>1000000 || maxOutputTokens<1 || maxOutputTokens>128000 || maxRunTokens<maxOutputTokens || maxRunTokens>10000000)throw new IllegalArgumentException("invalid model token budgets");
         if(routes==null || routes.size()>32)throw new IllegalArgumentException("invalid model routes");
         routes.forEach((id,route)->{if(id==null || !id.matches("[A-Za-z0-9_-]{1,64}") || id.equals("default") || route==null)throw new IllegalArgumentException("invalid model route");
+            if(route.getModel()!=null && !route.getModel().isBlank() && !route.getModel().matches("[A-Za-z0-9][A-Za-z0-9_./:@+\\-]{0,199}"))throw new IllegalArgumentException("invalid provider default model");
             validateProtocol(route.getProtocol(),route.getProviderProfile());
             validateCapacityBucket(route.getCapacityBucket());
             if(route.getBaseUrl()!=null && !route.getBaseUrl().isBlank())validateEndpoint(route.getBaseUrl());});

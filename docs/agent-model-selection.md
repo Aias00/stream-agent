@@ -1,69 +1,97 @@
-# Agent 专用模型与默认继承
+# Agent Provider 绑定与默认继承
 
-所有 Agent 使用同一套可选模型引用，不按通用、业务、规划或协作角色另建模型配置。Agent 保存 `modelBindingId`，引用中台模型目录；模型名称、路由、启停、版本修订由模型绑定管理，供应商地址和密钥仍由部署配置管理。
+Agent 选择的是 **Provider 接入＋模型**，不是单独的模型名称。同一个模型名可能存在于不同 Provider，实际请求必须使用所选 Provider 的端点、凭据和协议。
+
+配置分为三层：
+
+| 层级 | 内容 |
+|---|---|
+| Provider | 部署登记的接入 ID、供应商标识、端点、凭据、协议、启停及可选默认模型 |
+| Provider 绑定 | 可复用的 Provider ID＋具体模型组合，有名称、启停和乐观锁 revision |
+| Agent | 仅保存 providerBindingId；省略或为 null 时继承部署默认 Provider 和模型 |
+
+Agent 示例：
+
+```json
+{"id":"review-agent","providerBindingId":"review-provider"}
+```
+
+该引用指向：
 
 ```json
 {
-  "id": "review-agent",
-  "modelBindingId": "review-model"
+  "id":"review-provider",
+  "revision":1,
+  "name":"Review provider",
+  "enabled":true,
+  "providerId":"magpie",
+  "model":"free"
 }
 ```
 
-省略 `modelBindingId` 或设为 null 表示使用部署默认推理模型。空字符串不是合法引用。字段为可选 JSON 属性，不增加数据库表或迁移；历史定义缺少该字段时维持原行为，序列化不新增 null 字段，保持旧发布指纹兼容。
+端点、密钥和协议不复制到 Agent。Provider ID 是具体部署接入的身份；供应商标识或模型名相同，不意味着接入身份相同。不同凭据、地址或区域可登记为不同 Provider ID。
+
+## Provider 登记与默认模型
+
+Provider 复用现有部署路由，默认 Provider ID 为 `default`，使用 `agent.models.base-url/api-key/protocol/chat-model`。其他 Provider 使用命名路由：
+
+```yaml
+agent:
+  models:
+    routes:
+      magpie:
+        base-url: ${MAGPIE_BASE_URL}
+        api-key: ${MAGPIE_API_KEY}
+        provider: magpie
+        protocol: openai-chat
+        model: free
+        enabled: true
+```
+
+路由别名是旧实现的存储名称，在新 Provider API 中称为 providerId。命名 Provider 的 model 是该 Provider 的可选默认模型。登记 Provider 地址和凭据继续由部署方负责；管理接口仅允许引用已登记 Provider，不能临时提交 URL、密钥或协议覆盖。
+
+新建／修改 Provider 绑定时，model 可省略、为 null 或空白，此时解析该 Provider 的默认模型。没有默认模型则返回 `PROVIDER_DEFAULT_MODEL_REQUIRED`，不跨 Provider 借用其他模型。解析出的模型名称写入绑定；之后修改 Provider 默认模型不会改变已有绑定。需再次保存绑定或创建新绑定来使用新的默认模型。
 
 ## 选择优先级
 
 | 场景 | 生效顺序 |
 |---|---|
-| 原生聊天 | Agent 专用模型 → 部署默认模型 |
-| 应用 v1/v2 任务、v3 单 Agent | 能力发布的显式模型 → Agent 专用模型 → 部署默认模型 |
-| Workflow、Supervisor／多 Agent | 每个节点、规划器、成员分别按其叶能力及 Agent 的上述顺序选择 |
-| 应用持久会话 | 会话能力发布的显式模型 → Agent 专用模型 → 部署默认模型 |
+| 原生聊天 | Agent 的 Provider 绑定 → 部署默认 Provider 和模型 |
+| 应用 v1/v2 任务、v3 单 Agent | 能力发布显式绑定 → Agent Provider 绑定 → 部署默认 Provider 和模型 |
+| Workflow、Supervisor／多 Agent | 节点、规划器、成员分别按其叶能力和 Agent 的上述顺序选择 |
+| 应用持久会话 | 会话能力发布显式绑定 → Agent Provider 绑定 → 部署默认 Provider 和模型 |
 
-分类器若作为普通 Agent／已发布能力接入，也使用相同字段与发布规则；目前规则路由不调用分类模型，因此设置其他 Agent 的模型不会让规则路由额外发起分类请求。
+分类器作为 Agent／能力接入后同样适用；当前规则快速路径不调用分类模型。默认配置是部署默认 Provider＋模型，不是 ID 为 default 的 Agent 的专用绑定。
 
-这里的默认是部署 `agent.models.*` 所定义的默认推理模型，不是 ID 为 default 的 Agent 的专用模型。默认配置允许 fake 测试模式；明确选择专用模型则由对应 compatible 路由执行。指定不存在、停用或不可用的绑定会报配置错误，不会擅自换模型。
+原生聊天在执行开始时读取并固定绑定，结束后清理作用域。应用能力和持久会话在发布时冻结实际 Provider ID、模型及绑定 revision；后续编辑绑定或 Agent 不修改旧发布版本。停用绑定会阻止继续使用，Provider 部署状态和端点可用性仍由实际 Worker 校验。省略新字段的历史发布不会动态继承之后给 Agent 配置的新绑定。
 
-## 发布与执行
+Provider 端点、协议与凭据仍由部署当前配置提供，不写入发布快照；凭据轮换无需将秘密复制到历史定义。推理 Provider 选择保留原生语音输出，ASR／TTS 继续使用已有 SpeechPolicy。
 
-原生聊天在执行开始时读取 Agent 和模型绑定，并在该次执行作用域内固定。作用域结束后清理选择，避免下一任务沿用前一个 Agent 的模型。
+## 管理入口与兼容
 
-应用能力和持久会话在发布时解析并冻结实际模型绑定的内容和 revision。修改 Agent 或模型绑定后，新发布版本使用新值；已发布版本继续使用原快照。停用模型绑定仍会阻止其被继续执行。未配置专用模型的历史发布版本不会在后续编辑 Agent 时突然继承新模型。
+后台 Agent 编辑页的“Provider 选择”显示 Provider ID 和模型，支持“使用部署默认 Provider 和模型”。“接入应用 → Provider 与执行配置”维护同一份绑定目录。
 
-模型专用配置只选择推理模型。原生聊天的语音输出继续沿用原策略；应用结构化任务仍不直接播报 JSON；应用持久会话的 ASR、TTS 和输出策略继续由发布的 SpeechPolicy 管理。
-
-修改工具引用、投递工具或使用 AI 配置助手时保留 Agent 模型引用。发布时显式覆盖模型不要求改变 Agent 的默认偏好。应用任务仍不能在单次输入中临时指定模型、供应商地址或密钥。
-
-## 管理入口
-
-Agent 编辑页的“模型选择”支持选择已登记模型，或清空为“使用部署默认模型”。现有“接入应用 → 模型与执行配置”继续管理同一份模型目录。
-
-通用管理接口不依赖 `agent.api.enabled`：
+通用管理接口不依赖应用 API 开关，沿用管理 Cookie、Origin 和 CSRF：
 
 | 接口 | 用途 |
 |---|---|
-| GET /api/admin/console/model-bindings?limit=100&cursor=... | 分页查询模型绑定 |
-| PUT /api/admin/console/model-bindings/{id} | 使用当前 revision 新建或更新绑定 |
-| GET /api/admin/console/model-routes | 查询部署已登记的路由别名 |
-| PUT /api/admin/console/agents/{id} | 沿用完整 Agent 编辑协议，保存 modelBindingId |
+| GET /api/admin/console/providers | Provider 安全元数据：id、供应商标识、协议、启停、默认模型；没有端点或密钥 |
+| GET /api/admin/console/provider-bindings?limit=100&cursor=... | 分页查看 Provider＋模型绑定 |
+| PUT /api/admin/console/provider-bindings/{id} | 新建／更新绑定，携带当前 revision；只接受 id/revision/name/enabled/providerId/model |
+| PUT /api/admin/console/agents/{id} | 沿用完整 Agent 编辑协议，保存 providerBindingId |
 
-使用现有管理 Cookie、Origin 和 CSRF 检查；仅返回模型名和路由别名，不返回供应商端点或凭据。已有 `/api/admin/console/integrations/model-bindings` 接口保留，两者访问同一目录。
-
-绑定示例：
+创建绑定示例：
 
 ```json
-{
-  "id": "review-model",
-  "revision": 0,
-  "name": "Review model",
-  "enabled": true,
-  "route": "default",
-  "model": "deployment-supported-model"
-}
+{"id":"review-provider","revision":0,"name":"Review provider","enabled":true,"providerId":"magpie"}
 ```
 
-返回的新 revision 用于后续更新。Agent 配置仅引用 `review-model`，不重复携带 route 或 model。
+省略 model 时，上例使用 magpie 的默认模型。绑定更新返回新 revision，旧修订再次写入返回冲突。
+
+兼容原有 modelBindingId：该字段本来已引用 route＋model 组合，并非裸模型名。原有 `/model-bindings`、`/integrations/model-bindings` 和能力／会话发布中的 modelBindingId 继续可用，与新 Provider API 访问同一目录，没有双份配置。Agent 新旧字段只能指定一个；后台读取两种格式，修改选择后写入 providerBindingId 并清空旧字段。
+
+历史 JSON 不自动改名，两个可选字段在为空时均不序列化，避免修改历史发布指纹。无需数据库迁移。工具配置更新、投递工具和 AI 配置助手会保留所选 Provider 绑定。
 
 ## 验证
 
-覆盖默认继承、专用模型真实 HTTP 请求、清空后恢复默认、原生作用域清理、模型不可用时拒绝、能力显式覆盖优先、发布快照不漂移、持久会话继承、原生 TTS 保留、旧 JSON 兼容，以及关闭应用 API 时的管理登录、CSRF 和模型绑定管理。
+使用两个本地模拟 Provider、相同模型名和不同端点／凭据，验证专用选择确实请求对应 Provider，清空后恢复默认 Provider。还覆盖 Provider 默认模型解析、秘密不进入元数据、未知请求字段拒绝、CSRF、Agent 新旧字段互斥、历史快照不漂移、三种执行模式、原生语音兼容，以及前端选择和清空。

@@ -73,7 +73,7 @@ async function withCatalog(run,{failFirst=[]}={}) {
 
 const editable=[
   {kind:"clients",prefix:"App",id:"beta",idLabel:"应用 ID",load:"加载更多应用",save:"保存应用与配额"},
-  {kind:"model-bindings",prefix:"Model",id:"model-beta",idLabel:"绑定 ID",load:"加载更多模型绑定",save:"保存模型绑定"},
+  {kind:"model-bindings",prefix:"Model",id:"model-beta",idLabel:"绑定 ID",load:"加载更多 Provider 绑定",save:"保存 Provider 绑定"},
   {kind:"execution-profiles",prefix:"Profile",id:"profile-beta",idLabel:"配置 ID",load:"加载更多执行配置",save:"保存执行配置"},
 ];
 function editor(page,label){return page.locator("form").filter({has:page.getByLabel(label,{exact:true})});}
@@ -181,7 +181,7 @@ test("failed capability pagination preserves its publication draft and existing 
 }));
 
 test("an initial execution catalog failure can reload without erasing a new binding draft",async()=>withCatalog(async page=>{
-  const retry=page.getByRole("button",{name:"重新加载模型与执行配置",exact:true});await expect(retry).toBeVisible();
+  const retry=page.getByRole("button",{name:"重新加载 Provider 与执行配置",exact:true});await expect(retry).toBeVisible();
   const form=editor(page,"绑定 ID");await form.getByLabel("绑定 ID",{exact:true}).fill("unsaved-binding");
   await form.getByLabel("名称",{exact:true}).fill("Unsaved binding");
   await form.getByLabel("模型名称或路由分组",{exact:true}).fill("unsaved-model");

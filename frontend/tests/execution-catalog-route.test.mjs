@@ -40,7 +40,7 @@ test("an unavailable model route can be replaced or disabled explicitly", async 
     const page=await browser.newPage();const errors=[];page.on("pageerror",error=>errors.push(error.message));
     const url=`http://127.0.0.1:${server.httpServer.address().port}/fixture.html`;
     await page.goto(url);await page.getByRole("button",{name:"旧绑定 · 启用",exact:true}).click();
-    const form=page.locator("form").first(),route=form.getByLabel("部署路由"),save=form.getByRole("button",{name:"保存模型绑定",exact:true});
+    const form=page.locator("form").first(),route=form.getByLabel("Provider（部署接入）"),save=form.getByRole("button",{name:"保存 Provider 绑定",exact:true});
     await expect(route).toHaveValue("removed");await expect(route.locator("option:checked")).toHaveText("removed（不可用）");
     await expect(route.locator("option:checked")).toHaveAttribute("disabled","");await expect(save).toBeDisabled();
     await route.selectOption("default");await expect(save).toBeEnabled();await save.click();

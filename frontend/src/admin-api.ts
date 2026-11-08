@@ -17,6 +17,8 @@ export interface AgentConfiguration {
   revision: number;
   name: string;
   systemPrompt: string;
+  providerBindingId?: string | null;
+  /** Legacy provider/model pair reference. */
   modelBindingId?: string | null;
   enabled: boolean;
   contextMaxCharacters: number;

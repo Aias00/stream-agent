@@ -248,7 +248,7 @@ public class ApiAccess {
             profile==null?source.maxInputTokens():Math.min(source.maxInputTokens(),profile.maxInputTokens()),
             profile==null?source.maxOutputTokens():Math.min(source.maxOutputTokens(),profile.maxOutputTokens()),
             profile==null?source.maxRunTokens():Math.min(source.maxRunTokens(),profile.maxRunTokens()),names,
-            policy==null?source.maxToolCalls():Math.min(source.maxToolCalls(),toolSettings.maxCalls()),source.maxToolRetries(),source.updatedAt(),source.processors(),null,source.modelBindingId());
+            policy==null?source.maxToolCalls():Math.min(source.maxToolCalls(),toolSettings.maxCalls()),source.maxToolRetries(),source.updatedAt(),source.processors(),null,source.modelBindingId(),source.providerBindingId());
         return new Definition(value,snapshot,hash(encode(value.resultSchema())),binding,profile,policy,instructions,retrieval);
     }
     private Definition publish(Definition definition,String actor) {

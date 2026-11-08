@@ -82,7 +82,7 @@ test("late application saves refresh the list without replacing a different or r
 }));
 
 for(const {prefix,idLabel,saveLabel} of [
-  {prefix:"Model",idLabel:"绑定 ID",saveLabel:"保存模型绑定"},
+  {prefix:"Model",idLabel:"绑定 ID",saveLabel:"保存 Provider 绑定"},
   {prefix:"Profile",idLabel:"配置 ID",saveLabel:"保存执行配置"},
 ])test(`late ${prefix} saves cannot replace a new draft or clear another save's busy state`,async()=>withAdmin(async page=>{
   const form=page.locator("form").filter({has:page.getByLabel(idLabel,{exact:true})});

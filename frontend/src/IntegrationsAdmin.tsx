@@ -114,7 +114,7 @@ export function CapabilityEditor({api,done}:{api:AdminApi;done:()=>void}) {
   }
   return <form onSubmit={save}><fieldset className="admin-field-grid" disabled={busy||uncertain}>
     <label className="admin-field"><span>能力 ID</span><input required maxLength={100} value={id} onChange={e=>setId(e.target.value)}/></label><label className="admin-field"><span>版本</span><input required maxLength={32} value={version} onChange={e=>setVersion(e.target.value)}/></label><label className="admin-field"><span>专用 Agent ID</span><input required maxLength={64} value={agentId} onChange={e=>setAgentId(e.target.value)}/></label><label className="admin-field"><span>执行期限（秒）</span><input type="number" min={10} max={300} required value={seconds} onChange={e=>setSeconds(Number(e.target.value))}/></label>
-    <label className="admin-field"><span>模型绑定 ID（可留空）</span><input maxLength={64} value={modelBindingId} onChange={e=>setModelBindingId(e.target.value)}/></label>
+    <label className="admin-field"><span>Provider 绑定 ID（可留空）</span><input maxLength={64} value={modelBindingId} onChange={e=>setModelBindingId(e.target.value)}/></label>
     <label className="admin-field"><span>执行配置 ID（可留空）</span><input maxLength={64} value={executionProfileId} onChange={e=>setExecutionProfileId(e.target.value)}/></label>
     <RetrievalProfileBinding api={api} value={retrievalProfile} onChange={setRetrievalProfile}/>
     <label className="admin-field"><span>输入 JSON Schema</span><textarea required rows={8} maxLength={16000} value={input} onChange={e=>setInput(e.target.value)}/></label><label className="admin-field"><span>结果 JSON Schema</span><textarea required rows={8} maxLength={16000} value={result} onChange={e=>setResult(e.target.value)}/></label>

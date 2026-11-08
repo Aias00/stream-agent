@@ -395,3 +395,8 @@ flowchart LR
 ## 应用任务自动路由
 
 `domain.routing.RuleRouter` 是无模型、无存储依赖的有界规则选择器；`domain.access.TaskRouting` 负责应用授权、策略发布与活动绑定、持久回执，并在同一事务内调用 `ExecutionTasks.submitRouted`。管理端可发布规则、切换影子／活动模式和试跑。此模块不新增执行器、不修改业务适配器，也不改变原生会话的 Agent 归属。完整协议及边界见 [自动任务路由](task-routing.md)。
+
+
+## Agent Provider 绑定
+
+Agent 的 `providerBindingId` 选择 Provider＋模型组合。Provider 复用部署路由，持有端点、凭据、协议及默认模型；绑定目录仍复用 ExecutionCatalog。旧 modelBindingId 与旧目录协议保持兼容，不另建第二份连接数据。应用发布冻结接入身份和模型；缺少绑定时使用部署默认接入。见 [Provider 绑定与继承](agent-model-selection.md)。

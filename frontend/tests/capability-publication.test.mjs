@@ -52,7 +52,7 @@ async function prepare(page) {
   await page.getByLabel("能力 ID",{exact:true}).fill("menu.summary");
   await page.getByLabel("版本",{exact:true}).fill("2");
   await page.getByLabel("专用 Agent ID",{exact:true}).fill("menu-agent");
-  await page.getByLabel("模型绑定 ID（可留空）",{exact:true}).fill("food-model");
+  await page.getByLabel("Provider 绑定 ID（可留空）",{exact:true}).fill("food-model");
   await page.getByRole("textbox",{name:"结果 JSON Schema",exact:true}).fill(JSON.stringify({type:"object",properties:{answer:{type:"string"}},required:["answer"],additionalProperties:false}));
 }
 const publish=page=>page.getByRole("button",{name:"发布不可变能力版本",exact:true}).click();
