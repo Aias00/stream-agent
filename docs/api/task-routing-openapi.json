@@ -1,0 +1,905 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Stream Agent task routing",
+    "version": "1.0.0",
+    "description": "Opt-in rules-first application routing to authorized published v3 single/workflow/multi-agent capabilities. Requires agent.routing.enabled, agent.api.enabled and agent.api.executions-enabled. Rules never grant authority. No model classification in this version. Existing native CHAT session agent bindings are unchanged. Admin writes use existing session cookie, Origin and X-CSRF-Token checks. See docs/task-routing.md."
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "paths": {
+    "/api/v3/routes/preview": {
+      "post": {
+        "operationId": "previewRoute",
+        "summary": "Evaluate authorized rules without execution",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Trusted backend business scope; supply both headers together."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Trusted backend business scope; supply both headers together."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Evaluation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Evaluation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid API key"
+          },
+          "403": {
+            "description": "Scope or delegation denied"
+          },
+          "409": {
+            "description": "Routing disabled or idempotency conflict"
+          },
+          "429": {
+            "description": "Existing admission limits or nonretryable ROUTE_STORAGE_LIMITED"
+          },
+          "503": {
+            "description": "Transient dependency failure; reuse original idempotency key"
+          }
+        }
+      }
+    },
+    "/api/v3/routes/dispatch": {
+      "post": {
+        "operationId": "dispatchRoute",
+        "summary": "Persist routing decision and atomically dispatch a v3 task",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Trusted backend business scope; supply both headers together."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Trusted backend business scope; supply both headers together."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid API key"
+          },
+          "403": {
+            "description": "Scope or delegation denied"
+          },
+          "409": {
+            "description": "Routing disabled or idempotency conflict"
+          },
+          "429": {
+            "description": "Existing admission limits or nonretryable ROUTE_STORAGE_LIMITED"
+          },
+          "503": {
+            "description": "Transient dependency failure; reuse original idempotency key"
+          },
+          "202": {
+            "description": "Receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/routes/decisions/{id}": {
+      "get": {
+        "operationId": "getRouteDecision",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Agent-Tenant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Trusted backend business scope; supply both headers together."
+          },
+          {
+            "name": "X-Agent-Subject",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Trusted backend business scope; supply both headers together."
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found in this application and business identity scope"
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/routing/policies": {
+      "parameters": [
+        {
+          "name": "client",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listRoutePolicies",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Administrator routing result"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Admin login, secure Origin or CSRF validation failed"
+          },
+          "409": {
+            "description": "Immutable version conflict or binding revision conflict"
+          }
+        }
+      },
+      "post": {
+        "operationId": "publishRoutePolicy",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Administrator routing result"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Admin login, secure Origin or CSRF validation failed"
+          },
+          "409": {
+            "description": "Immutable version conflict or binding revision conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Policy"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/routing/policies/{id}/versions/{version}": {
+      "parameters": [
+        {
+          "name": "client",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "version",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getRoutePolicy",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Administrator routing result"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Admin login, secure Origin or CSRF validation failed"
+          },
+          "409": {
+            "description": "Immutable version conflict or binding revision conflict"
+          }
+        }
+      },
+      "put": {
+        "operationId": "enableRoutePolicy",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Administrator routing result"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Admin login, secure Origin or CSRF validation failed"
+          },
+          "409": {
+            "description": "Immutable version conflict or binding revision conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "enabled"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/routing/binding": {
+      "parameters": [
+        {
+          "name": "client",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getRouteBinding",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Administrator routing result"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Admin login, secure Origin or CSRF validation failed"
+          },
+          "409": {
+            "description": "Immutable version conflict or binding revision conflict"
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveRouteBinding",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Administrator routing result"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Admin login, secure Origin or CSRF validation failed"
+          },
+          "409": {
+            "description": "Immutable version conflict or binding revision conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Binding"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/routing/binding/history": {
+      "parameters": [
+        {
+          "name": "client",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getRouteBindingHistory",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Administrator routing result"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Admin login, secure Origin or CSRF validation failed"
+          },
+          "409": {
+            "description": "Immutable version conflict or binding revision conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/routing/preview": {
+      "parameters": [
+        {
+          "name": "client",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "adminPreviewRoute",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Administrator routing result"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Admin login, secure Origin or CSRF validation failed"
+          },
+          "409": {
+            "description": "Immutable version conflict or binding revision conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "keyId",
+                  "request"
+                ],
+                "properties": {
+                  "keyId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "request": {
+                    "$ref": "#/components/schemas/Request"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key"
+      },
+      "AdminCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "stream_agent_admin"
+      }
+    },
+    "schemas": {
+      "Target": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "version"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,100}$"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,32}$"
+          }
+        }
+      },
+      "Request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 4000
+          },
+          "task_type": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "channel": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "target": {
+            "$ref": "#/components/schemas/Target"
+          },
+          "input": {
+            "type": "object",
+            "description": "Existing v3 input contract. Omitted becomes {text: supplied text}."
+          },
+          "business_reference": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "delegation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "context_refs": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "required": [
+                "resource_id",
+                "revision",
+                "sha256"
+              ],
+              "properties": {
+                "resource_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Condition": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "pointer",
+          "operator"
+        ],
+        "properties": {
+          "pointer": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "operator": {
+            "enum": [
+              "EQUALS",
+              "EXISTS",
+              "COMMAND"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "Policy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "version",
+          "rules"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "rules": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "priority",
+                "all",
+                "target"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "priority": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000
+                },
+                "all": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "items": {
+                    "$ref": "#/components/schemas/Condition"
+                  }
+                },
+                "target": {
+                  "$ref": "#/components/schemas/Target"
+                }
+              }
+            }
+          },
+          "defaultTarget": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Target"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "Binding": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revision",
+          "policyId",
+          "policyVersion",
+          "mode"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "policyId": {
+            "type": "string"
+          },
+          "policyVersion": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "ACTIVE",
+              "SHADOW",
+              "DISABLED"
+            ]
+          }
+        }
+      },
+      "Decision": {
+        "type": "object",
+        "required": [
+          "outcome",
+          "source",
+          "target",
+          "ruleIds",
+          "reason",
+          "missingFields"
+        ],
+        "properties": {
+          "outcome": {
+            "enum": [
+              "SELECTED",
+              "NO_MATCH",
+              "AMBIGUOUS",
+              "UNAVAILABLE",
+              "NEEDS_INPUT",
+              "SHADOW_ONLY"
+            ]
+          },
+          "source": {
+            "enum": [
+              "EXPLICIT",
+              "RULE",
+              "DEFAULT",
+              "NONE"
+            ]
+          },
+          "target": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Target"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ruleIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reason": {
+            "type": "string"
+          },
+          "missingFields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Evaluation": {
+        "type": "object",
+        "required": [
+          "binding_revision",
+          "mode",
+          "policy_id",
+          "policy_version",
+          "policy_hash",
+          "decision",
+          "proposal"
+        ],
+        "properties": {
+          "binding_revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "mode": {
+            "enum": [
+              "ACTIVE",
+              "SHADOW"
+            ]
+          },
+          "policy_id": {
+            "type": "string"
+          },
+          "policy_version": {
+            "type": "string"
+          },
+          "policy_hash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/Decision"
+          }
+        }
+      },
+      "Receipt": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Evaluation"
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "duration_ms",
+              "created_at"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "duration_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "created_at": {
+                "type": "integer"
+              },
+              "task_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "links": {
+                "type": "object",
+                "properties": {
+                  "task": {
+                    "type": "string"
+                  },
+                  "events": {
+                    "type": "string"
+                  },
+                  "result": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

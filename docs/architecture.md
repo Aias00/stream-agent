@@ -390,3 +390,8 @@ flowchart LR
 结果生成后的外部写入使用[任务交付工具授权](task-delivery-tools.md)，由 Agent 显式工具策略、任务接受时快照、应用／Key scope、工具契约与业务资源校验共同控制。它与推理循环内 ToolEngine 的执行位置不同，但同样不能由模型结果或业务自动提交开关隐式授予。旧 v1 任务不追授新权限。
 
 工具目录、Agent 内嵌工具授权及管理页面见 [Agent 工具管理](agent-tool-management.md)。
+
+
+## 应用任务自动路由
+
+`domain.routing.RuleRouter` 是无模型、无存储依赖的有界规则选择器；`domain.access.TaskRouting` 负责应用授权、策略发布与活动绑定、持久回执，并在同一事务内调用 `ExecutionTasks.submitRouted`。管理端可发布规则、切换影子／活动模式和试跑。此模块不新增执行器、不修改业务适配器，也不改变原生会话的 Agent 归属。完整协议及边界见 [自动任务路由](task-routing.md)。

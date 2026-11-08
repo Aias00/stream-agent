@@ -63,3 +63,14 @@ Cancelling a subscription or closing `AgentHttp` stops local transport only. Rem
 Read-only execution evidence is available through `AgentHttp.request("GET", "/api/v1/tasks/" + taskId + "/execution", null, null, identity, timeout)`. Decode using the host JSON codec. This reports server boundaries and bounded attempt/call details; it does not estimate client TTFT or retry execution. The transport refuses writes to this path.
 
 公共容量：`AgentHttp.capacity(identity, timeout)` 只允许 GET；用宿主 `JsonCodec` 解码后交给 `ExecutionCapacity.parse`。`CapacityFeedback.read(response, codec)` 提取有界、脱敏的错误原因、可重试性和等待建议，不自行重新提交任务。保持原幂等键与正文；容量快照只是建议，不是预留。
+
+### Rules-first routing transport
+
+`AgentHttp.routingRequest(...)` is a separate, bounded v3 route family:
+POST `/api/v3/routes/preview` (JSON, no idempotency key),
+POST `/api/v3/routes/dispatch` (JSON and stable idempotency key), and
+GET `/api/v3/routes/decisions/{uuid}`. It reuses the configured origin, timeout,
+response bound, API Key and business identity headers. Ordinary `request` keeps
+its existing v1 allowlist. Responses are raw bounded JSON bytes; inspect the
+routing outcome before continuing with the returned v3 Task ID. A clarification
+receipt contains no task. See [routing contract](../../docs/task-routing.md).

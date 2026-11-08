@@ -89,11 +89,18 @@ public class ExecutionTasks {
     Map<String,Object> submitTrial(ApiAccess.Principal caller,String key,Request request,String parent) {
         return submit(caller,key,request,parent,true);
     }
+    /** Router command IDs use a separate namespace from direct application submissions. */
+    public Map<String,Object> submitRouted(ApiAccess.Principal caller,String decisionId,Request request,String parent) {
+        return submit(caller,decisionId,request,parent,false,"router.create\n");
+    }
     private Map<String,Object> submit(ApiAccess.Principal caller,String key,Request request,String parent,boolean trial) {
+        return submit(caller,key,request,parent,trial,trial?"admin-trial.create\n":"v3.create\n");
+    }
+    private Map<String,Object> submit(ApiAccess.Principal caller,String key,Request request,String parent,boolean trial,String namespace) {
         if(key==null || !key.matches("[a-zA-Z0-9_.:-]{1,128}"))throw new ApiProblem(400,"INVALID_IDEMPOTENCY_KEY");
         Objects.requireNonNull(request);
-        String fingerprint=ApiAccess.hash(canonical(json.valueToTree(request)).toString()),idempotency=ApiAccess.hash(access.scopeKey(caller,(trial?"admin-trial.create\n":"v3.create\n")+key));
-        var observation=telemetry==null?null:telemetry.start("agent.execution.submit",TaskTelemetry.emptyLink(parent),Map.of("api.client_id",caller.clientId(),"api.protocol_version","3","execution.source",trial?"ADMIN_TRIAL":"APPLICATION"));
+        String fingerprint=ApiAccess.hash(canonical(json.valueToTree(request)).toString()),idempotency=ApiAccess.hash(access.scopeKey(caller,namespace+key));
+        var observation=telemetry==null?null:telemetry.start("agent.execution.submit",TaskTelemetry.emptyLink(parent),Map.of("api.client_id",caller.clientId(),"api.protocol_version","3","execution.source",trial?"ADMIN_TRIAL":namespace.startsWith("router.")?"ROUTER":"APPLICATION"));
         try {
             return governance.tenant(ApiAccess.tenant(caller.clientId()),()->{
                 access.requireKey(caller,"tasks:create");var client=access.lockedClient(caller.clientId());

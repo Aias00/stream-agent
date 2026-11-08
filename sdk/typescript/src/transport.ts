@@ -75,13 +75,28 @@ export class StreamAgentClient {
     if (!binding.taskId) throw new StreamAgentError('INVALID_STATE');
     return this.requestJson('/api/v1/tasks/' + binding.taskId + '/observations', identity, { body: observation, idempotencyKey: observation.observation_id });
   }
+  /** Rules choose authorized v3 capabilities. The ordinary v1 request allowlist stays unchanged. */
+  async previewRoute(request: import('./routing.js').RouteRequest, identity: BusinessIdentity, signal?: AbortSignal): Promise<import('./routing.js').RouteEvaluation> {
+    const {validateRouteEvaluation}=await import('./routing.js');
+    return validateRouteEvaluation(await this.#json('/api/v3/routes/preview',identity,{body:request,signal},false,false,undefined,true));
+  }
+  async dispatchRoute(request: import('./routing.js').RouteRequest, identity: BusinessIdentity, idempotencyKey: string, signal?: AbortSignal): Promise<import('./routing.js').RouteReceipt> {
+    const {validateRouteReceipt}=await import('./routing.js');
+    return validateRouteReceipt(await this.#json('/api/v3/routes/dispatch',identity,{body:request,idempotencyKey,signal},false,false,undefined,true));
+  }
+  async routeDecision(id: string, identity: BusinessIdentity, signal?: AbortSignal): Promise<import('./routing.js').RouteReceipt> {
+    if(!taskIdentifier(id))throw new StreamAgentError('INVALID_REQUEST');
+    const {validateRouteReceipt}=await import('./routing.js');
+    const result=validateRouteReceipt(await this.#json('/api/v3/routes/decisions/'+id,identity,{signal},false,false,undefined,true));
+    if(result.id!==id)throw new StreamAgentError('INVALID_RESPONSE');return result;
+  }
   async capacity(identity: BusinessIdentity, signal?: AbortSignal): Promise<ExecutionCapacity> {
     return validateCapacity(await this.#json('/api/v1/capacity',identity,{signal},false));
   }
   async requestJson(path: string, identity: BusinessIdentity, options: RequestOptions = {}): Promise<unknown> {
     return this.#json(path, identity, options, false);
   }
-  async #json(path: string, identity: BusinessIdentity, options: RequestOptions, cancel: boolean, conversation = false, conversationMethod?: 'GET' | 'POST' | 'PUT' | 'DELETE'): Promise<unknown> {
+  async #json(path: string, identity: BusinessIdentity, options: RequestOptions, cancel: boolean, conversation = false, conversationMethod?: 'GET' | 'POST' | 'PUT' | 'DELETE', routing=false): Promise<unknown> {
     const parts = path.split('/');
     const capacity=path==='/api/v1/capacity';
     if(capacity && (cancel || options.body!==undefined || options.idempotencyKey!==undefined))throw new StreamAgentError('INVALID_REQUEST');
@@ -101,20 +116,23 @@ export class StreamAgentClient {
       if (!routes[method]?.some(rule => rule.test(path)) || (options.body !== undefined && !['POST', 'PUT'].includes(method)))
         throw new StreamAgentError('INVALID_REQUEST');
       if (!identity?.tenant || !identity.subject) throw new StreamAgentError('INVALID_IDENTITY');
+    } else if (routing) {
+      const routeRead=/^\/api\/v3\/routes\/decisions\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(path);
+      if (!(routeRead && options.body===undefined && options.idempotencyKey===undefined || ['/api/v3/routes/preview','/api/v3/routes/dispatch'].includes(path) && object(options.body))) throw new StreamAgentError('INVALID_REQUEST');
     } else if (!capacity && (!valid || parts.slice(0, 4).join('/') !== '/api/v1/tasks'
       || (parts.length > 4 && !taskIdentifier(parts[4]))
       || (options.body !== undefined && path !== '/api/v1/tasks' && parts[5] !== 'observations'))) throw new StreamAgentError('INVALID_REQUEST');
     const headers = this.#headers(identity, 'application/json');
     let payload: string | undefined;
     if (options.body !== undefined) {
-      if (!options.idempotencyKey || !/^[A-Za-z0-9_.:-]{1,128}$/.test(options.idempotencyKey)) throw new StreamAgentError('INVALID_REQUEST');
+      if (!(routing && path==='/api/v3/routes/preview' && options.idempotencyKey===undefined) && (!options.idempotencyKey || !/^[A-Za-z0-9_.:-]{1,128}$/.test(options.idempotencyKey))) throw new StreamAgentError('INVALID_REQUEST');
       try { payload = JSON.stringify(options.body); } catch { throw new StreamAgentError('INVALID_REQUEST'); }
       if (payload === undefined || Buffer.byteLength(payload) > this.#maxRequestBytes) throw new StreamAgentError('INVALID_REQUEST');
       headers['Content-Type'] = 'application/json';
-      headers['Idempotency-Key'] = options.idempotencyKey;
+      if(options.idempotencyKey!==undefined)headers['Idempotency-Key'] = options.idempotencyKey;
     } else if (options.idempotencyKey !== undefined) {
       if (!conversation || conversationMethod !== 'POST' || !/^\/api\/v1\/conversations\/[a-f0-9-]{36}\/inputs\/[a-f0-9-]{36}\/submit$/.test(path) || !/^[A-Za-z0-9_.:-]{1,128}$/.test(options.idempotencyKey)) throw new StreamAgentError('INVALID_REQUEST');
-      headers['Idempotency-Key'] = options.idempotencyKey;
+      if(options.idempotencyKey!==undefined)headers['Idempotency-Key'] = options.idempotencyKey;
     }
     requireActive(options.signal);
     const total = AbortSignal.timeout(this.#totalTimeout);

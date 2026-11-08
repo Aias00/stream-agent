@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
     "server.address=127.0.0.1","agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:execution-governance-http;MODE=MySQL;DB_CLOSE_DELAY=-1",
     "agent.admin.console-enabled=true","agent.admin.cookie-secure=false","agent.admin.key="+AdminConsoleSecurityTest.KEY,
-    "agent.api.enabled=true","agent.api.executions-enabled=true","agent.api.allow-insecure-loopback=true",
+    "agent.routing.enabled=true","agent.api.enabled=true","agent.api.executions-enabled=true","agent.api.allow-insecure-loopback=true",
     "agent.auth.enabled=true","agent.auth.jwt-secret=","agent.auth.issuer=","agent.auth.audience=","agent.auth.jwk-set-uri=",
     "agent.login.enabled=false","agent.models.mode=compatible","agent.models.chat-model=governance-fixture","agent.models.api-key=fixture-key"})
 class ExecutionGovernanceHttpTest {
@@ -142,4 +142,21 @@ class ExecutionGovernanceHttpTest {
         assertEquals(original,submit(key,"first",input,"1"));assertEquals(0,ok(api("GET","/api/v3/bindings",key,null,null)).path("items").size());
         assertNotEquals(202,api("POST","/api/v3/tasks",key,"disabled",input).statusCode());
     }
+    @Test void routingAdministrationEnforcesCsrfAndCanPreviewWithoutAnyExecution()throws Exception {
+        var login=login();String client="routing-admin-client",capability="routing-admin-cap";var value=publication(capability,"1");ok(admin("POST","/integrations/execution-definitions",value,login,base()));
+        access.save(new ApiAccess.Client(client,client,"test",true,0,Set.of(capability+"@1"),ApiAccess.SCOPES,16,4,1000,1000000,120),"fixture");
+        var issued=access.issue(client,new ApiAccess.KeyRequest(ApiAccess.SCOPES,System.currentTimeMillis()+3600000),"fixture");String root="/integrations/clients/"+client+"/routing";
+        var policy=Map.of("id","rules","version","1","rules",List.of(Map.of("id","command","priority",100,"all",List.of(Map.of("pointer","/text","operator","COMMAND","value","/answer")),"target",Map.of("id",capability,"version","1"))));
+        assertEquals(401,admin("GET",root+"/policies",null,null,null).statusCode());assertEquals(403,admin("POST",root+"/policies",policy,new Login(login.cookie(),null),base()).statusCode());assertEquals(403,admin("POST",root+"/policies",policy,login,"https://foreign.example").statusCode());
+        assertEquals(403,admin("POST",root+"/policies",policy,login,base()).statusCode());ok(admin("PUT","/integrations/clients/"+client+"/execution-grants",Map.of("expectedRevision",0,"grants",List.of(capability+"@1")),login,base()));
+        int runs=count("agent_run"),parents=count("agent_api_workflow"),modelCalls=CALLS.get();
+        var published=ok(admin("POST",root+"/policies",policy,login,base()));assertEquals("rules",published.path("policy").path("id").asText());assertEquals(published,ok(admin("POST",root+"/policies",policy,login,base())));
+        ok(admin("PUT",root+"/binding",Map.of("revision",0,"policyId","rules","policyVersion","1","mode","ACTIVE"),login,base()));
+        assertEquals(409,admin("PUT",root+"/binding",Map.of("revision",0,"policyId","rules","policyVersion","1","mode","SHADOW"),login,base()).statusCode());
+        var preview=ok(admin("POST",root+"/preview",Map.of("keyId",issued.credential().id(),"request",Map.of("text","/answer hello")),login,base()));assertEquals("SELECTED",preview.path("decision").path("outcome").asText());
+        assertEquals(runs,count("agent_run"));assertEquals(parents,count("agent_api_workflow"));assertEquals(modelCalls,CALLS.get());assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_route_decision WHERE client_id=?",Integer.class,client));
+        assertEquals("rules",ok(admin("GET",root+"/policies",null,login,null)).path("items").get(0).path("policy_id").asText());
+        assertEquals(1,ok(admin("GET",root+"/binding/history",null,login,null)).path("items").size());assertFalse(db.queryForList("SELECT details_json FROM agent_admin_audit",String.class).toString().contains("PRIVATE_GOVERNANCE_PROMPT"));
+    }
+
 }

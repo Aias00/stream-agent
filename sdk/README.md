@@ -68,3 +68,6 @@ WebSocket、Webhook、自动业务 ACK 或任意数据库的完整持久存储�
 Java `CapacityFeedback` 与 TypeScript HTTP 错误提供脱敏的原因、是否可重试及等待建议；存储等不可立即恢复的 429 不应触发盲目自动重试。TypeScript 仍受原最大尝试数和总超时限制，长等待交还宿主调度，并保留原幂等请求。
 
 [Python admission helpers](python/README.md) 将通用高低水位、重试份额和容量冷却实现为宿主持久状态接口上的 `PressureGate`，PR 适配器只是 SQLite／事件计数适配器，不再维护这套算法的独立副本。该包不承担业务收件箱、GitHub 游标或结果验收，也不替代中台权威准入。
+
+
+应用自动路由提供独立的 Java／TypeScript 传输入口，复用原有凭证、业务身份和有界 HTTP 行为。规则命中后返回标准 v3 Task ID；澄清结果不创建 Task。见 [规则路由协议](../docs/task-routing.md)。

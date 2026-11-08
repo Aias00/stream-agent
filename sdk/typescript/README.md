@@ -41,3 +41,28 @@ The explicit sync command creates an npm tarball and `manifest.json` containing 
 Read-only execution evidence: `await client.getExecution(binding, identity)`. The response binds task and capability identifiers and reports durable server timing, execution epochs, bounded step/call details and all-recorded-call usage. Null client TTFT or business delivery fields mean unmeasured, not zero. This query does not resume tasks or refresh provider usage.
 
 公共容量：`await client.capacity(identity)` 校验 `/api/v1/capacity` 快照；它不是执行预留。HTTP 错误上的 `reason`、`retryable`、`retryAfterMs` 是脱敏反馈，长等待由宿主调度。SDK 尊重服务端 `retryable=false`，不会对存储限额等所有 429 一概自动重试；短暂重试仍受原最大尝试数与总超时限制，并使用原幂等请求。
+
+### Rules-first automatic routing (opt-in)
+
+`previewRoute(request, identity)` evaluates rules without creating a Task.
+`dispatchRoute(request, identity, idempotencyKey)` returns a durable routing receipt;
+`routeDecision(id, identity)` retrieves it with the same business identity. Text-only
+requests may omit input; other structured fields must satisfy the selected capability Schema.
+
+```ts
+const receipt = await client.dispatchRoute(
+  { task_type: 'pr_review', input: { text: preparedReviewInput } },
+  { tenant: 'team', subject: 'alice' }, stableOperationId,
+);
+if (receipt.task_id) {
+  // Continue through the standard v3 task API, SSE and result endpoints.
+  console.log(receipt.task_id);
+} else {
+  // NO_MATCH / AMBIGUOUS / NEEDS_INPUT / UNAVAILABLE / SHADOW_ONLY.
+  console.log(receipt.decision.outcome, receipt.decision.missingFields);
+}
+```
+
+Keep the same key after an uncertain response. Use a new key after changing input.
+Routing has its own transport allowlist; `requestJson` retains its original v1 boundary.
+See [routing contract](../../docs/task-routing.md); rules do not grant capabilities or tool permissions.

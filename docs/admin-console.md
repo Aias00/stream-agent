@@ -249,3 +249,8 @@ V24 为 `agent_admin_audit` 增加 `(tenant_id, created_at, audit_id)` 复合索
 公网保持 `AGENT_LOGIN_PUBLIC_ORIGIN=https://agent.example` 和 `AGENT_LOGIN_COOKIE_SECURE=true`。如需本机密码登录，可显式设置 `AGENT_LOGIN_LOCAL_ORIGINS=http://127.0.0.1:18080,http://localhost:18080`（默认空）。本机例外要求 TCP 对端为回环地址，Origin 与实际请求 origin 完全一致；不信任转发头，不支持通配符或 Tailscale/LAN HTTP 地址。仅本机登录 Cookie 不带 Secure，仍为 HttpOnly/SameSite=Lax，续期、改密和退出继续校验来源与 CSRF。OIDC 仍使用公网 HTTPS 入口。此项配置不开放管理后台的本地登录。
 
 若配置了 `AGENT_GATEWAY_ALLOWED_ORIGINS`，同时加入这些精确的本机 origin，确保密码登录后 WebSocket 可以建立连接；保留原有公网 HTTPS origin。
+
+
+## 自动任务路由
+
+启用 `AGENT_ROUTING_ENABLED=true` 后，在“接入应用”选择一个应用，可管理“自动任务路由”：发布不可变规则版本、使用修订号切换活动版本与影子／自动／停用模式、查看绑定历史，以及选择有效应用 Key ID 进行不执行任务的规则试跑。密钥正文不进入表单。未启用时显示部署未启用提示。目标能力仍需先发布和授权，详见 [任务路由](task-routing.md)。

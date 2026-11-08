@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Real HTTP, Worker and upstream SSE for all strategies, with legacy raw workflows disabled. */
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
-    "server.address=127.0.0.1","agent.grpc.port=0","agent.api.enabled=true","agent.api.executions-enabled=true","agent.api.multi-agent-enabled=true","agent.api.workflows-enabled=false","agent.api.agent-tasks-enabled=false","agent.api.allow-insecure-loopback=true",
+    "server.address=127.0.0.1","agent.grpc.port=0","agent.routing.enabled=true","agent.api.enabled=true","agent.api.executions-enabled=true","agent.api.multi-agent-enabled=true","agent.api.workflows-enabled=false","agent.api.agent-tasks-enabled=false","agent.api.allow-insecure-loopback=true",
     "agent.auth.enabled=true","agent.auth.jwt-secret=","agent.auth.issuer=","agent.auth.audience=","agent.auth.jwk-set-uri=","agent.login.enabled=false",
     "agent.worker.max-active=2","agent.models.mode=compatible","agent.models.chat-model=execution-fixture","agent.models.api-key=PRIVATE_PROVIDER_KEY","agent.models.tts-enabled=false",
     "agent.tools.enabled=false","agent.context.rag-enabled=false","agent.context.memory-enabled=false","agent.observability.ai.content-mode=off",
@@ -105,7 +105,11 @@ class ExecutionModesHttpTest {
         try{assertEquals(1000,closed.get(5,TimeUnit.SECONDS));return List.copyOf(messages);}finally{socket.abort();}
     }
     @ParameterizedTest @EnumSource(ExecutionDefinitions.Mode.class)
-    void publishedModesReachValidatedResultsThroughOnePublicContract(ExecutionDefinitions.Mode mode)throws Exception {
+    void publishedModesReachValidatedResultsThroughOnePublicContract(ExecutionDefinitions.Mode mode)throws Exception {exercise(mode,false);}
+    @Autowired TaskRouting routing;
+    @ParameterizedTest @EnumSource(ExecutionDefinitions.Mode.class)
+    void routedModesReachResultsAndReuseTheSameSseWebSocketAndTraceContract(ExecutionDefinitions.Mode mode)throws Exception {exercise(mode,true);}
+    private void exercise(ExecutionDefinitions.Mode mode,boolean routed)throws Exception {
         String client="mode-"+UUID.randomUUID().toString().substring(0,8),trace=UUID.randomUUID().toString().replace("-","");CALLS.put(client,new CopyOnWriteArrayList<>());
         var input=schema("text");var output=schema("answer");var member=leaf(client,"helper",input,output);var grants=new HashSet<>(Set.of(member.key()));
         var limits=new ExecutionDefinitions.Limits(320000,120,2,5);ExecutionDefinitions.Single single=null;ExecutionDefinitions.Workflow workflow=null;ExecutionDefinitions.MultiAgent multi=null;
@@ -124,8 +128,12 @@ class ExecutionModesHttpTest {
         access.save(new ApiAccess.Client(client,client,"test",true,0,grants,ApiAccess.SCOPES,16,4,1000,1000000,120),"fixture");definitions.saveGrants(client,0,Set.of(client+"@1"));
         String key=access.issue(client,new ApiAccess.KeyRequest(ApiAccess.SCOPES,System.currentTimeMillis()+3600000),"fixture").apiKey();
         var body=Map.of("capability_id",client,"capability_version","1","input",Map.of("text","PRIVATE_INPUT"),"business_reference",Map.of("request_id","PRIVATE_REFERENCE"));
-        var accepted=request("POST","/api/v3/tasks",key,"same-command",body,trace);assertEquals(202,accepted.statusCode(),accepted.body());var submitted=JSON.readTree(accepted.body());String id=submitted.path("id").asText();assertEquals(mode.name(),submitted.path("mode").asText());
-        assertEquals("/api/v3/tasks/"+id,accepted.headers().firstValue("Location").orElseThrow());
+        if(routed){var target=new org.streamagent.domain.routing.RuleRouter.Target(client,"1");routing.publish(client,new org.streamagent.domain.routing.RuleRouter.Policy("router","1",List.of(new org.streamagent.domain.routing.RuleRouter.Rule("typed",100,List.of(new org.streamagent.domain.routing.RuleRouter.Condition("/task_type",org.streamagent.domain.routing.RuleRouter.Operator.EQUALS,JSON.valueToTree("exercise"))),target)),null),"fixture");routing.bind(client,new TaskRouting.Binding(0,"router","1",TaskRouting.Mode.ACTIVE),"fixture");}
+        var requestBody=routed?Map.of("task_type","exercise","input",Map.of("text","PRIVATE_INPUT"),"business_reference",Map.of("request_id","PRIVATE_REFERENCE")):body;
+        String submitPath=routed?"/api/v3/routes/dispatch":"/api/v3/tasks";
+        var accepted=request("POST",submitPath,key,"same-command",requestBody,trace);assertEquals(202,accepted.statusCode(),accepted.body());var receipt=JSON.readTree(accepted.body());String id=receipt.path(routed?"task_id":"id").asText();
+        var submitted=routed?JSON.readTree(request("GET","/api/v3/tasks/"+id,key,null,null,null).body()):receipt;assertEquals(mode.name(),submitted.path("mode").asText());
+        assertEquals(routed?"/api/v3/routes/decisions/"+receipt.path("id").asText():"/api/v3/tasks/"+id,accepted.headers().firstValue("Location").orElseThrow());
         await().atMost(Duration.ofSeconds(20)).pollInterval(Duration.ofMillis(50)).untilAsserted(()->{
             var status=request("GET","/api/v3/tasks/"+id,key,null,null,null);assertEquals(200,status.statusCode(),status.body());assertEquals("COMPLETED",JSON.readTree(status.body()).path("status").asText(),status.body());
         });
@@ -135,7 +143,7 @@ class ExecutionModesHttpTest {
         if(mode==ExecutionDefinitions.Mode.MULTI_AGENT) {
             var planners=CALLS.get(client).stream().filter(call->call.has("observations")).toList();assertEquals(3,planners.size());assertEquals(0,planners.get(0).path("observations").size());assertEquals(1,planners.get(1).path("observations").size());assertEquals(2,planners.get(2).path("observations").size());
         }
-        var replay=request("POST","/api/v3/tasks",key,"same-command",body,trace);assertEquals(202,replay.statusCode(),replay.body());assertEquals(id,JSON.readTree(replay.body()).path("id").asText());assertEquals(expected,CALLS.get(client).size());
+        var replay=request("POST",submitPath,key,"same-command",requestBody,trace);assertEquals(202,replay.statusCode(),replay.body());assertEquals(id,JSON.readTree(replay.body()).path(routed?"task_id":"id").asText());assertEquals(expected,CALLS.get(client).size());
         var catalog=request("GET","/api/v3/capabilities",key,null,null,null);assertEquals(200,catalog.statusCode());assertFalse(catalog.body().contains("systemPrompt"));assertFalse(catalog.body().contains("PRIVATE_"));
         var snapshot=JSON.readTree(request("GET","/api/v3/tasks/"+id,key,null,null,null).body());assertEquals(expected,snapshot.path("nodes").size());
         for(var node:snapshot.path("nodes")){assertTrue(node.path("links").path("events").asText().startsWith("/api/v1/tasks/"));assertEquals("COMPLETED",node.path("status").asText());}
@@ -174,7 +182,7 @@ class ExecutionModesHttpTest {
         assertEquals(expected,CALLS.get(client).size(),"observing and acknowledging never execute another model request");
         await().atMost(Duration.ofSeconds(5)).untilAsserted(()->{
             var spans=collector.spans.stream().filter(span->id.equals(span.getAttributes().get(AttributeKey.stringKey("workflow.id")))).toList();
-            assertTrue(spans.stream().anyMatch(span->span.getName().equals("agent.execution.submit")));assertEquals(expected,spans.stream().filter(span->span.getName().equals("agent.model.request")).count());
+            assertTrue(spans.stream().anyMatch(span->span.getName().equals("agent.execution.submit")));if(routed)assertTrue(spans.stream().anyMatch(span->span.getName().equals("agent.routing")));assertEquals(expected,spans.stream().filter(span->span.getName().equals("agent.model.request")).count());
             assertEquals(Set.of(trace),new HashSet<>(spans.stream().map(SpanData::getTraceId).toList()));
             for(var span:spans)assertFalse(span.getAttributes().toString().contains("PRIVATE_"));
             for(var span:spans.stream().filter(span->span.getName().equals("agent.model.request")).toList())assertEquals(mode.name(),span.getAttributes().get(AttributeKey.stringKey("execution.mode")));

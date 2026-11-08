@@ -40,13 +40,26 @@ public final class AgentHttp implements AutoCloseable {
     if(identity==null || identity.applicationScoped())throw new ProtocolException("INVALID_IDENTITY");
     return request(method,path,json,idempotencyKey,identity,timeout,true);
   }
+  /** Separate allowlist for v3 routing; never accepts a model-supplied target URL. */
+  public CompletableFuture<HttpResponse<byte[]>> routingRequest(String method,String path,byte[] json,String idempotencyKey,
+      V1Protocol.Identity identity,Duration timeout) {
+    boolean preview="/api/v3/routes/preview".equals(path),dispatch="/api/v3/routes/dispatch".equals(path);
+    boolean read=path!=null && path.matches("/api/v3/routes/decisions/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}");
+    if(!(read && "GET".equals(method) && json==null && idempotencyKey==null
+        || (preview || dispatch) && "POST".equals(method) && json!=null && (preview?idempotencyKey==null:idempotencyKey!=null && idempotencyKey.matches("[A-Za-z0-9_.:-]{1,128}"))))throw new ProtocolException("INVALID_REQUEST");
+    return request(method,path,json,idempotencyKey,identity,timeout,false,true);
+  }
   private CompletableFuture<HttpResponse<byte[]>> request(String method,String path,byte[] json,String idempotencyKey,
       V1Protocol.Identity identity,Duration timeout,boolean conversation) {
+    return request(method,path,json,idempotencyKey,identity,timeout,conversation,false);
+  }
+  private CompletableFuture<HttpResponse<byte[]>> request(String method,String path,byte[] json,String idempotencyKey,
+      V1Protocol.Identity identity,Duration timeout,boolean conversation,boolean routing) {
     bounded(timeout, Duration.ofMinutes(10));
     if("/api/v1/capacity".equals(path) && (!"GET".equals(method) || json!=null || idempotencyKey!=null))throw new ProtocolException("INVALID_REQUEST");
     if(path!=null && path.endsWith("/execution") && (!method.equals("GET") || json!=null || idempotencyKey!=null))throw new ProtocolException("INVALID_REQUEST");
     if (!(conversation?Set.of("GET", "POST", "PUT", "DELETE"):Set.of("GET", "POST", "DELETE")).contains(method)) throw new ProtocolException("INVALID_METHOD");
-    var request = builder(path, identity, timeout,conversation).header("Accept", "application/json");
+    var request = builder(path, identity, timeout,conversation,routing).header("Accept", "application/json");
     if (idempotencyKey != null) {
       if (!idempotencyKey.matches("[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}")) throw new ProtocolException("INVALID_IDEMPOTENCY_KEY");
       request.header("Idempotency-Key", idempotencyKey);
@@ -104,8 +117,13 @@ public final class AgentHttp implements AutoCloseable {
   }
 
   private HttpRequest.Builder builder(String path,V1Protocol.Identity identity,Duration timeout,boolean conversation) {
+    return builder(path,identity,timeout,conversation,false);
+  }
+  private HttpRequest.Builder builder(String path,V1Protocol.Identity identity,Duration timeout,boolean conversation,boolean routing) {
     String uuid = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
-    if(conversation) {
+    if(routing) {
+      if(path==null || !(path.equals("/api/v3/routes/preview") || path.equals("/api/v3/routes/dispatch") || path.matches("/api/v3/routes/decisions/"+uuid)))throw new ProtocolException("INVALID_PATH");
+    } else if(conversation) {
       if(identity==null || identity.applicationScoped() || path==null || !(path.equals("/api/v1/conversations")
           || path.matches("/api/v1/conversations/"+uuid+"(?:/(?:turns|close|events|operations|reminders|user-memory|deliveries)|/(?:turns|inputs|operations|reminders)/"+uuid+"(?:/cancel)?|/inputs/"+uuid+"/submit|/deliveries/"+uuid+"/ack|/user-memory/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}(?:\\?expected_version=(?:0|[1-9][0-9]{0,15}))?)?")))
         throw new ProtocolException("INVALID_PATH");

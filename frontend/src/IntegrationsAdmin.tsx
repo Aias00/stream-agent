@@ -1,3 +1,4 @@
+import { TaskRoutingAdmin } from "./TaskRoutingAdmin";
 import { WorkItemsAdmin } from "./WorkItemsAdmin";
 import { ApplicationKnowledgeAdmin } from "./ApplicationKnowledgeAdmin";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -38,7 +39,7 @@ export function IntegrationsAdmin({api}:{api:AdminApi}) {
       {clients.data?.nextCursor&&<button className="admin-button secondary" disabled={clients.busy} onClick={()=>void clients.loadMore()}>加载更多应用</button>}
       <ClientEditor key={revision} api={api} initial={selected} done={c=>{clients.reload();if(selectionRevision.current===revision)selectClient(c);}}/>
     </section>
-    {selected&&<><WorkItemsAdmin key={`work-${selected.id}`} api={api} clientId={selected.id}/><ApplicationKnowledgeAdmin key={`knowledge-${selected.id}`} api={api} clientId={selected.id}/><Keys key={selected.id} api={api} client={selected}/><BusinessTenantsAdmin key={`business-tenants-${selected.id}`} api={api} client={selected}/><ExecutionGrantsEditor key={`grants-${selected.id}`} api={api} clientId={selected.id}/><DelegationAdmin key={`delegation-${selected.id}`} api={api} client={selected}/><ExecutionPlayground key={`trial-${selected.id}-${selected.revision}`} api={api} client={selected}/><ClientActivity key={`activity-${selected.id}`} api={api} client={selected}/></>}
+    {selected&&<><TaskRoutingAdmin key={`routing-${selected.id}`} api={api} clientId={selected.id}/><WorkItemsAdmin key={`work-${selected.id}`} api={api} clientId={selected.id}/><ApplicationKnowledgeAdmin key={`knowledge-${selected.id}`} api={api} clientId={selected.id}/><Keys key={selected.id} api={api} client={selected}/><BusinessTenantsAdmin key={`business-tenants-${selected.id}`} api={api} client={selected}/><ExecutionGrantsEditor key={`grants-${selected.id}`} api={api} clientId={selected.id}/><DelegationAdmin key={`delegation-${selected.id}`} api={api} client={selected}/><ExecutionPlayground key={`trial-${selected.id}-${selected.revision}`} api={api} client={selected}/><ClientActivity key={`activity-${selected.id}`} api={api} client={selected}/></>}
     <ExecutionDefinitionsAdmin api={api}/>
     <ExecutionCatalogAdmin api={api}/>
     <AgentCapabilitiesAdmin api={api} onPublished={capabilities.reload}/>

@@ -42,6 +42,7 @@
 
 | 能力 | 能获得什么 |
 |---|---|
+| **自动任务路由** | 显式目标、规则快速路径、影子评估与持久幂等派发，复用三种执行模式。[规则与接入](docs/task-routing.md) |
 | **账号级历史同步** | 同账号跨设备、多 Channel 同步聊天；连接、确认和播放独立，选择会话即可发送，保留本机待确认消息。[接口与边界](docs/account-history.md) |
 | **应用多轮与语音** | 独立对话能力、应用身份下的持久 Session、显式 ASR/TTS、SSE/双向 WS；[接入指南](docs/application-conversations.md)与[流式 ASR/业务回执/用户记忆/预约](docs/conversation-extensions.md)，默认关闭 |
 | **三种执行方式** | 单 Agent 快速响应、固定工作流、受约束动态多 Agent；支持条件、静态子流程与持久人工输入 |
