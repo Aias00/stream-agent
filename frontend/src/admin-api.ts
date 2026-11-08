@@ -17,6 +17,7 @@ export interface AgentConfiguration {
   revision: number;
   name: string;
   systemPrompt: string;
+  modelBindingId?: string | null;
   enabled: boolean;
   contextMaxCharacters: number;
   historyTurns: number;

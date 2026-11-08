@@ -87,9 +87,8 @@ public class Conversations {
         if(expectedRevision==null || agent.revision()!=expectedRevision)throw new ApiProblem(409,"AGENT_REVISION_CONFLICT");
         if(!agent.enabled() || !TOOLS.containsAll(agent.allowedTools()) || agent.processors()!=null)throw new ApiProblem(422,"CONVERSATION_AGENT_UNSUPPORTED");
         if(agent.allowedTools().stream().anyMatch(t->t.startsWith("user_memory_")) && !request.features().userMemory())throw new ApiProblem(422,"USER_MEMORY_NOT_PUBLISHED");
-        var model=request.modelBindingId()==null?null:catalog.model(request.modelBindingId());
+        var model=request.modelBindingId()==null?agents.model(agent):catalog.model(request.modelBindingId());
         var profile=request.executionProfileId()==null?new ExecutionSelection.ExecutionProfile("conversation-default",0,"Conversation defaults",true,120,90,15,15,agent.maxInputTokens(),agent.maxOutputTokens(),agent.maxRunTokens()):catalog.profile(request.executionProfileId());catalog.requireEnabled(model,request.executionProfileId()==null?null:profile);
-        if(model==null && !models.getMode().equals("fake"))throw new ApiProblem(422,"CONVERSATION_MODEL_BINDING_REQUIRED");
         if(model!=null && (!models.routeNames().contains(model.route()) || model.route().equals("default") && !models.getMode().equals("compatible")))throw new ApiProblem(422,"CONVERSATION_MODEL_ROUTE_UNAVAILABLE");
         SpeechPolicy speech=null;
         if(request.speechPolicyId()!=null){
@@ -152,7 +151,7 @@ public class Conversations {
     }
     public boolean serviceSession(String session){return db.queryForObject("SELECT COUNT(*) FROM agent_conversation WHERE session_id=?",Integer.class,session)==1;}
     public Definition forSession(String session){var rows=db.queryForList("SELECT definition_json FROM agent_conversation WHERE session_id=?",String.class,session);return rows.isEmpty()?null:decode(rows.getFirst(),Definition.class);}
-    public boolean executable(String session){var definition=forSession(session);if(definition==null)return false;try{if(definition.model()==null && !models.getMode().equals("fake"))return false;if(definition.model()!=null)models.forBinding(definition.model());media(definition.speech());if(definition.speech()!=null){if(definition.speech().asr()!=null && definition.speech().recognition()!=SpeechPolicy.Recognition.STREAMING)models.forBinding(definition.speech().asr());if(definition.speech().tts()!=null)models.forBinding(definition.speech().tts());}return true;}catch(RuntimeException unavailable){return false;}}
+    public boolean executable(String session){var definition=forSession(session);if(definition==null)return false;try{if(definition.model()!=null)models.forBinding(definition.model());media(definition.speech());if(definition.speech()!=null){if(definition.speech().asr()!=null && definition.speech().recognition()!=SpeechPolicy.Recognition.STREAMING)models.forBinding(definition.speech().asr());if(definition.speech().tts()!=null)models.forBinding(definition.speech().tts());}return true;}catch(RuntimeException unavailable){return false;}}
     public Map<String,Object> create(ApiAccess.Principal caller,String idem,String id,String version){return command(caller,"conversations:create",()->{
         String key=key(caller,idem),fingerprint=ApiAccess.hash(id+"\n"+version);
         var previous=db.queryForList("SELECT conversation_id,request_hash FROM agent_conversation WHERE client_id=? AND idempotency_hash=?",caller.clientId(),key);

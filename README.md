@@ -42,6 +42,7 @@
 
 | 能力 | 能获得什么 |
 |---|---|
+| **Agent 模型配置** | 每个 Agent 可选择专用模型，未配置时继承部署默认模型；发布版本冻结实际选择。[继承规则](docs/agent-model-selection.md) |
 | **自动任务路由** | 显式目标、规则快速路径、影子评估与持久幂等派发，复用三种执行模式。[规则与接入](docs/task-routing.md) |
 | **账号级历史同步** | 同账号跨设备、多 Channel 同步聊天；连接、确认和播放独立，选择会话即可发送，保留本机待确认消息。[接口与边界](docs/account-history.md) |
 | **应用多轮与语音** | 独立对话能力、应用身份下的持久 Session、显式 ASR/TTS、SSE/双向 WS；[接入指南](docs/application-conversations.md)与[流式 ASR/业务回执/用户记忆/预约](docs/conversation-extensions.md)，默认关闭 |

@@ -214,10 +214,10 @@ public class ApiAccess {
         if(expectedAgentRevision!=null && expectedAgentRevision<0)throw new ApiProblem(400,"INVALID_AGENT_REVISION");
         if(policy!=null)requireAgentTasks();
         new BoundedJsonSchema(value.inputSchema());new BoundedJsonSchema(value.resultSchema());
-        var binding=value.modelBindingId()==null?null:catalog().model(value.modelBindingId());
+        var source=agents.get(value.agentId());
+        var binding=value.modelBindingId()==null?agents.model(source):catalog().model(value.modelBindingId());
         var profile=value.executionProfileId()==null?null:catalog().profile(value.executionProfileId());
         if(binding!=null || profile!=null)catalog().requireEnabled(binding,profile);
-        var source=agents.get(value.agentId());
         if(expectedAgentRevision!=null && source.revision()!=expectedAgentRevision)throw new ApiProblem(409,"AGENT_REVISION_CONFLICT");
         var retrieval=value.retrievalProfile()==null?null:knowledge().freeze(value.retrievalProfile(),source.id());
         if(policy==null) {
@@ -248,7 +248,7 @@ public class ApiAccess {
             profile==null?source.maxInputTokens():Math.min(source.maxInputTokens(),profile.maxInputTokens()),
             profile==null?source.maxOutputTokens():Math.min(source.maxOutputTokens(),profile.maxOutputTokens()),
             profile==null?source.maxRunTokens():Math.min(source.maxRunTokens(),profile.maxRunTokens()),names,
-            policy==null?source.maxToolCalls():Math.min(source.maxToolCalls(),toolSettings.maxCalls()),source.maxToolRetries(),source.updatedAt(),source.processors());
+            policy==null?source.maxToolCalls():Math.min(source.maxToolCalls(),toolSettings.maxCalls()),source.maxToolRetries(),source.updatedAt(),source.processors(),null,source.modelBindingId());
         return new Definition(value,snapshot,hash(encode(value.resultSchema())),binding,profile,policy,instructions,retrieval);
     }
     private Definition publish(Definition definition,String actor) {

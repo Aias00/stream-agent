@@ -254,3 +254,8 @@ V24 为 `agent_admin_audit` 增加 `(tenant_id, created_at, audit_id)` 复合索
 ## 自动任务路由
 
 启用 `AGENT_ROUTING_ENABLED=true` 后，在“接入应用”选择一个应用，可管理“自动任务路由”：发布不可变规则版本、使用修订号切换活动版本与影子／自动／停用模式、查看绑定历史，以及选择有效应用 Key ID 进行不执行任务的规则试跑。密钥正文不进入表单。未启用时显示部署未启用提示。目标能力仍需先发布和授权，详见 [任务路由](task-routing.md)。
+
+
+## Agent 模型选择
+
+每个 Agent 可设置可选的 `modelBindingId`，后台“模型选择”可选择专用模型或继承部署默认模型。能力／会话显式发布配置优先，其次继承 Agent，最后使用部署默认值。发布会冻结实际绑定；编辑 Agent 不改变既有能力版本。原生与应用接入共用模型目录，通用管理接口为 `/api/admin/console/model-bindings`，不依赖应用 API 开关。见 [完整模型选择规则](agent-model-selection.md)。

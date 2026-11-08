@@ -133,5 +133,6 @@ public class ConsoleController {
     @ExceptionHandler(UserLogins.Missing.class) public ResponseEntity<Map<String,String>> accountMissing(){return ResponseEntity.status(404).body(Map.of("error","account_not_found"));}
     @ExceptionHandler(OrganizationAccess.Missing.class) public ResponseEntity<Map<String,String>> organizationMissing(){return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error","organization_or_role_not_found"));}
     @ExceptionHandler(AgentConfiguration.Missing.class) public ResponseEntity<Map<String,String>> missing(){return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error","agent_not_found"));}
+    @ExceptionHandler(org.streamagent.domain.access.ApiProblem.class) public ResponseEntity<Map<String,String>> executionConfig(org.streamagent.domain.access.ApiProblem failure){return ResponseEntity.status(failure.status).body(Map.of("error",failure.code));}
     @ExceptionHandler(IllegalArgumentException.class) public ResponseEntity<Map<String,String>> invalid(){return ResponseEntity.badRequest().body(Map.of("error","invalid_console_request"));}
 }

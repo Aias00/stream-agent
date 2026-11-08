@@ -1,7 +1,10 @@
 package org.streamagent.domain.model;
 
 /** Published execution inputs. Credentials and upstream URLs are deployment-owned. */
-public record ExecutionSelection(ModelBinding model,ExecutionProfile profile,String protocolInstructions) {
+public record ExecutionSelection(ModelBinding model,ExecutionProfile profile,String protocolInstructions,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) boolean nativeChat) {
+    public ExecutionSelection(ModelBinding model,ExecutionProfile profile,String protocolInstructions){this(model,profile,protocolInstructions,false);}
+    public static ExecutionSelection nativeChat(ModelBinding model){return new ExecutionSelection(model,null,null,true);}
     /** Internal published text only. Legacy definitions already embed it in the Agent system prompt. */
     public static final int MAX_PROTOCOL_INSTRUCTIONS_CHARACTERS=16512;
     public ExecutionSelection(ModelBinding model,ExecutionProfile profile){this(model,profile,null);}

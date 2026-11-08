@@ -48,7 +48,7 @@ public final class AgentToolConfigurationService {
         var bindings=new ArrayList<org.streamagent.domain.tools.AgentToolBinding>();
         model.forEach(name->bindings.add(org.streamagent.domain.tools.AgentToolBinding.model(name)));
         grants.forEach(g->bindings.add(new org.streamagent.domain.tools.AgentToolBinding(g.tool(),g.version(),input.adapterEnabled(),g.operations(),g.resources(),g.clients())));
-        if(!Objects.equals(a.tools(),bindings))agents.update(new AgentConfiguration.Configuration(a.id(),a.revision(),a.name(),a.systemPrompt(),a.enabled(),a.contextMaxCharacters(),a.historyTurns(),a.ragTopK(),a.maxInputTokens(),a.maxOutputTokens(),a.maxRunTokens(),null,a.maxToolCalls(),a.maxToolRetries(),a.updatedAt(),a.processors(),bindings),actor);
+        if(!Objects.equals(a.tools(),bindings))agents.update(new AgentConfiguration.Configuration(a.id(),a.revision(),a.name(),a.systemPrompt(),a.enabled(),a.contextMaxCharacters(),a.historyTurns(),a.ragTopK(),a.maxInputTokens(),a.maxOutputTokens(),a.maxRunTokens(),null,a.maxToolCalls(),a.maxToolRetries(),a.updatedAt(),a.processors(),bindings,a.modelBindingId()),actor);
         return get(agent);
     });}
 }

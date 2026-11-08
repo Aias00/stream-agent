@@ -1,3 +1,4 @@
+import { AgentModelBinding } from "./AgentModelBinding";
 import {
   useCallback,
   useEffect,
@@ -507,6 +508,9 @@ export function AgentEditor({
         </div>
       </Card>
       </details>
+      <Card title="模型选择" description="为当前 Agent 指定专用模型，或继承部署默认模型。">
+        <AgentModelBinding api={api} value={form.modelBindingId} onChange={value=>update("modelBindingId",value)} />
+      </Card>
       <Card
         title="可用工具"
         description="选择 Agent 可使用的工具。资源和动作权限在下方独立授权。"

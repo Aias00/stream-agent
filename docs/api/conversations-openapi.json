@@ -2612,7 +2612,11 @@
             "type": "string"
           },
           "modelBindingId": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional explicit publication override. If absent/null, inherit the Agent modelBindingId; if also absent, use the deployment default model. Resolve and freeze a selected binding at publication; credentials and endpoints remain deployment-owned."
           },
           "executionProfileId": {
             "type": "string"

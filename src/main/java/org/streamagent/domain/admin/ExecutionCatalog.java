@@ -12,7 +12,6 @@ import java.util.*;
 
 /** Optimistic control-plane edits; capability publication freezes values, not live references. */
 @Component
-@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name="agent.api.enabled",havingValue="true")
 public class ExecutionCatalog {
     private final JdbcTemplate db;private final ObjectMapper json;private final TenantGovernance governance;private final ModelSettings models;private final AdminAudit audit;
     public ExecutionCatalog(JdbcTemplate db,ObjectMapper json,TenantGovernance governance,ModelSettings models,AdminAudit audit){this.db=db;this.json=json;this.governance=governance;this.models=models;this.audit=audit;}

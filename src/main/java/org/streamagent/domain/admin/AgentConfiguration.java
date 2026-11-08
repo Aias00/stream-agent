@@ -21,7 +21,13 @@ public class AgentConfiguration {
         int contextMaxCharacters,int historyTurns,int ragTopK,int maxInputTokens,int maxOutputTokens,int maxRunTokens,
         List<String> allowedTools,int maxToolCalls,int maxToolRetries,long updatedAt,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) ProcessorPlan processors,
-        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) List<AgentToolBinding> tools) {
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) List<AgentToolBinding> tools,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String modelBindingId) {
+        public Configuration(String id,long revision,String name,String systemPrompt,boolean enabled,
+            int contextMaxCharacters,int historyTurns,int ragTopK,int maxInputTokens,int maxOutputTokens,int maxRunTokens,
+            List<String> allowedTools,int maxToolCalls,int maxToolRetries,long updatedAt,ProcessorPlan processors,List<AgentToolBinding> tools) {
+            this(id,revision,name,systemPrompt,enabled,contextMaxCharacters,historyTurns,ragTopK,maxInputTokens,maxOutputTokens,maxRunTokens,allowedTools,maxToolCalls,maxToolRetries,updatedAt,processors,tools,null);
+        }
         public Configuration(String id,long revision,String name,String systemPrompt,boolean enabled,
             int contextMaxCharacters,int historyTurns,int ragTopK,int maxInputTokens,int maxOutputTokens,int maxRunTokens,
             List<String> allowedTools,int maxToolCalls,int maxToolRetries,long updatedAt,ProcessorPlan processors) {
@@ -34,6 +40,7 @@ public class AgentConfiguration {
                 allowedTools,maxToolCalls,maxToolRetries,updatedAt,null);
         }
         public Configuration {
+            if(modelBindingId!=null)validateId(modelBindingId);
             if(tools!=null){
                 tools=List.copyOf(tools);
                 if(tools.size()>80 || tools.stream().map(AgentToolBinding::name).distinct().count()!=tools.size())throw new IllegalArgumentException("duplicate or excessive tools");
@@ -51,7 +58,7 @@ public class AgentConfiguration {
                 || maxToolRetries<0 || maxToolRetries>5 || updatedAt<0)throw new IllegalArgumentException("invalid agent configuration");
             name=name.strip();allowedTools=List.copyOf(allowedTools);
         }
-        Configuration version(long revision,long now){return new Configuration(id,revision,name,systemPrompt,enabled,contextMaxCharacters,historyTurns,ragTopK,maxInputTokens,maxOutputTokens,maxRunTokens,allowedTools,maxToolCalls,maxToolRetries,now,processors,tools);}
+        Configuration version(long revision,long now){return new Configuration(id,revision,name,systemPrompt,enabled,contextMaxCharacters,historyTurns,ragTopK,maxInputTokens,maxOutputTokens,maxRunTokens,allowedTools,maxToolCalls,maxToolRetries,now,processors,tools,modelBindingId);}
     }
     public static final class Conflict extends RuntimeException {public Conflict(){super("agent configuration changed; reload before saving");}}
     public static final class Missing extends RuntimeException {public Missing(){super("agent configuration not found");}}
@@ -144,13 +151,13 @@ public class AgentConfiguration {
     private boolean onlyDisabling(Configuration current,Configuration input) {
         return current.enabled() && !input.enabled() && input.equals(new Configuration(current.id(),current.revision(),current.name(),current.systemPrompt(),false,
             current.contextMaxCharacters(),current.historyTurns(),current.ragTopK(),current.maxInputTokens(),current.maxOutputTokens(),current.maxRunTokens(),
-            current.allowedTools(),current.maxToolCalls(),current.maxToolRetries(),input.updatedAt(),current.processors(),current.tools()));
+            current.allowedTools(),current.maxToolCalls(),current.maxToolRetries(),input.updatedAt(),current.processors(),current.tools(),current.modelBindingId()));
     }
     private void insert(Configuration value) {
         try{db.update("INSERT INTO agent_runtime_config(config_id,revision,config_json,updated_at) VALUES(?,?,?,?)",value.id(),value.revision(),write(value),value.updatedAt());}
         catch(org.springframework.dao.DuplicateKeyException ex){throw new Conflict();}
     }
-    private Configuration withTools(Configuration a,List<AgentToolBinding> bindings){return new Configuration(a.id(),a.revision(),a.name(),a.systemPrompt(),a.enabled(),a.contextMaxCharacters(),a.historyTurns(),a.ragTopK(),a.maxInputTokens(),a.maxOutputTokens(),a.maxRunTokens(),null,a.maxToolCalls(),a.maxToolRetries(),a.updatedAt(),a.processors(),bindings);}
+    private Configuration withTools(Configuration a,List<AgentToolBinding> bindings){return new Configuration(a.id(),a.revision(),a.name(),a.systemPrompt(),a.enabled(),a.contextMaxCharacters(),a.historyTurns(),a.ragTopK(),a.maxInputTokens(),a.maxOutputTokens(),a.maxRunTokens(),null,a.maxToolCalls(),a.maxToolRetries(),a.updatedAt(),a.processors(),bindings,a.modelBindingId());}
     private Configuration hydrate(Configuration a){
         if(a.tools()!=null)return a;
         var bindings=new ArrayList<AgentToolBinding>();a.allowedTools().forEach(n->bindings.add(AgentToolBinding.model(n)));
@@ -182,7 +189,15 @@ public class AgentConfiguration {
     }
     private String writePolicy(Object value){try{return json.writeValueAsString(value);}catch(Exception invalid){throw new IllegalStateException(invalid);}}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.access.DeliveryToolCatalog adapterCatalog;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private ExecutionCatalog modelCatalog;
+    /** Resolve once at native execution or immutable publication. An invalid explicit reference never falls back. */
+    public org.streamagent.domain.model.ExecutionSelection.ModelBinding model(Configuration configuration){
+        if(configuration.modelBindingId()==null)return null;
+        if(modelCatalog==null)throw new IllegalArgumentException("model catalog unavailable");
+        var binding=modelCatalog.model(configuration.modelBindingId());modelCatalog.requireEnabled(binding,null);return binding;
+    }
     private void validateAllowed(Configuration input){
+        if(input.enabled())model(input);
         if(input.tools()!=null)for(var binding:input.tools()){
             if(!binding.enabled())continue;
             var installed=adapterCatalog==null?null:adapterCatalog.list().stream().filter(t->t.name().equals(binding.name()) && t.version().equals(binding.version())).findFirst().orElse(null);
@@ -230,7 +245,9 @@ public class AgentConfiguration {
     }
     public Scope open(String id) {
         if(CURRENT.get()!=null)throw new IllegalStateException("nested agent configuration scope");
-        CURRENT.set(get(id));return new Scope();
+        var configuration=get(id);var binding=model(configuration);
+        if(binding!=null)org.streamagent.domain.model.ExecutionSelection.enter(org.streamagent.domain.model.ExecutionSelection.nativeChat(binding));
+        CURRENT.set(configuration);return new Scope();
     }
     public static Configuration current(){return CURRENT.get();}
     public static final class Scope implements AutoCloseable {

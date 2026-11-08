@@ -21,7 +21,7 @@ AGENT_API_CONVERSATIONS_ENABLED=true
 ## 配置与发布
 
 1. 创建专用 Agent，可设置 `historyTurns`，不改已有 Food/Interview Agent。首版对话工具只允许 `clock_now`、`math_calculate`、`memory_search`、`memory_put`；仍受部署工具允许列表与写开关约束。带生命周期处理器的 Agent 暂不允许发布为对话能力，不静默忽略处理器。
-2. 真实模型先登记模型绑定和执行配置；`modelBindingId`、`executionProfileId` 引用既有模型目录。未选择模型绑定仅允许 `fake` 测试，不会默默切换为部署默认真实模型。未选执行配置时冻结 120 秒活动轮次上限、90 秒生成上限和当前 Agent Token 参数；应用允许的单次任务期限必须容纳该配置。
+2. 真实模型先登记模型绑定和执行配置；`modelBindingId`、`executionProfileId` 引用既有模型目录。未选择模型绑定时继承 Agent 的专用模型；Agent 也未设置时使用部署默认模型。实际选中的绑定在发布时冻结，后续修改 Agent 不影响已发布会话版本。未选执行配置时冻结 120 秒活动轮次上限、90 秒生成上限和当前 Agent Token 参数；应用允许的单次任务期限必须容纳该配置。
 3. 需要语音时先发布不可变的 SpeechPolicy；文本模式可不绑定。语音输出还要求部署设置 `AGENT_MODELS_TTS_ENABLED=true`，策略不能绕过全局关闭。ASR/TTS 分别引用模型绑定快照，地址和凭据仍只存在部署配置。首版媒体只支持 `openai-chat` 路由的兼容音频端点。
 4. 发布 ConversationDefinition，并传 `expectedAgentRevision`，冻结 Agent、模型、执行及语音快照。相同 ID/版本不可覆盖，修改需新版本。
 5. 应用和 Key 明确授权 `conversations:create`、`conversations:read`、`conversations:write`；现有 Key 不自动扩权。启用应用业务租户策略，然后通过独立的 conversation grant 授权能力。Task grants 与 conversation grants 分开，不改变旧目录和发布校验。

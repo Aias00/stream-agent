@@ -18,7 +18,8 @@ public final class ModelPipeline {
         var policy=org.streamagent.domain.conversation.SpeechPolicy.current();
         this.models=policy==null?models:models.forSpeech(policy);
         // Compatibility only: legacy native sessions retain voice, published Tasks retain text.
-        this.speechEnabled=policy==null?org.streamagent.domain.model.ExecutionSelection.current()==null:policy.audio();
+        var selection=org.streamagent.domain.model.ExecutionSelection.current();
+        this.speechEnabled=policy==null?selection==null || selection.nativeChat():policy.audio();
         this.maxAudioBytes=48000L*(policy==null?120:policy.maxOutputSeconds());
     }
         public Flux<ServerEvent> output(Flux<String> text, java.util.function.BiConsumer<String,String> progress) {

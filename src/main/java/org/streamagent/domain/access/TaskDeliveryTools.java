@@ -39,7 +39,7 @@ public final class TaskDeliveryTools {
         var current=agents.get(agent);var bindings=new ArrayList<org.streamagent.domain.tools.AgentToolBinding>();
         current.tools().stream().filter(org.streamagent.domain.tools.AgentToolBinding::modelAuthority).forEach(bindings::add);
         policy.tools().forEach(g->bindings.add(new org.streamagent.domain.tools.AgentToolBinding(g.tool(),g.version(),policy.enabled(),g.operations(),g.resources(),g.clients())));
-        agents.update(new AgentConfiguration.Configuration(current.id(),current.revision(),current.name(),current.systemPrompt(),current.enabled(),current.contextMaxCharacters(),current.historyTurns(),current.ragTopK(),current.maxInputTokens(),current.maxOutputTokens(),current.maxRunTokens(),null,current.maxToolCalls(),current.maxToolRetries(),current.updatedAt(),current.processors(),bindings),actor);
+        agents.update(new AgentConfiguration.Configuration(current.id(),current.revision(),current.name(),current.systemPrompt(),current.enabled(),current.contextMaxCharacters(),current.historyTurns(),current.ragTopK(),current.maxInputTokens(),current.maxOutputTokens(),current.maxRunTokens(),null,current.maxToolCalls(),current.maxToolRetries(),current.updatedAt(),current.processors(),bindings,current.modelBindingId()),actor);
         return policy(agent);
     });}
     private Map<String,Object> owner(ApiAccess.Principal caller,String task,int protocol){tasks.view(caller,task,protocol);return db.queryForMap("SELECT * FROM agent_api_task WHERE task_id=?",task);}

@@ -2788,7 +2788,7 @@
               "string",
               "null"
             ],
-            "description": "Optional published model binding reference. Deployment endpoints and credentials stay private."
+            "description": "Optional explicit publication override. If absent/null, inherit the Agent modelBindingId; if also absent, use the deployment default model. Resolve and freeze a selected binding at publication; credentials and endpoints remain deployment-owned."
           },
           "executionProfileId": {
             "type": [
