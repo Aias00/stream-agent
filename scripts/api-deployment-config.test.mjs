@@ -15,7 +15,7 @@ test('distributed ingress admits large knowledge and application context text on
     assert.equal(uploadPath.test(path),false,path);
   assert.match(nginx,/client_max_body_size\s+64k;/);
   assert.match(nginx,/location\s+\/api\/admin\s*\{\s*return\s+404;/);
-  for(const content of ['食'.repeat(22000),'食'.repeat(64000),'x\u0000'.repeat(32000)]) {
+  for(const content of ['食'.repeat(22000),'食'.repeat(64000),'x\n'.repeat(32000)]) {
     const bytes=Buffer.byteLength(JSON.stringify({revision:1,title:'upload limit regression',source:'',content}));
     assert.ok(bytes>64*1024 && bytes<1024*1024,'valid Unicode/escaped documents must fit the bounded upload allowance');
   }

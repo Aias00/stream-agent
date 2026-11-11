@@ -16,20 +16,23 @@ assert.equal(response.status,200);const credentials = await response.json();
 const capability={Authorization:`Bearer ${credentials.resume_token}`,'X-Client-Stream':credentials.client_stream_id,...(authenticated?{'X-Identity-Token':headers.Authorization}:{})};
 // Exercise the actual ingress with UTF-8 and escaped JSON bodies above its old 64 KiB limit.
 const knowledgeUrl=origin+`/api/sessions/${credentials.session_id}/knowledge`;
-for(const content of ['中'.repeat(64000),'x\u0000'.repeat(32000)]) {
+for(const content of ['中'.repeat(64000),'x\n'.repeat(32000)]) {
   const body=JSON.stringify({title:'ingress size regression',content});assert.ok(Buffer.byteLength(body)>65536);
   const uploaded=await fetch(knowledgeUrl,{method:'POST',headers:{...capability,'Content-Type':'application/json'},body});
   assert.equal(uploaded.status,200,await uploaded.text());
 }
 const tooLarge=await fetch(knowledgeUrl,{method:'POST',headers:{...capability,'Content-Type':'application/json'},body:JSON.stringify({title:'too large',content:'中'.repeat(64001)})});
 assert.equal(tooLarge.status,400);
+const invalidText=await fetch(knowledgeUrl,{method:'POST',headers:{...capability,'Content-Type':'application/json'},body:JSON.stringify({title:'invalid text',content:'x\u0000'})});
+assert.equal(invalidText.status,400);
+
 const ingressRejected=await fetch(knowledgeUrl,{method:'POST',headers:{...capability,'Content-Type':'application/json'},body:JSON.stringify({title:'over ingress budget',content:'x'.repeat(1100000)})});
 assert.equal(ingressRejected.status,413);
 if(authenticated){
   // This ordinary identity has no delegated knowledge authority. Reaching its
   // 403 proves large shared uploads pass the proxy without weakening auth.
   const sharedUrl=origin+'/api/tenant-admin/knowledge/ingress-probe/documents';
-  for(const content of ['中'.repeat(64000),'x\u0000'.repeat(32000)]) {
+  for(const content of ['中'.repeat(64000),'x\n'.repeat(32000)]) {
     const body=JSON.stringify({revision:0,title:'shared ingress regression',source:'',content});
     assert.ok(Buffer.byteLength(body)>65536);
     const denied=await fetch(sharedUrl,{method:'POST',headers,body});
