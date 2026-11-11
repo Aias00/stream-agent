@@ -152,6 +152,20 @@ class DockerSandboxLifecycleTest {
         assertEquals(overflow?"sandbox_output_limit":"sandbox_timeout",assertInstanceOf(ToolFailure.class,failure.getSuppressed()[0]).code());
     }
 
+    @Test void creationReceiptConfirmsRemovalWhenAttachedCliTerminationRacesWithAutoRemove() {
+        var process=FakeProcess.running("");var launcher=new Launcher(process);
+        launcher.inspections.add(FakeProcess.finished(1,""));launcher.probes.add(FakeProcess.finished(0,""));
+        DockerSandbox.ProcessStarter receipt=builder->{
+            var command=builder.command();if(command.get(1).equals("run"))java.nio.file.Files.writeString(java.nio.file.Path.of(command.get(command.indexOf("--cidfile")+1)),"a".repeat(64));
+            return launcher.start(builder);
+        };
+        var outcomes=new ArrayList<String>();var sandbox=new DockerSandbox(settings(100,512),receipt,outcomes::add);
+        assertEquals("sandbox_timeout",assertThrows(ToolFailure.class,()->sandbox.execute("while True: pass",invocation(),policy(100,512))).code());
+        assertEquals(List.of("absent"),outcomes);assertTrue(process.destroyed.get());
+        var run=launcher.commands.stream().filter(c->c.get(1).equals("run")).findFirst().orElseThrow();
+        assertFalse(java.nio.file.Files.exists(java.nio.file.Path.of(run.get(run.indexOf("--cidfile")+1)).getParent()));
+    }
+
     @Test void everyPhysicalAttemptHasAUniqueNameEvenForTheSameToolCall()throws Exception {
         var launcher=new Launcher(FakeProcess.finished(0,"one"),FakeProcess.finished(0,"two"));
         var sandbox=new DockerSandbox(settings(1000,512),launcher,outcome->{});var context=invocation();

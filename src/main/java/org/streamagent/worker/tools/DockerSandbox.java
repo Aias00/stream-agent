@@ -62,7 +62,7 @@ public final class DockerSandbox {
         if(context.callId()==null || !context.callId().replace("-","").matches("[a-fA-F0-9]{32}"))throw new ToolFailure("sandbox_invalid_identity",false);
         String backend=backendId.get();
         if(!permits.tryAcquire())throw new ToolFailure("sandbox_busy",false);
-        Process process=null;ExecutorService readers=null;Throwable failure=null;boolean interrupted=false;Attempt attempt=null;
+        Process process=null;ExecutorService readers=null;Throwable failure=null;boolean interrupted=false;Attempt attempt=null;java.nio.file.Path receiptDirectory=null;
         try {
             long duration=Math.min(policy==null?settings.timeoutMs():policy.timeoutMs(),context.remainingMs());
             long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(duration);
@@ -75,7 +75,8 @@ public final class DockerSandbox {
             readers=Executors.newVirtualThreadPerTaskExecutor();
             int outputLimit=policy==null?settings.maxOutputBytes():policy.maxOutputBytes();
             String image=policy==null?settings.image():policy.image(),runtime=policy==null?settings.runtime():policy.runtime();
-            var command=new ArrayList<>(List.of(settings.dockerBinary(),"run","--pull=never","--interactive","--rm","--name",attempt.name,"--label","stream-agent.sandbox=1",
+            receiptDirectory=java.nio.file.Files.createTempDirectory("stream-agent-sandbox-");
+            var command=new ArrayList<>(List.of(settings.dockerBinary(),"run","--cidfile",receiptDirectory.resolve("container.id").toString(),"--pull=never","--interactive","--rm","--name",attempt.name,"--label","stream-agent.sandbox=1",
                 "--label","stream-agent.execution="+id,"--label","stream-agent.backend="+TextTerms.hash(backend),"--label","stream-agent.call="+context.callId(),
                 "--label","stream-agent.run="+context.run().id(),"--label","stream-agent.epoch="+context.run().epoch(),
                 "--network","none","--read-only","--pids-limit",Integer.toString(SandboxPolicy.PIDS_LIMIT),"--memory",SandboxPolicy.MEMORY_MIB+"m","--memory-swap",SandboxPolicy.MEMORY_MIB+"m","--cpus",SandboxPolicy.CPU_LIMIT,"--user",SandboxPolicy.UID+":"+SandboxPolicy.UID,"--cap-drop","ALL","--security-opt","no-new-privileges:true","--log-driver","none","--tmpfs","/tmp:rw,noexec,nosuid,size="+SandboxPolicy.TMPFS_MIB+"m","--workdir","/tmp"));
@@ -119,6 +120,12 @@ public final class DockerSandbox {
             // Local slots may be reused; the shared durable permit stays held until journal CLEANED.
             var cleanup=new CleanupState(interrupted|Thread.interrupted());
             try {
+                // Docker writes the immutable ID before starting code. --rm may remove the container
+                // before cleanup can inspect it; retain this creation receipt for absence checks.
+                if(receiptDirectory!=null && attempt!=null)try(var input=java.nio.file.Files.newInputStream(receiptDirectory.resolve("container.id"))) {
+                    String id=new String(input.readNBytes(65),java.nio.charset.StandardCharsets.US_ASCII).strip();
+                    if(id.matches("[a-f0-9]{64}"))attempt.containerId=id;
+                }catch(IOException unavailable){/* Without a receipt, cleanup must still prove identity or remain uncertain. */}
                 String outcome=clean(process,attempt,cleanup,false);event(outcome);
                 if(!confirmed(outcome)) {
                     var cleanupFailure=new ToolFailure("sandbox_cleanup_failed",true);
@@ -127,7 +134,7 @@ public final class DockerSandbox {
                     if(failure instanceof CancellationException || failure instanceof ToolRegistry.PolicyViolation || failure instanceof Error)failure.addSuppressed(cleanupFailure);
                     else {if(failure!=null)cleanupFailure.addSuppressed(failure);throw cleanupFailure;}
                 }
-            }finally {try{if(readers!=null)readers.shutdownNow();}finally{permits.release();if(cleanup.interrupted|Thread.interrupted())Thread.currentThread().interrupt();}}
+            }finally {try{if(readers!=null)readers.shutdownNow();if(receiptDirectory!=null)try{java.nio.file.Files.deleteIfExists(receiptDirectory.resolve("container.id"));java.nio.file.Files.deleteIfExists(receiptDirectory);}catch(IOException ignored){event("receipt_cleanup_error");}}finally{permits.release();if(cleanup.interrupted|Thread.interrupted())Thread.currentThread().interrupt();}}
         }
     }
     private void event(String outcome){try{cleanupEvents.accept(outcome);}catch(RuntimeException ignored){/* Metrics cannot suppress cleanup or replace the execution failure. */}}
