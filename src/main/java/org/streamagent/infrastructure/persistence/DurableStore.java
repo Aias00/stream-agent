@@ -54,6 +54,8 @@ public class DurableStore {
         org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(values);
         return values;
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.routing.ConversationPreflight> chatPreflight;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.security.AccountWorkItems> accountWorkItems;
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
@@ -76,7 +78,7 @@ public class DurableStore {
         return create(stream,identity,null);
     }
     public Credentials create(String stream,org.streamagent.domain.security.SessionSecurity.Identity identity,String agentId) {
-        java.util.function.Supplier<Credentials> create=()->transaction(()->{if(security!=null)security.requireCurrentIdentity(identity);String selected=selectAgent(identity,agentId);var credentials=createSession(stream,selected);if(security!=null)security.bind(credentials.session_id(),identity);return credentials;});
+        java.util.function.Supplier<Credentials> create=()->transaction(()->{if(security!=null)security.requireCurrentIdentity(identity);String selected=selectAgent(identity,agentId);var credentials=createSession(stream,selected);if(security!=null)security.bind(credentials.session_id(),identity);var preflight=chatPreflight==null?null:chatPreflight.getIfAvailable();if(preflight!=null)preflight.register(credentials.session_id(),agentId==null || agentId.isBlank());return credentials;});
         return governance!=null && security!=null && security.enabled()?governance.tenant(identity.tenant(),create):create.get();
     }
     public Credentials create(String stream) {
@@ -284,7 +286,8 @@ public class DurableStore {
             if (c.type().equals("interrupt")) {
                 cancelRun(b.sessionId(), c.target(), "client_interrupt");
             } else {
-                if(agents!=null)agents.requireEnabled((String)session.get("agent_id"));
+                // Native capability checks happen after canonical input validation and before execution.
+
                 String text = c.text(); byte[] audio = c.audio();
                 if (c.type().equals("run.retry")) {
                     Run old = run(c.target());
@@ -293,16 +296,36 @@ public class DurableStore {
                 } else if (!Set.of("text.submit","audio.end").contains(c.type())) throw new ProtocolException("invalid_command_type", expected);
                 if ((text == null || text.isBlank()) && (audio == null || audio.length == 0)) throw new ProtocolException("empty_input", expected);
                 if (text != null && text.length() > 4000 || audio != null && audio.length > 960000) throw new ProtocolException("input_too_large", expected);
+                var preflight=chatPreflight==null?null:chatPreflight.getIfAvailable();
+                org.streamagent.domain.routing.ConversationPreflight.Decision decision=null;
+                if(preflight!=null && "CHAT".equals(session.get("execution_kind")))decision=preflight.evaluate(b.sessionId(),text,audio!=null && audio.length>0);
+                if(decision!=null && decision.allowed() && !decision.agentId().equals(session.get("agent_id"))){
+                    if(security!=null)security.requireAgent(security.identity(b.sessionId()),decision.agentId());
+                    db.update("UPDATE agent_session SET agent_id=? WHERE session_id=?",decision.agentId(),b.sessionId());
+                    session.put("agent_id",decision.agentId());
+                    if(security!=null){security.require(b.sessionId(),"runs:execute");if(caller!=null)security.requireCaller(b.sessionId(),caller,"runs:execute",channelInput);}
+                    append(b.sessionId(),ServerEvent.newBuilder().setType("agent.selected").setText(decision.agentId()));
+                }
+                boolean rejected=decision!=null && !decision.allowed();
+                if(!rejected && agents!=null)agents.requireEnabled((String)session.get("agent_id"));
                 if(governance!=null)governance.checkAdmission(b.sessionId());
-                if(!channelInput)for (var old : db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')", b.sessionId())) cancelRun(b.sessionId(), (String)old.get("run_id"), "superseded");
+                if(!rejected && !channelInput)for (var old : db.queryForList("SELECT run_id FROM agent_run WHERE session_id=? AND status IN ('CREATED','RUNNING')", b.sessionId())) cancelRun(b.sessionId(), (String)old.get("run_id"), "superseded");
                 run = UUID.randomUUID().toString(); long at = now();
                 var submitter=security!=null && security.enabled()?(caller==null?security.identity(b.sessionId()):caller):null;
+                if(submitter!=null)submitter=security.acceptedRunIdentity(submitter);
                 String callerPermissions=submitter==null?null:json(new TreeSet<>(submitter.permissions()));
                 db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,input_audio,output_text,created_at,updated_at,trace_parent,caller_permissions_json,login_session_id,caller_identity_json) VALUES(?,?,?,'CREATED',?,?, '',?,?,?,?,?,?)", run,b.sessionId(),c.id(),text == null ? "" : text,audio,at,at,org.streamagent.infrastructure.observability.ExecutionTelemetry.validParent(c.traceParent())?c.traceParent():"",callerPermissions,submitter==null?null:submitter.loginSession(),submitter==null?null:json(submitter));
-                if(agentAcl!=null)agentAcl.freeze(run,b.sessionId());
+                if(!rejected && agentAcl!=null)agentAcl.freeze(run,b.sessionId());
                 if(c.type().equals("run.retry"))db.update("UPDATE agent_run SET retry_of_run=? WHERE run_id=?",c.target(),run);
                 transition(run,null,"CREATED",c.type().equals("run.retry")?"explicit_retry":"command_accepted");
                 append(b.sessionId(), ServerEvent.newBuilder().setType("run.created").setGenerationId(run).setCommandId(c.id()).setText(text == null ? "" : text));
+                if(decision!=null)preflight.accepted(b.sessionId(),run,decision);
+                var goals=accountWorkItems==null?null:accountWorkItems.getIfAvailable();if(goals!=null)goals.accepted(b.sessionId(),run,text,c.type());
+                if(rejected){
+                    db.update("UPDATE agent_run SET status='FAILED',finished_at=?,updated_at=? WHERE run_id=?",at,at,run);
+                    transition(run,"CREATED","FAILED","preflight_"+decision.outcome().toLowerCase(java.util.Locale.ROOT));
+                    append(b.sessionId(),ServerEvent.newBuilder().setType("generation.failed").setGenerationId(run).setText(decision.message()));
+                }
             }
             db.update("INSERT INTO agent_command(command_id,session_id,client_seq,fingerprint,run_id) VALUES(?,?,?,?,?)",c.id(),b.sessionId(),c.seq(),fingerprint,run);
             db.update("UPDATE agent_session SET client_seq=? WHERE session_id=?",c.seq(),b.sessionId());
@@ -682,7 +705,7 @@ public class DurableStore {
         return true;
     }
     public boolean active(Run run) {
-        if(security!=null && security.enabled()){try{security.identity(run.sessionId());}catch(ProtocolException ex){return false;}}
+        if(security!=null && security.enabled()){try{security.executionIdentity(run);}catch(ProtocolException ex){return false;}}
         return db.queryForObject("SELECT COUNT(*) FROM agent_run WHERE run_id=? AND status='RUNNING' AND execution_epoch=? AND owner_id=? AND lease_until>?",Integer.class,run.id(),run.epoch(),run.owner(),now()) == 1;
     }
     public boolean renew(Run run, long lease) {

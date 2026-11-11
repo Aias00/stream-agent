@@ -47,6 +47,7 @@ public class AgentConfiguration {
                 allowedTools,maxToolCalls,maxToolRetries,updatedAt,null);
         }
         public Configuration {
+            if(name==null || name.isBlank())name=id;
             if(modelBindingId!=null)validateId(modelBindingId);
             if(providerBindingId!=null)validateId(providerBindingId);
             if(modelBindingId!=null && providerBindingId!=null)throw new IllegalArgumentException("use providerBindingId or legacy modelBindingId, not both");
@@ -206,6 +207,7 @@ public class AgentConfiguration {
         if(modelCatalog==null)throw new IllegalArgumentException("model catalog unavailable");
         var binding=modelCatalog.model(reference);modelCatalog.requireEnabled(binding,null);return binding;
     }
+    public void preflight(Configuration input){if(!input.enabled())throw new IllegalArgumentException("agent disabled");validateAllowed(input);if(model(input)==null && "compatible".equals(models.getMode()))models.validateStreaming();}
     private void validateAllowed(Configuration input){
         if(input.enabled())model(input);
         if(input.tools()!=null)for(var binding:input.tools()){

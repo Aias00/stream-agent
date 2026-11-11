@@ -71,7 +71,7 @@ export class WriterLease {
       await new Promise(resolve=>setTimeout(resolve,50));
     }
     if(this.closed)throw new DOMException('连接已停止','AbortError');
-    throw new Error('当前会话已在另一个标签页打开，请只保留一个写入页面');
+    throw Object.assign(new Error('当前会话已在另一个标签页打开，请只保留一个写入页面'),{code:'WRITER_BUSY'});
   }
   // callback runs inside the IndexedDB request event, while its transaction is
   // active. Awaiting an unrelated promise before writing would lose atomicity.

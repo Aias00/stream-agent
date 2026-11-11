@@ -1,4 +1,4 @@
-import {WriterLease} from './client-ownership.js';
+import {WriterLease,uuid} from './client-ownership.js';
 
 export function openChatDatabase(name) {
   return new Promise((resolve,reject)=>{
@@ -102,4 +102,44 @@ export async function migrateLegacyAccount(client,{metadata,normalizeState}) {
   };
   if(navigator.locks?.request)return navigator.locks.request('stream-agent-session-writer',{ifAvailable:true},lock=>{if(!lock)throw new Error('旧版会话仍在其他标签页使用，请关闭旧页面后重试');return migrate();});
   return migrate();
+}
+
+// Each account-channel page owns an independent durable outbox and device ID.
+// Reuse inactive partitions, including their unconfirmed commands, after a tab closes.
+// The shared directory contains references only; never copy another page's outbox.
+export function preferredPagePartition(base) {
+  try{return sessionStorage.getItem('stream-agent-page:'+base) || '';}catch{return '';}
+}
+export async function openParallelPage(base,options) {
+  const directory=await openChatDatabase(base);
+  const read=key=>new Promise((resolve,reject)=>{
+    const tx=directory.transaction('state'),request=tx.objectStore('state').get(key);
+    tx.oncomplete=()=>resolve(request.result);tx.onabort=tx.onerror=()=>reject(tx.error);
+  });
+  try{
+    const valid=id=>typeof id==='string' && /^[a-f0-9-]{36}$/.test(id);
+    const saved=await read('page-partitions');
+    const candidates=[...new Set([preferredPagePartition(base),...(Array.isArray(saved)?saved:[])].filter(valid))];
+    const seedSessionId=(await read('session'))?.credentials?.session_id;
+    for(let attempt=0;attempt<=candidates.length;attempt++){
+      const id=candidates[attempt] || uuid();
+      if(attempt===candidates.length){
+        await new Promise((resolve,reject)=>{
+          const tx=directory.transaction('state','readwrite'),store=tx.objectStore('state'),request=store.get('page-partitions');let failure;
+          request.onsuccess=()=>{const ids=Array.isArray(request.result)?request.result.filter(valid):[];
+            if(ids.length>=64){failure=new Error('本机页面存储暂时繁忙，请关闭不用的页面后重试');tx.abort();return;}
+            store.put([...new Set([...ids,id])],'page-partitions');};
+          tx.oncomplete=resolve;tx.onabort=tx.onerror=()=>reject(failure || tx.error);
+        });
+      }
+      const db=await openChatDatabase(base+':page:'+id),writer=new WriterLease(db,options);
+      try{await writer.acquire({waitMs:0});}
+      catch(error){db.close();if(error.code==='WRITER_BUSY')continue;throw error;}
+      try{sessionStorage.setItem('stream-agent-page:'+base,id);}catch{
+        // The directory remains durable even when sessionStorage is unavailable.
+      }
+      return {db,writer,seedSessionId};
+    }
+    throw new Error('本机页面存储暂时繁忙，请重试');
+  }finally{directory.close();}
 }

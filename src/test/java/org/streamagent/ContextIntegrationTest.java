@@ -28,6 +28,7 @@ class ContextIntegrationTest {
             public String mode(){return "test";}
         };}
     }
+    @org.springframework.beans.factory.annotation.Autowired org.streamagent.domain.routing.ConversationPreflight preflight;
     @LocalServerPort int port;
     HttpResponse<String> call(WirePeer owner,String session,String method,String path,Object body)throws Exception {
         var request=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/sessions/"+session+path)).header("Authorization","Bearer "+owner.credentials.path("resume_token").asText()).header("X-Client-Stream",owner.credentials.path("client_stream_id").asText()).header("Content-Type","application/json");
@@ -52,6 +53,10 @@ class ContextIntegrationTest {
             assertEquals(401,call(first,foreign,"GET","/knowledge",null).statusCode());
             assertEquals(400,call(first,session,"PUT","/memory/invalid",Map.of("text","x","importance",2.0)).statusCode());
             first.text("Redis 断线重连怎么恢复？");String run=first.await("generation.started").path("run_id").asText();first.await("generation.completed");
+            var routing=call(first,session,"GET","/runs/"+run+"/routing",null);
+            assertEquals(200,routing.statusCode());assertTrue(WirePeer.JSON.readTree(routing.body()).path("calls").isArray());
+            assertEquals(401,call(first,foreign,"GET","/runs/"+run+"/routing",null).statusCode());
+            assertEquals(403,call(other,foreign,"GET","/runs/"+run+"/routing",null).statusCode());
             var recovery=call(first,session,"GET","/runs/"+run+"/recovery",null);
             assertEquals(200,recovery.statusCode());
             assertEquals("REPLAY_COMMITTED_OUTPUT",WirePeer.JSON.readTree(recovery.body()).path("action").asText());
@@ -75,5 +80,15 @@ class ContextIntegrationTest {
             assertEquals(200,call(first,session,"DELETE","/knowledge/"+documentId,null).statusCode());assertEquals(200,call(first,session,"DELETE","/memory/language",null).statusCode());
             first.text("Redis 断线重连");first.await("generation.completed");assertTrue(LAST.get().stream().noneMatch(m->m.role().equals("system")));
         }
+    }
+    @Test void preflightFailureIsDurableAndDoesNotCallTheModelOrBlockNextInput()throws Exception {
+        var original=preflight.settings();
+        try(var peer=new WirePeer(port)){
+            preflight.save(new org.streamagent.domain.routing.ConversationPreflight.Settings(original.revision(),original.policy(),Map.of("default",new org.streamagent.domain.routing.ConversationPreflight.Requirements(List.of("not_installed@1"),List.of()))),"test");
+            LAST.set(null);peer.text("preflight rejected fixture");String run=peer.await("run.created").path("run_id").asText();
+            assertTrue(peer.await("generation.failed").path("text").asText().contains("执行前检查未通过"));assertNull(LAST.get());
+            var current=preflight.settings();preflight.save(new org.streamagent.domain.routing.ConversationPreflight.Settings(current.revision(),original.policy(),original.requirements()),"test");
+            peer.text("next accepted fixture");peer.await("generation.completed");assertNotNull(LAST.get());
+        }finally{var current=preflight.settings();preflight.save(new org.streamagent.domain.routing.ConversationPreflight.Settings(current.revision(),original.policy(),original.requirements()),"test");}
     }
 }

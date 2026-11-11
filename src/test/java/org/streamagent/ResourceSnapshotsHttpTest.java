@@ -49,7 +49,7 @@ class ResourceSnapshotsHttpTest {
                 if(wide && messages.stream().anyMatch(m->"tool".equals(m.role()) && m.content().contains("TOOL_BATCH_LIMIT")))BATCH_FEEDBACK.set(true);
                 if(!tools.isEmpty() && messages.stream().noneMatch(m->m.role().equals("tool"))){
                     var matcher=java.util.regex.Pattern.compile("\"resource_id\":\"([a-f0-9-]{36})\"").matcher(messages.toString());if(!matcher.find())throw new IllegalStateException("missing bound source fixture");
-                    if(wide){var batch=new java.util.ArrayList<ToolCall>();for(int i=0;i<5;i++)batch.add(new ToolCall("batch-"+i,"function",new FunctionCall("resource_read","{\"resource_id\":\""+matcher.group(1)+"\",\"path\":\"sample.txt\",\"start_line\":1}")));return Flux.just(new ChatChunk("",batch));}
+                    if(wide){var batch=new java.util.ArrayList<ToolCall>();for(int i=0;i<55;i++)batch.add(new ToolCall("batch-"+i,"function",new FunctionCall("resource_read","{\"resource_id\":\""+matcher.group(1)+"\",\"path\":\"sample.txt\",\"start_line\":1}")));return Flux.just(new ChatChunk("",batch));}
                     return Flux.just(new ChatChunk("",List.of(new ToolCall("source-call","function",new FunctionCall("resource_read","{\"resource_id\":\""+matcher.group(1)+"\",\"path\":\"sample.txt\",\"start_line\":1}")))));
                 }
                 if(!tools.isEmpty() && RETRIED.compareAndSet(false,true))return Flux.error(new org.streamagent.domain.model.ModelFailure(org.streamagent.domain.model.ModelFailure.Kind.MODEL_UPSTREAM_UNAVAILABLE));

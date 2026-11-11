@@ -15,12 +15,13 @@ public class SessionController {
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.SessionSecurity security;
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.admin.AgentConfiguration agents;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.infrastructure.output.RedisOutputNotifications notifications;
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.routing.ConversationPreflight preflight;
     private final DurableStore store;
     private final DatabaseTasks tasks;
     public SessionController(DurableStore store,DatabaseTasks tasks){this.store=store;this.tasks=tasks;}
     @PostMapping public Mono<DurableStore.Credentials> create(@RequestBody Map<String,String> body,@RequestHeader(value="Authorization",required=false)String authorization) {
         if(notifications!=null && !notifications.available())return Mono.error(new org.streamagent.infrastructure.output.RedisOutputNotifications.Unavailable());
-        return tasks.call(()->{try{return store.create(body.get("client_stream_id"),security.verify(authorization),body.get("agent_id"));}
+        return tasks.call(()->{try{var credentials=store.create(body.get("client_stream_id"),security.verify(authorization),body.get("agent_id"));if("automatic".equals(body.get("routing_mode")))store.sessionTransaction(credentials.session_id(),()->{preflight.automatic(credentials.session_id());return null;});return credentials;}
             catch(org.streamagent.domain.admin.AgentConfiguration.Missing ex){throw new ResponseStatusException(HttpStatus.NOT_FOUND);}
             catch(IllegalArgumentException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST);}
             catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(ex.code.equals("agent_disabled")?HttpStatus.CONFLICT:ex.code.equals("agent_forbidden")?HttpStatus.FORBIDDEN:HttpStatus.UNAUTHORIZED,ex.code);}});

@@ -239,7 +239,7 @@ export class ChatController {
   retryLogout(): Promise<unknown>;
   /** Cancels new-conversation or existing-session authentication; pending commands are preserved. */
   cancelLogin(): Promise<void>;
-  newConversation(agentId?: string): Promise<void>;
+  newConversation(agentId?: string,options?:{automatic?:boolean}): Promise<void>;
   syncConversations(more?: boolean): Promise<void>;
   loadOlderMessages(): Promise<void>;
   refreshAgents(): Promise<void>;
@@ -251,7 +251,15 @@ export class ChatController {
   enqueue(type: string, fields?: Record<string, unknown>): Promise<void>;
   retryRun(runId: string): Promise<void>;
   /** Caller cancellation, session switching, and shutdown cancel the batch. */
+  routeTask(text:string,options?:{signal?:AbortSignal;sessionId?:string}):Promise<{action:"NEW_TASK"|"CONTINUE_TASK"|"STOP_TASK"|"CLARIFY";agentId:string;runId:string;sessionId:string;question:string;source:string;confidence:number;callId:string}>;
+  accountTaskDetails(sessionId:string,runId:string,options?:{signal?:AbortSignal}):Promise<Record<string,{data?:any;error?:string}>>;
+  accountTaskAction(sessionId:string,runId:string,action:"stop"|"retry"|"supplement",text?:string):Promise<void>;
+  accountGoals(options?:{signal?:AbortSignal;cursor?:string}):Promise<{items:AccountGoal[];next_cursor:string}>;
+  accountGoalState(id:string,revision:number,action:"END"|"STOP"|"REOPEN"):Promise<AccountGoal>;
+  accountTasks(options?:{signal?:AbortSignal;cursor?:string;status?:string}):Promise<{items:{run_id:string;session_id:string;status:string;title:string;conversation_title:string;result_preview:string;agent_id:string;created_at:number;started_at:number;finished_at:number}[];next_cursor:string;scope:string}>;
+  getRunRouting(runId:string, options?:{signal?:AbortSignal}):Promise<DetailSection<RunRouting>>;
   getRunDetails(runId: string, options?: {signal?: AbortSignal}): Promise<RunDetails>;
+  submitRoutedText(text:string):Promise<void>;
   submitText(text: string): Promise<void>;
   enablePlayback(): Promise<void>;
   interrupt(sendCommand?: boolean): Promise<void>;
@@ -260,3 +268,13 @@ export class ChatController {
 }
 
 export function createChatController(): ChatController;
+
+export interface RouteCall {
+  call_id:string; execution_epoch:number; agent_id:string; route_id:string;
+  provider_label:string; model_name:string; protocol:string; admitted_at:number;
+  first_text_at:number; finished_at:number;
+  state:"DISPATCHED"|"COMPLETED"|"FAILED"|"CANCELLED"|"UNKNOWN";
+}
+export interface RunRouting {run_id:string; calls:RouteCall[]; total:number; truncated:boolean; upstream_resolution:string;}
+
+export interface AccountGoal {id:string;goal:string;status:string;stage:string;revision:number;session_id:string;deadline:number;attempts:{attempt_no:number;input_kind:string;run_id:string;status:string;retry_of_run?:string;created_at:number}[];usage:{calls:number;known_input_tokens:number;known_output_tokens:number;missing_calls:number};history:{action:string;reason:string;created_at:number}[];}

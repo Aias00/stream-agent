@@ -381,7 +381,7 @@ export class ChatController {
     },{duringTransition:true});
   }
 
-  newConversation(agentId) { return this._changeConversation(signal => this._client.newConversation({signal,agentId})); }
+  newConversation(agentId,{automatic=false}={}) { return this._changeConversation(signal => this._client.newConversation({signal,agentId,automatic})); }
   syncConversations(more=false) { return this._operation(() => this._client.syncConversations({more})); }
   loadOlderMessages() { return this._operation(() => this._client.loadOlderMessages()); }
   refreshAgents() { return this._operation(() => this._client.loadAgents()); }
@@ -415,8 +415,62 @@ export class ChatController {
     const value=await response.json();check();return value;
   }
 
+  async routeTask(text,{signal,sessionId} = {}) {
+    const epoch=this._accountEpoch,owner=this._account?.accountKey;
+    const check=()=>{if(this._stopped || this._accountLoggedOut || !owner || epoch!==this._accountEpoch || owner!==this._account?.accountKey)throw conversationAbort();};
+    check();const token=this._client.identityToken;if(!token)throw new Error('请先登录账号');
+    const response=await fetch('/api/account/tasks/route',{method:'POST',signal,credentials:'omit',redirect:'error',cache:'no-store',headers:{Accept:'application/json','Content-Type':'application/json',Authorization:'Bearer '+token.replace(/^Bearer\s+/i,'')},body:JSON.stringify({text,...(sessionId?{sessionId}:{})})});check();
+    if(!response.ok)throw new Error(response.status===429?'任务分派过于频繁，请稍后重试':'暂时无法判断任务归属');
+    const value=await response.json();check();if(!value || !['NEW_TASK','CONTINUE_TASK','STOP_TASK','CLARIFY'].includes(value.action))throw new Error('任务分派响应无效');return value;
+  }
+
+  async accountTaskDetails(sessionId,runId,{signal}={}) {
+    if(!/^[a-f0-9-]{36}$/i.test(sessionId)||!/^[a-f0-9-]{36}$/i.test(runId))throw new Error('任务标识无效');
+    const owner=this._account?.accountKey,epoch=this._accountEpoch;
+    const check=()=>{if(!owner||this._stopped||this._accountLoggedOut||owner!==this._account?.accountKey||epoch!==this._accountEpoch)throw conversationAbort();};
+    check();const token=this._client.identityToken;if(!token)throw new Error('请先登录');
+    const section=async name=>{try{const response=await fetch(`/api/account/conversations/${sessionId}/runs/${runId}/${name}`,{signal,credentials:'omit',redirect:'error',cache:'no-store',headers:{Accept:'application/json',Authorization:'Bearer '+token.replace(/^Bearer\s+/i,'')}});check();if(!response.ok)return {data:null,error:response.status===404?'任务不可访问或记录不存在':'此项详情暂不可用'};const data=await response.json();check();return {data};}catch(error){if(signal?.aborted)throw error;check();return {data:null,error:'此项详情读取失败'};}};
+    const names=['task','steps','context','tools','routing','preflight','history','recovery'];const parts=await Promise.all(names.map(section));check();return Object.fromEntries(names.map((name,index)=>[name,parts[index]]));
+  }
+  async accountTaskAction(sessionId,runId,action,text='') {
+    if(!['stop','retry','supplement'].includes(action))throw new Error('任务操作无效');
+    const epoch=this._accountEpoch,owner=this._account?.accountKey;
+    const before=await this.accountTaskDetails(sessionId,runId);const task=before.task?.data;
+    if(epoch!==this._accountEpoch||owner!==this._account?.accountKey)throw conversationAbort();
+    if(!task||task.id!==runId||!Array.isArray(task.actions)||!task.actions.includes(action))throw new Error('任务状态或权限已变化，请刷新详情');
+    await this.switchConversation(sessionId);
+    if(epoch!==this._accountEpoch||owner!==this._account?.accountKey)throw conversationAbort();
+    if(action==='stop')return this.enqueue('interrupt',{run_id:runId});
+    if(action==='retry')return this.retryRun(runId);
+    // Supplemental input is independent; it must not cancel another active channel's Run.
+    this._client.validateCommand('text.submit',{text});return this.enqueue('text.submit',{text});
+  }
+
+  async accountGoals({signal,cursor=''}={}) {return this._accountGoalRequest('/api/account/work-items?limit=20&cursor='+encodeURIComponent(cursor),{signal});}
+  async accountGoalState(id,revision,action){if(!/^[a-f0-9-]{36}$/i.test(id)||!['END','STOP','REOPEN'].includes(action))throw new Error('目标操作无效');return this._accountGoalRequest('/api/account/work-items/'+id+'/state',{method:'POST',body:JSON.stringify({revision,action})});}
+  async _accountGoalRequest(path,options={}) {
+    const epoch=this._accountEpoch,owner=this._account?.accountKey;const check=()=>{if(!owner||this._stopped||this._accountLoggedOut||epoch!==this._accountEpoch||owner!==this._account?.accountKey)throw conversationAbort();};check();const token=this._client.identityToken;if(!token)throw new Error('请先登录');
+    const response=await fetch(path,{...options,credentials:'omit',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token.replace(/^Bearer\s+/i,''),Accept:'application/json','Content-Type':'application/json'}});check();
+    if(!response.ok)throw new Error(response.status===409?'目标状态已变化、仍有执行未结束或存在未知操作结果，请刷新核对':'暂时无法读取或修改目标');const data=await response.json();check();return data;
+  }
+
+  async accountTasks({signal,cursor='',status='ALL'} = {}) {
+    const epoch=this._accountEpoch,owner=this._account?.accountKey;
+    const check=()=>{if(this._stopped || this._accountLoggedOut || !owner || epoch!==this._accountEpoch || owner!==this._account?.accountKey)throw conversationAbort();};
+    check();const token=this._client.identityToken;
+    if(!token)throw new Error('请先登录账号');
+    const response=await fetch('/api/account/tasks?limit=30&cursor='+encodeURIComponent(cursor)+'&status='+encodeURIComponent(status),{signal,credentials:'omit',redirect:'error',cache:'no-store',headers:{Accept:'application/json',Authorization:'Bearer '+token.replace(/^Bearer\s+/i,'')}});
+    check();if(!response.ok)throw new Error(response.status===401?'登录已失效，请重新登录':'暂时无法读取个人任务');
+    const result=await response.json();check();if(!result || !Array.isArray(result.items) || typeof result.next_cursor!=='string')throw new Error('任务响应格式无效');return result;
+  }
+
   /** Independent read-only sections never alter the durable command queue. */
-  async getRunDetails(runId, {signal:callerSignal} = {}) {
+  async getRunRouting(runId, options = {}) {
+    const result = await this.getRunDetails(runId, {...options, routingOnly:true});
+    return result.routing;
+  }
+
+  async getRunDetails(runId, {signal:callerSignal, routingOnly=false} = {}) {
     const epoch = this._sessionEpoch;
     const request = new AbortController(), signal = request.signal;
     const cancelled = () => signal.aborted || this._stopped || this._client.stopped || epoch !== this._sessionEpoch;
@@ -455,6 +509,11 @@ export class ChatController {
       }
     };
     try {
+      if (routingOnly) {
+        const routing = await section(`${runPath}/routing`, data => object(data) && data.run_id === runId && Array.isArray(data.calls) && data.calls.every(call => object(call) && typeof call.call_id === 'string' && ['DISPATCHED','COMPLETED','FAILED','CANCELLED','UNKNOWN'].includes(call.state)));
+        if (cancelled()) throw abort();
+        return Object.freeze({runId,routing});
+      }
       const [metrics,context,tools,steps] = await Promise.all([
         section(`${sessionPath}/metrics`,data => object(data) && object(data.summary) && Array.isArray(data.runs)),
         section(`${runPath}/context`,data => object(data) && Array.isArray(data.model_usage)),
@@ -467,6 +526,29 @@ export class ChatController {
       callerSignal?.removeEventListener('abort',cancel);
       this._detailRequests.delete(request);
     }
+  }
+
+  async submitRoutedText(text) {
+    // Anonymous/legacy clients and durable pending commands keep their existing semantics.
+    if(!this._account || !this._client.historyEnabled || !this._client.channelMode || this._client.state?.pending?.length)return this.submitText(text);
+    if(this._routingSubmit)throw new Error('正在判断上一条消息的任务归属');
+    this._routingSubmit=true;const epoch=this._sessionEpoch,account=this._accountEpoch;
+    const request=new AbortController();this._detailRequests.add(request);
+    try {
+      this._client.validateCommand('text.submit',{text});
+      const decision=await this.routeTask(text,{signal:request.signal,sessionId:this._client.state?.credentials?.session_id});
+      this._assertSession(epoch);if(account!==this._accountEpoch)throw conversationAbort();
+      if(decision.action==='CLARIFY')throw new Error(decision.question || '请明确要继续的任务或新的任务目标');
+      if(decision.action==='STOP_TASK'){
+        if(!globalThis.confirm('停止所选任务？已发生的业务操作不会撤销。'))throw new Error('尚未停止任务，输入已保留');
+        await this.switchConversation(decision.sessionId);await this.enqueue('interrupt',{run_id:decision.runId});return;
+      }
+      if(decision.action==='NEW_TASK')await this.newConversation(decision.agentId,{automatic:true});
+      else if(decision.sessionId && decision.sessionId!==this._client.state?.credentials?.session_id)await this.switchConversation(decision.sessionId);
+      if(account!==this._accountEpoch)throw conversationAbort();
+      await this.submitText(text);
+    }catch(error){this._report(error);throw error;}
+    finally{this._routingSubmit=false;request.abort();this._detailRequests.delete(request);}
   }
 
   submitText(text) {

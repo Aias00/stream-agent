@@ -56,6 +56,20 @@ class ConversationChannelsTest {
             x.f.db.update("UPDATE agent_session SET identity_expires_at=1,identity_json=? WHERE session_id=?",new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(expired),session.session_id());
             var accepted=c.submit(b,session.session_id(),"mobile","phone",epoch,text("fresh-owner",1,"Fresh caller"));var run=x.f.store.run(accepted.runId());
             try(var scope=x.security.openRunPermissions(run)){assertTrue(x.security.identity(session.session_id()).permissions().contains("tool:math_calculate"));assertFalse(x.security.identity(session.session_id()).permissions().contains("tool:clock_now"));}
+            // Exercise the actual worker entry and renewal fences outside the model policy scope.
+            run=x.f.store.claim(run.id(),"worker",10000);assertNotNull(run);
+            assertTrue(x.f.store.active(run));assertTrue(x.f.store.beginExecution(run));
+            assertTrue(x.f.store.renew(run,10000));
+            try(var scope=x.security.openRunPermissions(run)){assertTrue(x.f.store.active(run));}
+            var caller=x.security.verify(b);
+            var expiredCaller=new SessionSecurity.Identity(caller.tenant(),caller.user(),caller.permissions(),caller.profile(),1);
+            var json=new com.fasterxml.jackson.databind.ObjectMapper();
+            x.f.db.update("UPDATE agent_run SET caller_identity_json=? WHERE run_id=?",json.writeValueAsString(expiredCaller),run.id());
+            assertFalse(x.f.store.active(run));assertFalse(x.f.store.renew(run,10000));
+            x.f.db.update("UPDATE agent_run SET caller_identity_json=? WHERE run_id=?",json.writeValueAsString(caller),run.id());
+            assertTrue(x.f.store.active(run));
+            x.f.db.update("UPDATE agent_session SET identity_expires_at=-1 WHERE session_id=?",session.session_id());
+            assertFalse(x.f.store.active(run));assertFalse(x.f.store.renew(run,10000));
             assertThrows(DurableStore.ProtocolException.class,()->c.open(x.token("tenant","bob"),session.session_id(),"web","other",List.of()));
         }
     }

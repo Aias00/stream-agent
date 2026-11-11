@@ -21,6 +21,8 @@ import java.util.function.Supplier;
 public class ContextController {
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.SessionSecurity security;
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.TenantGovernance governance;
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.infrastructure.persistence.ModelRouteJournal routes;
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.routing.ConversationPreflight preflight;
     private final DurableStore store;
     private final DatabaseTasks tasks;
     private final KnowledgeService knowledge;
@@ -39,6 +41,10 @@ public class ContextController {
             catch(IllegalArgumentException ex){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"invalid context request");}
         }));}catch(DurableStore.ProtocolException ex){throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);}
     });}
+    @GetMapping("/runs/{run}/preflight")
+    public Mono<Map<String,Object>> preflight(@PathVariable String session,@PathVariable String run,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->{security.require(session,"runs:read");return preflight.read(session,run);});}
+    @GetMapping("/runs/{run}/routing")
+    public Mono<Map<String,Object>> routing(@PathVariable String session,@PathVariable String run,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream){return authorized(session,token,stream,()->{security.require(session,"runs:read");return routes.read(session,run);});}
     @GetMapping("/runs/{run}/recovery")
     public Mono<DurableStore.RecoveryAssessment> recovery(@PathVariable String session,@PathVariable String run,@RequestHeader("Authorization")String token,@RequestHeader("X-Client-Stream")String stream) {
         return authorized(session,token,stream,()->{security.require(session,"runs:read");return store.recoveryAssessment(session,run);});

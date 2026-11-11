@@ -1,12 +1,12 @@
 import {ConversationChannelSocket} from './channel-transport.js';
 import {uuid,WriterLease,WriterOwnershipError} from './client-ownership.js';
-import {openChatDatabase,migrateLegacyAccount} from './account-storage.js';
+import {openChatDatabase,migrateLegacyAccount,preferredPagePartition,openParallelPage} from './account-storage.js';
 
 export function reconnectDelay(attempt, random = Math.random) {
   const ceiling = Math.min(30000,1000 * 2 ** Math.min(attempt,5));
   return Math.floor(ceiling / 2 + random() * ceiling / 2);
 }
-const rejectedInputCodes=new Set(['empty_input','input_too_large','invalid_command_type','invalid_command','audio_discarded','run_not_retryable']);
+const rejectedInputCodes=new Set(['empty_input','input_too_large','invalid_command_type','invalid_command','audio_discarded','run_not_retryable','work_not_open','work_attempt_limit']);
 const rejectedPermissionCodes=new Set(['unauthorized','forbidden','permission_denied','agent_disabled']);
 const rejectionKind=code=>rejectedInputCodes.has(code)?'input':rejectedPermissionCodes.has(code)?'permission':code==='tenant_quota_exceeded'?'quota':'protocol';
 const encodedBytes = value => typeof value === 'string' ? new TextEncoder().encode(value).byteLength : value.byteLength;
@@ -69,13 +69,24 @@ export class DurableClient {
         if(this.stopped)return;
         this.installAccountBroadcast();
       }
+      this.onStatus('正在恢复会话与待确认消息');
       const channelSuffix=this.channelMode && this.channelId!=='web'?`:channel:${this.channelId}`:'';
-      const run=async()=>{
-      this.db=await openChatDatabase(this.authRequired?`stream-agent-account-${this.account.accountKey}${channelSuffix}`:'stream-agent-v2');
+      const base=this.authRequired?`stream-agent-account-${this.account.accountKey}${channelSuffix}`:'stream-agent-v2';
+      const run=async({parallel=false}={})=>{
+      const options={onLost:error=>{this.onError?.(error);this.onStatus?.('当前页面的发送队列已失效，正在保留未确认消息');this.stop();}};
+      let seedSessionId;
+      if(parallel){const opened=await openParallelPage(base,options);this.db=opened.db;this.writer=opened.writer;seedSessionId=opened.seedSessionId;}
+      else this.db=await openChatDatabase(base);
       if(this.stopped)return;
-      this.writer=new WriterLease(this.db,{onLost:error=>{this.onError?.(error);this.onStatus?.('会话写入权已失效，请刷新页面；消息已保留');this.stop();}});
-      await this.writer.acquire();if(this.stopped)return;
-      if(this.authRequired){
+      if(!parallel){
+        this.writer=new WriterLease(this.db,options);
+        try{await this.writer.acquire();}catch(error){
+          if(!this.channelMode || error.code!=='WRITER_BUSY')throw error;
+          this.db.close();this.db=null;return run({parallel:true});
+        }
+      }
+      if(this.stopped)return;
+      if(this.authRequired && !parallel){
         let retry=0;
         while(!this.stopped)try{await migrateLegacyAccount(this,{metadata,normalizeState});break;}catch(error){
           if(this.stopped)return;
@@ -86,6 +97,10 @@ export class DurableClient {
       }
       if(this.stopped)return;
       await this.change(s => s,{sessionId:null});if(this.channelMode)await this.initializeChannelDevice();this.halted=Boolean(this.state.rejection);if(this.stopped)return;
+      if(parallel && !this.state.credentials && seedSessionId){
+        try{await this.syncConversations();await this.viewConversation(seedSessionId);this.pausedForTransition=false;}
+        catch(error){if(error.status!==404)throw error;}
+      }
       if (!this.state.credentials) {
         this.loginController=new AbortController();
         const credentials=await this.createCredentials({signal:this.loginController.signal});
@@ -94,8 +109,9 @@ export class DurableClient {
       if(this.stopped)return;this.onState(this.state); this.connect();this.startHistorySync();
       await stopped;
       };
-      if(navigator.locks?.request)await navigator.locks.request(this.authRequired?`stream-agent-session-writer:${this.account.accountKey}${channelSuffix}`:'stream-agent-session-writer',{ifAvailable:true},lock=>{
-        if(!lock)throw new Error('当前会话已在另一个标签页打开，请只保留一个写入页面');
+      if(this.channelMode && preferredPagePartition(base))await run({parallel:true});
+      else if(navigator.locks?.request)await navigator.locks.request(this.authRequired?`stream-agent-session-writer:${this.account.accountKey}${channelSuffix}`:'stream-agent-session-writer',{ifAvailable:true},lock=>{
+        if(!lock){if(this.channelMode)return run({parallel:true});throw new Error('当前会话已在另一个标签页打开，请只保留一个写入页面');}
         return run();
       });
       else await run();
@@ -206,7 +222,7 @@ export class DurableClient {
   }
   startHistorySync() {
     if(!this.historyEnabled)return;
-    this.historyFocus=()=>{if(document.visibilityState!=='hidden' && !this.stopped)this.syncConversations().catch(()=>{});};
+    this.historyFocus=()=>{if(document.visibilityState!=='hidden' && !this.stopped){this.syncConversations().catch(()=>{});if(!this.ready && !this.identityCheck && !this.transitioning && !this.connectionBlocked && this.ownsWriter())this.connect();}};
     this.historyTimer=setInterval(this.historyFocus,15000);window.addEventListener('focus',this.historyFocus);document.addEventListener('visibilitychange',this.historyFocus);this.historyFocus();
   }
   async cachedConversation(id) {
@@ -304,7 +320,7 @@ export class DurableClient {
       };
     };
   }
-  async createCredentials({token,signal,agentId}={}) {
+  async createCredentials({token,signal,agentId,automatic=false}={}) {
     const headers={'Content-Type':'application/json'};
     if(this.authRequired){
       token ??= this.identityToken;
@@ -314,7 +330,7 @@ export class DurableClient {
       if(token.replace(/^Bearer\s+/i,'').trim()!==this.identityToken)token=await this.verifyAccount(token,signal,{sameOwner:Boolean(this.account)});
       headers.Authorization='Bearer '+this.identityToken;
     }
-    const {response,data}=await this.request('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:uuid(),...(agentId?{agent_id:agentId}:{})})},true,signal);
+    const {response,data}=await this.request('/api/sessions',{method:'POST',headers,body:JSON.stringify({client_stream_id:uuid(),...(agentId?{agent_id:agentId}:{}),...(automatic?{routing_mode:"automatic"}:{})})},true,signal);
     const retained=this.state?.credentials?'；当前会话已保留':'';
     if(!response.ok){
       const message=response.status===409?'该 Agent 已停用，无法创建新对话。请选择其他 Agent':response.status===401?'登录已过期或无效，请重新登录':response.status===403?'你没有使用该 Agent 的权限':response.status===404?'该 Agent 不存在，请选择其他 Agent':'暂时无法创建对话，请稍后重试';
@@ -361,14 +377,14 @@ export class DurableClient {
     const result=(this.transitionChain || Promise.resolve()).then(perform);
     this.transitionChain=result.catch(()=>{});return result;
   }
-  newConversation({title,token,signal,agentId}={}) {
+  newConversation({title,token,signal,agentId,automatic=false}={}) {
     const clean=title===undefined?undefined:compact(title,80);
     if(clean==='')return Promise.reject(new Error('对话名称不能为空'));
     return this.transition(async activeSignal=>{
       // A pending re-authentication belongs to the old connect attempt. Keep a
       // healthy socket open while creating, but do not run two login prompts.
       if(this.identityCheck)this.connectController?.abort();
-      const credentials=await this.createCredentials({token,signal:activeSignal,agentId});
+      const credentials=await this.createCredentials({token,signal:activeSignal,agentId,automatic});
       if(activeSignal.aborted || this.stopped)throw activeSignal.reason || sessionChanged();
       const state={...emptyState(),credentials};
       if(clean!==undefined)state.conversation={title:clean,custom_title:true,created_at:Date.now(),updated_at:Date.now()};
@@ -553,6 +569,7 @@ export class DurableClient {
   openSocket() {
     if (!this.ownsWriter()) return;
     this.clearTimers();
+    this.onStatus('正在连接，未确认消息已保留');
     const sessionId=this.state.credentials.session_id;
     const ws = this.ws = this.channelMode?new ConversationChannelSocket({sessionId,channel:this.channelId,device:this.channelDeviceId,token:()=>this.identityToken,pending:()=>this.state.pending,cursor:()=>this.state.cursor,prepare:async opened=>{if(ws!==this.ws || this.stopped)throw sessionChanged();await this.prepareChannel(opened,sessionId);},settled:()=>this.chain}):new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
     ws.binaryType = 'arraybuffer';
@@ -606,6 +623,10 @@ export class DurableClient {
         }
         // Recoverable disconnects belong in connection status, not permanent error cards.
         if (event.type === 'recovery.error') { this.reconnect(ws);return; }
+        if (event.type === 'agent.selected') {
+          await this.change(state=>{if(state.credentials)state.credentials.agent_id=event.text;return state;});
+          this.onState(this.state);
+        }
         if (event.type === 'command.nack') {
           const head=this.state.pending[0];
           if(event.connection_epoch!==this.connectionEpoch || !head || event.command_id!==head.command_id || event.command_id!==this.inflight){this.onError(new Error(`连接或控制消息被拒绝：${event.text}；待发命令未更改`));return;}
