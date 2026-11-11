@@ -1,4 +1,6 @@
 package org.streamagent.worker.tools;
+import org.streamagent.domain.tools.ToolFailure;
+import org.streamagent.domain.tools.ResultValidator;
 import org.streamagent.domain.tools.ToolTimeouts;
 import org.streamagent.infrastructure.persistence.ToolLedger;
 import org.streamagent.domain.tools.ToolSettings;

@@ -1,4 +1,4 @@
-package org.streamagent.worker.tools;
+package org.streamagent.domain.tools;
 
 public final class ToolFailure extends RuntimeException {
     private final String code;

@@ -1,4 +1,4 @@
-package org.streamagent.worker.tools;
+package org.streamagent.domain.tools;
 
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.core.*;

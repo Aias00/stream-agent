@@ -12,7 +12,7 @@ import java.util.*;
 @ConfigurationProperties(prefix="agent.conversations.business")
 public class BusinessConnectionSettings {
     public record Operation(String version,boolean writes,String inputSchema,String outputSchema){
-        public Operation{if(version==null || !version.matches("[A-Za-z0-9_.-]{1,32}") || inputSchema==null || outputSchema==null || inputSchema.length()>16000 || outputSchema.length()>16000)throw new IllegalArgumentException("invalid business operation");new org.streamagent.worker.tools.ArgumentsValidator(parse(inputSchema));new org.streamagent.worker.tools.ResultValidator(parse(outputSchema));}
+        public Operation{if(version==null || !version.matches("[A-Za-z0-9_.-]{1,32}") || inputSchema==null || outputSchema==null || inputSchema.length()>16000 || outputSchema.length()>16000)throw new IllegalArgumentException("invalid business operation");new org.streamagent.domain.tools.ArgumentsValidator(parse(inputSchema));new org.streamagent.domain.tools.ResultValidator(parse(outputSchema));}
         private static JsonNode parse(String value){try{return new ObjectMapper().readTree(value);}catch(Exception invalid){throw new IllegalArgumentException("invalid business schema");}}
         public JsonNode input(){return parse(inputSchema);}public JsonNode output(){return parse(outputSchema);}
     }

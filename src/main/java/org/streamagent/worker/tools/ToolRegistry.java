@@ -1,4 +1,7 @@
 package org.streamagent.worker.tools;
+import org.streamagent.domain.tools.ToolCatalog;
+import org.streamagent.domain.tools.ResultValidator;
+import org.streamagent.domain.tools.ArgumentsValidator;
 import org.streamagent.domain.tools.ToolSettings;
 import org.streamagent.domain.tools.SandboxPolicy;
 
@@ -14,40 +17,9 @@ import java.util.*;
 
 @Component
 @EnabledRole("worker")
-public class ToolRegistry {
+public class ToolRegistry implements ToolCatalog {
     /** A published contract or grant no longer matches this worker. Never continue a degraded task. */
     public static final class PolicyViolation extends IllegalStateException {public PolicyViolation(){super("published tool contract is unavailable or no longer authorized");}}
-    /**
-     * Shared deployment adapter: invocations for different runs/apps may overlap. Implementations must
-     * be thread-safe and keep identity, credentials, arguments, buffers and cancellation invocation-local.
-     * Treat arguments as read-only; never route a response through a shared "current request" field.
-     * Check context.checkActive() before each external request and release resources on every exit.
-     * A remote tool call ID is not globally unique; use the supplied run identity when correlating work.
-     */
-    @FunctionalInterface public interface Invoker {Object invoke(Invocation context,JsonNode arguments)throws Exception;}
-    public record Invocation(DurableStore.Run run,String callId,long deadlineNanos,String traceParent,String tenantId,String userId,Runnable revalidate) {
-        public Invocation {Objects.requireNonNull(revalidate,"execution guard required");}
-        public Invocation(DurableStore.Run run,String callId,long deadlineNanos,String traceParent,String tenantId,String userId){this(run,callId,deadlineNanos,traceParent,tenantId,userId,()->{});}
-        public Invocation(DurableStore.Run run,String callId,long deadlineNanos,String traceParent){this(run,callId,deadlineNanos,traceParent,"","");}
-        /** Invoke before each external request in a multi-step adapter; ToolEngine supplies the live guard. */
-        public void checkActive(){
-            if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException("tool interrupted");
-            remainingMs();revalidate.run();remainingMs();
-        }
-        public long remainingMs(){long remaining=(deadlineNanos-System.nanoTime())/1_000_000;if(remaining<1)throw new IllegalStateException("tool budget expired");return remaining;}
-    }
-    /** Trusted registration metadata; target fields are read only after argument Schema validation. */
-    public record ResourceAccess(String resource,String argument,String action){
-        public ResourceAccess {
-            if(argument==null || !argument.matches("[A-Za-z0-9_]{0,64}"))throw new IllegalArgumentException("invalid resource argument");
-            new org.streamagent.domain.security.AgentAcl.Permission(resource+(argument.isEmpty()?"":"target"),Set.of(action));
-        }
-        public String resolve(JsonNode arguments){
-            if(argument.isEmpty())return resource;var value=arguments.path(argument);
-            if(!value.isTextual() || value.asText().isEmpty())throw new IllegalArgumentException("resource target is required");
-            String resolved=resource+value.asText();new org.streamagent.domain.security.AgentAcl.Permission(resolved,Set.of(action));return resolved;
-        }
-    }
     private static List<ResourceAccess> defaultAccess(String name){return switch(name){
         // Pure computations need tool availability only; search results are filtered by their data sources.
         case "clock_now","math_calculate","knowledge_search","memory_search" -> List.of();
@@ -56,7 +28,7 @@ public class ToolRegistry {
         case "user_memory_put" -> List.of(new ResourceAccess("memory:user:self","","write"));
         default -> List.of(new ResourceAccess("tool:"+name,"","invoke"));
     };}
-    public record Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator,String version,boolean serviceScoped,SandboxPolicy sandboxPolicy,List<ResourceAccess> access) {
+    public record Definition(String name,String description,JsonNode parameters,boolean writes,Invoker invoker,ArgumentsValidator validator,ResultValidator resultValidator,String version,boolean serviceScoped,SandboxPolicy sandboxPolicy,List<ResourceAccess> access) implements ToolCatalog.Definition {
         public Definition {
             access=List.copyOf(Objects.requireNonNull(access,"resource authorization required"));if(access.size()>16)throw new IllegalArgumentException("too many resource requirements");
             parameters=parameters.deepCopy();

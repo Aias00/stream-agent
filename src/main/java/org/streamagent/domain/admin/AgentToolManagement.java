@@ -6,7 +6,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.streamagent.domain.access.DeliveryToolCatalog;
 import org.streamagent.domain.tools.ToolSettings;
-import org.streamagent.worker.tools.ToolRegistry;
+import org.streamagent.domain.tools.ToolCatalog;
 import java.util.*;
 
 /** Public Agent representation: one tools list and one optimistic-lock revision. */
@@ -16,8 +16,8 @@ public final class AgentToolManagement {
     private final AgentConfiguration agents;
     private final ToolSettings settings;
     private final DeliveryToolCatalog adapters;
-    private final ObjectProvider<ToolRegistry> models;
-    public AgentToolManagement(ObjectMapper json,AgentConfiguration agents,ToolSettings settings,DeliveryToolCatalog adapters,ObjectProvider<ToolRegistry> models){this.json=json;this.agents=agents;this.settings=settings;this.adapters=adapters;this.models=models;}
+    private final ObjectProvider<ToolCatalog> models;
+    public AgentToolManagement(ObjectMapper json,AgentConfiguration agents,ToolSettings settings,DeliveryToolCatalog adapters,ObjectProvider<ToolCatalog> models){this.json=json;this.agents=agents;this.settings=settings;this.adapters=adapters;this.models=models;}
     public ObjectNode view(AgentConfiguration.Configuration agent){var value=json.<ObjectNode>valueToTree(agent);value.remove("allowedTools");var refs=value.putArray("tools");
         if(agent.tools()!=null)agent.tools().stream().filter(t->t.enabled()).forEach(t->refs.addObject().put("ref",t.name()+"@"+t.version()));else agent.allowedTools().forEach(name->refs.addObject().put("ref",name+"@1"));return value;}
     public AgentConfiguration.Configuration configuration(JsonNode body){
@@ -58,7 +58,7 @@ public final class AgentToolManagement {
     public ObjectNode get(String id){return view(agents.get(id));}
     public List<Map<String,Object>> catalog(){
         var result=new ArrayList<Map<String,Object>>();var registry=models.getIfAvailable();
-        var definitions=new TreeMap<String,ToolRegistry.Definition>();if(registry!=null)registry.catalog().forEach(d->definitions.put(d.name(),d));
+        var definitions=new TreeMap<String,ToolCatalog.Definition>();if(registry!=null)registry.catalog().forEach(d->definitions.put(d.name(),d));
         var names=new TreeSet<>(settings.allowed());names.addAll(definitions.keySet());
         for(var name:names){
             var d=definitions.get(name);var item=new LinkedHashMap<String,Object>();

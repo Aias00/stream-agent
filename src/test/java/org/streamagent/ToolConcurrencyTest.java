@@ -1,10 +1,10 @@
 package org.streamagent;
 
-import org.streamagent.worker.tools.ArgumentsValidator;
+import org.streamagent.domain.tools.ArgumentsValidator;
 import org.streamagent.worker.tools.ToolConcurrency;
 import org.streamagent.worker.tools.ToolConcurrencySettings;
 import org.streamagent.worker.tools.ToolEngine;
-import org.streamagent.worker.tools.ToolFailure;
+import org.streamagent.domain.tools.ToolFailure;
 import org.streamagent.infrastructure.persistence.ToolLedger;
 import org.streamagent.worker.tools.ToolRegistry;
 import org.streamagent.domain.tools.ToolSettings;

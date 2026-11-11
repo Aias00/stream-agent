@@ -11,7 +11,7 @@ import io.micrometer.core.instrument.*;
 /** HTTP cancellation must not interrupt shared file-database I/O. Admission remains bounded. */
 @Component
 @org.streamagent.bootstrap.deployment.EnabledRole("gateway")
-public class DatabaseTasks {
+public class DatabaseTasks implements org.streamagent.infrastructure.persistence.DatabaseWork {
     private final ExecutorService threads=Executors.newVirtualThreadPerTaskExecutor();
     private final Semaphore admission;
     private final Counter rejected;

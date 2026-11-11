@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Shared DB read admission + coalesced SQL-journal wakeups, bounded by downstream demand. */
 @Component
+@org.streamagent.bootstrap.deployment.EnabledRole("gateway")
 public final class ConversationChannelStreams {
     private final ConversationChannels channels;private final DatabaseTasks database;private final OutputReadAdmission reads;private final ObjectProvider<ApiEventNotifications> notifications;
     private final int maxStreams,maxAccount;private int active;private final Map<String,Integer> accounts=new HashMap<>();

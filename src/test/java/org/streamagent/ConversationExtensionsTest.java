@@ -10,7 +10,7 @@ import org.streamagent.domain.conversation.*;
 import org.streamagent.domain.context.MemoryService;
 import org.streamagent.domain.tools.ToolSettings;
 import org.streamagent.worker.tools.ToolRegistry;
-import org.streamagent.worker.tools.ToolFailure;
+import org.streamagent.domain.tools.ToolFailure;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;

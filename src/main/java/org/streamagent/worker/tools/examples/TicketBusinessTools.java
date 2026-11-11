@@ -2,7 +2,7 @@ package org.streamagent.worker.tools.examples;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.streamagent.worker.tools.ToolFailure;
+import org.streamagent.domain.tools.ToolFailure;
 import org.streamagent.worker.tools.ToolRegistry;
 
 /** The business caller prepares immutable operations; the model may only select an authorized operation. */
@@ -27,7 +27,7 @@ public final class TicketBusinessTools {
             """),false,(context,args)->client.call(context,"/tickets/get",args,false),json.readTree("""
             {"type":"object","properties":{"ticket_id":{"type":"string","maxLength":64},"status":{"type":"string","maxLength":64},"summary":{"type":"string","maxLength":3000}},"required":["ticket_id","status","summary"],"additionalProperties":false}
             """));
-        var validator=new org.streamagent.worker.tools.ResultValidator(json.readTree(RECEIPT));
+        var validator=new org.streamagent.domain.tools.ResultValidator(json.readTree(RECEIPT));
         registry.register("example_ticket_operation_get","Read an authorized operation receipt. APPLIED confirms the business write; PREPARED is not business success.",json.readTree(OPERATION_INPUT),false,
             (context,args)->checked(client.call(context,"/operations/get",args,false),args.path("operation_id").asText(),validator,json,false),json.readTree(RECEIPT));
         registry.register("example_ticket_add_note","Apply a previously prepared, authorized note operation. Cannot create an operation or change its ticket/payload. Query the receipt after uncertain outcomes before deciding to retry.",json.readTree(OPERATION_INPUT),true,(context,args)-> {
@@ -40,7 +40,7 @@ public final class TicketBusinessTools {
             return after;
         },json.readTree(RECEIPT));
     }
-    private static JsonNode checked(JsonNode receipt,String operation,org.streamagent.worker.tools.ResultValidator validator,ObjectMapper json,boolean uncertain) {
+    private static JsonNode checked(JsonNode receipt,String operation,org.streamagent.domain.tools.ResultValidator validator,ObjectMapper json,boolean uncertain) {
         try {
             validator.validate(receipt,json,8000);
             boolean applied=receipt.path("outcome").asText().equals("APPLIED"),missingReceipt=receipt.path("receipt_id").asText().isBlank();

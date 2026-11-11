@@ -9,7 +9,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.streamagent.domain.security.*;
 import org.streamagent.domain.admin.*;
 import org.streamagent.domain.model.ModelSettings;
-import org.streamagent.gateway.http.DatabaseTasks;
+import org.streamagent.infrastructure.persistence.DatabaseWork;
 import reactor.core.publisher.Mono;
 import java.util.*;
 
@@ -21,8 +21,8 @@ public class RouterAdvisor {
     public record Advice(String action,String agentId,String runId,double confidence,String question,String source,String callId,String sessionId){}
     private record Candidates(SessionSecurity.Identity owner,List<AgentConfiguration.Configuration> agents,List<Map<String,Object>> tasks){}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.infrastructure.observability.ExecutionTelemetry telemetry;
-    private final AccountTasks tasks;private final SessionSecurity security;private final AgentConfiguration agents;private final ConversationPreflight policy;private final ModelSettings models;private final ObjectProvider<ExecutionCatalog> catalog;private final DatabaseTasks database;private final JdbcTemplate db;private final TransactionTemplate tx;private final ObjectMapper json;
-    public RouterAdvisor(AccountTasks tasks,SessionSecurity security,AgentConfiguration agents,ConversationPreflight policy,ModelSettings models,ObjectProvider<ExecutionCatalog> catalog,DatabaseTasks database,JdbcTemplate db,TransactionTemplate tx,ObjectMapper json){this.tasks=tasks;this.security=security;this.agents=agents;this.policy=policy;this.models=models;this.catalog=catalog;this.database=database;this.db=db;this.tx=tx;this.json=json;}
+    private final AccountTasks tasks;private final SessionSecurity security;private final AgentConfiguration agents;private final ConversationPreflight policy;private final ModelSettings models;private final ObjectProvider<ExecutionCatalog> catalog;private final DatabaseWork database;private final JdbcTemplate db;private final TransactionTemplate tx;private final ObjectMapper json;
+    public RouterAdvisor(AccountTasks tasks,SessionSecurity security,AgentConfiguration agents,ConversationPreflight policy,ModelSettings models,ObjectProvider<ExecutionCatalog> catalog,DatabaseWork database,JdbcTemplate db,TransactionTemplate tx,ObjectMapper json){this.tasks=tasks;this.security=security;this.agents=agents;this.policy=policy;this.models=models;this.catalog=catalog;this.database=database;this.db=db;this.tx=tx;this.json=json;}
     @SuppressWarnings("unchecked") private Candidates candidates(String bearer){var caller=security.accountIdentity(bearer);return new Candidates(caller,agents.list().stream().filter(a->a.enabled()&&security.allowsAgent(caller,a.id())).limit(64).toList(),(List<Map<String,Object>>)tasks.list(bearer,30,"","ALL").get("items"));}
     public Mono<Advice> advise(String bearer,Request request){
         if(request==null||request.text()==null||request.text().isBlank()||request.text().length()>4000)return Mono.error(new IllegalArgumentException("invalid router input"));

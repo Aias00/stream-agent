@@ -1,4 +1,5 @@
 package org.streamagent.worker.tools;
+import org.streamagent.domain.tools.ResultValidator;
 import org.streamagent.domain.tools.ToolSettings;
 
 import com.fasterxml.jackson.databind.*;

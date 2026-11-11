@@ -1,4 +1,7 @@
 package org.streamagent.domain.conversation;
+import org.streamagent.domain.tools.ToolFailure;
+import org.streamagent.domain.tools.ResultValidator;
+import org.streamagent.domain.tools.ArgumentsValidator;
 
 import com.fasterxml.jackson.databind.*;
 import org.springframework.stereotype.Component;
@@ -10,7 +13,7 @@ import org.streamagent.domain.security.TenantGovernance;
 import org.streamagent.domain.tools.ToolSettings;
 import org.streamagent.infrastructure.persistence.DurableStore;
 import org.streamagent.infrastructure.http.BoundedHttp;
-import org.streamagent.worker.tools.*;
+import org.streamagent.domain.tools.ToolCatalog;
 import java.net.URI;
 import java.net.http.*;
 import java.time.Duration;
@@ -50,7 +53,7 @@ public class BusinessOperations implements AutoCloseable {
     private Map<String,Object> operation(Map<String,Object> owner,String id,boolean locked){var rows=db.queryForList("SELECT * FROM agent_conversation_operation WHERE operation_id=? AND client_id=? AND scope_hash=?"+(locked?" FOR UPDATE":""),id,owner.get("client_id"),scope(owner));if(rows.isEmpty())throw new ApiProblem(404,"BUSINESS_OPERATION_NOT_FOUND");return rows.getFirst();}
     private Map<String,Object> viewOwned(Map<String,Object> owner,String id){var op=operation(owner,id);connection(owner,(String)op.get("connection_id"));grants.resource((String)owner.get("client_id"),(String)op.get("connection_id"),(String)op.get("authority_hash"),(String)op.get("resource_ref"));var view=new LinkedHashMap<String,Object>();for(String k:List.of("operation_id","request_hash","connection_id","operation_name","resource_ref","status","created_at","updated_at"))view.put(k,op.get(k));if(op.get("receipt_json")!=null)view.put("receipt",decode((String)op.get("receipt_json")));return view;}
     public Map<String,Object> view(ApiAccess.Principal caller,String conversation,String operation){return conversations.command(caller,"conversations:read",()->viewOwned(conversations.owned(caller,conversation),operation));}
-    public Object invoke(ToolRegistry.Invocation invocation,String id,boolean apply,boolean query)throws Exception {
+    public Object invoke(ToolCatalog.Invocation invocation,String id,boolean apply,boolean query)throws Exception {
         invocation.checkActive();var owners=db.queryForList("SELECT * FROM agent_conversation WHERE session_id=?",invocation.run().sessionId());if(owners.isEmpty())throw new ToolFailure("business_identity_required",false);var owner=owners.getFirst();var op=operation(owner,id);
         String connection=(String)op.get("connection_id");var configured=connection(owner,connection);grants.resource((String)owner.get("client_id"),connection,(String)op.get("authority_hash"),(String)op.get("resource_ref"));var contract=configured.getOperations().get((String)op.get("operation_name"));
         if(contract==null || !Objects.equals(op.get("authority_hash"),settings.authority(connection)) || apply!=Boolean.TRUE.equals(op.get("writes")) && !query || apply && (!tools.allowWrites() || !tools.allowed().contains("business_apply")))throw new ToolFailure("business_operation_denied",false);
@@ -99,6 +102,6 @@ public class BusinessOperations implements AutoCloseable {
         }
     }
     private void releaseRead(String id,String owner){store.transaction(()->{db.update("UPDATE agent_conversation_operation SET status='PREPARED',read_owner=NULL,read_lease_until=0,updated_at=? WHERE operation_id=? AND writes=FALSE AND status='IN_FLIGHT' AND read_owner=?",store.now(),id,owner);return null;});}
-    private void unknown(ToolRegistry.Invocation invocation,String id){governance.tenant(ApiAccess.tenant((String)db.queryForObject("SELECT client_id FROM agent_conversation_operation WHERE operation_id=?",String.class,id)),()->{db.update("UPDATE agent_conversation_operation SET status='UNKNOWN',updated_at=? WHERE operation_id=? AND status='IN_FLIGHT'",store.now(),id);return null;});}
+    private void unknown(ToolCatalog.Invocation invocation,String id){governance.tenant(ApiAccess.tenant((String)db.queryForObject("SELECT client_id FROM agent_conversation_operation WHERE operation_id=?",String.class,id)),()->{db.update("UPDATE agent_conversation_operation SET status='UNKNOWN',updated_at=? WHERE operation_id=? AND status='IN_FLIGHT'",store.now(),id);return null;});}
     @jakarta.annotation.PreDestroy public void close(){http.close();}
 }

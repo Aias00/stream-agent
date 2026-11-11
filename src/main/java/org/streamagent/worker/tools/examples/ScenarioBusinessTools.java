@@ -1,4 +1,6 @@
 package org.streamagent.worker.tools.examples;
+import org.streamagent.domain.tools.ToolFailure;
+import org.streamagent.domain.tools.ResultValidator;
 
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;

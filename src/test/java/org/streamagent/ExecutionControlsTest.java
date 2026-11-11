@@ -8,7 +8,7 @@ import org.streamagent.worker.model.ModelBudget;
 import org.streamagent.domain.model.ModelSettings;
 import org.streamagent.domain.model.Models;
 import org.streamagent.worker.tools.ToolEngine;
-import org.streamagent.worker.tools.ToolFailure;
+import org.streamagent.domain.tools.ToolFailure;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;

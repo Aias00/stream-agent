@@ -1,4 +1,5 @@
 package org.streamagent;
+import org.streamagent.domain.tools.ToolFailure;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.*;

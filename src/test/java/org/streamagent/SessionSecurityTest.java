@@ -6,7 +6,7 @@ import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jwt.*;
 import org.junit.jupiter.api.Test;
 import org.streamagent.domain.security.SessionSecurity;
-import org.streamagent.worker.tools.ResultValidator;
+import org.streamagent.domain.tools.ResultValidator;
 import org.streamagent.infrastructure.persistence.DurableStore;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;

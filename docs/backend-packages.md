@@ -51,6 +51,8 @@ src/main/java/
 
 模型消息与接口同时用于上下文准备和 Worker 执行，因此 `Models` 放在 `domain.model`；实际供应商实现和流水线属于 `worker.model`。OIDC 与工具调用共用的有界 HTTP 实现放在 `infrastructure.http`，避免登录业务依赖 Worker。工具历史既由 Worker 写入，也由 Gateway 查询，因此 `ToolLedger` 属于持久化基础设施；不确定写入结果的 `UncertainOutcome` 类型随账本维护，执行器与错误分类保持使用同一类型。
 
+`domain.tools.ToolCatalog` 提供共享工具元数据、调用上下文和资源授权契约；`ArgumentsValidator`、`ResultValidator` 与 `ToolFailure` 同属共享工具业务。Worker 的 `ToolRegistry` 实现目录并持有执行适配器，管理目录和业务连接不直接依赖 Worker。`infrastructure.persistence.DatabaseWork` 提供数据库工作准入接口，Gateway 的 `DatabaseTasks` 保留有界执行、HTTP 拒绝响应和指标。路由建议依赖该共享接口。`RoutedIncidentMaintenance` 位于 `domain.access`，继续仅在 Gateway / all 调度事件收集与路由推进，不改变执行角色。
+
 模型连接继续由 Worker 持有。`domain.model.ModelSettings` 保存部署默认及命名路由的 `protocol` / `providerProfile` 和全局流预算；`ExecutionSelection` 只冻结路由别名、模型名称及执行配置。`worker.model.ChatHttpTransport` 统一管理 HTTP、原始 SSE 帧与累计字节/事件预算、首响应/空闲超时和取消；`ChatProtocol` 只转换请求和事件，不创建第二套订阅或重试生命周期。默认 Chat Completions 保留直接适配，connect 用于其他明确选择的文本协议和 DeepSeek profile，不能绕过工具授权、Worker 期限或最终结果校验。ASR/TTS 仍走原兼容媒体接口。配置与限制见[模型绑定与执行配置](application-api.md#模型绑定与执行配置)。
 
 `domain.execution.LifecycleProcessor` 提供四类扩展，`ProcessorPlan` 保存有序的类型 / ID / 版本 / 配置，`ExecutionProcessors` 校验部署白名单并建立执行 scope。`ContextContributor` 在 `domain.context.ContextService` 接入；`ModelWrapper` 在 `worker.tools.AgentTools` 包装每次模型流；`ToolPolicy` 在 `ToolEngine` 的调用和缓存检查中接入；`ResultAcceptance` 在 `RunWorker` 完成事务前执行。工具和结果扩展只增加限制，不能替代原授权、账本或 Schema 校验。

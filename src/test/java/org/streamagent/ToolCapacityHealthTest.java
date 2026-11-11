@@ -6,7 +6,7 @@ import org.springframework.boot.actuate.health.Status;
 import org.streamagent.bootstrap.deployment.ToolCapacityHealth;
 import org.streamagent.domain.tools.ToolSettings;
 import org.streamagent.worker.tools.ToolConcurrency;
-import org.streamagent.worker.tools.ToolFailure;
+import org.streamagent.domain.tools.ToolFailure;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 

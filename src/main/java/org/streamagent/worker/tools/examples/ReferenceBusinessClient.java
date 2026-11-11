@@ -3,7 +3,7 @@ package org.streamagent.worker.tools.examples;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.streamagent.infrastructure.http.BoundedHttp;
-import org.streamagent.worker.tools.ToolFailure;
+import org.streamagent.domain.tools.ToolFailure;
 import org.streamagent.worker.tools.ToolRegistry;
 import java.net.URI;
 import java.net.http.*;

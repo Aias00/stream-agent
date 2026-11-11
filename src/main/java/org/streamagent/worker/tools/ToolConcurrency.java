@@ -1,4 +1,5 @@
 package org.streamagent.worker.tools;
+import org.streamagent.domain.tools.ToolFailure;
 import org.streamagent.domain.tools.ToolTimeouts;
 
 import org.springframework.jdbc.core.JdbcTemplate;

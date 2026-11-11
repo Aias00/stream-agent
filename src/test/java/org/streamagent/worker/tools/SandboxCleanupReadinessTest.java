@@ -1,4 +1,5 @@
 package org.streamagent.worker.tools;
+import org.streamagent.domain.tools.ToolFailure;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
