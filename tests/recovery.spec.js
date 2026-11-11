@@ -38,12 +38,12 @@ test('IndexedDB outbox, lost ACK, browser reload and server hard restart',async 
     });
   });
   await page.goto(origin); await expect(page.locator('#status')).toContainText('已连接');
-  await page.locator('#text').fill('刷新后保留的第一轮');await page.locator('#chat button').click();
+  await page.locator('#text').fill('刷新后保留的第一轮');await page.locator('#send').click();
   await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');await expect(page.locator('#pending')).toContainText('本地未确认命令 0');
   await page.reload();await expect(page.locator('#status')).toContainText('已连接');await expect(page.locator('#log')).toContainText('刷新后保留的第一轮');
   expect(await page.locator('[data-run-id]').count()).toBe(1);
   dropAck = true;
-  await page.locator('#text').fill('ACK丢失然后强杀');await page.locator('#chat button').click();
+  await page.locator('#text').fill('ACK丢失然后强杀');await page.locator('#send').click();
   await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','RUNNING');await expect(page.locator('#pending')).toContainText('本地未确认命令 1');
   await stop();await start();
   await expect(page.locator('#pending')).toContainText('本地未确认命令 0',{timeout:15000});
@@ -51,7 +51,7 @@ test('IndexedDB outbox, lost ACK, browser reload and server hard restart',async 
   await page.getByRole('button',{name:'重新执行（新任务）'}).click();
   await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');expect(await page.locator('[data-run-id]').count()).toBe(3);
   await stop();await expect(page.locator('#status')).toContainText('中断');
-  await page.locator('#text').fill('服务离线时写入本地发件箱');await page.locator('#chat button').click();
+  await page.locator('#text').fill('服务离线时写入本地发件箱');await page.locator('#send').click();
   await expect(page.locator('#pending')).toContainText('本地未确认命令 1');
   await start();await page.reload();
   await expect(page.locator('#status')).toContainText('已连接',{timeout:15000});
@@ -80,7 +80,7 @@ test('heartbeat detects an open but silent connection and replays text without d
   await page.goto(origin);await expect(page.locator('#status')).toContainText('已连接');
   await expect.poll(() => pongs).toBeGreaterThan(0);
   blackhole = true;
-  await page.locator('#text').fill('半开连接后补回的文字');await page.locator('#chat button').click();
+  await page.locator('#text').fill('半开连接后补回的文字');await page.locator('#send').click();
   await expect.poll(() => connections,{timeout:10000}).toBeGreaterThan(1);
   await expect(page.locator('#pending')).toContainText('本地未确认命令 0');
   await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');

@@ -1,0 +1,9 @@
+OpenSuperAgent
+Copyright 2026 OpenSuperAgent contributors.
+
+TaskInteractionPanel.tsx adapts the task detail composer interaction from
+web/src/components/Details.tsx in thefullgc/opensuperagent, commit
+9041cc33fab529ec16a6970ee4c4b4f7fceafb43 (Apache License 2.0).
+Changes: host-provided actions, business-authorized callbacks, durable operation
+keys, explicit answer/recovery modes, no implicit terminal-task recreation.
+Source: https://github.com/thefullgc/opensuperagent/blob/9041cc33fab529ec16a6970ee4c4b4f7fceafb43/web/src/components/Details.tsx

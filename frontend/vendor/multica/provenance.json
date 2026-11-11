@@ -1,0 +1,55 @@
+{
+  "repository": "https://github.com/multica-ai/multica",
+  "commit": "015183fba82691a1e1cff73567b74c8ffcf6d517",
+  "files": [
+    "packages/ui/components/ui/data-table.tsx",
+    "packages/ui/components/ui/table.tsx",
+    "packages/ui/lib/data-table.ts",
+    "packages/ui/lib/utils.ts",
+    "packages/ui/styles/tokens.css",
+    "docs/assets/logo-light.svg",
+    "LICENSE",
+    "NOTICE",
+    "packages/views/issues/components/task-status-icon.tsx"
+  ],
+  "modifications": "Relative imports in table components; token root selectors scoped to .admin-workspace and .multica-table; task-status-icon imports lucide-react and accepts string status. Host adapter separate.",
+  "usage": "Private internal workspace; retain Multica name, logo, LICENSE and NOTICE.",
+  "sha256": {
+    "packages/ui/components/ui/data-table.tsx": {
+      "upstream": "de35fcc1e57d63ff0b21dd75e3b41bcdae33c5a9afef5ed789601a76acae342e",
+      "vendored": "427dbb5e20c39a21467f1f3dbd8985bdf9526c61a97b6e28a4f6f4e867043b7b"
+    },
+    "packages/ui/components/ui/table.tsx": {
+      "upstream": "79815c0a438d8a2c3f08c27114325692a506e0496f3f03f0241d7ecddfa59e74",
+      "vendored": "04cf80f6e5f9877d33d8629385477ca4136e71ddd1e9533aa8968d9daf28b822"
+    },
+    "packages/ui/lib/data-table.ts": {
+      "upstream": "e0569c6f39323f798db35f63ac1503bd668f2d0d7a395de97700f873ed0ac6fc",
+      "vendored": "e0569c6f39323f798db35f63ac1503bd668f2d0d7a395de97700f873ed0ac6fc"
+    },
+    "packages/ui/lib/utils.ts": {
+      "upstream": "72fd459207eb0d29448cac11329ad74b08d96ccff3c4ecae219c2ff61e796aae",
+      "vendored": "72fd459207eb0d29448cac11329ad74b08d96ccff3c4ecae219c2ff61e796aae"
+    },
+    "packages/ui/styles/tokens.css": {
+      "upstream": "c7dd78a4561e082f5af100086237db87ec81de4c59c1ab2888ea35f06c91391c",
+      "vendored": "e700a4e0dfc131bc494f2f81c4d150664402e7a8ac2d69dced85877e6e01b663"
+    },
+    "docs/assets/logo-light.svg": {
+      "upstream": "d9666c28d2d6757b245515cb0aa33eb8bb080a7cf358b20325083e6d446d7997",
+      "vendored": "d9666c28d2d6757b245515cb0aa33eb8bb080a7cf358b20325083e6d446d7997"
+    },
+    "LICENSE": {
+      "upstream": "ec78c4feacec52c7dad8ed5ffdd79033fc8c58e320a3c5ebe9a00286cab37f63",
+      "vendored": "ec78c4feacec52c7dad8ed5ffdd79033fc8c58e320a3c5ebe9a00286cab37f63"
+    },
+    "NOTICE": {
+      "upstream": "ae1d27215675c4305be1b51a31a913b936a56c2d2266c234ca140596b9a04eab",
+      "vendored": "ae1d27215675c4305be1b51a31a913b936a56c2d2266c234ca140596b9a04eab"
+    },
+    "packages/views/issues/components/task-status-icon.tsx": {
+      "upstream": "161718b9cbdbffe89a150c700ae8dd83ca24a885a2829b894f3f730f092a9271",
+      "vendored": "ecc6f441b2cf1d279e4de6cb6d4fa62977843fe43d516261ffd4e41a92a166f5"
+    }
+  }
+}

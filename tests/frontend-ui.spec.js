@@ -25,7 +25,7 @@ const markdown=[
 ].join('\n');
 
 async function unusedPort(){const socket=net.createServer();await new Promise(resolve=>socket.listen(0,'127.0.0.1',resolve));const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));return port;}
-async function submit(page,text){await page.locator('#text').fill(text);await page.locator('#chat button').click();}
+async function submit(page,text){await page.locator('#text').fill(text);await page.locator('#send').click();}
 async function completed(page){await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');}
 
 test.beforeAll(async()=>{
@@ -42,7 +42,7 @@ test.beforeAll(async()=>{
   await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));
   const directory=mkdtempSync(join(tmpdir(),'stream-agent-ui-')),port=await unusedPort();origin=`http://127.0.0.1:${port}`;
   const fd=openSync(join(directory,'server.log'),'a');
-  server=spawn(java,['-jar',(process.env.AGENT_TEST_JAR || 'target/stream-agent-0.1.0-SNAPSHOT.jar'),`--server.port=${port}`,'--agent.grpc.port=0','--agent.models.mode=compatible',`--agent.models.base-url=http://127.0.0.1:${upstream.address().port}/v1`,'--agent.models.chat-model=fixture','--agent.models.tts-enabled=false','--agent.kafka.enabled=false',`--spring.datasource.url=jdbc:h2:file:${join(directory,'database')};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`],{stdio:['ignore',fd,fd]});closeSync(fd);
+  server=spawn(java,['-jar',(process.env.AGENT_TEST_JAR || 'target/stream-agent-0.1.0-SNAPSHOT.jar'),`--server.port=${port}`,'--agent.grpc.port=0','--agent.models.mode=compatible',`--agent.models.base-url=http://127.0.0.1:${upstream.address().port}/v1`,'--agent.models.chat-model=fixture','--agent.worker.model-turn-retries=0','--agent.models.tts-enabled=false','--agent.kafka.enabled=false',`--spring.datasource.url=jdbc:h2:file:${join(directory,'database')};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`],{stdio:['ignore',fd,fd]});closeSync(fd);
   await expect.poll(async()=>{try{return(await fetch(origin+'/api/config')).status;}catch{return 0;}},{timeout:25000}).toBe(200);
 });
 test.afterAll(async()=>{if(server && server.exitCode===null){const exited=once(server,'exit');server.kill('SIGTERM');await exited;}if(upstream){upstream.closeAllConnections();await new Promise(resolve=>upstream.close(resolve));}});
@@ -54,6 +54,7 @@ test('assistant messages render Markdown while raw HTML and script links stay in
   await expect(answer.getByRole('heading',{name:'安全的 Markdown'})).toBeVisible();
   await expect(answer.locator('strong')).toHaveText('加粗内容');
   await expect(answer.locator('pre')).toContainText('const message = "stream-agent";');
+  await expect(answer.getByRole('button',{name:'复制代码',exact:true})).toBeVisible();
   await expect(answer.getByRole('link',{name:'文档链接'})).toHaveAttribute('href','https://example.com/docs');
   await expect(answer.locator('script,iframe,[onerror],a[href^="javascript:"]')).toHaveCount(0);
   expect(await page.evaluate(()=>window.__markdownExecuted)).toBeUndefined();
@@ -82,7 +83,7 @@ test('a narrow viewport keeps long code inside the conversation and leaves the c
   await submit(page,'小屏检查');await completed(page);
   await expect(page.locator('[data-run-id] pre')).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
-  await expect(page.locator('#text')).toBeVisible();await expect(page.locator('#chat button')).toBeEnabled();
+  await expect(page.locator('#text')).toBeVisible();await expect(page.locator('#send')).toBeEnabled();
   const bounds=await page.locator('#text').boundingBox();expect(bounds.x).toBeGreaterThanOrEqual(0);expect(bounds.x+bounds.width).toBeLessThanOrEqual(391);
   await submit(page,'小屏第二次提交');await completed(page);await expect(page.locator('[data-run-id]')).toHaveCount(2);
 });
@@ -95,7 +96,7 @@ for(const viewport of [{width:1280,height:800},{width:1280,height:500},{width:39
       await submit(page,`任务历史 ${i}`);await expect(page.locator('[data-run-id]')).toHaveCount(i+1);await completed(page);
     }
     const layout=await page.evaluate(()=>{
-      const workspace=document.querySelector('.workspace'),main=document.querySelector('.main-workspace'),log=document.querySelector('#log'),input=document.querySelector('#text');
+      const workspace=document.querySelector('.conversation-page'),main=document.querySelector('.main-workspace'),log=document.querySelector('#log'),input=document.querySelector('#text');
       return {height:innerHeight,mainHeight:main.getBoundingClientRect().height,inputTop:input.getBoundingClientRect().top,inputBottom:input.getBoundingClientRect().bottom,workspaceScroll:workspace.scrollTop,logHeight:log.clientHeight,logContent:log.scrollHeight,pageHeight:document.documentElement.scrollHeight};
     });
     expect(layout.mainHeight).toBeLessThanOrEqual(layout.height+1);
@@ -106,6 +107,7 @@ for(const viewport of [{width:1280,height:800},{width:1280,height:500},{width:39
     await page.locator('#log').evaluate(log=>{log.scrollTop=0;});
     await page.locator('#log').hover();await page.mouse.wheel(0,500);
     await expect.poll(()=>page.locator('#log').evaluate(log=>log.scrollTop)).toBeGreaterThan(0);
+    await expect(page.getByRole('button',{name:'回到最新消息'})).toBeVisible();await page.getByRole('button',{name:'回到最新消息'}).click();await expect.poll(()=>page.locator('#log').evaluate(log=>log.scrollHeight-log.clientHeight-log.scrollTop)).toBeLessThan(15);
     const bounds=await page.locator('#text').boundingBox();expect(bounds.y+bounds.height).toBeLessThanOrEqual(viewport.height);
     if(viewport.width>=760){
       await page.getByRole('button',{name:'切换任务概览',exact:true}).click();
@@ -160,4 +162,55 @@ test('a forbidden insight section degrades locally while text execution stays co
   await expect(page.locator('[data-run-id]')).toHaveCount(2);
   await expect(page.locator('#pending')).toContainText('本地未确认命令 0');
   expect(connections).toBe(connected);
+});
+
+
+test('assistant-ui composer keeps multiline drafts and submits Enter exactly once',async({page})=>{
+  await page.goto(origin);await expect(page.locator('#status')).toContainText('已连接');
+  const input=page.locator('#text');await input.fill('第一行');await input.press('Shift+Enter');await input.pressSequentially('第二行');
+  await expect(input).toHaveValue('第一行\n第二行');await expect(page.locator('[data-run-id]')).toHaveCount(0);
+  await input.press('Enter');await completed(page);await expect(page.locator('[data-run-id]')).toHaveCount(1);await expect(input).toHaveValue('');
+});
+
+test('Doubao-style page renders conversation controls on desktop and mobile',async({page})=>{
+ await page.goto(origin);await expect(page.locator('#status')).toContainText('已连接');
+ await expect(page.locator('#send')).toHaveClass(/rt-Button/);
+ await expect(page.locator('.radix-themes[data-is-root-theme="true"]')).toHaveAttribute('data-gray-color','slate');
+ await expect(page.locator('.conversation-page')).toBeVisible();
+ await expect(page.locator('.radix-themes[data-is-root-theme="true"]')).toHaveClass(/light/);
+ await submit(page,'界面主题检查');await completed(page);
+ await expect(page.locator('#send')).toHaveAttribute('data-ui-intent','primary');
+ const nav=page.getByRole('link',{name:'工作台',exact:true});await expect(nav).toHaveAttribute('data-ui-intent','ghost');expect(await nav.evaluate(e=>getComputedStyle(e).color)).toBe(await page.locator('#new-conversation').evaluate(e=>getComputedStyle(e).color));
+ const copy=page.getByRole('button',{name:'复制回复',exact:true}),download=page.getByRole('button',{name:'下载回复 Markdown',exact:true});
+ await expect(copy).toHaveAttribute('data-ui-intent','ghost');await expect(download).toHaveAttribute('data-ui-intent','ghost');
+ expect(await copy.evaluate(e=>getComputedStyle(e).color)).toBe(await download.evaluate(e=>getComputedStyle(e).color));
+ expect(await copy.evaluate(e=>getComputedStyle(e).borderRadius)).toBe(await download.evaluate(e=>getComputedStyle(e).borderRadius));
+ await page.context().grantPermissions(['clipboard-read','clipboard-write']);await copy.click();await expect(copy).toContainText('已复制');expect(await page.evaluate(()=>navigator.clipboard.readText())).toContain('重试后的完整回复');
+ await page.screenshot({path:'/tmp/stream-agent-radix-conversation-desktop.png',fullPage:true});
+ await expect(page.getByRole('button',{name:'打开导航'})).toBeHidden();
+ await page.getByRole('button',{name:'收起导航',exact:true}).click();await expect(page.locator('.conversation-page')).toHaveAttribute('data-sidebar-collapsed','true');await expect(page.locator('#workspace-navigation')).toBeHidden();
+ await page.getByRole('button',{name:'展开导航',exact:true}).click();await expect(page.locator('#workspace-navigation')).toBeVisible();
+ expect(await page.locator('#chat .composer-utilities button').evaluateAll(xs=>xs.every(x=>x.type==='button'))).toBe(true);
+ await page.setViewportSize({width:390,height:844});
+ await expect.poll(async()=>Math.round((await page.locator('#workspace-navigation').boundingBox()).x+(await page.locator('#workspace-navigation').boundingBox()).width)).toBeLessThanOrEqual(0);
+ await page.getByRole('button',{name:'打开导航'}).click();
+ await expect(page.locator('#workspace-navigation')).toHaveAttribute('aria-modal','true');
+ await page.getByRole('button',{name:'关闭侧栏'}).click();
+ await expect(page.locator('#workspace-navigation')).toHaveAttribute('inert','');
+ await expect.poll(async()=>Math.round((await page.locator('#workspace-navigation').boundingBox()).x+(await page.locator('#workspace-navigation').boundingBox()).width)).toBeLessThanOrEqual(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ const sendBounds=await page.locator('#send').boundingBox(),composerBounds=await page.locator('#chat').boundingBox();
+ expect(sendBounds.x+sendBounds.width).toBeGreaterThan(composerBounds.x+composerBounds.width-40);
+ await page.screenshot({path:'/tmp/stream-agent-radix-conversation-mobile.png',fullPage:true});
+});
+
+
+test('routing flow reads persistent selected route and completion without leaking endpoints',async({page})=>{
+ await page.goto(origin);await expect(page.locator('#status')).toContainText('已连接');
+ await submit(page,'路由证据检查');await completed(page);
+ const flow=page.locator('.routing-flow').last();await flow.locator('summary').click();
+ await expect(flow.locator('[data-state=COMPLETED]')).toHaveCount(1);
+ await expect(flow).toContainText('fixture');await expect(flow).toContainText('default');
+ await expect(flow).not.toContainText('127.0.0.1');await expect(flow).toContainText('上游网关内部的供应商分派尚未回传');
+ await page.screenshot({path:'/tmp/stream-agent-routing-completed.png',fullPage:true});
 });

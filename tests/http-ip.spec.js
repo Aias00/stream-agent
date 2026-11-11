@@ -24,7 +24,7 @@ test.afterAll(async()=>{
   if(server && server.exitCode===null){const exited=once(server,'exit');server.kill('SIGKILL');await exited;}
 });
 
-async function submit(page,text){await page.locator('#text').fill(text);await page.locator('#chat button').click();}
+async function submit(page,text){await page.locator('#text').fill(text);await page.locator('#send').click();}
 
 test('non-secure HTTP preserves text, durable state and refresh recovery without Web Locks or randomUUID',async()=>{
   const context=await browser.newContext();

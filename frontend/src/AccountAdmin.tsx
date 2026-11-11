@@ -1,3 +1,4 @@
+import {UiButton,UiInput} from "./ui";
 import { useEffect, useState, type FormEvent } from "react";
 import { adminError, tenantPath, type AccountPage, type AdminApi, type Organization, type OrganizationRole, type UserAccount } from "./admin-api";
 import { useResource } from "./admin-resource";
@@ -12,17 +13,17 @@ export function AccountAdmin({ api, tenant, enabled, oidcConfigured, loginEnable
   const [selected, setSelected] = useState<UserAccount | null>(null), [version, setVersion] = useState(0), [notice, setNotice] = useState("");
   const failure = accounts.error || organization.error || roles.error;
   function reload() { accounts.reload();organization.reload();roles.reload();setSelected(null);setNotice("");setVersion(value => value + 1); }
-  if (failure) return <section className="admin-card"><p role="alert">{adminError(failure)}</p><button className="admin-button secondary" onClick={reload}>重新加载账号</button></section>;
+  if (failure) return <section className="admin-card"><p role="alert">{adminError(failure)}</p><UiButton className="admin-button secondary" onClick={reload}>重新加载账号</UiButton></section>;
   if (accounts.busy || organization.busy || roles.busy) return <p role="status">正在加载登录账号…</p>;
   if (!organization.data?.revision) return <p className="admin-muted">请先在组织与角色页面保存该组织。</p>;
   return <section className="admin-card">
     <div className="admin-card-heading"><h2>登录账号</h2></div>
     {enabled&&loginEnabled&&organization.data.managed&&organization.data.enabled&&<InviteAccount api={api} root={root} done={reload}/>}
     {!organization.data.managed && <p className="admin-footnote">该组织尚未启用成员校验；账号创建后，需在组织页面启用成员校验才能登录。</p>}
-    <div className="admin-row-actions"><button className="admin-button secondary" onClick={() => { setSelected(null);setVersion(value => value + 1); }}>新建登录账号</button><button className="admin-button secondary" onClick={reload}>重新加载账号</button></div>
-    <div className="admin-tenant-chips">{accounts.data?.items.map(account => <button className="admin-tenant-chip" key={account.userId} onClick={() => { setSelected(account);setVersion(value => value + 1); }}><span>{account.displayName} · {account.loginName}</span><small>{account.enabled ? account.hasPassword ? "密码已设置" : "未设置密码" : "账号已停用"}</small></button>)}</div>
+    <div className="admin-row-actions"><UiButton className="admin-button secondary" onClick={() => { setSelected(null);setVersion(value => value + 1); }}>新建登录账号</UiButton><UiButton className="admin-button secondary" onClick={reload}>重新加载账号</UiButton></div>
+    <div className="admin-tenant-chips">{accounts.data?.items.map(account => <UiButton className="admin-tenant-chip" key={account.userId} onClick={() => { setSelected(account);setVersion(value => value + 1); }}><span>{account.displayName} · {account.loginName}</span><small>{account.enabled ? account.hasPassword ? "密码已设置" : "未设置密码" : "账号已停用"}</small></UiButton>)}</div>
     {!accounts.data?.items.length && <p className="admin-muted">该租户尚无登录账号。</p>}
-    <div className="admin-pager"><button className="admin-button secondary" disabled={!history.length} onClick={() => { setAfter(history[history.length - 1]);setHistory(history.slice(0,-1)); }}>上一页账号</button><button className="admin-button secondary" disabled={!accounts.data?.hasMore} onClick={() => { setHistory([...history,after]);setAfter(accounts.data!.nextCursor); }}>下一页账号</button></div>
+    <div className="admin-pager"><UiButton className="admin-button secondary" disabled={!history.length} onClick={() => { setAfter(history[history.length - 1]);setHistory(history.slice(0,-1)); }}>上一页账号</UiButton><UiButton className="admin-button secondary" disabled={!accounts.data?.hasMore} onClick={() => { setHistory([...history,after]);setAfter(accounts.data!.nextCursor); }}>下一页账号</UiButton></div>
     <AccountEditor key={version} api={api} root={root} initial={selected} roles={roles.data?.items || []} enabled={enabled} onSaved={(account, message) => { setSelected(account);setNotice(message);accounts.reload(); }} />
     {selected && oidcConfigured && <OidcBindingEditor key={`${selected.userId}:${selected.revision}`} api={api} root={root} account={selected} enabled={enabled} onSaved={revision => { setSelected({...selected,revision});if(accounts.data)accounts.setData({...accounts.data,items:accounts.data.items.map(item=>item.userId===selected.userId?{...item,revision}:item)});setNotice("企业身份绑定已保存，旧登录已撤销。"); }} />}
     {notice && <p role="status">{notice}</p>}
@@ -46,12 +47,12 @@ function OidcBindingEditor({ api, root, account, enabled, onSaved }: { api: Admi
     {resource.data && <>
       <p className="admin-footnote">身份源：{resource.data.issuer}；客户端：{resource.data.clientId}</p>
       <fieldset className="admin-field-grid" disabled={!enabled || busy}><legend className="admin-sr-only">企业身份</legend>
-        <label className="admin-field"><span>企业身份 subject</span><input name="oidcSubject" maxLength={255} autoComplete="off" value={draft??resource.data.subject} onChange={e=>setDraft(e.target.value)} /></label>
+        <label className="admin-field"><span>企业身份 subject</span><UiInput name="oidcSubject" maxLength={255} autoComplete="off" value={draft??resource.data.subject} onChange={e=>setDraft(e.target.value)} /></label>
       </fieldset>
       <p className="admin-footnote">填写身份源签发的精确 sub，区分大小写，不按邮箱自动关联。留空可解除绑定。保存会撤销该账号全部旧登录并取消活动任务。</p>
-      <button id="admin-oidc-binding-save" className="admin-button secondary" disabled={!enabled || busy}>保存企业身份绑定并撤销旧登录</button>
+      <UiButton id="admin-oidc-binding-save" className="admin-button secondary" disabled={!enabled || busy}>保存企业身份绑定并撤销旧登录</UiButton>
     </>}
-    <button type="button" className="admin-button secondary" disabled={busy} onClick={()=>{setDraft(null);setError("");resource.reload();}}>重新加载身份绑定</button>
+    <UiButton type="button" className="admin-button secondary" disabled={busy} onClick={()=>{setDraft(null);setError("");resource.reload();}}>重新加载身份绑定</UiButton>
     {(error!=="" || resource.error!=null) && <p role="alert">{error || adminError(resource.error)}</p>}
   </form>;
 }
@@ -84,23 +85,23 @@ function AccountEditor({ api, root, initial, roles, enabled, onSaved }: { api: A
       {account && <p className="admin-footnote">用户 ID：<span className="admin-account-user-id">{account.userId}</span>。角色与 Agent 授权请在组织成员页面调整。</p>}
       <fieldset className="admin-field-grid" disabled={!enabled || busy}>
         <legend className="admin-sr-only">账号信息</legend>
-        {!account && <label className="admin-field"><span>登录名</span><input name="accountLoginName" required pattern="[A-Za-z0-9_.@-]{3,128}" maxLength={128} autoComplete="off" value={name} onChange={e => setName(e.target.value)} /></label>}
-        <label className="admin-field"><span>账号显示名称</span><input name="accountDisplayName" required maxLength={128} value={displayName} onChange={e => setDisplayName(e.target.value)} /></label>
-        {account && <label><input name="accountEnabled" type="checkbox" checked={active} onChange={e => setActive(e.target.checked)} />允许账号登录</label>}
+        {!account && <label className="admin-field"><span>登录名</span><UiInput name="accountLoginName" required pattern="[A-Za-z0-9_.@-]{3,128}" maxLength={128} autoComplete="off" value={name} onChange={e => setName(e.target.value)} /></label>}
+        <label className="admin-field"><span>账号显示名称</span><UiInput name="accountDisplayName" required maxLength={128} value={displayName} onChange={e => setDisplayName(e.target.value)} /></label>
+        {account && <label><UiInput name="accountEnabled" type="checkbox" checked={active} onChange={e => setActive(e.target.checked)} />允许账号登录</label>}
       </fieldset>
       {!account && <>
-        <fieldset disabled={!enabled || busy}><legend>初始成员角色</legend><div className="admin-field-grid">{roles.map(role => <label key={role.id}><input type="checkbox" aria-label={`账号角色 ${role.id}`} checked={roleIds.includes(role.id)} onChange={e => setRoleIds(e.target.checked ? [...roleIds,role.id] : roleIds.filter(id => id !== role.id))} />{role.name}{!role.enabled && "（已停用）"}</label>)}</div></fieldset>
+        <fieldset disabled={!enabled || busy}><legend>初始成员角色</legend><div className="admin-field-grid">{roles.map(role => <label key={role.id}><UiInput type="checkbox" aria-label={`账号角色 ${role.id}`} checked={roleIds.includes(role.id)} onChange={e => setRoleIds(e.target.checked ? [...roleIds,role.id] : roleIds.filter(id => id !== role.id))} />{role.name}{!role.enabled && "（已停用）"}</label>)}</div></fieldset>
         <PasswordFields password={password} confirm={confirm} setPassword={setPassword} setConfirm={setConfirm} disabled={!enabled || busy} required={false} />
         <p className="admin-footnote">登录名在租户内不区分大小写。初始密码可暂不设置；设置后用户首次登录须改密。密码不会再次显示。</p>
       </>}
       {account && <p className="admin-footnote">停用或重新启用账号都会撤销其旧登录，并取消相关活动任务。成员停用和角色限制仍然生效。</p>}
-      <button id="admin-account-save" className="admin-button primary" disabled={!enabled || busy}>{account ? "保存账号" : "创建账号"}</button>
+      <UiButton id="admin-account-save" className="admin-button primary" disabled={!enabled || busy}>{account ? "保存账号" : "创建账号"}</UiButton>
     </form>
     {account && <form onSubmit={e => save(e,true)}>
       <h3>重置密码</h3>
       <PasswordFields password={password} confirm={confirm} setPassword={setPassword} setConfirm={setConfirm} disabled={!enabled || busy} required />
       <p className="admin-footnote">重置将撤销该用户全部登录并取消相关活动任务；用户下次登录须修改密码。</p>
-      <button id="admin-account-reset" className="admin-button secondary" disabled={!enabled || busy}>重置密码并撤销旧登录</button>
+      <UiButton id="admin-account-reset" className="admin-button secondary" disabled={!enabled || busy}>重置密码并撤销旧登录</UiButton>
     </form>}
     {error && <p role="alert">{error}</p>}
   </div>;
@@ -108,7 +109,7 @@ function AccountEditor({ api, root, initial, roles, enabled, onSaved }: { api: A
 
 function PasswordFields({ password, confirm, setPassword, setConfirm, disabled, required }: { password: string; confirm: string; setPassword: (value: string) => void; setConfirm: (value: string) => void; disabled: boolean; required: boolean }) {
   return <fieldset className="admin-field-grid" disabled={disabled}><legend>密码（10–128 个字符）</legend>
-    <label className="admin-field"><span>设置密码</span><input name="accountPassword" type="password" required={required} autoComplete="new-password" maxLength={256} value={password} onChange={e => setPassword(e.target.value)} /></label>
-    <label className="admin-field"><span>确认设置密码</span><input name="accountPasswordConfirm" type="password" required={required} autoComplete="new-password" maxLength={256} value={confirm} onChange={e => setConfirm(e.target.value)} /></label>
+    <label className="admin-field"><span>设置密码</span><UiInput name="accountPassword" type="password" required={required} autoComplete="new-password" maxLength={256} value={password} onChange={e => setPassword(e.target.value)} /></label>
+    <label className="admin-field"><span>确认设置密码</span><UiInput name="accountPasswordConfirm" type="password" required={required} autoComplete="new-password" maxLength={256} value={confirm} onChange={e => setConfirm(e.target.value)} /></label>
   </fieldset>;
 }

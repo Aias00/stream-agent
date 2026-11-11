@@ -1,3 +1,4 @@
+import {UiButton,UiTextarea} from "./ui";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {AdminApiError,adminError,type AdminApi} from "./admin-api";
 import {TrialLiveProgress} from "./ExecutionProgress";
@@ -54,11 +55,11 @@ function TrialInteraction({api,base,credential,task,node,canRespond,onTask}:{api
   }
   return <section aria-label={`人工输入 ${node.id}`}>
     <p>{node.status==="AWAITING_INPUT"?"等待人工输入":"人工输入记录"}{node.interaction_expires_at?` · 截止 ${new Date(node.interaction_expires_at).toLocaleString()}`:""}</p>
-    <button className="admin-button secondary" disabled={reading||busy} onClick={()=>void refresh()}>{interaction?"刷新人工输入":`查看人工输入 ${node.id}`}</button>
+    <UiButton className="admin-button secondary" disabled={reading||busy} onClick={()=>void refresh()}>{interaction?"刷新人工输入":`查看人工输入 ${node.id}`}</UiButton>
     {interaction&&<><h4>{interaction.title}</h4><p>交互状态：{interaction.state} · revision {interaction.revision}</p><details><summary>人工输入请求</summary><pre>{format(interaction.request)}</pre></details><details><summary>人工回答 Schema</summary><pre>{format(interaction.response_schema)}</pre></details>
       {interaction.response!==undefined&&<details><summary>已确认的人工回答</summary><pre>{format(interaction.response)}</pre></details>}
       {!canRespond&&<p className="admin-footnote">所选应用或凭证没有 tasks:respond，只能查看交互。</p>}
-      <form onSubmit={respond}><label className="admin-field"><span>人工回答 JSON · {node.id}</span><textarea aria-label={`人工回答 JSON · ${node.id}`} rows={6} value={answer} maxLength={16000} disabled={!canRespond||busy||uncertain||conflict||terminal(task)||interaction.state!=="PENDING"} onChange={event=>setAnswer(event.target.value)}/></label><button className="admin-button" disabled={!canRespond||busy||!uncertain&&(conflict||terminal(task)||interaction.state!=="PENDING")}>{busy?"正在提交回答…":uncertain?"重试原人工回答":"提交人工回答"}</button></form>
+      <form onSubmit={respond}><label className="admin-field"><span>人工回答 JSON · {node.id}</span><UiTextarea aria-label={`人工回答 JSON · ${node.id}`} rows={6} value={answer} maxLength={16000} disabled={!canRespond||busy||uncertain||conflict||terminal(task)||interaction.state!=="PENDING"} onChange={event=>setAnswer(event.target.value)}/></label><UiButton className="admin-button" disabled={!canRespond||busy||!uncertain&&(conflict||terminal(task)||interaction.state!=="PENDING")}>{busy?"正在提交回答…":uncertain?"重试原人工回答":"提交人工回答"}</UiButton></form>
       <p className="admin-footnote">以当前应用权限提交此回答。最终用户身份与业务审批权限须由接入方验证；回答不会直接执行外部业务写入。</p>
     </>}
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
@@ -91,7 +92,7 @@ export function ExecutionPlayground({api,client}:{api:AdminApi;client:Client}){
     <p className="admin-footnote">试运行会真实调用模型和已授权工具，计入应用请求、任务与 Token 配额。点击“提交试运行”后才执行；无需输入原始 API Key，也不会自动签发凭证。切换应用、凭证或能力不会取消已受理任务，可通过近期试运行找回。</p>
     {!client.enabled&&<p role="status">当前应用已停用。</p>}
     <label className="admin-field"><span>试运行凭证 Key ID</span><select aria-label="试运行凭证 Key ID" value={selected} disabled={!client.enabled||keys.busy} onChange={e=>{setSelected(e.target.value);if(selected)setNotice("已切换凭证。之前的请求可能已运行，请在该应用的近期试运行中核对。");}}><option value="">请选择现有有效凭证</option>{keys.data?.items.filter(valid).map(value=><option key={value.id} value={value.id}>{value.id}</option>)}</select></label>
-    <div className="admin-row-actions"><button className="admin-button secondary" disabled={keys.busy} onClick={keys.reload}>刷新试运行凭证</button>{keys.data?.nextCursor&&<button className="admin-button secondary" disabled={keys.busy} onClick={()=>void keys.loadMore()}>加载更多试运行凭证</button>}</div>
+    <div className="admin-row-actions"><UiButton className="admin-button secondary" disabled={keys.busy} onClick={keys.reload}>刷新试运行凭证</UiButton>{keys.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={keys.busy} onClick={()=>void keys.loadMore()}>加载更多试运行凭证</UiButton>}</div>
     {keys.error!=null&&<p role="alert">{trialError(keys.error)}</p>}{notice&&<p role="status">{notice}</p>}
     {selected&&!key&&!keys.busy&&<p role="status">所选凭证已不可用，请重新选择。</p>}
     {key&&client.enabled&&<TrialSession key={`${key.id}:${key.expiresAt}:${key.scopes.join(",")}`} api={api} client={client} credential={key}/>}
@@ -147,22 +148,22 @@ function TrialSession({api,client,credential}:{api:AdminApi;client:Client;creden
   return <>
     {!canCreate&&<p role="status">提交试运行需要应用与凭证同时具有 capabilities:read、tasks:create、tasks:read。查询需要 tasks:read，取消另需 tasks:cancel。</p>}
     <label className="admin-field"><span>试运行能力版本</span><select aria-label="试运行能力版本" value={selected} disabled={!canDiscover||capabilities.busy} onChange={e=>choose(capabilities.data?.items.find(value=>`${value.id}@${value.version}`===e.target.value)||null)}><option value="">请选择已授权能力</option>{capabilities.data?.items.map(value=><option key={`${value.id}@${value.version}`} value={`${value.id}@${value.version}`}>{value.id}@{value.version} · {value.mode}</option>)}</select></label>
-    <div className="admin-row-actions"><button className="admin-button secondary" disabled={!canDiscover||capabilities.busy} onClick={()=>{choose(null);capabilities.reload();}}>刷新可试运行能力</button>{capabilities.data?.nextCursor&&<button className="admin-button secondary" disabled={capabilities.busy} onClick={()=>void capabilities.more()}>加载更多可试运行能力</button>}</div>
+    <div className="admin-row-actions"><UiButton className="admin-button secondary" disabled={!canDiscover||capabilities.busy} onClick={()=>{choose(null);capabilities.reload();}}>刷新可试运行能力</UiButton>{capabilities.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={capabilities.busy} onClick={()=>void capabilities.more()}>加载更多可试运行能力</UiButton>}</div>
     {capabilities.error!=null&&<p role="alert">{trialError(capabilities.error)}</p>}
     {capability&&<><p>执行模式：{capability.mode}</p><details><summary>试运行输入 Schema</summary><pre>{format(capability.inputSchema)}</pre></details><details><summary>试运行结果 Schema</summary><pre>{format(capability.resultSchema)}</pre></details></>}
-    <form onSubmit={submit}><label className="admin-field"><span>试运行输入 JSON</span><textarea aria-label="试运行输入 JSON" required rows={8} maxLength={20000} disabled={!capability||busy||uncertain||!!task} value={input} onChange={e=>setInput(e.target.value)}/></label><button className="admin-button" disabled={!canCreate||!capability||busy||!!task}>{busy&&!task?"正在提交…":uncertain?"重试原试运行":"提交试运行"}</button></form>
-    {(task||uncertain)&&<button className="admin-button secondary" onClick={()=>{reset();setNotice("已准备新试运行；此前任务不会自动取消，可在近期记录中找回。");}}>准备新的试运行</button>}
+    <form onSubmit={submit}><label className="admin-field"><span>试运行输入 JSON</span><UiTextarea aria-label="试运行输入 JSON" required rows={8} maxLength={20000} disabled={!capability||busy||uncertain||!!task} value={input} onChange={e=>setInput(e.target.value)}/></label><UiButton className="admin-button" disabled={!canCreate||!capability||busy||!!task}>{busy&&!task?"正在提交…":uncertain?"重试原试运行":"提交试运行"}</UiButton></form>
+    {(task||uncertain)&&<UiButton className="admin-button secondary" onClick={()=>{reset();setNotice("已准备新试运行；此前任务不会自动取消，可在近期记录中找回。");}}>准备新的试运行</UiButton>}
     {error&&<p role="alert">{error}</p>}{readError&&<p role="alert">{readError}</p>}{notice&&<p role="status">{notice}</p>}
     {task&&<div><h3>试运行任务</h3><p><code>{task.id}</code> · {task.capability_id}@{task.capability_version} · {task.mode} · <strong>{task.status}</strong> · revision {task.revision}</p>{task.error&&<p role="alert">任务错误：{task.error}</p>}
-      <div className="admin-row-actions"><button className="admin-button secondary" disabled={!canRead||reading} onClick={()=>void refresh(task.id)}>刷新试运行任务</button><button className="admin-button secondary" disabled={busy||!has("tasks:cancel")||terminal(task)&&!cancelUncertain} onClick={()=>void cancel()}>{cancelUncertain?"重试原取消请求":"取消试运行"}</button></div>
+      <div className="admin-row-actions"><UiButton className="admin-button secondary" disabled={!canRead||reading} onClick={()=>void refresh(task.id)}>刷新试运行任务</UiButton><UiButton className="admin-button secondary" disabled={busy||!has("tasks:cancel")||terminal(task)&&!cancelUncertain} onClick={()=>void cancel()}>{cancelUncertain?"重试原取消请求":"取消试运行"}</UiButton></div>
       {!has("tasks:cancel")&&<p className="admin-footnote">所选凭证或应用没有 tasks:cancel，无法取消。</p>}
       {canRead&&<TrialLiveProgress key={`${task.id}:${credential.id}`} base={base} taskId={task.id} keyId={credential.id}/>}
       {task.nodes?.map(node=><div key={node.id}><p>{node.id} · {node.kind} · 第 {node.round} 轮 · {node.status}{node.task_id?` · ${node.task_id}`:""}{node.source_path&&<span> · 来源：{node.source_path}</span>}{node.skip_reason&&<span> · {node.skip_reason==="CONDITION_FALSE"?"条件未满足，已跳过":`跳过原因：${node.skip_reason}`}</span>}</p>{canRead&&node.kind==="HUMAN_INPUT"&&node.interaction_id&&<TrialInteraction key={`${task.id}:${node.interaction_id}:${viewEpoch}`} api={api} base={base} credential={credential} task={task} node={node} canRespond={has("tasks:respond")} onTask={snapshot=>{apply(snapshot);history.reload();}}/>}</div>)}
       {result&&<div><h3>试运行最终结果</h3><pre>{format(result.data)}</pre></div>}
     </div>}
     <h3>近期试运行</h3><p className="admin-footnote">仅展示该应用通过后台试运行创建的任务。这里只查询状态与最终结果，不订阅父 SSE，不自动访问子任务链接。</p>
-    <button className="admin-button secondary" disabled={!canRead||history.busy} onClick={history.reload}>刷新近期试运行</button>{history.error!=null&&<p role="alert">{trialError(history.error)}</p>}
-    {history.data?.items.map(value=><div className="admin-row-actions" key={value.id}><code>{value.id}</code><span>{value.mode} · {value.status} · {new Date(value.created_at).toLocaleString()}</span><button className="admin-button secondary" onClick={()=>{reset();setTask({...value,capability_id:"待查询",capability_version:""});setNotice("已打开历史试运行，仅查询，不会再次执行。");}}>查看试运行 {value.id}</button></div>)}
-    {history.data?.nextCursor&&<button className="admin-button secondary" disabled={history.busy} onClick={()=>void history.more()}>加载更多近期试运行</button>}
+    <UiButton className="admin-button secondary" disabled={!canRead||history.busy} onClick={history.reload}>刷新近期试运行</UiButton>{history.error!=null&&<p role="alert">{trialError(history.error)}</p>}
+    {history.data?.items.map(value=><div className="admin-row-actions" key={value.id}><code>{value.id}</code><span>{value.mode} · {value.status} · {new Date(value.created_at).toLocaleString()}</span><UiButton className="admin-button secondary" onClick={()=>{reset();setTask({...value,capability_id:"待查询",capability_version:""});setNotice("已打开历史试运行，仅查询，不会再次执行。");}}>查看试运行 {value.id}</UiButton></div>)}
+    {history.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={history.busy} onClick={()=>void history.more()}>加载更多近期试运行</UiButton>}
   </>;
 }

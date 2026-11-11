@@ -1,0 +1,132 @@
+/* Page structure adapted from assistant-ui's ChatGPT / CloneThreadShell examples.
+   Keep the original neutral light appearance; scope adapters to this page. */
+body .aui-chatgpt-page {display:grid;grid-template-columns:260px minmax(0,1fr);height:100dvh;overflow:hidden;background:#fff;color:#0d0d0d;font-size:14px;line-height:1.6;}
+body .aui-chatgpt-page[data-details=true] {grid-template-columns:260px minmax(0,1fr) 320px;}
+body .aui-chatgpt-main {display:flex;flex-direction:column;min-width:0;min-height:0;background:#fff;}
+body .aui-chatgpt-page .topbar {height:58px;min-height:58px;padding:0 24px;background:#fff;border:0;gap:16px;}
+body .aui-chatgpt-page .breadcrumb {font-size:14px;gap:8px;}
+body .aui-chatgpt-page .breadcrumb-home,body .aui-chatgpt-page .breadcrumb>svg {display:none;}
+body .aui-chatgpt-page .breadcrumb strong {font-weight:500;color:#303030;}
+body .aui-chatgpt-page .topbar-actions {gap:10px;}
+body .aui-chatgpt-page .mode-badge {display:none;}
+body .aui-chatgpt-thread {display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;position:relative;}
+body .aui-chatgpt-scroll {position:relative;display:flex;flex:1;min-height:0;min-width:0;}
+body .aui-chatgpt-viewport {flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;padding:24px 24px 20px;}
+body .aui-chatgpt-transcript {width:100%;max-width:768px;margin:0 auto;}
+body .aui-chatgpt-page .messages {max-width:none;width:100%;padding:0;margin:0;}
+body .aui-chatgpt-page .user-message {display:flex;justify-content:flex-end;gap:0;margin:8px 0 32px;}
+body .aui-chatgpt-page .user-bubble {max-width:70%;padding:10px 16px;border:0;border-radius:22px;background:#f4f4f4;color:#0d0d0d;line-height:1.7;font-size:15px;overflow-wrap:anywhere;}
+body .aui-chatgpt-page .user-avatar {display:none;}
+body .aui-chatgpt-page .assistant-message {display:block;width:100%;margin:0 0 36px;}
+body .aui-chatgpt-page .assistant-message>.brand-mark {display:none;}
+body .aui-chatgpt-page .assistant-content {color:#0d0d0d;font-size:15px;line-height:1.8;min-width:0;}
+body .aui-chatgpt-page .message-heading {font-size:12px;margin-bottom:8px;color:#666;}
+body .aui-chatgpt-page .message-heading>span:first-child {display:none;}
+body .aui-chatgpt-page [data-run-status=COMPLETED] .message-heading {display:none;}
+body .aui-chatgpt-page .markdown-body {font-size:15px;line-height:1.85;}
+body .aui-chatgpt-page .message-actions {display:flex;gap:4px 12px;min-height:28px;opacity:1;pointer-events:auto;margin-top:12px;align-items:center;flex-wrap:wrap;}
+body .aui-chatgpt-page .message-actions .rt-Button {font-size:12px;color:#666;}
+body .aui-chatgpt-page .message-actions .rt-Button:hover {color:#0d0d0d;}
+body .aui-chatgpt-page .email-reply {border:1px solid #e5e5e5;border-radius:12px;background:#fff;box-shadow:none;}
+body .aui-chatgpt-page .email-subject {background:#fafafa;border-color:#e5e5e5;padding:14px 18px;}
+body .aui-chatgpt-page .email-body {background:#fff;color:#0d0d0d;font-size:14px;line-height:1.85;padding:14px 18px 22px;}
+body .aui-chatgpt-page .reply-preface {border:0;background:none;padding:8px 0;margin:12px 0;color:#666;}
+body .aui-chatgpt-page .reply-preface p {max-height:320px;overflow:auto;}
+body .aui-chatgpt-page .composer-area {width:100%;max-width:816px;margin:0 auto;background:#fff;padding:0 24px 14px;flex-shrink:0;}
+body .aui-chatgpt-page .composer {position:relative;display:flex;flex-direction:column;padding:12px 14px 10px;border:1px solid #e5e5e5;border-radius:26px;background:#fff;box-shadow:0 2px 8px #00000008;}
+body .aui-chatgpt-page .composer:focus-within {border-color:#c9c9c9;box-shadow:0 2px 8px #00000008;}
+body .aui-chatgpt-page .composer textarea {width:100%;min-height:26px!important;max-height:180px;resize:none;outline:0;background:none;border:0;padding:2px 4px;font-size:15px;line-height:1.7;color:#0d0d0d;}
+body .aui-chatgpt-page .composer textarea::placeholder {color:#8f8f8f;}
+body .aui-chatgpt-page .composer-bottom {display:flex;justify-content:flex-end;margin-top:6px;}
+body .aui-chatgpt-page .composer-bottom>div {display:flex;align-items:center;gap:10px;}
+body .aui-chatgpt-page .character-count {display:none;}
+body .aui-chatgpt-page .rt-Button.send-button {width:34px;height:34px;min-height:34px;padding:0;border-radius:50%;background:#0d0d0d;color:#fff;box-shadow:none;}
+body .aui-chatgpt-page .rt-Button.send-button:disabled {background:#e5e5e5;color:#999;}
+body .aui-chatgpt-page .composer-utilities {display:flex;justify-content:space-between;padding:7px 8px 0;margin:0;font-size:11px;color:#777;}
+body .aui-chatgpt-page .composer-utilities summary,body .aui-chatgpt-page .composer-utilities .rt-Button {font-size:11px;color:#777;}
+body .aui-chatgpt-page .aui-chatgpt-scroll-anchor {position:absolute;bottom:10px;left:0;right:0;display:flex;justify-content:center;pointer-events:none;}
+body .aui-chatgpt-page .aui-chatgpt-scroll-latest {pointer-events:auto;background:#fff;border:1px solid #e5e5e5;border-radius:50%;width:34px;height:34px;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px #0001;color:#444;}
+body .aui-chatgpt-page .aui-chatgpt-scroll-latest:disabled {visibility:hidden;}
+body .aui-chatgpt-welcome {display:flex;justify-content:center;align-items:flex-end;min-height:24vh;padding:20px;}
+body .aui-chatgpt-welcome h1 {margin:0;font-size:28px;font-weight:500;letter-spacing:-.6px;line-height:1.5;}
+body .aui-chatgpt-page[data-empty=true] .aui-chatgpt-thread {justify-content:center;padding-bottom:14vh;}
+body .aui-chatgpt-page[data-empty=true] .aui-chatgpt-scroll {flex:0 1 auto;}
+body .aui-chatgpt-page[data-empty=true] .aui-chatgpt-viewport {padding-top:0;padding-bottom:22px;}
+body .aui-chatgpt-page[data-empty=true] .aui-chatgpt-composer {margin:0 auto;}
+/* Navigation is the shell's history slot, backed by the platform history API. */
+body .aui-chatgpt-page .sidebar {display:flex;flex-direction:column;min-width:0;min-height:0;padding:16px 12px 0;background:#f9f9f9;border-right:1px solid #ececec;}
+body .aui-chatgpt-page .sidebar-heading {display:flex;align-items:center;justify-content:space-between;padding:2px 4px 16px;}
+body .aui-chatgpt-page .brand {font-size:17px;letter-spacing:-.5px;font-weight:600;color:#0d0d0d;}
+body .aui-chatgpt-page .brand-mark,body .aui-chatgpt-page .brand-period {display:none;}
+body .aui-chatgpt-page .brand-light {font-weight:600;}
+body .aui-chatgpt-page .workspace-label {display:none;}
+body .aui-chatgpt-page .rt-Button.conversation-link {background:transparent;box-shadow:none;border:0;border-radius:8px;color:#222;justify-content:flex-start;width:100%;height:40px;padding:8px;font-weight:500;margin:0 0 10px;font-size:13px;}
+body .aui-chatgpt-page .rt-Button.conversation-link:hover {background:#eee;}
+body .aui-chatgpt-page .new-conversation-icon {width:22px;height:22px;background:none;}
+body .aui-chatgpt-page .new-conversation-arrow {display:none;}
+body .aui-chatgpt-page .agent-picker {margin:0 4px 10px;font-size:12px;color:#777;}
+body .aui-chatgpt-page .agent-picker>summary {cursor:pointer;padding:6px 0;}
+body .aui-chatgpt-page .agent-picker label {display:none;}
+body .aui-chatgpt-page .agent-picker select {background:#fff;border:1px solid #e5e5e5;border-radius:6px;padding:6px 8px;max-width:100%;color:#444;}
+body .aui-chatgpt-page .chat-history-search {margin:0 2px 16px;}
+body .aui-chatgpt-page .sidebar-middle {display:flex;flex-direction:column;min-height:0;flex:1;overflow:auto;margin:0;padding:0;gap:12px;}
+body .aui-chatgpt-page .sidebar-section-label {font-size:11px;font-weight:500;color:#888;margin:6px 8px 10px;gap:8px;}
+body .aui-chatgpt-page .sidebar-section-label>span {display:none;}
+body .aui-chatgpt-page .sidebar-section-label .rt-Button {margin-left:auto;font-size:10px;padding:0;height:24px;}
+body .aui-chatgpt-page .conversation-list {gap:2px;}
+body .aui-chatgpt-page .conversation-row {border:0;border-radius:8px;background:none;box-shadow:none;min-width:0;}
+body .aui-chatgpt-page .conversation-row.active {background:#eaeaea;border:0;box-shadow:none;}
+body .aui-chatgpt-page .conversation-row:hover {background:#eee;}
+body .aui-chatgpt-page .rt-Button.conversation-select {min-height:46px;justify-content:flex-start;margin:0;padding:8px 10px;height:auto;background:none;box-shadow:none;text-align:left;border:0;font-weight:400;font-size:13px;}
+body .aui-chatgpt-page .conversation-icon {display:none;}
+body .aui-chatgpt-page .conversation-title {font-size:13px;font-weight:400;line-height:1.6;color:#333;}
+body .aui-chatgpt-page .conversation-meta {display:none;}
+body .aui-chatgpt-page .conversation-row .conversation-rename {width:28px;height:30px;margin-right:4px;opacity:0;}
+body .aui-chatgpt-page .conversation-row:hover .conversation-rename,body .aui-chatgpt-page .conversation-row:focus-within .conversation-rename {opacity:1;}
+body .aui-chatgpt-page .conversation-selected {display:none;}
+body .aui-chatgpt-page .chat-run-history {border-top:1px solid #e5e5e5;padding:10px 6px;font-size:11px;color:#777;}
+body .aui-chatgpt-page .chat-run-history>summary {cursor:pointer;}
+body .aui-chatgpt-page .task-history {margin:8px 0;}
+body .aui-chatgpt-page .task-history .rt-Button {font-size:11px;min-height:32px;white-space:normal;color:#666;}
+body .aui-chatgpt-page .sidebar-footer {margin-top:auto;border-top:1px solid #ececec;padding:10px 4px;}
+body .aui-chatgpt-page .admin-entry {font-size:12px;padding:6px 4px;margin:0;min-height:32px;}
+body .aui-chatgpt-page .persistence-note {display:none;}
+body .aui-chatgpt-page .profile {border:0;padding:8px 4px;gap:10px;}
+body .aui-chatgpt-page .profile-avatar {width:28px;height:28px;border-radius:50%;background:#e8e8e8;color:#444;font-size:12px;}
+body .aui-chatgpt-page .profile strong {font-size:12px;font-weight:500;}
+body .aui-chatgpt-page #account-owner {display:none;}
+body .aui-chatgpt-page .account-menu {margin:0;font-size:11px;}
+body .aui-chatgpt-page .account-menu>summary {padding:5px 4px;}
+body .aui-chatgpt-page .chat-header-status {display:flex;align-items:center;gap:6px;font-size:11px;color:#999;white-space:nowrap;}
+body .aui-chatgpt-page .chat-header-status .connection-dot {width:5px;height:5px;margin:0;}
+body .aui-chatgpt-page .chat-header-status #status {max-width:160px;overflow:hidden;text-overflow:ellipsis;}
+body .aui-chatgpt-page .details-panel {border-left:1px solid #e5e5e5;background:#fafafa;min-width:0;overflow:auto;}
+@media(max-width:1100px){body .aui-chatgpt-page[data-details=true]{grid-template-columns:260px minmax(0,1fr);}body .aui-chatgpt-page .details-panel {position:fixed;right:0;top:0;bottom:0;width:min(360px,100vw);z-index:30;box-shadow:-8px 0 30px #0001;}}
+@media(max-width:760px){
+ body .aui-chatgpt-page,body .aui-chatgpt-page[data-details=true] {grid-template-columns:minmax(0,1fr);}
+ body .aui-chatgpt-page .sidebar {position:fixed;left:0;top:0;bottom:0;width:min(300px,calc(100vw - 44px));z-index:40;transform:translateX(-100%);padding-top:max(16px,env(safe-area-inset-top));padding-bottom:env(safe-area-inset-bottom);transition:transform .18s;}
+ body .aui-chatgpt-page .sidebar.is-open {transform:translateX(0);}
+ body .aui-chatgpt-page .sidebar-scrim {position:fixed;inset:0;background:#0005;z-index:35;}
+ body .aui-chatgpt-page .topbar {height:54px;min-height:54px;padding:0 12px;}
+ body .aui-chatgpt-page .topbar-actions {gap:6px;}
+ body .aui-chatgpt-page .chat-header-status {display:none;}
+ body .aui-chatgpt-page .aui-chatgpt-viewport {padding:14px 18px 12px;}
+ body .aui-chatgpt-page .composer-area {padding:0 12px max(8px,env(safe-area-inset-bottom));}
+ body .aui-chatgpt-page .composer {border-radius:24px;padding:10px 10px 8px;}
+ body .aui-chatgpt-page .user-bubble {max-width:85%;font-size:14px;}
+ body .aui-chatgpt-page .assistant-content {font-size:14px;}
+ body .aui-chatgpt-welcome {min-height:18vh;}
+ body .aui-chatgpt-welcome h1 {font-size:24px;}
+ body .aui-chatgpt-page .conversation-row .conversation-rename {opacity:1;}
+ body .aui-chatgpt-page .email-body {padding:12px;font-size:13px;}
+ body .aui-chatgpt-page .email-subject {padding:12px;}
+}
+
+body .aui-chatgpt-page .agent-picker>span {display:none;}
+
+@media(max-width:760px){body .aui-chatgpt-page .chat-header-status[data-ready=false]{display:flex;max-width:100px;}}
+
+body .aui-chatgpt-page .composer-bottom>div {width:100%;justify-content:flex-end;}
+
+body .aui-chatgpt-page .composer {align-items:stretch;}
+body .aui-chatgpt-page .composer-bottom {width:100%;align-self:stretch;}

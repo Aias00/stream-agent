@@ -40,7 +40,7 @@ async function login(page,tenant,name="alice",password=initialPassword){
   await expect(page.locator("#login-tenant")).toBeVisible();await page.locator("#login-tenant").fill(tenant);await page.locator("#login-name").fill(name);await page.locator("#login-password").fill(password);await page.locator("#account-login-submit").click();
 }
 async function connected(page){await expect(page.locator("#status")).toContainText("已连接");}
-async function chat(page,text){await page.locator("#text").fill(text);await page.locator("#chat button").click();await expect(page.locator("[data-run-id]").last()).toHaveAttribute("data-run-status","COMPLETED");}
+async function chat(page,text){await page.locator("#text").fill(text);await page.locator("#send").click();await expect(page.locator("[data-run-id]").last()).toHaveAttribute("data-run-status","COMPLETED");}
 
 for(const status of [502,503])test(`login service ${status} preserves account input and clears the submitted password`,async({page})=>{
   const tenant=`browser-unavailable-${status}`;await provision(tenant);await page.goto(origin);
@@ -344,4 +344,33 @@ test('knowledge conflicts retain drafts while revoked delegation removes the who
   await panel.getByRole('button',{name:'重新加载知识库',exact:true}).click();await expect(panel.locator('input[name=libraryName]')).toHaveValue('Remote library');
   const path=root+`/administrators/${account.userId}`,grant=await admin(path);await admin(path,'PUT',{...grant,enabled:false});
   await panel.locator('input[name=sharedDocumentTitle]').fill('Revoked document');await panel.locator('textarea[name=sharedDocumentContent]').fill('must not be written');await panel.getByRole('button',{name:'添加共享文档',exact:true}).click();await expect(dialog.getByRole('alert')).toContainText('当前登录未获租户管理授权');await expect(dialog.locator('input[name=libraryName]')).toHaveCount(0);expect((await admin(root+'/knowledge/team/documents')).items).toHaveLength(0);
+});
+
+test("restoring a cached mobile page reauthenticates and reconnects without replaying completed input",async({page})=>{
+  const tenant="browser-bfcache";await provision(tenant);await page.goto(origin);await login(page,tenant);await connected(page);
+  await chat(page,"durable message before navigation");
+  const runs=await page.locator('[data-run-id]').count();
+  await page.evaluate(()=>{
+    window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+    window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+  });
+  await connected(page);
+  await expect(page.locator('[data-run-id]')).toHaveCount(runs);
+  await expect(page.locator('#pending')).toContainText('本地未确认命令 0');
+  await chat(page,"new message after cached navigation");
+  await expect(page.locator('[data-run-id]')).toHaveCount(runs+1);
+});
+
+test('valid browser login restores silently and expired login opens the form',async({page})=>{
+  const tenant='browser-silent-restore';await provision(tenant);await createAccount(tenant,'silent-restore-user');await page.goto(origin);
+  await page.locator('#login-name').fill('silent-restore-user');await page.locator('#login-password').fill(initialPassword);await page.locator('#account-login-submit').click();await connected(page);
+  let release,seen;const held=new Promise(resolve=>release=resolve),requested=new Promise(resolve=>seen=resolve);
+  await page.route('**/api/login/session',async route=>{const response=await route.fetch();seen();await held;await route.fulfill({response});});
+  try {
+    await page.reload({waitUntil:'domcontentloaded'});await requested;
+    await expect(page.getByRole('status').filter({hasText:'正在恢复工作空间'})).toBeVisible();
+    await expect(page.locator('#account-login')).not.toBeVisible();await expect(page.getByRole('heading',{name:'验证身份，继续对话。'})).not.toBeVisible();
+  }finally{release();}
+  await connected(page);await page.unroute('**/api/login/session');
+  await page.context().clearCookies();await page.reload();await expect(page.locator('#account-login')).toBeVisible();await expect(page.locator('#login-name')).toBeEnabled();
 });

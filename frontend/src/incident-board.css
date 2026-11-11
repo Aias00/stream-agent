@@ -1,0 +1,10 @@
+.incident-board {min-width:0;}
+.incident-board .wb-recent-grid article {min-width:0;display:flex;flex-direction:column;gap:8px;}
+.incident-board .wb-recent-grid article p {margin:0;line-height:1.6;}
+.incident-detail {margin-top:20px;min-width:0;}
+.incident-detail pre {max-width:100%;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.6;}
+.incident-detail code {overflow-wrap:anywhere;}
+.incident-detail label {display:grid;gap:6px;margin-block:12px;}
+.incident-detail ol {padding-inline-start:24px;}
+.incident-detail li {margin-block:12px;min-width:0;}
+.incident-detail select {max-width:100%;}

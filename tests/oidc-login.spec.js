@@ -68,7 +68,7 @@ async function sso(page,tenant,button="Alice 企业账号"){
   await expect(page.getByRole("heading",{name:"企业身份源测试登录"})).toBeVisible();await page.getByRole("button",{name:button,exact:true}).click();
 }
 async function connected(page){await expect(page.locator("#status")).toContainText("已连接");}
-async function chat(page,text){await page.locator("#text").fill(text);await page.locator("#chat button").click();await expect(page.locator("[data-run-id]").last()).toHaveAttribute("data-run-status","COMPLETED");}
+async function chat(page,text){await page.locator("#text").fill(text);await page.locator("#send").click();await expect(page.locator("[data-run-id]").last()).toHaveAttribute("data-run-status","COMPLETED");}
 
 test("temporary enterprise public key failure requires a fresh SSO after service recovery",async({page})=>{
   const tenant="oidc-browser-key-unavailable";await provision(tenant);keyStatus=503;

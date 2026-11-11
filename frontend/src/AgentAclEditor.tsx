@@ -1,3 +1,4 @@
+import {UiButton,UiInput,UiTextarea} from "./ui";
 import {useRef,useState} from "react";
 import {AdminApiError,adminError,type AdminApi} from "./admin-api";
 type Permission={resource:string;actions:string[]};
@@ -23,10 +24,10 @@ export function AgentAclEditor({api,agentId}:{api:AdminApi;agentId:string}){
  }
  return <section aria-label="Agent 资源授权">
   <h3>资源授权（ACL）</h3><p>权限授予 Agent，按应用和租户隔离。独立保存，不随上方 Agent 配置提交；空权限列表表示拒绝全部资源访问。</p>
-  <label className="admin-field">授权应用 ID<input value={clientId} placeholder="应用 ID；原生会话留空" onChange={e=>changeScope(()=>setClient(e.target.value))}/></label>
-  <label className="admin-field">授权租户<input value={tenant} placeholder="应用业务租户或原生会话租户；空值仅匹配空租户" onChange={e=>changeScope(()=>setTenant(e.target.value))}/></label>
-  <button type="button" disabled={busy} onClick={load}>读取 Agent 权限</button>
-  {policy&&<><p>权限版本 {policy.revision}</p><label className="admin-field">资源与动作授权 JSON<textarea rows={10} value={text} disabled={busy} onChange={e=>{setText(e.target.value);setMessage("");}}/></label><button type="button" disabled={busy||blocked} onClick={save}>保存 Agent 权限</button></>}
+  <label className="admin-field">授权应用 ID<UiInput value={clientId} placeholder="应用 ID；原生会话留空" onChange={e=>changeScope(()=>setClient(e.target.value))}/></label>
+  <label className="admin-field">授权租户<UiInput value={tenant} placeholder="应用业务租户或原生会话租户；空值仅匹配空租户" onChange={e=>changeScope(()=>setTenant(e.target.value))}/></label>
+  <UiButton type="button" disabled={busy} onClick={load}>读取 Agent 权限</UiButton>
+  {policy&&<><p>权限版本 {policy.revision}</p><label className="admin-field">资源与动作授权 JSON<UiTextarea rows={10} value={text} disabled={busy} onChange={e=>{setText(e.target.value);setMessage("");}}/></label><UiButton type="button" disabled={busy||blocked} onClick={save}>保存 Agent 权限</UiButton></>}
   {error&&<p role="alert">{error}{blocked?"；请先重新读取权限。":""}</p>}{message&&<p role="status">{message}</p>}
  </section>;
 }

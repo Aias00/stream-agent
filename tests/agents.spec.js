@@ -192,7 +192,7 @@ async function stored(page) {
 }
 async function submit(page, text) {
   await page.locator("#text").fill(text);
-  await page.locator("#chat button").click();
+  await page.locator("#send").click();
 }
 async function complete(page, reply) {
   await expect(page.locator("[data-run-id]").last()).toHaveAttribute(

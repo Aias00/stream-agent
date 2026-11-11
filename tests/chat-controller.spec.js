@@ -248,3 +248,19 @@ test('explicit continue acquires fresh credentials instead of retrying a replace
  client.continueConversation=async()=>{continues++;};client.connect=async()=>{oldConnects++;};
  await controller.connect();expect(continues).toBe(1);expect(oldConnects).toBe(0);
 });
+
+test('automatic submission dispatches only clear advice, keeps clarification text, and fences session changes',async()=>{
+ const f=fixture();const c=f.controller;c._account={accountKey:'owner'};c._client.historyEnabled=true;c._client.channelMode=true;
+ let submitted=[],created=[];c.submitText=async text=>submitted.push(text);c.newConversation=async(...args)=>created.push(args);
+ c.routeTask=async()=>({action:'NEW_TASK',agentId:'reviewer',sessionId:''});await c.submitRoutedText('review code');expect(created).toEqual([['reviewer',{automatic:true}]]);expect(submitted).toEqual(['review code']);
+ c.routeTask=async()=>({action:'CLARIFY',question:'Which task?'});await expect(c.submitRoutedText('continue')).rejects.toThrow('Which task?');expect(submitted).toHaveLength(1);
+ c.routeTask=async()=>{c._sessionEpoch++;return {action:'NEW_TASK',agentId:'reviewer'};};await expect(c.submitRoutedText('different task')).rejects.toThrow();expect(created).toHaveLength(1);
+});
+
+
+test('task supplementation preserves other running executions and stale task actions are rejected',async()=>{
+ const f=fixture();const c=f.controller;c._account={accountKey:'owner'};let actions=[];
+ c.accountTaskDetails=async()=>({task:{data:{id:runningId,actions:['supplement']}}});c.switchConversation=async id=>actions.push(['switch',id]);c.enqueue=async(type,body)=>actions.push([type,body]);
+ await c.accountTaskAction('session',runningId,'supplement','more evidence');expect(actions).toEqual([['switch','session'],['text.submit',{text:'more evidence'}]]);
+ await expect(c.accountTaskAction('session',runningId,'stop')).rejects.toThrow('任务状态或权限已变化');expect(actions).toHaveLength(2);
+});

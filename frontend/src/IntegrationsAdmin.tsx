@@ -1,3 +1,5 @@
+import {ApplicationOnboarding} from "./ApplicationOnboarding";
+import {UiButton,UiInput,UiTextarea} from "./ui";
 import { TaskRoutingAdmin } from "./TaskRoutingAdmin";
 import { WorkItemsAdmin } from "./WorkItemsAdmin";
 import { ApplicationKnowledgeAdmin } from "./ApplicationKnowledgeAdmin";
@@ -23,7 +25,7 @@ const defaults:Client={id:"",name:"",environment:"development",enabled:true,revi
 const schema=JSON.stringify({type:"object",properties:{text:{type:"string",minLength:1,maxLength:2000}},required:["text"],additionalProperties:false},null,2);
 function ContextScopeOptions({value,onChange,allowed}:{value:string;onChange:(value:string)=>void;allowed?:string[]}) {
   const selected=value.split(",").map(scope=>scope.trim()).filter(Boolean);
-  return <>{([['context:read','读取并引用上下文资源'],['context:write','上传与删除上下文资源']] as const).map(([scope,label])=><label className="admin-field" key={scope}><span>{label}（{scope}）</span><input type="checkbox" checked={selected.includes(scope)} disabled={allowed!==undefined&&!allowed.includes(scope)} onChange={event=>onChange([...new Set(event.target.checked?[...selected,scope]:selected.filter(item=>item!==scope))].join(","))}/></label>)}</>;
+  return <>{([['context:read','读取并引用上下文资源'],['context:write','上传与删除上下文资源']] as const).map(([scope,label])=><label className="admin-field" key={scope}><span>{label}（{scope}）</span><UiInput type="checkbox" checked={selected.includes(scope)} disabled={allowed!==undefined&&!allowed.includes(scope)} onChange={event=>onChange([...new Set(event.target.checked?[...selected,scope]:selected.filter(item=>item!==scope))].join(","))}/></label>)}</>;
 }
 export function IntegrationsAdmin({api}:{api:AdminApi}) {
   const clients=useCatalog<Client>(api,`${base}/clients`,client=>client.id);
@@ -33,10 +35,11 @@ export function IntegrationsAdmin({api}:{api:AdminApi}) {
   const selectionRevision=useRef(0);
   function selectClient(client:Client|null){selectionRevision.current++;setSelected(client);setRevision(selectionRevision.current);}
   return <>
+    <ApplicationOnboarding api={api} onCreated={clients.reload}/>
     <section className="admin-card"><h2>接入应用</h2><p className="admin-footnote">应用 Key 只授予已配置的能力。开发、测试、生产分别登记；业务后端负责自身用户与资源授权。</p>
-      {clients.error!=null&&<div><p role="alert">{adminError(clients.error)}</p><button className="admin-button secondary" disabled={clients.busy} onClick={()=>clients.data?.nextCursor?void clients.loadMore():clients.reload()}>重试加载应用</button></div>}
-      <div className="admin-row-actions"><button className="admin-button secondary" onClick={()=>selectClient(null)}>新建应用</button>{clients.data?.items.map(c=><button className="admin-button secondary" key={c.id} onClick={()=>selectClient(c)}>{c.name} · {c.enabled?"启用":"停用"}</button>)}</div>
-      {clients.data?.nextCursor&&<button className="admin-button secondary" disabled={clients.busy} onClick={()=>void clients.loadMore()}>加载更多应用</button>}
+      {clients.error!=null&&<div><p role="alert">{adminError(clients.error)}</p><UiButton className="admin-button secondary" disabled={clients.busy} onClick={()=>clients.data?.nextCursor?void clients.loadMore():clients.reload()}>重试加载应用</UiButton></div>}
+      <div className="admin-row-actions"><UiButton className="admin-button secondary" onClick={()=>selectClient(null)}>新建应用</UiButton>{clients.data?.items.map(c=><UiButton className="admin-button secondary" key={c.id} onClick={()=>selectClient(c)}>{c.name} · {c.enabled?"启用":"停用"}</UiButton>)}</div>
+      {clients.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={clients.busy} onClick={()=>void clients.loadMore()}>加载更多应用</UiButton>}
       <ClientEditor key={revision} api={api} initial={selected} done={c=>{clients.reload();if(selectionRevision.current===revision)selectClient(c);}}/>
     </section>
     {selected&&<><TaskRoutingAdmin key={`routing-${selected.id}`} api={api} clientId={selected.id}/><WorkItemsAdmin key={`work-${selected.id}`} api={api} clientId={selected.id}/><ApplicationKnowledgeAdmin key={`knowledge-${selected.id}`} api={api} clientId={selected.id}/><Keys key={selected.id} api={api} client={selected}/><BusinessTenantsAdmin key={`business-tenants-${selected.id}`} api={api} client={selected}/><ExecutionGrantsEditor key={`grants-${selected.id}`} api={api} clientId={selected.id}/><DelegationAdmin key={`delegation-${selected.id}`} api={api} client={selected}/><ExecutionPlayground key={`trial-${selected.id}-${selected.revision}`} api={api} client={selected}/><ClientActivity key={`activity-${selected.id}`} api={api} client={selected}/></>}
@@ -44,9 +47,9 @@ export function IntegrationsAdmin({api}:{api:AdminApi}) {
     <ExecutionCatalogAdmin api={api}/>
     <AgentCapabilitiesAdmin api={api} onPublished={capabilities.reload}/>
     <section className="admin-card"><h2>基础能力（v1/v2）</h2><p className="admin-footnote">此表单发布 v1 零历史、无工具的结构化生成；Sandbox 能力使用上方专用表单，其他 v2 只读工具能力通过管理 API 发布。统一执行版本引用这些已发布基础能力，变更需新版本。</p>
-      {capabilities.error!=null&&<div><p role="alert">{adminError(capabilities.error)}</p><button className="admin-button secondary" disabled={capabilities.busy} onClick={()=>capabilities.data?.nextCursor?void capabilities.loadMore():capabilities.reload()}>重试加载能力版本</button></div>}
+      {capabilities.error!=null&&<div><p role="alert">{adminError(capabilities.error)}</p><UiButton className="admin-button secondary" disabled={capabilities.busy} onClick={()=>capabilities.data?.nextCursor?void capabilities.loadMore():capabilities.reload()}>重试加载能力版本</UiButton></div>}
       {capabilities.data?.items.map(entry=><CapabilityState key={`${entry.definition.capability.id}@${entry.definition.capability.version}`} api={api} entry={entry} reload={capabilities.reload}/>)}
-      {capabilities.data?.nextCursor&&<button className="admin-button secondary" disabled={capabilities.busy} onClick={()=>void capabilities.loadMore()}>加载更多能力版本</button>}
+      {capabilities.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={capabilities.busy} onClick={()=>void capabilities.loadMore()}>加载更多能力版本</UiButton>}
       <CapabilityEditor api={api} done={capabilities.reload}/>
     </section>
   </>;
@@ -56,17 +59,17 @@ function ClientEditor({api,initial,done}:{api:AdminApi;initial:Client|null;done:
   function change(key:keyof Client,value:unknown){setDraft(old=>({...old,[key]:value}));}
   async function save(e:FormEvent){e.preventDefault();if(busy)return;setBusy(true);setError("");try{done(await api<Client>(`${base}/clients/${encodeURIComponent(draft.id)}`,{method:"PUT",body:JSON.stringify({...draft,grants:grants.split(",").map(v=>v.trim()).filter(Boolean),scopes:scopes.split(",").map(v=>v.trim()).filter(Boolean)})}));}catch(reason){setError(adminError(reason));}finally{setBusy(false);}}
   return <form onSubmit={save}><fieldset className="admin-field-grid" disabled={busy}>
-    <label className="admin-field"><span>应用 ID</span><input required maxLength={64} pattern="[a-zA-Z0-9_-]+" readOnly={!!initial} value={draft.id} onChange={e=>change("id",e.target.value)}/></label>
-    <label className="admin-field"><span>名称</span><input required maxLength={100} value={draft.name} onChange={e=>change("name",e.target.value)}/></label>
+    <label className="admin-field"><span>应用 ID</span><UiInput required maxLength={64} pattern="[a-zA-Z0-9_-]+" readOnly={!!initial} value={draft.id} onChange={e=>change("id",e.target.value)}/></label>
+    <label className="admin-field"><span>名称</span><UiInput required maxLength={100} value={draft.name} onChange={e=>change("name",e.target.value)}/></label>
     <label className="admin-field"><span>环境</span><select disabled={!!initial} value={draft.environment} onChange={e=>change("environment",e.target.value)}><option value="development">开发</option><option value="test">测试</option><option value="production">生产</option></select></label>
-    <label className="admin-field"><span>能力授权（id@version，逗号分隔）</span><input value={grants} onChange={e=>setGrants(e.target.value)}/></label>
-    <label className="admin-field"><span>API scope（逗号分隔）</span><input required value={scopes} onChange={e=>setScopes(e.target.value)}/></label>
+    <label className="admin-field"><span>能力授权（id@version，逗号分隔）</span><UiInput value={grants} onChange={e=>setGrants(e.target.value)}/></label>
+    <label className="admin-field"><span>API scope（逗号分隔）</span><UiInput required value={scopes} onChange={e=>setScopes(e.target.value)}/></label>
     <ContextScopeOptions value={scopes} onChange={setScopes}/>
     <p className="admin-muted">上下文资源仅供任务读取参考文本，不授予工具、原生知识库或用户权限。需要在应用与 Key 上同时授权对应 scope；已有 Key 不会自动获得新增权限。</p>
     <p className="admin-muted">人工回答需在应用与 Key 上显式授予 tasks:respond；委派签发、查询、撤销分别需 delegations:create、delegations:read、delegations:revoke。</p>
-    {([['maxPending','最大未完成任务'],['maxRunning','最大执行并发'],['requestsPerMinute','每分钟请求'],['dailyTokens','每日预留 Token'],['maxTaskSeconds','任务最长秒数']] as const).map(([key,label])=><label className="admin-field" key={key}><span>{label}</span><input type="number" min={1} required value={draft[key]} onChange={e=>change(key,Number(e.target.value))}/></label>)}
-    <label className="admin-field"><span>允许接入</span><input type="checkbox" checked={draft.enabled} onChange={e=>change("enabled",e.target.checked)}/></label>
-  </fieldset>{error&&<p role="alert">{error}</p>}<button className="admin-button" disabled={busy}>{busy?"保存中…":"保存应用与配额"}</button></form>;
+    {([['maxPending','最大未完成任务'],['maxRunning','最大执行并发'],['requestsPerMinute','每分钟请求'],['dailyTokens','每日预留 Token'],['maxTaskSeconds','任务最长秒数']] as const).map(([key,label])=><label className="admin-field" key={key}><span>{label}</span><UiInput type="number" min={1} required value={draft[key]} onChange={e=>change(key,Number(e.target.value))}/></label>)}
+    <label className="admin-field"><span>允许接入</span><UiInput type="checkbox" checked={draft.enabled} onChange={e=>change("enabled",e.target.checked)}/></label>
+  </fieldset>{error&&<p role="alert">{error}</p>}<UiButton className="admin-button" disabled={busy}>{busy?"保存中…":"保存应用与配额"}</UiButton></form>;
 }
 function Keys({api,client}:{api:AdminApi;client:Client}) {
   const path=`${base}/clients/${encodeURIComponent(client.id)}/keys`;
@@ -80,18 +83,18 @@ function Keys({api,client}:{api:AdminApi;client:Client}) {
   async function loadMore(){if(busy||resource.busy||!nextCursor)return;setBusy(true);setError("");try{const page=await api<KeyPage>(`${path}?cursor=${encodeURIComponent(nextCursor)}&limit=100`);setHistory(old=>[...old,...page.items]);setNextCursor(page.nextCursor);}catch(reason){setError(adminError(reason));}finally{setBusy(false);}}
   const keys=[...new Map([...(resource.data?.items||[]),...history].map(key=>[key.id,key])).values()];
   return <section className="admin-card"><h2>API Key · {client.name}</h2><p className="admin-footnote">密钥仅本次展示，不存入浏览器持久存储。轮换时先签发新 Key、更新业务后端，再撤销旧 Key；所有 Key 共用应用配额。</p>
-    <form onSubmit={issue}><fieldset className="admin-field-grid" disabled={busy}><label className="admin-field"><span>权限范围</span><input required value={scopes} onChange={e=>setScopes(e.target.value)}/></label><ContextScopeOptions value={scopes} onChange={setScopes} allowed={client.scopes}/><label className="admin-field"><span>有效天数</span><input type="number" required min={1} max={366} value={days} onChange={e=>setDays(Number(e.target.value))}/></label></fieldset><button className="admin-button" disabled={busy||!client.enabled}>签发新 Key</button></form>
-    {secret&&<div role="status"><p>请保存到业务后端密钥管理中。关闭后无法再次读取。</p><input aria-label="新签发的 API Key" autoComplete="off" type={visible?"text":"password"} readOnly value={secret}/><button className="admin-button secondary" onClick={()=>setVisible(v=>!v)}>{visible?"隐藏":"显示"}</button><button className="admin-button secondary" onClick={()=>{setSecret("");setVisible(false);}}>我已保存，清除显示</button></div>}
+    <form onSubmit={issue}><fieldset className="admin-field-grid" disabled={busy}><label className="admin-field"><span>权限范围</span><UiInput required value={scopes} onChange={e=>setScopes(e.target.value)}/></label><ContextScopeOptions value={scopes} onChange={setScopes} allowed={client.scopes}/><label className="admin-field"><span>有效天数</span><UiInput type="number" required min={1} max={366} value={days} onChange={e=>setDays(Number(e.target.value))}/></label></fieldset><UiButton className="admin-button" disabled={busy||!client.enabled}>签发新 Key</UiButton></form>
+    {secret&&<div role="status"><p>请保存到业务后端密钥管理中。关闭后无法再次读取。</p><UiInput aria-label="新签发的 API Key" autoComplete="off" type={visible?"text":"password"} readOnly value={secret}/><UiButton className="admin-button secondary" onClick={()=>setVisible(v=>!v)}>{visible?"隐藏":"显示"}</UiButton><UiButton className="admin-button secondary" onClick={()=>{setSecret("");setVisible(false);}}>我已保存，清除显示</UiButton></div>}
     {(error!==""||resource.error!=null)&&<p role="alert">{error||adminError(resource.error)}</p>}
     <p className="admin-footnote">有效 Key 优先展示；已撤销、已过期记录按创建时间倒序分页。</p>
-    {keys.map(key=><div className="admin-row-actions" key={key.id}><code>{key.id}</code><span>{key.revoked?"已撤销":key.expiresAt<=Date.now()?"已过期":`有效至 ${new Date(key.expiresAt).toLocaleString()}`}</span><button className="admin-button secondary" disabled={busy||key.revoked} onClick={()=>void revoke(key)}>撤销</button></div>)}
-    {nextCursor&&<button className="admin-button secondary" disabled={busy||resource.busy} onClick={()=>void loadMore()}>加载更多历史 Key</button>}
+    {keys.map(key=><div className="admin-row-actions" key={key.id}><code>{key.id}</code><span>{key.revoked?"已撤销":key.expiresAt<=Date.now()?"已过期":`有效至 ${new Date(key.expiresAt).toLocaleString()}`}</span><UiButton className="admin-button secondary" disabled={busy||key.revoked} onClick={()=>void revoke(key)}>撤销</UiButton></div>)}
+    {nextCursor&&<UiButton className="admin-button secondary" disabled={busy||resource.busy} onClick={()=>void loadMore()}>加载更多历史 Key</UiButton>}
   </section>;
 }
 function CapabilityState({api,entry,reload}:{api:AdminApi;entry:{definition:Definition;enabled:boolean};reload:()=>void}) {
   const [busy,setBusy]=useState(false),[error,setError]=useState("");const c=entry.definition.capability;
   async function toggle(){setBusy(true);try{await api(`${base}/capabilities/${encodeURIComponent(c.id)}/versions/${encodeURIComponent(c.version)}`,{method:"PUT",body:JSON.stringify({enabled:!entry.enabled})});reload();}catch(reason){setError(adminError(reason));}finally{setBusy(false);}}
-  return <div className="admin-row-actions"><code>{c.id}@{c.version}</code><span>{c.agentId}</span>{c.retrievalProfile&&<span>检索：{c.retrievalProfile.clientId} / {c.retrievalProfile.id}@{c.retrievalProfile.revision}</span>}<button className="admin-button secondary" disabled={busy} onClick={()=>void toggle()}>{entry.enabled?"停用":"启用"}</button>{error&&<p role="alert">{error}</p>}</div>;
+  return <div className="admin-row-actions"><code>{c.id}@{c.version}</code><span>{c.agentId}</span>{c.retrievalProfile&&<span>检索：{c.retrievalProfile.clientId} / {c.retrievalProfile.id}@{c.retrievalProfile.revision}</span>}<UiButton className="admin-button secondary" disabled={busy} onClick={()=>void toggle()}>{entry.enabled?"停用":"启用"}</UiButton>{error&&<p role="alert">{error}</p>}</div>;
 }
 export function CapabilityEditor({api,done}:{api:AdminApi;done:()=>void}) {
   const [modelBindingId,setModelBindingId]=useState(""),[executionProfileId,setExecutionProfileId]=useState("");
@@ -113,17 +116,17 @@ export function CapabilityEditor({api,done}:{api:AdminApi;done:()=>void}) {
     }}finally{pending.current=false;if(active.current)setBusy(false);}
   }
   return <form onSubmit={save}><fieldset className="admin-field-grid" disabled={busy||uncertain}>
-    <label className="admin-field"><span>能力 ID</span><input required maxLength={100} value={id} onChange={e=>setId(e.target.value)}/></label><label className="admin-field"><span>版本</span><input required maxLength={32} value={version} onChange={e=>setVersion(e.target.value)}/></label><label className="admin-field"><span>专用 Agent ID</span><input required maxLength={64} value={agentId} onChange={e=>setAgentId(e.target.value)}/></label><label className="admin-field"><span>执行期限（秒）</span><input type="number" min={10} max={300} required value={seconds} onChange={e=>setSeconds(Number(e.target.value))}/></label>
-    <label className="admin-field"><span>Provider 绑定 ID（可留空）</span><input maxLength={64} value={modelBindingId} onChange={e=>setModelBindingId(e.target.value)}/></label>
-    <label className="admin-field"><span>执行配置 ID（可留空）</span><input maxLength={64} value={executionProfileId} onChange={e=>setExecutionProfileId(e.target.value)}/></label>
+    <label className="admin-field"><span>能力 ID</span><UiInput required maxLength={100} value={id} onChange={e=>setId(e.target.value)}/></label><label className="admin-field"><span>版本</span><UiInput required maxLength={32} value={version} onChange={e=>setVersion(e.target.value)}/></label><label className="admin-field"><span>专用 Agent ID</span><UiInput required maxLength={64} value={agentId} onChange={e=>setAgentId(e.target.value)}/></label><label className="admin-field"><span>执行期限（秒）</span><UiInput type="number" min={10} max={300} required value={seconds} onChange={e=>setSeconds(Number(e.target.value))}/></label>
+    <label className="admin-field"><span>Provider 绑定 ID（可留空）</span><UiInput maxLength={64} value={modelBindingId} onChange={e=>setModelBindingId(e.target.value)}/></label>
+    <label className="admin-field"><span>执行配置 ID（可留空）</span><UiInput maxLength={64} value={executionProfileId} onChange={e=>setExecutionProfileId(e.target.value)}/></label>
     <RetrievalProfileBinding api={api} value={retrievalProfile} onChange={setRetrievalProfile}/>
-    <label className="admin-field"><span>输入 JSON Schema</span><textarea required rows={8} maxLength={16000} value={input} onChange={e=>setInput(e.target.value)}/></label><label className="admin-field"><span>结果 JSON Schema</span><textarea required rows={8} maxLength={16000} value={result} onChange={e=>setResult(e.target.value)}/></label>
-  </fieldset>{error&&<p role="alert">{error}</p>}{uncertain&&<button type="button" className="admin-button secondary" onClick={()=>{setUncertain(false);setError("请依据核对后的发布记录编辑；已有版本不能覆盖。");}}>已核对发布记录，继续编辑</button>}<button className="admin-button" disabled={busy||uncertain}>发布不可变能力版本</button></form>;
+    <label className="admin-field"><span>输入 JSON Schema</span><UiTextarea required rows={8} maxLength={16000} value={input} onChange={e=>setInput(e.target.value)}/></label><label className="admin-field"><span>结果 JSON Schema</span><UiTextarea required rows={8} maxLength={16000} value={result} onChange={e=>setResult(e.target.value)}/></label>
+  </fieldset>{error&&<p role="alert">{error}</p>}{uncertain&&<UiButton type="button" className="admin-button secondary" onClick={()=>{setUncertain(false);setError("请依据核对后的发布记录编辑；已有版本不能覆盖。");}}>已核对发布记录，继续编辑</UiButton>}<UiButton className="admin-button" disabled={busy||uncertain}>发布不可变能力版本</UiButton></form>;
 }
 
 function ClientActivity({api,client}:{api:AdminApi;client:Client}) {
   const root=`${base}/clients/${encodeURIComponent(client.id)}`;
   const tasks=useResource<{items:{id:string;status:string;error:string|null}[]}>(api,`${root}/tasks`);
   const usage=useResource<unknown>(api,`${root}/usage`);
-  return <section className="admin-card"><h2>调用记录与累计用量</h2><p className="admin-footnote">最近 50 个任务；Token 为累计预留和已返回用量，不代表供应商费用账单。</p><button className="admin-button secondary" onClick={()=>{tasks.reload();usage.reload();}}>刷新调用与用量</button>{(tasks.error!=null||usage.error!=null)&&<p role="alert">{adminError(tasks.error||usage.error)}</p>}<pre>{usage.data?JSON.stringify(usage.data,null,2):"正在加载用量…"}</pre>{tasks.data?.items.map(t=><p key={t.id}><code>{t.id}</code> · {t.status}{t.error?` · ${t.error}`:""}</p>)}</section>;
+  return <section className="admin-card"><h2>调用记录与累计用量</h2><p className="admin-footnote">最近 50 个任务；Token 为累计预留和已返回用量，不代表供应商费用账单。</p><UiButton className="admin-button secondary" onClick={()=>{tasks.reload();usage.reload();}}>刷新调用与用量</UiButton>{(tasks.error!=null||usage.error!=null)&&<p role="alert">{adminError(tasks.error||usage.error)}</p>}<pre>{usage.data?JSON.stringify(usage.data,null,2):"正在加载用量…"}</pre>{tasks.data?.items.map(t=><p key={t.id}><code>{t.id}</code> · {t.status}{t.error?` · ${t.error}`:""}</p>)}</section>;
 }

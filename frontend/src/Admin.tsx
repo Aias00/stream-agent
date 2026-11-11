@@ -1,3 +1,6 @@
+import {AdminTenantScope,useAdminTenant} from "./AdminTenantScope";
+import {UiButton,UiInput,UiTextarea} from "./ui";
+import { AgentPresetCatalog } from "./AgentPresetCatalog";
 import { AgentProviderBinding } from "./AgentProviderBinding";
 import {
   useCallback,
@@ -58,19 +61,15 @@ import { AgentToolsEditor } from "./AgentToolsEditor";
 import { useResource } from "./admin-resource";
 import { OrganizationAdmin } from "./OrganizationAdmin";
 import { AccountAdmin } from "./AccountAdmin";
+import { WorkBench } from "./WorkBench";
 import { IntegrationsAdmin } from "./IntegrationsAdmin";
 import { ProcessorPlanEditor } from "./ProcessorPlanEditor";
 import { onlyDisablesAgent, processorAvailable, processorKey } from "./processor-plan";
 
-type Tab = "integrations" | "agent" | "organization" | "accounts" | "users" | "quota" | "audit";
+type Tab = "workbench" | "integrations" | "agent" | "organization" | "accounts" | "users" | "quota" | "audit";
 const navigation = [
+  {id:"workbench" as const,label:"工作台",subtitle:"事项、执行与人工待办",icon:Bot},
   {id:"integrations" as const,label:"应用接入",subtitle:"API Key 与能力授权",icon:KeyRound},
-  {
-    id: "agent" as const,
-    label: "Agent 配置",
-    subtitle: "行为与执行边界",
-    icon: Bot,
-  },
   { id: "organization" as const, label: "组织与角色", subtitle: "成员与角色授权", icon: ShieldCheck },
   { id: "accounts" as const, label: "登录账号", subtitle: "内置账号与凭据", icon: Users },
   {
@@ -81,7 +80,7 @@ const navigation = [
   },
   {
     id: "quota" as const,
-    label: "租户配额",
+    label: "资源与配额",
     subtitle: "并发与 Token 预算",
     icon: Gauge,
   },
@@ -185,22 +184,22 @@ function Pager({
   return (
     <div className="admin-pager">
       <span>第 {Math.floor(offset / 50) + 1} 页</span>
-      <button
+      <UiButton
         className="admin-button subtle"
         disabled={busy || offset === 0}
         onClick={() => onChange(Math.max(0, offset - 50))}
       >
         <ChevronLeft size={15} />
         上一页
-      </button>
-      <button
+      </UiButton>
+      <UiButton
         className="admin-button subtle"
         disabled={busy || !hasMore}
         onClick={() => onChange(offset + 50)}
       >
         下一页
         <ChevronRight size={15} />
-      </button>
+      </UiButton>
     </div>
   );
 }
@@ -224,10 +223,10 @@ function ResourceError({
   return (
     <div className="admin-resource-error">
       <Notice tone="error">{adminError(error)}</Notice>
-      <button className="admin-button secondary" onClick={reload}>
+      <UiButton className="admin-button secondary" onClick={reload}>
         <RefreshCw size={15} />
         重新加载
-      </button>
+      </UiButton>
     </div>
   );
 }
@@ -388,7 +387,7 @@ export function AgentEditor({
     hint?: string,
   ) => (
     <Field label={label} hint={hint}>
-      <input
+      <UiInput
         name={key}
         type="number"
         min={min}
@@ -405,9 +404,9 @@ export function AgentEditor({
       <fieldset className="admin-agent-fields" disabled={saving}>
       <Card title="AI 辅助配置" description="描述业务目标，AI 自动填写名称、ID、指令、工具与预算；填写完成后检查并保存。不会自动创建或发布。">
         <Field label="你希望助手做什么？" hint="例如：只查询订单，回答简短，不执行退款。请勿输入密钥或用户隐私。">
-          <textarea aria-label="你希望助手做什么？" value={requirements} maxLength={4000} rows={3} onChange={event=>setRequirements(event.target.value)} />
+          <UiTextarea aria-label="你希望助手做什么？" value={requirements} maxLength={4000} rows={3} onChange={event=>setRequirements(event.target.value)} />
         </Field>
-        <button type="button" className="admin-button secondary" disabled={!requirements.trim() || assisting || Boolean(blocked)} onClick={suggest}>{assisting?"正在生成草稿…":"AI 填写表单"}</button>
+        <UiButton type="button" className="admin-button secondary" disabled={!requirements.trim() || assisting || Boolean(blocked)} onClick={suggest}>{assisting?"正在生成草稿…":"AI 填写表单"}</UiButton>
         {suggestion && <Notice tone="success">{suggestion.summary} 你可以继续手动修改，点击“保存配置”才会创建或更新。</Notice>}
       </Card>
       <Card
@@ -424,7 +423,7 @@ export function AgentEditor({
                 : "会话创建时绑定此 ID，已有会话不会因切换 Agent 而改变。"
             }
           >
-            <input
+            <UiInput
               name="id"
               required
               maxLength={64}
@@ -437,11 +436,11 @@ export function AgentEditor({
           </Field>
         </div>
         <div className="admin-profile-fields">
-          <Field label="Agent 名称">
-            <input
+          <Field label="Agent 名称（选填）" hint="留空时使用 Agent ID，可随时修改展示名称。">
+            <UiInput
               name="name"
               maxLength={100}
-              required
+              placeholder={form.id || "默认使用 Agent ID"}
               value={form.name}
               onChange={(event) => update("name", event.target.value)}
             />
@@ -451,7 +450,7 @@ export function AgentEditor({
               <strong>接收新任务</strong>
               <small>关闭后暂停接受新的执行请求</small>
             </span>
-            <input
+            <UiInput
               type="checkbox"
               role="switch"
               name="enabled"
@@ -464,7 +463,7 @@ export function AgentEditor({
           label="系统指令"
           hint="作为全局指令加入上下文。避免在此填入密钥或其他部署凭据。"
         >
-          <textarea
+          <UiTextarea
             name="systemPrompt"
             rows={7}
             maxLength={8000}
@@ -478,12 +477,14 @@ export function AgentEditor({
           <span>上次更新：{date(form.updatedAt)}</span>
         </div>
       </Card>
+      <details className="admin-advanced"><summary>高级设置 · 实际生效限制</summary>
       <Card title="实际生效限制" description="Agent 设置与部署上限取较小值；用户权限和租户配额还可能进一步限制。">
         {limits.data ? <><dl className="admin-definition">{Object.entries({contextMaxCharacters:"上下文字符",ragTopK:"知识召回条数",maxInputTokens:"单次输入 Token",maxOutputTokens:"单次输出 Token",maxRunTokens:"任务 Token",maxToolCalls:"工具调用次数",maxToolRetries:"工具重试次数"}).map(([key,label])=><div key={key}><dt>{label}</dt><dd>{Math.min(Number(form[key as keyof AgentConfiguration]),limits.data![key])} <small>（设置 {String(form[key as keyof AgentConfiguration])} / 部署 {limits.data![key]}）</small></dd></div>)}</dl>
-          <button type="button" className="admin-button secondary" onClick={()=>{if(window.confirm("将高级预算恢复为部署默认值，保留名称、提示词及工具选择？")){setForm({...form,...limits.data,historyTurns:10});setSaved(false);}}}>使用部署默认预算</button></>
-          : <Notice>部署上限{limits.busy?"加载中":"读取失败，暂时无法展示生效值"}。<button type="button" onClick={limits.reload}>重新读取</button></Notice>}
+          <UiButton type="button" className="admin-button secondary" onClick={()=>{if(window.confirm("将高级预算恢复为部署默认值，保留名称、提示词及工具选择？")){setForm({...form,...limits.data,historyTurns:10});setSaved(false);}}}>使用部署默认预算</UiButton></>
+          : <Notice>部署上限{limits.busy?"加载中":"读取失败，暂时无法展示生效值"}。<UiButton type="button" onClick={limits.reload}>重新读取</UiButton></Notice>}
         <p className="admin-footnote">当前可用模型工具：{overview.deploymentTools.enabled?modelToolNames(form).filter(tool=>overview.deploymentTools.allowed.includes(tool)).join("、") || "无":"工具执行已关闭"}。写操作仍受部署开关与用户权限限制。</p>
       </Card>
+      </details>
       <details className="admin-advanced"><summary>高级设置 · 上下文与费用预算</summary><Card
         title="上下文与 Token 预算"
         description="用明确的上限控制召回规模、历史长度与单次执行成本。"
@@ -585,7 +586,7 @@ export function AgentEditor({
         )}
         <div className="admin-save-actions">
           {!creation && blocked && (
-              <button
+              <UiButton
                 type="button"
                 className="admin-button secondary"
                 disabled={saving}
@@ -597,10 +598,10 @@ export function AgentEditor({
                 }}
               >
                 重新加载配置
-              </button>
+              </UiButton>
             )}
-          {creation && blocked === "unknown" && <button type="button" className="admin-button secondary" disabled={saving} onClick={checkCreation}>核对创建结果</button>}
-          <button
+          {creation && blocked === "unknown" && <UiButton type="button" className="admin-button secondary" disabled={saving} onClick={checkCreation}>核对创建结果</UiButton>}
+          <UiButton
             id="admin-agent-save"
             className="admin-button primary"
             disabled={saving || Boolean(blocked)}
@@ -611,7 +612,7 @@ export function AgentEditor({
               <Save size={16} />
             )}
             {saving ? savePhase : "保存配置"}
-          </button>
+          </UiButton>
         </div>
       </div>
     </form>
@@ -666,14 +667,16 @@ function AgentSettings({
   }
   return (
     <div className="admin-form">
+      <AgentPresetCatalog api={api} installed={items.map(agent=>agent.id)} onSelect={id=>{if(creation&&!window.confirm("Discard unsaved Agent draft?"))return;setCreation(undefined);setSelected(id);setMessage("");}} onChoose={draft=>{if(creation&&!window.confirm("Discard unsaved Agent draft?"))return;setCreation(draft);setMessage("");}}/>
+
       <Card
         title="为不同任务准备不同的助手"
         eyebrow="AGENT DIRECTORY"
-        description="每个 Agent 拥有独立指令、工具与预算。用户只能创建有权访问的 Agent 会话。"
+        description="每个 Agent 拥有独立指令、工具与执行配置。用户只能创建有权访问的 Agent 会话。"
       >
         <div className="admin-agent-directory">
           {items.map((agent) => (
-            <button
+            <UiButton
               type="button"
               key={agent.id}
               data-admin-agent-id={agent.id}
@@ -697,8 +700,7 @@ function AgentSettings({
                 <strong>{agent.name}</strong>
                 <code>{agent.id}</code>
                 <small>
-                  {agentTools(agent).length} 个工具 · 输出上限{" "}
-                  {agent.maxOutputTokens.toLocaleString()} Token
+                  {agentTools(agent).length} 个工具
                 </small>
               </span>
               <span
@@ -706,11 +708,11 @@ function AgentSettings({
               >
                 {agent.enabled ? "已启用" : "已暂停"}
               </span>
-            </button>
+            </UiButton>
           ))}
         </div>
         <div className="admin-row-actions">
-          <button
+          <UiButton
             type="button"
             id="admin-new-agent"
             className="admin-button secondary"
@@ -719,9 +721,9 @@ function AgentSettings({
           >
             <Plus size={16} />
             新建 Agent
-          </button>
+          </UiButton>
           {creation && (
-            <button
+            <UiButton
               type="button"
               className="admin-button subtle"
               onClick={() => {
@@ -730,14 +732,14 @@ function AgentSettings({
               }}
             >
               取消新建
-            </button>
+            </UiButton>
           )}
         </div>
       </Card>
       {message && <Notice tone="success">{message}</Notice>}
       {(creation || items.some((agent) => agent.id === selected)) && (
         <AgentEditor
-          key={creation ? "new-agent" : selected}
+          key={creation ? "new-agent-"+creation.id : selected}
           api={api}
           overview={overview}
           agentId={selected}
@@ -759,14 +761,21 @@ function TenantChooser({
   onChange: (value: string) => void;
 }) {
   const [offset, setOffset] = useState(0);
+  const [includeService,setIncludeService]=useState(false);
   const resource = useResource<Page<Tenant>>(
     api,
-    `/tenants?limit=50&offset=${offset}`,
+    `/tenants?limit=50&offset=${offset}&scope=${includeService?"all":"interactive"}`,
   );
   const [input, setInput] = useState(value);
+  const [advanced,setAdvanced]=useState(false);
+  const only=offset===0 && !resource.busy && !resource.error && resource.data?.hasMore===false && resource.data.items.length===1?resource.data.items[0]:null;
+  useEffect(()=>{if(only && !value)onChange(only.tenantId);},[only?.tenantId,value,onChange]);
   useEffect(() => setInput(value), [value]);
+  if(only && (!value || value===only.tenantId) && !advanced)return <div className="admin-tenant-current"><span>当前空间：{only.tenantId==="local"?"个人空间":only.tenantId}</span><UiButton type="button" intent="ghost" onClick={()=>setAdvanced(true)}>管理其他空间</UiButton></div>;
+
   return (
     <div className="admin-tenant-chooser">
+      <label className="admin-check"><UiInput type="checkbox" checked={includeService} onChange={e=>{setIncludeService(e.target.checked);setOffset(0);}}/>显示应用与系统资源租户</label>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -775,7 +784,7 @@ function TenantChooser({
         className="admin-id-form"
       >
         <Field label="租户 ID">
-          <input
+          <UiInput
             name="tenantId"
             aria-label="租户 ID"
             value={input}
@@ -785,10 +794,10 @@ function TenantChooser({
             onChange={(event) => setInput(event.target.value)}
           />
         </Field>
-        <button className="admin-button secondary">
+        <UiButton className="admin-button secondary">
           打开
           <ArrowRight size={15} />
-        </button>
+        </UiButton>
       </form>
       {resource.busy ? (
         <Busy>正在读取租户…</Busy>
@@ -799,7 +808,7 @@ function TenantChooser({
           <div className="admin-tenant-chips">
             {resource.data?.items.length ? (
               resource.data.items.map((tenant) => (
-                <button
+                <UiButton
                   key={tenant.tenantId}
                   type="button"
                   aria-pressed={value === tenant.tenantId}
@@ -810,7 +819,7 @@ function TenantChooser({
                   <small>
                     {tenant.userCount} 位用户 · {tenant.activeRuns} 个活跃任务
                   </small>
-                </button>
+                </UiButton>
               ))
             ) : (
               <p className="admin-muted">
@@ -949,7 +958,7 @@ function UserEditor({
           <legend className="admin-sr-only">用户权限上限</legend>
           {overview.permissions.map((permission) => (
             <label className="admin-check" key={permission.id}>
-              <input
+              <UiInput
                 type="checkbox"
                 name="permissions"
                 value={permission.id}
@@ -984,7 +993,7 @@ function UserEditor({
             Agent，后续请求继续接受权限校验。
           </p>
           <label className="admin-check">
-            <input
+            <UiInput
               type="checkbox"
               name="allAgents"
               checked={allowedAgents === null}
@@ -1015,7 +1024,7 @@ function UserEditor({
               <legend className="admin-sr-only">允许的 Agent</legend>
               {agents.data?.items.map((agent) => (
                 <label className="admin-check" key={agent.id}>
-                  <input
+                  <UiInput
                     type="checkbox"
                     name="allowedAgents"
                     value={agent.id}
@@ -1049,7 +1058,7 @@ function UserEditor({
           )}
         </div>
         <div className="admin-row-actions">
-          <button
+          <UiButton
             id="admin-user-save"
             className="admin-button primary"
             disabled={!overview.authenticationEnabled || busy}
@@ -1060,8 +1069,8 @@ function UserEditor({
               <Save size={15} />
             )}
             保存权限
-          </button>
-          <button
+          </UiButton>
+          <UiButton
             type="button"
             className={`admin-button ${blocked ? "secondary" : "danger"}`}
             disabled={!overview.authenticationEnabled || busy}
@@ -1070,27 +1079,27 @@ function UserEditor({
             }
           >
             {blocked ? "恢复用户" : "禁用用户"}
-          </button>
+          </UiButton>
         </div>
       </form>
       {confirmBlock && (
         <div className="admin-confirm" role="group" aria-label="确认禁用用户">
           <p>确认禁用用户「{userId}」？该用户的后续请求将被拒绝。</p>
           <div>
-            <button
+            <UiButton
               className="admin-button danger"
               disabled={busy}
               onClick={() => void block(true)}
             >
               确认禁用
-            </button>
-            <button
+            </UiButton>
+            <UiButton
               className="admin-button secondary"
               disabled={busy}
               onClick={() => setConfirmBlock(false)}
             >
               取消
-            </button>
+            </UiButton>
           </div>
         </div>
       )}
@@ -1098,7 +1107,7 @@ function UserEditor({
         <div className="admin-result">
           <Notice tone="error">{adminError(error)}</Notice>
           {error instanceof AdminApiError && error.status === 409 && (
-            <button
+            <UiButton
               className="admin-button secondary"
               onClick={() => {
                 if (
@@ -1108,7 +1117,7 @@ function UserEditor({
               }}
             >
               重新加载策略
-            </button>
+            </UiButton>
           )}
         </div>
       )}
@@ -1151,7 +1160,7 @@ function TenantUsers({
           }}
         >
           <Field label="用户 ID">
-            <input
+            <UiInput
               name="userId"
               aria-label="用户 ID"
               value={input}
@@ -1161,10 +1170,10 @@ function TenantUsers({
               onChange={(event) => setInput(event.target.value)}
             />
           </Field>
-          <button className="admin-button secondary">
+          <UiButton className="admin-button secondary">
             查看权限
             <ArrowRight size={15} />
-          </button>
+          </UiButton>
         </form>
         {resource.busy ? (
           <Busy />
@@ -1175,7 +1184,7 @@ function TenantUsers({
             <div className="admin-user-list">
               {resource.data?.items.length ? (
                 resource.data.items.map((user) => (
-                  <button
+                  <UiButton
                     type="button"
                     key={user.userId}
                     aria-pressed={selected === user.userId}
@@ -1200,7 +1209,7 @@ function TenantUsers({
                     ) : (
                       <ChevronRight size={16} />
                     )}
-                  </button>
+                  </UiButton>
                 ))
               ) : (
                 <p className="admin-empty">该租户还没有用户记录。</p>
@@ -1231,12 +1240,12 @@ function TenantUsers({
 }
 
 function UsersPage({ api, overview }: { api: AdminApi; overview: Overview }) {
-  const [tenant, setTenant] = useState("");
+  const [tenant, setTenant] = useAdminTenant();
   return (
     <div className="admin-form">
       <AuthenticationNote enabled={overview.authenticationEnabled} />
       <Card
-        title="选择租户"
+        title="权限设置"
         eyebrow="ACCESS CONTROL"
         description="租户之间的用户与权限策略相互隔离。"
       >
@@ -1255,10 +1264,10 @@ function UsersPage({ api, overview }: { api: AdminApi; overview: Overview }) {
 }
 
 function OrganizationPage({ api, overview }: { api: AdminApi; overview: Overview }) {
-  const [tenant, setTenant] = useState("");
+  const [tenant, setTenant] = useAdminTenant();
   return <div className="admin-form">
     <AuthenticationNote enabled={overview.authenticationEnabled} />
-    <Card title="选择组织租户" description="先建立组织，再配置角色与成员；启用成员校验后，仅已启用的成员可访问。">
+    <Card title="空间与组织" description="默认沿用当前空间；需要成员与角色分工时，再配置组织管理。">
       <TenantChooser api={api} value={tenant} onChange={setTenant} />
     </Card>
     {tenant && <OrganizationAdmin key={tenant} api={api} tenant={tenant} overview={overview} />}
@@ -1266,10 +1275,10 @@ function OrganizationPage({ api, overview }: { api: AdminApi; overview: Overview
 }
 
 function AccountsPage({ api, overview }: { api: AdminApi; overview: Overview }) {
-  const [tenant, setTenant] = useState("");
+  const [tenant, setTenant] = useAdminTenant();
   return <div className="admin-form">
     <AuthenticationNote enabled={overview.authenticationEnabled} />
-    <Card title="选择账号租户" description="先在组织与角色页面建立组织及角色，再为成员创建登录账号。">
+    <Card title="登录账号" description="账号归属当前空间，创建时无需重复填写租户。">
       <TenantChooser api={api} value={tenant} onChange={setTenant} />
     </Card>
     {!overview.userLoginEnabled && <p className="admin-footnote">当前部署未开放账号密码登录；可以先配置账号，启用登录后生效。</p>}
@@ -1323,7 +1332,7 @@ function QuotaEditor({
           <fieldset className="admin-field-grid" disabled={!enabled || busy}>
             <legend className="admin-sr-only">租户配额</legend>
             <Field label="最大活动任务数（含排队）">
-              <input
+              <UiInput
                 name="maxActiveRuns"
                 type="number"
                 min={1}
@@ -1341,7 +1350,7 @@ function QuotaEditor({
               />
             </Field>
             <Field label="每日 Token 预算">
-              <input
+              <UiInput
                 name="dailyTokens"
                 type="number"
                 min={1}
@@ -1356,7 +1365,7 @@ function QuotaEditor({
               />
             </Field>
             <Field label="每月 Token 预算">
-              <input
+              <UiInput
                 name="monthlyTokens"
                 type="number"
                 min={form.dailyTokens}
@@ -1378,7 +1387,7 @@ function QuotaEditor({
             达到活动任务总量或 Token 预算上限时会拒绝新任务；仅执行名额用满时，已接受的任务继续排队。
           </p>
           <div className="admin-row-actions">
-            <button
+            <UiButton
               id="admin-quota-save"
               className="admin-button primary"
               disabled={!enabled || busy}
@@ -1389,7 +1398,7 @@ function QuotaEditor({
                 <Save size={15} />
               )}
               保存配额
-            </button>
+            </UiButton>
           </div>
           {error != null && (
             <div className="admin-result">
@@ -1408,12 +1417,12 @@ function QuotaEditor({
 }
 
 function QuotaPage({ api, overview }: { api: AdminApi; overview: Overview }) {
-  const [tenant, setTenant] = useState("");
+  const [tenant, setTenant] = useAdminTenant();
   return (
     <div className="admin-form">
       <AuthenticationNote enabled={overview.authenticationEnabled} />
       <Card
-        title="为每个租户设定预算"
+        title="资源设置"
         eyebrow="RESOURCE LIMITS"
         description="分别限制在线连接、执行并发、排队任务与 Token 消耗。"
       >
@@ -1457,19 +1466,19 @@ function ResourceLimitsEditor({ api, tenant, enabled }: { api: AdminApi; tenant:
         <fieldset className="admin-field-grid" disabled={!enabled || busy}>
           <legend className="admin-sr-only">租户资源上限</legend>
           <Field label="最大在线连接数">
-            <input name="maxConnections" type="number" min={1} max={100000} step={1} required value={form.maxConnections}
+            <UiInput name="maxConnections" type="number" min={1} max={100000} step={1} required value={form.maxConnections}
               onChange={event => { setForm({ ...form, maxConnections: event.target.valueAsNumber });setSuccess(false); }} />
           </Field>
           <Field label="最大执行中任务数">
-            <input name="maxRunningRuns" type="number" min={1} max={10000} step={1} required value={form.maxRunningRuns}
+            <UiInput name="maxRunningRuns" type="number" min={1} max={10000} step={1} required value={form.maxRunningRuns}
               onChange={event => { setForm({ ...form, maxRunningRuns: event.target.valueAsNumber });setSuccess(false); }} />
           </Field>
         </fieldset>
         <p className="admin-footnote">上限在所有实例间共享。执行名额用满时任务继续排队；降低上限不会中断已有连接或任务，新名额会等待占用降到上限以内。</p>
         <div className="admin-row-actions">
-          <button id="admin-resources-save" className="admin-button primary" disabled={!enabled || busy}>
+          <UiButton id="admin-resources-save" className="admin-button primary" disabled={!enabled || busy}>
             {busy ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}保存资源上限
-          </button>
+          </UiButton>
         </div>
         {error != null && <div className="admin-result"><Notice tone="error">{adminError(error)}</Notice></div>}
         {success && <div className="admin-result"><Notice tone="success">租户资源上限已保存。</Notice></div>}
@@ -1522,7 +1531,7 @@ function AuditPage({ api }: { api: AdminApi }) {
         }}
       >
         <Field label="按租户筛选">
-          <input
+          <UiInput
             name="auditTenant"
             value={input}
             maxLength={120}
@@ -1530,15 +1539,15 @@ function AuditPage({ api }: { api: AdminApi }) {
             onChange={(event) => setInput(event.target.value)}
           />
         </Field>
-        <button className="admin-button secondary">筛选</button>
-        <button
+        <UiButton className="admin-button secondary">筛选</UiButton>
+        <UiButton
           type="button"
           className="admin-button subtle"
           aria-label="刷新审计记录"
           onClick={()=>{setCursors([""]);resource.reload();}}
         >
           <RefreshCw size={16} />
-        </button>
+        </UiButton>
       </form>
       {resource.busy ? (
         <Busy />
@@ -1595,7 +1604,7 @@ function Dashboard({
   session: AdminSession;
   onExpired: () => void;
 }) {
-  const [tab, setTab] = useState<Tab>("agent");
+  const [tab, setTab] = useState<Tab>("workbench");
   const api = useMemo(
     () => createAdminApi(session.csrfToken, onExpired),
     [session.csrfToken, onExpired],
@@ -1617,7 +1626,7 @@ function Dashboard({
     }
   }
   return (
-    <div className="admin-workspace">
+    <AdminTenantScope><div className="admin-workspace">
       <aside className="admin-sidebar">
         <a className="admin-brand" href="/">
           <span>
@@ -1631,8 +1640,8 @@ function Dashboard({
           管理工作台<span>ADMIN</span>
         </div>
         <nav aria-label="管理导航">
-          {navigation.map((item) => (
-            <button
+          {navigation.filter(item=>!["organization","accounts","users","quota"].includes(item.id)).map((item) => (
+            <UiButton
               id={`admin-nav-${item.id}`}
               key={item.id}
               className={`admin-nav-item${tab === item.id ? " active" : ""}`}
@@ -1645,8 +1654,12 @@ function Dashboard({
                 <small>{item.subtitle}</small>
               </span>
               <ChevronRight className="admin-nav-arrow" size={15} />
-            </button>
+            </UiButton>
           ))}
+          <details className="admin-settings-nav" open={["organization","accounts","users","quota"].includes(tab) || undefined}>
+            <summary>设置</summary>
+            {navigation.filter(item=>["organization","accounts","users","quota"].includes(item.id)).map(item=><UiButton type="button" id={`admin-nav-${item.id}`} key={item.id} className={`admin-nav-item${tab===item.id?" active":""}`} aria-current={tab===item.id?"page":undefined} onClick={()=>setTab(item.id)}><item.icon size={17}/><span><strong>{item.label}</strong></span></UiButton>)}
+          </details>
         </nav>
         <div className="admin-sidebar-bottom">
           <div className="admin-security-note">
@@ -1672,7 +1685,7 @@ function Dashboard({
               <ArrowLeft size={16} />
               对话
             </a>
-            <button
+            <UiButton
               id="admin-logout"
               className="admin-button secondary"
               onClick={() => void logout()}
@@ -1684,7 +1697,7 @@ function Dashboard({
                 <LogOut size={15} />
               )}
               退出管理
-            </button>
+            </UiButton>
           </div>
         </header>
         <div className="admin-content">
@@ -1698,7 +1711,7 @@ function Dashboard({
           ) : (
             overview.data && (
               <>
-                <div className="admin-overview" aria-label="工作区概况">
+                <div className="admin-overview" aria-label="工作区概况" hidden={tab==="workbench"}>
                   {[
                     {
                       label: "租户",
@@ -1736,7 +1749,9 @@ function Dashboard({
                   ))}
                 </div>
                 <div key={tab}>
-                  {tab === "integrations" ? (
+                  {tab === "workbench" ? (
+                    <WorkBench api={api} roles={<AgentSettings api={api} overview={overview.data}/>}/>
+                  ) : tab === "integrations" ? (
                     <IntegrationsAdmin api={api}/>
                   ) : tab === "agent" ? (
                     <AgentSettings api={api} overview={overview.data} />
@@ -1764,7 +1779,7 @@ function Dashboard({
           </footer>
         </div>
       </main>
-    </div>
+    </div></AdminTenantScope>
   );
 }
 
@@ -1854,13 +1869,13 @@ export default function Admin() {
         ) : state === "error" ? (
           <>
             <Notice tone="error">{error}</Notice>
-            <button
+            <UiButton
               className="admin-button secondary"
               onClick={() => setAttempt((value) => value + 1)}
             >
               <RefreshCw size={16} />
               重新连接
-            </button>
+            </UiButton>
           </>
         ) : (
           <form onSubmit={login}>
@@ -1870,7 +1885,7 @@ export default function Admin() {
             >
               <div className="admin-secret-input">
                 <KeyRound size={17} />
-                <input
+                <UiInput
                   id="admin-login-key"
                   name="adminKey"
                   type="password"
@@ -1886,7 +1901,7 @@ export default function Admin() {
               </div>
             </Field>
             {error && <Notice tone="error">{error}</Notice>}
-            <button
+            <UiButton
               id="admin-login-submit"
               className="admin-button primary"
               disabled={busy || !key}
@@ -1898,7 +1913,7 @@ export default function Admin() {
               )}
               {busy ? "正在验证…" : "进入管理工作台"}
               <ArrowRight size={17} />
-            </button>
+            </UiButton>
           </form>
         )}
         <div className="admin-auth-footnote">

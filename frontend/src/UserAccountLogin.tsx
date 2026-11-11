@@ -1,3 +1,4 @@
+import {UiButton,UiInput} from "./ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { ChatController, ChatSnapshot } from "/chat-controller.js";
 
@@ -27,14 +28,14 @@ function message(error: unknown): string {
     if(error.code==="invalid_login_origin" || error.code==="secure_login_transport_required")return "请通过管理员配置的安全登录地址访问。";
     if(error.code==="login_session_expired" || error.code==="login_session_required")return "登录会话已失效，请重新登录。";
   }
-  return "登录未完成，请核对租户、账号和密码后重试。";
+  return "登录未完成，请核对账号和密码后重试。";
 }
 export { request as loginRequest, message as loginError };
 function expected(account: ChatSnapshot["account"]): string | undefined {
   if(account)return account.accountKey;
   try{return sessionStorage.getItem("stream-agent-login-expected") || undefined;}catch{return undefined;}
 }
-export function UserAccountLogin({ controller, snapshot, visible, cancellable, creating }: { controller: ChatController; snapshot: ChatSnapshot; visible: boolean; cancellable: boolean; creating: boolean }) {
+export function UserAccountLogin({ controller, snapshot, visible, cancellable, creating, onRestoringChange }: { onRestoringChange?: (restoring: boolean) => void; controller: ChatController; snapshot: ChatSnapshot; visible: boolean; cancellable: boolean; creating: boolean }) {
   const [tenant,setTenant]=useState(""),[name,setName]=useState(""),[password,setPassword]=useState(""),[next,setNext]=useState(""),[confirm,setConfirm]=useState("");
   const [csrf,setCsrf]=useState(""),[changeKey,setChangeKey]=useState(""),[change,setChange]=useState(false),[manual,setManual]=useState(false),[token,setToken]=useState("");
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
@@ -60,17 +61,17 @@ export function UserAccountLogin({ controller, snapshot, visible, cancellable, c
     setError(ssoFailure.current);
     let restore=true;
     try{restore=sessionStorage.getItem("stream-agent-login-manual")!=="1";}catch{restore=false;}
-    if(!restore){setBusy(false);return()=>action.abort();}
-    setBusy(true);
+    if(!restore){setBusy(false);onRestoringChange?.(false);return()=>action.abort();}
+    setBusy(true);onRestoringChange?.(true);
     request<BrowserSession>("/session",undefined,undefined,action.signal).then(async session=>{
       if(action.signal.aborted || !session.authenticated)return;
       const owner=expected(snapshot.account);
       if(owner && owner!==session.accountKey)throw new LoginFailure("login_account_changed");
       if(session.passwordChangeRequired){await accept(session,action.signal);return;}
       await accept(await request<LoginResult>("/token",{accountKey:owner},session.csrfToken,action.signal),action.signal);
-    }).catch(reason=>{if(!action.signal.aborted)setError(message(reason));}).finally(()=>{if(!action.signal.aborted)setBusy(false);});
+    }).catch(reason=>{if(!action.signal.aborted)setError(message(reason));}).finally(()=>{if(!action.signal.aborted){setBusy(false);onRestoringChange?.(false);}});
     return()=>action.abort();
-  },[visible,controller,snapshot.account?.accountKey]);
+  },[visible,controller,snapshot.account?.accountKey,onRestoringChange]);
   useEffect(()=>{
     const account=snapshot.account;if(!account || visible || snapshot.stopped)return;
     const action=new AbortController();
@@ -105,7 +106,7 @@ export function UserAccountLogin({ controller, snapshot, visible, cancellable, c
     const current=password,newPassword=next;setPassword("");setNext("");setConfirm("");
     try{
       const value=change?await request<LoginResult>("/password/change",{currentPassword:current,newPassword,accountKey:changeKey},csrf,action.signal):
-        await request<LoginResult>("/password",{tenant,loginName:name,password:current,accountKey:snapshot.account?.accountKey},undefined,action.signal);
+        await request<LoginResult>("/password",{loginName:name,password:current,accountKey:expected(snapshot.account)},undefined,action.signal);
       await accept(value,action.signal);
     }catch(reason){if(!action.signal.aborted)setError(message(reason));}
     finally{if(!action.signal.aborted)setBusy(false);}
@@ -116,21 +117,21 @@ export function UserAccountLogin({ controller, snapshot, visible, cancellable, c
       <p>{change?"请重新输入当前密码，并设置仅由你掌握的新密码。":"登录后恢复当前账户的对话，凭据不会保存在页面存储中。"}</p>
       <fieldset className="account-login-fields" disabled={busy}>
         <legend hidden>账户登录</legend>
-        {manual?<label>访问令牌<input id="identity-token" type="password" autoComplete="off" required value={token} onChange={e=>setToken(e.target.value)} /></label>:<>
-          {!change && <><label>租户<input id="login-tenant" required maxLength={128} value={tenant} autoComplete="organization" onChange={e=>setTenant(e.target.value)} /></label>
-          <label>账号<input id="login-name" required maxLength={128} value={name} autoComplete="username" onChange={e=>setName(e.target.value)} /></label></>}
-          <label>{change?"当前密码":"密码"}<input id="login-password" type="password" autoComplete="current-password" required maxLength={256} value={password} onChange={e=>setPassword(e.target.value)} /></label>
-          {change && <><label>新密码<input id="login-new-password" type="password" autoComplete="new-password" required maxLength={256} value={next} onChange={e=>setNext(e.target.value)} /></label>
-          <label>确认新密码<input id="login-confirm-password" type="password" autoComplete="new-password" required maxLength={256} value={confirm} onChange={e=>setConfirm(e.target.value)} /></label></>}
+        {manual?<label>访问令牌<UiInput id="identity-token" type="password" autoComplete="off" required value={token} onChange={e=>setToken(e.target.value)} /></label>:<>
+          {!change && <>{snapshot.config.user_login?.oidc && <label>企业登录组织（仅企业登录使用）<UiInput id="login-tenant" maxLength={128} value={tenant} autoComplete="organization" onChange={e=>setTenant(e.target.value)} /></label>}
+          <label>账号<UiInput id="login-name" required maxLength={128} value={name} autoComplete="username" onChange={e=>setName(e.target.value)} /></label></>}
+          <label>{change?"当前密码":"密码"}<UiInput id="login-password" type="password" autoComplete="current-password" required maxLength={256} value={password} onChange={e=>setPassword(e.target.value)} /></label>
+          {change && <><label>新密码<UiInput id="login-new-password" type="password" autoComplete="new-password" required maxLength={256} value={next} onChange={e=>setNext(e.target.value)} /></label>
+          <label>确认新密码<UiInput id="login-confirm-password" type="password" autoComplete="new-password" required maxLength={256} value={confirm} onChange={e=>setConfirm(e.target.value)} /></label></>}
         </>}
-        <button id="account-login-submit" className="primary-button" type="submit">{busy?"正在验证…":change?"更新密码并登录":"登录"}</button>
+        <UiButton id="account-login-submit" className="primary-button" type="submit">{busy?"正在验证…":change?"更新密码并登录":"登录"}</UiButton>
       </fieldset>
       {error && <p role="alert">{error}</p>}
-      {snapshot.config.user_login?.oidc && !change && !manual && <button type="button" id="oidc-login" className="text-action" disabled={busy} onClick={startSso}>使用企业登录</button>}
-      {!snapshot.account && allowSwitch && expected(snapshot.account) && !change && <button type="button" className="text-action" disabled={busy} onClick={()=>{try{sessionStorage.removeItem("stream-agent-login-expected");sessionStorage.setItem("stream-agent-login-manual","1");}catch{}setAllowSwitch(false);setError("");}}>使用其他账户登录</button>}
-      {snapshot.config.user_login?.externalJwt && !change && <button type="button" className="text-action" disabled={busy} onClick={()=>{setManual(!manual);setError("");}}>{manual?"使用账号密码":"使用外部身份凭据"}</button>}
-      {change && <button type="button" className="text-action" disabled={busy} onClick={()=>{setChange(false);setError("");}}>返回登录</button>}
-      {cancellable && <button type="button" id="cancel-identity" className="text-action" onClick={()=>controller.cancelLogin().catch(()=>{})}>{creating?"取消新建":"取消认证"}</button>}
+      {snapshot.config.user_login?.oidc && !change && !manual && <UiButton type="button" id="oidc-login" className="text-action" disabled={busy} onClick={startSso}>使用企业登录</UiButton>}
+      {!snapshot.account && allowSwitch && expected(snapshot.account) && !change && <UiButton type="button" className="text-action" disabled={busy} onClick={()=>{try{sessionStorage.removeItem("stream-agent-login-expected");sessionStorage.setItem("stream-agent-login-manual","1");}catch{}setAllowSwitch(false);setError("");}}>使用其他账户登录</UiButton>}
+      {snapshot.config.user_login?.externalJwt && !change && <UiButton type="button" className="text-action" disabled={busy} onClick={()=>{setManual(!manual);setError("");}}>{manual?"使用账号密码":"使用外部身份凭据"}</UiButton>}
+      {change && <UiButton type="button" className="text-action" disabled={busy} onClick={()=>{setChange(false);setError("");}}>返回登录</UiButton>}
+      {cancellable && <UiButton type="button" id="cancel-identity" className="text-action" onClick={()=>controller.cancelLogin().catch(()=>{})}>{creating?"取消新建":"取消认证"}</UiButton>}
     </div>
   </form>;
 }

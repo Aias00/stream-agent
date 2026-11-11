@@ -1,11 +1,12 @@
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 
 const server = process.env.AGENT_WEB_BACKEND || "http://127.0.0.1:8080";
 export default defineConfig(() => ({
   root: fileURLToPath(new URL(".", import.meta.url)),
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   // Bundle the controller and durable transport together under Vite's content hash.
   resolve: { alias: { "/chat-controller.js": fileURLToPath(new URL("../src/main/resources/static/chat-controller.js", import.meta.url)) } },
   build: {

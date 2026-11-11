@@ -42,3 +42,31 @@ The model protocol adapters use [connect](https://github.com/agentic-ai-java/con
 notice and license are included in the application JAR at
 `META-INF/licenses/connect-LICENSE.txt`. The library uses Gson 2.13.2
 (Apache License 2.0), resolved separately through Maven.
+
+## OpenSuperAgent task interaction
+
+`frontend/src/TaskInteractionPanel.tsx` adapts the task detail composer from
+[thefullgc/opensuperagent@9041cc3](https://github.com/thefullgc/opensuperagent/blob/9041cc33fab529ec16a6970ee4c4b4f7fceafb43/web/src/components/Details.tsx).
+Copyright 2026 OpenSuperAgent contributors. Distributed under Apache-2.0.
+The original license and modification notice are retained in
+`frontend/vendor/opensuperagent/`; the generated web notices include both.
+
+## OpenSuperAgent role taxonomy reference
+
+The ten generic role presets are inspired by the role taxonomy in
+[OpenSuperAgent seed definitions, commit 9041cc3](https://github.com/thefullgc/opensuperagent/tree/9041cc33fab529ec16a6970ee4c4b4f7fceafb43/seed/definitions).
+Stream Agent provides its own instructions and maps tools, model selection and
+permissions onto its existing APIs. Upstream shell permission flags and skill
+registrations are not imported or represented as installed capabilities.
+
+
+### Radix Themes
+
+Radix Themes (https://github.com/radix-ui/themes), maintained by WorkOS, is used for shared React controls and theme tokens under the MIT license. The exact installed version and dependency license texts are included in the generated frontend third-party notices.
+
+
+### assistant-ui ChatGPT page template
+
+The conversation page adapts the upstream ChatGPT and CloneThreadShell examples at commit `b98301dff6542283c4ce616e25ea17b43021e8e4`. Source snapshots, license and adaptation notes are retained in `frontend/vendor/assistant-ui-chatgpt`. The platform supplies its own durable transport, history ownership and authorized business actions. The page does not use OpenAI branding.
+
+Routing flow interaction references [yetone/magpie](https://github.com/yetone/magpie) (MIT): active request paths use flowing dashed connectors and terminal paths remain static. Stream Agent implements its own React presentation and durable execution evidence; no Magpie routing engine is bundled.

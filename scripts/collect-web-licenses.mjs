@@ -65,6 +65,12 @@ for (const [location, entry] of Object.entries(lock.packages).sort(([left], [rig
 }
 if (!sections.length) throw new Error('No installed production dependencies were found.');
 
+sections.push(['OpenSuperAgent — adapted task detail composer',
+  readFileSync(resolve(root,'frontend/vendor/opensuperagent/NOTICE'),'utf8'),
+  readFileSync(resolve(root,'frontend/vendor/opensuperagent/LICENSE'),'utf8')].join('\n\n'));
+
+sections.push(['assistant-ui — adapted ChatGPT page template',readFileSync(resolve(root,'frontend/vendor/assistant-ui-chatgpt/NOTICE'),'utf8'),readFileSync(resolve(root,'frontend/vendor/assistant-ui-chatgpt/LICENSE'),'utf8')].join('\n\n'));
+
 mkdirSync(dirname(output), {recursive: true});
 writeFileSync(output, [
   'Stream Agent — third-party frontend notices',

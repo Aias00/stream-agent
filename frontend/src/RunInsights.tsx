@@ -1,3 +1,4 @@
+import {UiButton} from "./ui";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   Activity,
@@ -136,7 +137,7 @@ export function RunInsights({
     >
       <div className="insights-header">
         <span>执行详情</span>
-        <button
+        <UiButton
           className="icon-button"
           aria-label="刷新任务详情"
           disabled={!ready || loading}
@@ -147,7 +148,7 @@ export function RunInsights({
           ) : (
             <RotateCcw size={14} />
           )}
-        </button>
+        </UiButton>
       </div>
       {!ready && (
         <p className="insight-empty" role="status">

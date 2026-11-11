@@ -1,3 +1,4 @@
+import {UiButton,UiInput} from "./ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AdminApiError, adminError, type AdminApi } from "./admin-api";
 import { useCatalog } from "./admin-catalog";
@@ -14,10 +15,10 @@ export function ExecutionBindingsAdmin({api,clientId}:{api:AdminApi;clientId:str
   const choose=(name:string|null)=>setSelection(old=>({name,generation:old.generation+1}));
   return <section className="admin-card" aria-label="应用活动绑定"><h2>活动执行绑定 · {clientId}</h2>
     <p className="admin-footnote">应用使用 capability_binding 引用稳定名称。切换或回滚只影响新任务，不修改授权与已接受任务；服务端复核目标版本及当前应用授权。撤权后仍可停用绑定。</p>
-    <div className="admin-row-actions"><button className="admin-button secondary" onClick={()=>choose(null)}>新建活动绑定</button><button className="admin-button secondary" disabled={catalog.busy} onClick={catalog.reload}>刷新活动绑定</button></div>
+    <div className="admin-row-actions"><UiButton className="admin-button secondary" onClick={()=>choose(null)}>新建活动绑定</UiButton><UiButton className="admin-button secondary" disabled={catalog.busy} onClick={catalog.reload}>刷新活动绑定</UiButton></div>
     {catalog.error!=null&&<p role="alert">{message(catalog.error)}</p>}
-    {catalog.data?.items.map(item=><div className="admin-row-actions" key={item.name}><button className="admin-button secondary" onClick={()=>choose(item.name)}>编辑绑定 {item.name}</button><span>{item.capabilityId}@{item.capabilityVersion} · {item.enabled?"启用":"停用"} · 修订 {item.revision}</span></div>)}
-    {catalog.data?.nextCursor&&<button className="admin-button secondary" disabled={catalog.busy} onClick={()=>void catalog.loadMore()}>加载更多活动绑定</button>}
+    {catalog.data?.items.map(item=><div className="admin-row-actions" key={item.name}><UiButton className="admin-button secondary" onClick={()=>choose(item.name)}>编辑绑定 {item.name}</UiButton><span>{item.capabilityId}@{item.capabilityVersion} · {item.enabled?"启用":"停用"} · 修订 {item.revision}</span></div>)}
+    {catalog.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={catalog.busy} onClick={()=>void catalog.loadMore()}>加载更多活动绑定</UiButton>}
     <SelectedBinding key={`${clientId}:${selection.generation}`} api={api} root={root} clientId={clientId} name={selection.name} changed={catalog.reload}/>
   </section>;
 }
@@ -25,7 +26,7 @@ export function ExecutionBindingsAdmin({api,clientId}:{api:AdminApi;clientId:str
 function SelectedBinding({api,root,clientId,name,changed}:{api:AdminApi;root:string;clientId:string;name:string|null;changed:()=>void}) {
   const resource=useResource<Binding>(api,name?`${root}/${encodeURIComponent(name)}`:null);
   if(name&&resource.busy)return <p role="status">正在读取绑定…</p>;
-  if(name&&resource.error!=null)return <div><p role="alert">{message(resource.error)}</p><button className="admin-button secondary" onClick={resource.reload}>重试读取绑定</button></div>;
+  if(name&&resource.error!=null)return <div><p role="alert">{message(resource.error)}</p><UiButton className="admin-button secondary" onClick={resource.reload}>重试读取绑定</UiButton></div>;
   return <BindingEditor api={api} root={root} clientId={clientId} initial={name?resource.data:null} changed={changed}/>;
 }
 
@@ -59,21 +60,21 @@ function BindingEditor({api,root,clientId,initial,changed}:{api:AdminApi;root:st
     }}finally{pending.current=false;if(active.current)setBusy(false);}
   }
   return <div><form onSubmit={event=>void save(event)}><fieldset className="admin-field-grid" disabled={busy||uncertain}>
-    <label className="admin-field"><span>活动绑定名称</span><input required maxLength={64} pattern="[a-z0-9][a-z0-9_.\-]{0,63}" readOnly={saved!==null} value={name} onChange={e=>setName(e.target.value)}/></label>
-    <label className="admin-field"><span>绑定目标能力 ID</span><input required maxLength={100} value={capabilityId} onChange={e=>setCapabilityId(e.target.value)}/></label>
-    <label className="admin-field"><span>绑定目标能力版本</span><input required maxLength={32} value={version} onChange={e=>setVersion(e.target.value)}/></label>
-    <label className="admin-field"><span>启用活动绑定</span><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/></label>
+    <label className="admin-field"><span>活动绑定名称</span><UiInput required maxLength={64} pattern="[a-z0-9][a-z0-9_.\-]{0,63}" readOnly={saved!==null} value={name} onChange={e=>setName(e.target.value)}/></label>
+    <label className="admin-field"><span>绑定目标能力 ID</span><UiInput required maxLength={100} value={capabilityId} onChange={e=>setCapabilityId(e.target.value)}/></label>
+    <label className="admin-field"><span>绑定目标能力版本</span><UiInput required maxLength={32} value={version} onChange={e=>setVersion(e.target.value)}/></label>
+    <label className="admin-field"><span>启用活动绑定</span><UiInput type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/></label>
   </fieldset><p>当前修订：{saved?.revision||0}{saved?` · 服务器目标 ${saved.capabilityId}@${saved.capabilityVersion} · ${saved.enabled?"启用":"停用"}`:" · 尚未创建"}</p>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-    <div className="admin-row-actions"><button className="admin-button" disabled={busy||uncertain}>保存活动绑定</button><button type="button" className="admin-button secondary" disabled={busy||!saved&&!uncertain} onClick={()=>void confirm()}>{uncertain?"读取同一绑定确认结果":"读取绑定状态并保留本地编辑"}</button><button type="button" className="admin-button secondary" disabled={busy||uncertain||!saved} onClick={()=>setHistory(value=>!value)}>{history?"收起绑定历史":"查看绑定历史"}</button></div>
+    <div className="admin-row-actions"><UiButton className="admin-button" disabled={busy||uncertain}>保存活动绑定</UiButton><UiButton type="button" className="admin-button secondary" disabled={busy||!saved&&!uncertain} onClick={()=>void confirm()}>{uncertain?"读取同一绑定确认结果":"读取绑定状态并保留本地编辑"}</UiButton><UiButton type="button" className="admin-button secondary" disabled={busy||uncertain||!saved} onClick={()=>setHistory(value=>!value)}>{history?"收起绑定历史":"查看绑定历史"}</UiButton></div>
   </form>{history&&saved&&<BindingHistory key={historyGeneration} api={api} path={`${root}/${encodeURIComponent(saved.name)}/history`} busy={busy||uncertain} current={saved.revision} rollback={entry=>void save(undefined,entry)}/>}</div>;
 }
 
 function BindingHistory({api,path,busy,current,rollback}:{api:AdminApi;path:string;busy:boolean;current:number;rollback:(value:History)=>void}) {
   const catalog=useCatalog<History>(api,path,item=>String(item.revision));
-  return <div><h3>绑定变更历史</h3><p className="admin-footnote">点击历史版本将立即以当前修订号写入新修订，恢复该记录的目标版本和启停状态。</p><button className="admin-button secondary" disabled={busy||catalog.busy} onClick={catalog.reload}>刷新绑定历史</button>
+  return <div><h3>绑定变更历史</h3><p className="admin-footnote">点击历史版本将立即以当前修订号写入新修订，恢复该记录的目标版本和启停状态。</p><UiButton className="admin-button secondary" disabled={busy||catalog.busy} onClick={catalog.reload}>刷新绑定历史</UiButton>
     {catalog.error!=null&&<p role="alert">{message(catalog.error)}</p>}
-    {catalog.data?.items.map(item=><div className="admin-row-actions" key={item.revision}><span>修订 {item.revision} · {item.capabilityId}@{item.capabilityVersion} · {item.enabled?"启用":"停用"}</span><button className="admin-button secondary" disabled={busy||item.revision===current} onClick={()=>rollback(item)}>指回历史修订 {item.revision}</button></div>)}
-    {catalog.data?.nextCursor&&<button className="admin-button secondary" disabled={busy||catalog.busy} onClick={()=>void catalog.loadMore()}>加载更多绑定历史</button>}
+    {catalog.data?.items.map(item=><div className="admin-row-actions" key={item.revision}><span>修订 {item.revision} · {item.capabilityId}@{item.capabilityVersion} · {item.enabled?"启用":"停用"}</span><UiButton className="admin-button secondary" disabled={busy||item.revision===current} onClick={()=>rollback(item)}>指回历史修订 {item.revision}</UiButton></div>)}
+    {catalog.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={busy||catalog.busy} onClick={()=>void catalog.loadMore()}>加载更多绑定历史</UiButton>}
   </div>;
 }

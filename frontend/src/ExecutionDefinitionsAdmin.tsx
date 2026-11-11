@@ -1,3 +1,4 @@
+import {UiButton,UiInput,UiTextarea} from "./ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AdminApiError, adminError, type AdminApi } from "./admin-api";
 import { useCatalog } from "./admin-catalog";
@@ -26,9 +27,9 @@ export function ExecutionDefinitionsAdmin({api}:{api:AdminApi}) {
   return <section className="admin-card"><h2>统一执行能力</h2>
     <p className="admin-footnote">单 Agent、预配置工作流和动态协作使用同一 v3 调用接口。先发布基础能力，再发布不可变执行版本并授权应用。示例中的基础能力 ID 需替换为已发布版本。</p>
     {unavailable(catalog.error)?<p role="status">统一执行接口尚未启用，请联系部署管理员。</p>:catalog.error!=null&&<p role="alert">{adminError(catalog.error)}</p>}
-    <div className="admin-row-actions"><button className="admin-button secondary" onClick={()=>choose(null)}>新建统一执行能力</button><button className="admin-button secondary" disabled={catalog.busy} onClick={catalog.reload}>刷新统一执行能力</button></div>
+    <div className="admin-row-actions"><UiButton className="admin-button secondary" onClick={()=>choose(null)}>新建统一执行能力</UiButton><UiButton className="admin-button secondary" disabled={catalog.busy} onClick={catalog.reload}>刷新统一执行能力</UiButton></div>
     {catalog.data?.items.map(entry=><DefinitionRow key={`${entry.definition.publication.id}@${entry.definition.publication.version}`} api={api} entry={entry} reload={catalog.reload} copy={()=>choose(entry.definition.publication)}/>)}
-    {catalog.data?.nextCursor&&<button className="admin-button secondary" disabled={catalog.busy} onClick={()=>void catalog.loadMore()}>加载更多统一执行能力</button>}
+    {catalog.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={catalog.busy} onClick={()=>void catalog.loadMore()}>加载更多统一执行能力</UiButton>}
     <ExecutionDraftsAdmin key={generation} api={api} initial={source?{...source,version:""}:{id:"",version:"1",mode:"SINGLE_AGENT",inputSchema:schema,resultSchema:schema,limits:{maxTokens:64000,deadlineSeconds:120,maxParallel:1,maxSteps:1},single:configuration("SINGLE_AGENT")}} onPublished={catalog.reload}/>
     <details><summary>兼容入口：直接发布统一执行版本</summary><p className="admin-footnote">优先使用上方持久草稿进行保存、预检和发布。此入口保留原直接发布流程。</p><DefinitionEditor key={generation} api={api} initial={source} available={catalog.data!==null} done={()=>{catalog.reload();if(current.current===generation)choose(null);}}/></details>
   </section>;
@@ -37,7 +38,7 @@ export function ExecutionDefinitionsAdmin({api}:{api:AdminApi}) {
 function DefinitionRow({api,entry,reload,copy}:{api:AdminApi;entry:Entry;reload:()=>void;copy:()=>void}) {
   const [busy,setBusy]=useState(false),[error,setError]=useState("");const value=entry.definition.publication;
   async function toggle(){if(busy)return;setBusy(true);setError("");try{await api(`${path}/${encodeURIComponent(value.id)}/versions/${encodeURIComponent(value.version)}`,{method:"PUT",body:JSON.stringify({enabled:!entry.enabled})});reload();}catch(reason){setError(adminError(reason));}finally{setBusy(false);}}
-  return <div><div className="admin-row-actions"><code>{value.id}@{value.version}</code><span>{value.mode} · {entry.enabled?"启用":"停用"}</span><button className="admin-button secondary" onClick={copy}>复制 {value.id}@{value.version} 为新版本</button><button className="admin-button secondary" disabled={busy} onClick={()=>void toggle()}>{entry.enabled?"停用":"启用"} {value.id}@{value.version}</button></div>
+  return <div><div className="admin-row-actions"><code>{value.id}@{value.version}</code><span>{value.mode} · {entry.enabled?"启用":"停用"}</span><UiButton className="admin-button secondary" onClick={copy}>复制 {value.id}@{value.version} 为新版本</UiButton><UiButton className="admin-button secondary" disabled={busy} onClick={()=>void toggle()}>{entry.enabled?"停用":"启用"} {value.id}@{value.version}</UiButton></div>
     <details><summary>查看发布定义 {value.id}@{value.version}</summary><pre>{format(value)}</pre><p className="admin-footnote">定义摘要：{entry.definition.definitionHash}</p></details>{error&&<p role="alert">{error}</p>}
   </div>;
 }
@@ -64,15 +65,15 @@ function DefinitionEditor({api,initial,available,done}:{api:AdminApi;initial:Pub
     setBusy(true);try{await api(path,{method:"POST",body});done();}catch(reason){setError(adminError(reason));}finally{setBusy(false);}
   }
   return <form onSubmit={publish}><h3>{initial?`复制 ${initial.id}@${initial.version}`:"发布统一执行版本"}</h3><fieldset className="admin-field-grid" disabled={busy||!available}>
-    <label className="admin-field"><span>统一能力 ID</span><input required maxLength={100} value={id} onChange={e=>setId(e.target.value)}/></label>
-    <label className="admin-field"><span>统一能力版本</span><input required maxLength={32} value={version} onChange={e=>setVersion(e.target.value)}/></label>
+    <label className="admin-field"><span>统一能力 ID</span><UiInput required maxLength={100} value={id} onChange={e=>setId(e.target.value)}/></label>
+    <label className="admin-field"><span>统一能力版本</span><UiInput required maxLength={32} value={version} onChange={e=>setVersion(e.target.value)}/></label>
     <label className="admin-field"><span>执行模式</span><select aria-label="执行模式" value={mode} onChange={e=>changeMode(e.target.value as Mode)}><option value="SINGLE_AGENT">单 Agent</option><option value="WORKFLOW">预配置工作流</option><option value="MULTI_AGENT">动态协作</option></select></label>
-    <label className="admin-field"><span>统一输入 JSON Schema</span><textarea aria-label="统一输入 JSON Schema" rows={8} required maxLength={16000} value={input} onChange={e=>setInput(e.target.value)}/></label>
-    <label className="admin-field"><span>统一结果 JSON Schema</span><textarea aria-label="统一结果 JSON Schema" rows={8} required maxLength={16000} value={result} onChange={e=>setResult(e.target.value)}/></label>
-    <label className="admin-field"><span>执行限制 JSON</span><textarea aria-label="执行限制 JSON" rows={6} required maxLength={2000} value={limits} onChange={e=>setLimits(e.target.value)}/></label>
-    <label className="admin-field"><span>模式配置 JSON</span><textarea aria-label="模式配置 JSON" rows={14} required maxLength={100000} value={config} onChange={e=>setConfig(e.target.value)}/></label>
+    <label className="admin-field"><span>统一输入 JSON Schema</span><UiTextarea aria-label="统一输入 JSON Schema" rows={8} required maxLength={16000} value={input} onChange={e=>setInput(e.target.value)}/></label>
+    <label className="admin-field"><span>统一结果 JSON Schema</span><UiTextarea aria-label="统一结果 JSON Schema" rows={8} required maxLength={16000} value={result} onChange={e=>setResult(e.target.value)}/></label>
+    <label className="admin-field"><span>执行限制 JSON</span><UiTextarea aria-label="执行限制 JSON" rows={6} required maxLength={2000} value={limits} onChange={e=>setLimits(e.target.value)}/></label>
+    <label className="admin-field"><span>模式配置 JSON</span><UiTextarea aria-label="模式配置 JSON" rows={14} required maxLength={100000} value={config} onChange={e=>setConfig(e.target.value)}/></label>
   </fieldset><p className="admin-footnote">发布后不可覆盖；修改请复制为新版本。动态协作仅能选择发布时固定的成员能力，仍受步骤、轮次、并发、Token 和期限限制。</p>
-    {error&&<p role="alert">{error}</p>}<button className="admin-button" disabled={busy||!available}>{busy?"正在发布…":"发布统一执行能力"}</button>
+    {error&&<p role="alert">{error}</p>}<UiButton className="admin-button" disabled={busy||!available}>{busy?"正在发布…":"发布统一执行能力"}</UiButton>
   </form>;
 }
 
@@ -87,8 +88,8 @@ export function ExecutionGrantsEditor({api,clientId}:{api:AdminApi;clientId:stri
   }catch(reason){if(active.current)setError(adminError(reason));}finally{if(active.current)setBusy(false);}}
   return <><section className="admin-card"><h2>统一执行授权 · {clientId}</h2><p className="admin-footnote">单独授权统一能力 id@version；同时必须具备其全部基础能力授权。发布或授权统一能力不会扩大工具、模型或基础能力权限。</p>
     {unavailable(resource.error)?<p role="status">统一执行接口尚未启用。</p>:resource.error!=null&&<p role="alert">{adminError(resource.error)}</p>}
-    <form onSubmit={save}><fieldset disabled={busy||resource.busy||!resource.data}><label className="admin-field"><span>统一能力授权（id@version，逗号分隔）</span><input value={draft} onChange={e=>setDraft(e.target.value)}/></label></fieldset>{error&&<p role="alert">{error}</p>}
-      <div className="admin-row-actions"><button className="admin-button" disabled={busy||resource.busy||!resource.data}>保存统一执行授权</button><button type="button" className="admin-button secondary" disabled={busy||resource.busy} onClick={()=>{setError("");resource.reload();}}>重新加载统一执行授权</button></div>
+    <form onSubmit={save}><fieldset disabled={busy||resource.busy||!resource.data}><label className="admin-field"><span>统一能力授权（id@version，逗号分隔）</span><UiInput value={draft} onChange={e=>setDraft(e.target.value)}/></label></fieldset>{error&&<p role="alert">{error}</p>}
+      <div className="admin-row-actions"><UiButton className="admin-button" disabled={busy||resource.busy||!resource.data}>保存统一执行授权</UiButton><UiButton type="button" className="admin-button secondary" disabled={busy||resource.busy} onClick={()=>{setError("");resource.reload();}}>重新加载统一执行授权</UiButton></div>
     </form>
   </section><ExecutionBindingsAdmin key={clientId} api={api} clientId={clientId}/></>;
 }

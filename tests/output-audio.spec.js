@@ -35,7 +35,7 @@ async function state(page) {return page.evaluate(() => new Promise((resolve,reje
 test('duplicate PCM frames save once and unplayed audio survives refresh',async ({page,browser}) => {
   await page.routeWebSocket('**/ws',route => {const server = route.connectToServer();server.onMessage(message => {route.send(message);if (typeof message !== 'string' || JSON.parse(message).type === 'text.delta') route.send(message);});});
   await page.goto(origin);await expect(page.locator('#status')).toContainText('已连接');
-  await page.locator('#text').fill('测试音频可靠恢复');await page.locator('#chat button').click();
+  await page.locator('#text').fill('测试音频可靠恢复');await page.locator('#send').click();
   await expect.poll(async () => (await state(page)).runs[0]?.partial_text).toBe('可靠语音输出');await page.reload();
   await expect(page.locator('#status')).toContainText('已连接');await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');
   const before = await state(page);expect(before.audio_pending.length).toBeGreaterThan(0);expect(new Set(before.audio_pending.map(a => a.seq)).size).toBe(before.audio_pending.length);

@@ -1,3 +1,4 @@
+import {UiButton,UiInput} from "./ui";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import type { ChatController } from "/chat-controller.js";
@@ -11,7 +12,7 @@ import { TenantAccountManagement } from "./TenantAccountManagement";
 interface Identity { tenant:string; user:string; organizationName:string; userLoginEnabled:boolean; grant:TenantGrant; agents:{id:string;name:string}[] }
 export function TenantManagement({controller}:{controller:ChatController}) {
   const [open,setOpen]=useState(false);
-  return <><button type="button" id="open-tenant-admin" onClick={()=>setOpen(true)}>租户管理</button>{open&&createPortal(<ManagementDialog controller={controller} close={()=>setOpen(false)}/>,document.body)}</>;
+  return <><UiButton type="button" intent="ghost" id="open-tenant-admin" onClick={()=>setOpen(true)}>租户管理</UiButton>{open&&createPortal(<ManagementDialog controller={controller} close={()=>setOpen(false)}/>,document.body)}</>;
 }
 function ManagementDialog({controller,close}:{controller:ChatController;close:()=>void}) {
   const ref=useRef<HTMLDialogElement>(null),[denied,setDenied]=useState(false),[tab,setTab]=useState("members");
@@ -22,12 +23,12 @@ function ManagementDialog({controller,close}:{controller:ChatController;close:()
   const tabs=[{id:"members",name:"成员"},{id:"roles",name:"角色"},{id:"audit",name:"审计"},{id:"accounts",name:"账号"},{id:"knowledge",name:"知识库"}].filter(item=>item.id==="accounts"?profile?.userLoginEnabled&&(capabilities.includes("accounts")||capabilities.includes("credentials")):capabilities.includes(item.id));
   const selected=tabs.some(item=>item.id===tab)?tab:tabs[0]?.id;
   return <dialog ref={ref} className="tenant-admin-dialog" onCancel={e=>{e.preventDefault();close();}} aria-label="租户管理">
-    <header><div><h1>租户管理</h1>{profile&&<p>{profile.organizationName} · {profile.tenant} / {profile.user}</p>}</div><button type="button" onClick={close} aria-label="关闭租户管理">关闭</button></header>
+    <header><div><h1>租户管理</h1>{profile&&<p>{profile.organizationName} · {profile.tenant} / {profile.user}</p>}</div><UiButton type="button" onClick={close} aria-label="关闭租户管理">关闭</UiButton></header>
     <div className="tenant-admin-content">
       {(denied||Boolean(identity.error))&&<p role="alert">{denied?"当前登录未获租户管理授权，或授权已变更。请联系全局管理员。":adminError(identity.error)}</p>}
-      <button type="button" disabled={identity.busy} onClick={()=>{setDenied(false);identity.reload();}}>重新验证管理权限</button>
+      <UiButton type="button" disabled={identity.busy} onClick={()=>{setDenied(false);identity.reload();}}>重新验证管理权限</UiButton>
       {identity.busy&&<p role="status">正在验证租户管理权限…</p>}
-      {profile&&<><nav aria-label="租户管理功能">{tabs.map(item=><button type="button" key={item.id} aria-pressed={selected===item.id} onClick={()=>setTab(item.id)}>{item.name}</button>)}</nav>
+      {profile&&<><nav aria-label="租户管理功能">{tabs.map(item=><UiButton type="button" key={item.id} aria-pressed={selected===item.id} onClick={()=>setTab(item.id)}>{item.name}</UiButton>)}</nav>
         <section key={`${profile.tenant}:${profile.user}:${profile.grant.revision}:${selected}`}>{selected==="members"&&<Members api={api}/>} {selected==="roles"&&<Roles api={api} identity={profile}/>} {selected==="audit"&&<Audit api={api}/>} {selected==="accounts"&&<TenantAccountManagement api={api} capabilities={capabilities}/>} {selected==="knowledge"&&<SharedKnowledgeAdmin api={api} tenant={profile.tenant} enabled delegated/>}</section></>}
     </div></dialog>;
 }
@@ -36,9 +37,9 @@ function Members({api}:{api:AdminApi}) {
   const [after,setAfter]=useState(""),[user,setUser]=useState(""),[input,setInput]=useState("");
   const members=useResource<MemberPage>(api,`/members?limit=50&after=${encodeURIComponent(after)}`);
   return <><h2>组织成员</h2><p>维护普通成员的角色与可用状态。管理员及超出委派范围的成员由全局后台维护。</p>
-    <Failure error={members.error}/><div className="tenant-admin-list">{members.data?.items.map(member=><button key={member.userId} type="button" onClick={()=>setUser(member.userId)}>{member.displayName} · {member.userId}{!member.enabled&&"（已停用）"}</button>)}</div>
-    <div className="tenant-admin-actions"><button type="button" onClick={()=>setAfter("")}>首页</button>{members.data?.hasMore&&<button type="button" onClick={()=>setAfter(members.data!.nextCursor)}>下一页</button>}</div>
-    <form onSubmit={e=>{e.preventDefault();setUser(input);}}><label>成员用户 ID<input name="tenantMemberUser" required maxLength={128} pattern="[A-Za-z0-9_.:@-]{1,128}" value={input} onChange={e=>setInput(e.target.value)}/></label><button>读取或新建成员</button></form>
+    <Failure error={members.error}/><div className="tenant-admin-list">{members.data?.items.map(member=><UiButton key={member.userId} type="button" onClick={()=>setUser(member.userId)}>{member.displayName} · {member.userId}{!member.enabled&&"（已停用）"}</UiButton>)}</div>
+    <div className="tenant-admin-actions"><UiButton type="button" onClick={()=>setAfter("")}>首页</UiButton>{members.data?.hasMore&&<UiButton type="button" onClick={()=>setAfter(members.data!.nextCursor)}>下一页</UiButton>}</div>
+    <form onSubmit={e=>{e.preventDefault();setUser(input);}}><label>成员用户 ID<UiInput name="tenantMemberUser" required maxLength={128} pattern="[A-Za-z0-9_.:@-]{1,128}" value={input} onChange={e=>setInput(e.target.value)}/></label><UiButton>读取或新建成员</UiButton></form>
     {user&&<MemberEditor key={user} api={api} user={user} saved={members.reload}/>}</>;
 }
 function MemberEditor({api,user,saved}:{api:AdminApi;user:string;saved:()=>void}) {
@@ -50,9 +51,9 @@ function MemberEditor({api,user,saved}:{api:AdminApi;user:string;saved:()=>void}
   if(resource.busy||roles.busy)return <p role="status">正在读取成员…</p>;
   if(resource.error||roles.error)return <Failure error={resource.error||roles.error}/>;
   return draft&&<form onSubmit={save}><h3>成员：{user}</h3>{!resource.data?.editable&&<p role="status">此成员受保护或超出委派范围，仅全局管理员可修改。</p>}
-    <fieldset disabled={busy||!resource.data?.editable}><legend>成员策略</legend><label>显示名称<input name="tenantMemberName" required maxLength={128} value={draft.displayName} onChange={e=>edit({...draft,displayName:e.target.value})}/></label><label><input type="checkbox" aria-label="租户成员可用" checked={draft.enabled} onChange={e=>edit({...draft,enabled:e.target.checked})}/>成员可用</label>
-      <div className="tenant-admin-checks">{roles.data?.items.map(role=><label key={role.id}><input type="checkbox" aria-label={`分配角色 ${role.id}`} checked={draft.roleIds.includes(role.id)} onChange={e=>edit({...draft,roleIds:e.target.checked?[...draft.roleIds,role.id]:draft.roleIds.filter(id=>id!==role.id)})}/>{role.name}{!role.enabled&&"（已停用）"}</label>)}</div><p>停用成员会撤销其应用登录及关联活动任务；重新启用后需重新登录。</p><button id="tenant-member-save">保存成员</button></fieldset>
-    <button type="button" disabled={busy} onClick={resource.reload}>重新加载成员</button><Failure error={error}/>{success&&<p role="status">成员已保存。</p>}</form>;
+    <fieldset disabled={busy||!resource.data?.editable}><legend>成员策略</legend><label>显示名称<UiInput name="tenantMemberName" required maxLength={128} value={draft.displayName} onChange={e=>edit({...draft,displayName:e.target.value})}/></label><label><UiInput type="checkbox" aria-label="租户成员可用" checked={draft.enabled} onChange={e=>edit({...draft,enabled:e.target.checked})}/>成员可用</label>
+      <div className="tenant-admin-checks">{roles.data?.items.map(role=><label key={role.id}><UiInput type="checkbox" aria-label={`分配角色 ${role.id}`} checked={draft.roleIds.includes(role.id)} onChange={e=>edit({...draft,roleIds:e.target.checked?[...draft.roleIds,role.id]:draft.roleIds.filter(id=>id!==role.id)})}/>{role.name}{!role.enabled&&"（已停用）"}</label>)}</div><p>停用成员会撤销其应用登录及关联活动任务；重新启用后需重新登录。</p><UiButton id="tenant-member-save">保存成员</UiButton></fieldset>
+    <UiButton type="button" disabled={busy} onClick={resource.reload}>重新加载成员</UiButton><Failure error={error}/>{success&&<p role="status">成员已保存。</p>}</form>;
 }
 function Roles({api,identity}:{api:AdminApi;identity:Identity}) {
   const resource=useResource<{items:OrganizationRole[]}>(api,"/roles"),[selected,setSelected]=useState("");
@@ -62,12 +63,12 @@ function Roles({api,identity}:{api:AdminApi;identity:Identity}) {
   async function save(e:FormEvent){e.preventDefault();if(busy)return;setBusy(true);setError(null);setSuccess(false);try{const saved=await api<OrganizationRole>(`/roles/${encodeURIComponent(draft.id)}`,{method:"PUT",body:JSON.stringify(draft)});setDraft(saved);setSelected(saved.id);resource.setData({items:[...(resource.data?.items||[]).filter(role=>role.id!==saved.id),saved]});setSuccess(true);}catch(reason){setError(reason);}finally{setBusy(false);}}
   return <><h2>组织角色</h2><p>只显示可管理的角色。角色权限和 Agent 不能超出委派上限。</p><Failure error={resource.error}/>
     <label>选择角色<select aria-label="租户角色" disabled={busy} value={selected} onChange={e=>{setSelected(e.target.value);edit(resource.data?.items.find(role=>role.id===e.target.value)||empty);}}><option value="">新建角色</option>{resource.data?.items.map(role=><option key={role.id} value={role.id}>{role.name} · {role.id}</option>)}</select></label>
-    <form onSubmit={save}><fieldset disabled={busy||resource.busy||!!resource.error}><legend>角色策略</legend><label>角色 ID<input name="tenantRoleId" required maxLength={64} pattern="[A-Za-z0-9_-]{1,64}" readOnly={draft.revision>0} value={draft.id} onChange={e=>edit({...draft,id:e.target.value})}/></label><label>角色名称<input name="tenantRoleName" required maxLength={128} value={draft.name} onChange={e=>edit({...draft,name:e.target.value})}/></label><label><input type="checkbox" aria-label="租户角色可用" checked={draft.enabled} onChange={e=>edit({...draft,enabled:e.target.checked})}/>角色可用</label>
-      <fieldset><legend>业务权限</legend><div className="tenant-admin-checks">{identity.grant.permissions.map(permission=><label key={permission}><input type="checkbox" aria-label={`租户角色权限 ${permission}`} checked={draft.permissions.includes(permission)} onChange={e=>edit({...draft,permissions:e.target.checked?[...draft.permissions,permission]:draft.permissions.filter(p=>p!==permission)})}/>{permission}</label>)}</div></fieldset>
-      <fieldset><legend>Agent 范围</legend><div className="tenant-admin-checks">{identity.agents.map(agent=><label key={agent.id}><input type="checkbox" aria-label={`租户角色 Agent ${agent.id}`} checked={draft.allowedAgents?.includes(agent.id)||false} onChange={e=>edit({...draft,allowedAgents:e.target.checked?[...(draft.allowedAgents||[]),agent.id]:(draft.allowedAgents||[]).filter(id=>id!==agent.id)})}/>{agent.name}</label>)}</div></fieldset><button id="tenant-role-save">保存角色</button></fieldset>
-      <button type="button" disabled={busy} onClick={()=>{resource.reload();setSelected("");edit(empty);}}>重新加载角色</button><Failure error={error}/>{success&&<p role="status">角色已保存。</p>}</form></>;
+    <form onSubmit={save}><fieldset disabled={busy||resource.busy||!!resource.error}><legend>角色策略</legend><label>角色 ID<UiInput name="tenantRoleId" required maxLength={64} pattern="[A-Za-z0-9_-]{1,64}" readOnly={draft.revision>0} value={draft.id} onChange={e=>edit({...draft,id:e.target.value})}/></label><label>角色名称<UiInput name="tenantRoleName" required maxLength={128} value={draft.name} onChange={e=>edit({...draft,name:e.target.value})}/></label><label><UiInput type="checkbox" aria-label="租户角色可用" checked={draft.enabled} onChange={e=>edit({...draft,enabled:e.target.checked})}/>角色可用</label>
+      <fieldset><legend>业务权限</legend><div className="tenant-admin-checks">{identity.grant.permissions.map(permission=><label key={permission}><UiInput type="checkbox" aria-label={`租户角色权限 ${permission}`} checked={draft.permissions.includes(permission)} onChange={e=>edit({...draft,permissions:e.target.checked?[...draft.permissions,permission]:draft.permissions.filter(p=>p!==permission)})}/>{permission}</label>)}</div></fieldset>
+      <fieldset><legend>Agent 范围</legend><div className="tenant-admin-checks">{identity.agents.map(agent=><label key={agent.id}><UiInput type="checkbox" aria-label={`租户角色 Agent ${agent.id}`} checked={draft.allowedAgents?.includes(agent.id)||false} onChange={e=>edit({...draft,allowedAgents:e.target.checked?[...(draft.allowedAgents||[]),agent.id]:(draft.allowedAgents||[]).filter(id=>id!==agent.id)})}/>{agent.name}</label>)}</div></fieldset><UiButton id="tenant-role-save">保存角色</UiButton></fieldset>
+      <UiButton type="button" disabled={busy} onClick={()=>{resource.reload();setSelected("");edit(empty);}}>重新加载角色</UiButton><Failure error={error}/>{success&&<p role="status">角色已保存。</p>}</form></>;
 }
 function Audit({api}:{api:AdminApi}) {
   const [cursors,setCursors]=useState([""]),resource=useResource<Page<AuditEntry>>(api,`/audit?limit=50&cursor=${encodeURIComponent(cursors[cursors.length-1])}`);
-  return <><h2>组织管理审计</h2><button type="button" disabled={resource.busy} onClick={()=>{setCursors([""]);resource.reload();}}>刷新审计记录</button><Failure error={resource.error}/><div className="tenant-admin-list">{resource.data?.items.map(entry=><article key={entry.auditId}><strong>{entry.action}</strong><p>{new Date(entry.createdAt).toLocaleString()} · {entry.userId}</p><pre>{JSON.stringify(entry.details,null,2)}</pre></article>)}</div><div className="tenant-admin-actions"><button type="button" disabled={resource.busy||cursors.length===1} onClick={()=>setCursors(old=>old.slice(0,-1))}>上一页</button><button type="button" disabled={resource.busy||!resource.data?.hasMore||!resource.data.nextCursor} onClick={()=>{if(resource.data?.nextCursor)setCursors(old=>[...old,resource.data!.nextCursor!]);}}>下一页</button></div></>;
+  return <><h2>组织管理审计</h2><UiButton type="button" disabled={resource.busy} onClick={()=>{setCursors([""]);resource.reload();}}>刷新审计记录</UiButton><Failure error={resource.error}/><div className="tenant-admin-list">{resource.data?.items.map(entry=><article key={entry.auditId}><strong>{entry.action}</strong><p>{new Date(entry.createdAt).toLocaleString()} · {entry.userId}</p><pre>{JSON.stringify(entry.details,null,2)}</pre></article>)}</div><div className="tenant-admin-actions"><UiButton type="button" disabled={resource.busy||cursors.length===1} onClick={()=>setCursors(old=>old.slice(0,-1))}>上一页</UiButton><UiButton type="button" disabled={resource.busy||!resource.data?.hasMore||!resource.data.nextCursor} onClick={()=>{if(resource.data?.nextCursor)setCursors(old=>[...old,resource.data!.nextCursor!]);}}>下一页</UiButton></div></>;
 }

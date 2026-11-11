@@ -28,7 +28,7 @@ async function startServer(auth=false){
   return {processHandle,origin,port};
 }
 async function stopServer(server){if(server?.processHandle.exitCode===null){const exited=once(server.processHandle,'exit');server.processHandle.kill('SIGKILL');await exited;}}
-async function submit(page,text){await page.locator('#text').fill(text);await page.locator('#chat button').click();}
+async function submit(page,text){await page.locator('#text').fill(text);await page.locator('#send').click();}
 async function completed(page){await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');}
 function conversation(page,id){return page.locator(`button[data-conversation-id="${id}"]`);}
 async function active(page){return (await stored(page,'session')).credentials.session_id;}
@@ -109,6 +109,12 @@ test('new conversations keep separate histories and sequence numbers across swit
   const first=await active(page);await submit(page,'第一个会话的提问');await completed(page);await page.locator('#text').fill('只属于A的未发送草稿');
   const second=await createConversation(page);await expect(page.locator('[data-run-id]')).toHaveCount(0);await expect(page.locator('#text')).toHaveValue('');
   await submit(page,'第二个会话的提问');await completed(page);await page.locator('#text').fill('只属于B的未发送草稿');
+  await expect(page.locator('button[data-conversation-id]')).toHaveCount(2);
+  await page.getByLabel('搜索对话',{exact:true}).fill('第一个会话');
+  await expect(page.locator('button[data-conversation-id]')).toHaveCount(1);
+  expect(await active(page)).toBe(second);
+  await expect(page.locator('#text')).toHaveValue('只属于B的未发送草稿');
+  await page.getByLabel('搜索对话',{exact:true}).fill('');
   await expect(page.locator('button[data-conversation-id]')).toHaveCount(2);
   await conversation(page,first).click();await expect(page.locator('#status')).toContainText('已连接');
   await expect(conversation(page,first)).toHaveAttribute('aria-pressed','true');await expect(conversation(page,second)).toHaveAttribute('aria-pressed','false');await expect(page.locator('#text')).toHaveValue('只属于A的未发送草稿');

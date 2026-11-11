@@ -1,0 +1,5 @@
+assistant-ui ChatGPT Clone and CloneThreadShell
+Copyright assistant-ui contributors; MIT License (see LICENSE).
+Source: https://github.com/assistant-ui/assistant-ui/tree/b98301dff6542283c4ce616e25ea17b43021e8e4/apps/docs/components/pages/examples
+
+Pinned upstream files are retained alongside the adaptation. ChatGPTPage reuses the shell, centered transcript, empty-state and composer layout patterns, with Chinese labels and platform-provided history, input, durable events and authorized actions. The transport, session ownership and business mutations remain platform-owned. Unsupported demo features (attachments, edit, sharing and feedback) are not exposed. No OpenAI identity or logo is copied.

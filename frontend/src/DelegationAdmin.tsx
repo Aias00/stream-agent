@@ -1,3 +1,4 @@
+import {UiButton,UiInput} from "./ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AdminApiError, adminError, type AdminApi } from "./admin-api";
 import { useResource } from "./admin-resource";
@@ -24,7 +25,7 @@ export function DelegationAdmin({ api, client }: { api: AdminApi; client: Client
   return <section className="admin-card">
     <h2>委派与连接 · {client.name}</h2>
     <p className="admin-footnote">受信业务后端先验证用户登录与资源权限，再使用应用 API Key 申请限时委派。委派 ID 只在该应用内有效；用户读取权限仍由业务后端控制。</p>
-    <button type="button" className="admin-button secondary" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? "收起委派与连接" : "管理委派与连接"}</button>
+    <UiButton type="button" className="admin-button secondary" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? "收起委派与连接" : "管理委派与连接"}</UiButton>
     {open && <DelegationConfiguration key={client.id} api={api} client={client} />}
   </section>;
 }
@@ -62,15 +63,15 @@ function DelegationConfiguration({ api, client }: { api: AdminApi; client: Clien
     {policy.error != null && <p role="alert">{adminError(policy.error)}</p>}
     {policy.busy && <p role="status">正在加载委派策略…</p>}
     {policy.data && <PolicyEditor key={`policy-${client.id}-${policy.data.revision}`} api={api} path={`${base}/delegation-policy`} initial={policy.data} connections={connections.data?.items ?? []} connectionsReady={!connections.busy && connections.error == null && connections.data != null} reload={policy.reload} />}
-    {!policy.data && !policy.busy && <button type="button" className="admin-button secondary" onClick={policy.reload}>重新加载委派策略</button>}
+    {!policy.data && !policy.busy && <UiButton type="button" className="admin-button secondary" onClick={policy.reload}>重新加载委派策略</UiButton>}
 
     <h3>应用连接</h3>
     <p className="admin-footnote">连接只能引用部署方预置的只读连接器与凭据。此处不接收地址或密钥，连接配置不会直接开放业务写入。保存新版本或停用连接会使引用旧版本的委派失效。</p>
     {(connections.error != null || connectors.error != null) && <p role="alert">{adminError(connections.error ?? connectors.error)}</p>}
     <div className="admin-row-actions">
-      <button type="button" className="admin-button secondary" onClick={() => select(null)}>新建应用连接</button>
-      <button type="button" className="admin-button secondary" disabled={connections.busy || connectors.busy} onClick={() => { connections.reload(); connectors.reload(); }}>刷新连接目录</button>
-      {connections.data?.items.map(connection => <button type="button" className="admin-button secondary" key={connection.id} onClick={() => select(connection)}>{connection.name} · {connection.enabled ? "启用" : "停用"}</button>)}
+      <UiButton type="button" className="admin-button secondary" onClick={() => select(null)}>新建应用连接</UiButton>
+      <UiButton type="button" className="admin-button secondary" disabled={connections.busy || connectors.busy} onClick={() => { connections.reload(); connectors.reload(); }}>刷新连接目录</UiButton>
+      {connections.data?.items.map(connection => <UiButton type="button" className="admin-button secondary" key={connection.id} onClick={() => select(connection)}>{connection.name} · {connection.enabled ? "启用" : "停用"}</UiButton>)}
     </div>
     {!connectors.busy && connectors.error == null && !connectors.data?.items.length && <p className="admin-footnote">尚未预置连接器。请由部署方配置连接器与凭据引用后再新建连接；已有连接仍可停用。</p>}
     {reloadError && <p role="alert">{reloadError}</p>}
@@ -97,17 +98,17 @@ function PolicyEditor({ api, path, initial, connections, connectionsReady, reloa
   const listedConnections = [...connections, ...draft.connectionIds.filter(id => !connections.some(connection => connection.id === id)).map(id => ({ id, name: id, enabled: false }))];
   return <form onSubmit={event => void save(event)} onChange={() => setSaved(false)} aria-label="委派签发策略">
     <fieldset className="admin-field-grid" disabled={busy || blocked}>
-      <label className="admin-field"><span>信任应用后台签发用户委派</span><input type="checkbox" checked={draft.enabled} onChange={event => { setDraft({ ...draft, enabled: event.target.checked }); setSaved(false); }} /></label>
-      <label className="admin-field"><span>委派最长有效期（秒）</span><input type="number" required min={1} max={604800} value={draft.maxTtlSeconds} onChange={event => setDraft({ ...draft, maxTtlSeconds: Number(event.target.value) })} /></label>
-      <label className="admin-field"><span>可委派执行能力（id@version，逗号分隔）</span><input required={draft.enabled} maxLength={9000} value={capabilities} onChange={event => setCapabilities(event.target.value)} /></label>
-      <label className="admin-field"><span>可委派资源（如 household:42，逗号分隔）</span><input maxLength={17000} value={resources} onChange={event => setResources(event.target.value)} /></label>
-      {([['tasks:create', '允许委派创建任务'], ['tasks:respond', '允许委派回答人工输入']] as const).map(([scope, label]) => <label className="admin-field" key={scope}><span>{label}</span><input type="checkbox" checked={draft.scopes.includes(scope)} onChange={event => setDraft({ ...draft, scopes: toggle(draft.scopes, scope, event.target.checked) })} /></label>)}
-      <div className="admin-field"><span>可委派连接</span>{listedConnections.map(connection => <label key={connection.id}><input type="checkbox" checked={draft.connectionIds.includes(connection.id)} disabled={!connection.enabled && !draft.connectionIds.includes(connection.id)} onChange={event => setDraft({ ...draft, connectionIds: toggle(draft.connectionIds, connection.id, event.target.checked) })} />{connection.id}{connection.enabled ? "" : "（不可用）"}</label>)}{!listedConnections.length && <span className="admin-muted">无连接授权</span>}</div>
+      <label className="admin-field"><span>信任应用后台签发用户委派</span><UiInput type="checkbox" checked={draft.enabled} onChange={event => { setDraft({ ...draft, enabled: event.target.checked }); setSaved(false); }} /></label>
+      <label className="admin-field"><span>委派最长有效期（秒）</span><UiInput type="number" required min={1} max={604800} value={draft.maxTtlSeconds} onChange={event => setDraft({ ...draft, maxTtlSeconds: Number(event.target.value) })} /></label>
+      <label className="admin-field"><span>可委派执行能力（id@version，逗号分隔）</span><UiInput required={draft.enabled} maxLength={9000} value={capabilities} onChange={event => setCapabilities(event.target.value)} /></label>
+      <label className="admin-field"><span>可委派资源（如 household:42，逗号分隔）</span><UiInput maxLength={17000} value={resources} onChange={event => setResources(event.target.value)} /></label>
+      {([['tasks:create', '允许委派创建任务'], ['tasks:respond', '允许委派回答人工输入']] as const).map(([scope, label]) => <label className="admin-field" key={scope}><span>{label}</span><UiInput type="checkbox" checked={draft.scopes.includes(scope)} onChange={event => setDraft({ ...draft, scopes: toggle(draft.scopes, scope, event.target.checked) })} /></label>)}
+      <div className="admin-field"><span>可委派连接</span>{listedConnections.map(connection => <label key={connection.id}><UiInput type="checkbox" checked={draft.connectionIds.includes(connection.id)} disabled={!connection.enabled && !draft.connectionIds.includes(connection.id)} onChange={event => setDraft({ ...draft, connectionIds: toggle(draft.connectionIds, connection.id, event.target.checked) })} />{connection.id}{connection.enabled ? "" : "（不可用）"}</label>)}{!listedConnections.length && <span className="admin-muted">无连接授权</span>}</div>
     </fieldset>
     {draft.enabled && !draft.scopes.includes("tasks:create") && <p className="admin-footnote">启用委派策略必须允许创建任务，人工回答只能作为附加权限。</p>}
     {missingConnections.length > 0 && <p className="admin-footnote">已选连接不可用：{missingConnections.join("、")}。启用策略前请恢复连接或移除对应授权。</p>}
     {error && <p role="alert">{error}</p>}{saved && <p role="status">委派策略已保存。</p>}
-    <div className="admin-row-actions"><button className="admin-button" disabled={busy || blocked || invalidEnabled}>保存委派策略</button><button type="button" className="admin-button secondary" disabled={busy} onClick={reload}>重新加载委派策略（丢弃草稿）</button></div>
+    <div className="admin-row-actions"><UiButton className="admin-button" disabled={busy || blocked || invalidEnabled}>保存委派策略</UiButton><UiButton type="button" className="admin-button secondary" disabled={busy} onClick={reload}>重新加载委派策略（丢弃草稿）</UiButton></div>
   </form>;
 }
 
@@ -134,16 +135,16 @@ function ConnectionEditor({ api, base, clientId, initial, connectors, catalogRea
   const operations = [...new Set([...(connector?.operations ?? []), ...draft.operations])];
   return <form onSubmit={event => void save(event)} aria-label="应用连接配置">
     <fieldset className="admin-field-grid" disabled={busy || blocked || reloadBusy}>
-      <label className="admin-field"><span>连接 ID</span><input required maxLength={64} pattern={"[a-z][a-z0-9_.\\-]*"} readOnly={draft.revision > 0} value={draft.id} onChange={event => setDraft({ ...draft, id: event.target.value })} /></label>
-      <label className="admin-field"><span>连接名称</span><input required maxLength={100} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} /></label>
+      <label className="admin-field"><span>连接 ID</span><UiInput required maxLength={64} pattern={"[a-z][a-z0-9_.\\-]*"} readOnly={draft.revision > 0} value={draft.id} onChange={event => setDraft({ ...draft, id: event.target.value })} /></label>
+      <label className="admin-field"><span>连接名称</span><UiInput required maxLength={100} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} /></label>
       <label className="admin-field"><span>预置连接器</span><select aria-label="预置连接器" required value={draft.connectorRef} onChange={event => changeConnector(event.target.value)}><option value="" disabled>请选择连接器</option>{draft.connectorRef && !connector && <option value={draft.connectorRef}>{draft.connectorRef}（不可用）</option>}{connectors.map(item => <option key={item.id} value={item.id}>{item.id}</option>)}</select></label>
       <label className="admin-field"><span>预置凭据引用</span><select aria-label="预置凭据引用" required value={draft.credentialRef} onChange={event => setDraft({ ...draft, credentialRef: event.target.value })}><option value="" disabled>请选择凭据引用</option>{draft.credentialRef && !credentialAvailable && <option value={draft.credentialRef}>{draft.credentialRef}（不可用）</option>}{connector?.credentialRefs.map(ref => <option key={ref} value={ref}>{ref}</option>)}</select></label>
-      <div className="admin-field"><span>允许的只读操作</span>{operations.map(operation => <label key={operation}><input type="checkbox" checked={draft.operations.includes(operation)} disabled={!connector?.operations.includes(operation) && !draft.operations.includes(operation)} onChange={event => setDraft({ ...draft, operations: toggle(draft.operations, operation, event.target.checked) })} />{operation}{connector?.operations.includes(operation) ? "" : "（不可用）"}</label>)}</div>
-      <label className="admin-field"><span>连接资源范围（精确引用，逗号分隔）</span><input maxLength={17000} value={resources} onChange={event => setResources(event.target.value)} /></label>
-      <label className="admin-field"><span>允许使用此连接</span><input type="checkbox" checked={draft.enabled} onChange={event => setDraft({ ...draft, enabled: event.target.checked })} /></label>
+      <div className="admin-field"><span>允许的只读操作</span>{operations.map(operation => <label key={operation}><UiInput type="checkbox" checked={draft.operations.includes(operation)} disabled={!connector?.operations.includes(operation) && !draft.operations.includes(operation)} onChange={event => setDraft({ ...draft, operations: toggle(draft.operations, operation, event.target.checked) })} />{operation}{connector?.operations.includes(operation) ? "" : "（不可用）"}</label>)}</div>
+      <label className="admin-field"><span>连接资源范围（精确引用，逗号分隔）</span><UiInput maxLength={17000} value={resources} onChange={event => setResources(event.target.value)} /></label>
+      <label className="admin-field"><span>允许使用此连接</span><UiInput type="checkbox" checked={draft.enabled} onChange={event => setDraft({ ...draft, enabled: event.target.checked })} /></label>
     </fieldset>
     {initial && unavailable && <p className="admin-footnote">连接器、凭据引用或操作已不可用。可关闭“允许使用此连接”并保存以停用，或选择有效配置。</p>}
     {error && <p role="alert">{error}</p>}
-    <div className="admin-row-actions"><button className="admin-button" disabled={busy || blocked || invalid || reloadBusy}>保存应用连接</button>{draft.id && <button type="button" className="admin-button secondary" disabled={busy || reloadBusy} onClick={() => reload(draft.id)}>重新加载当前连接（丢弃草稿）</button>}</div>
+    <div className="admin-row-actions"><UiButton className="admin-button" disabled={busy || blocked || invalid || reloadBusy}>保存应用连接</UiButton>{draft.id && <UiButton type="button" className="admin-button secondary" disabled={busy || reloadBusy} onClick={() => reload(draft.id)}>重新加载当前连接（丢弃草稿）</UiButton>}</div>
   </form>;
 }

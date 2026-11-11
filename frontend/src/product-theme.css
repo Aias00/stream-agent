@@ -1,0 +1,108 @@
+/* Radix owns palette and component styling. This file only adapts existing layouts. */
+:root {color-scheme:light;}
+body.radix-themes {margin:0;background:var(--gray-1);color:var(--gray-12);}
+.radix-themes {
+ --ink:var(--gray-12);--muted:var(--gray-11);--green:var(--accent-9);--border:var(--gray-6);--paper:var(--gray-1);
+ --admin-green:var(--accent-9);--admin-ink:var(--gray-12);--admin-muted:var(--gray-11);--admin-border:var(--gray-6);--admin-paper:var(--gray-2);
+ --background:var(--gray-1);--foreground:var(--gray-12);--muted-foreground:var(--gray-11);--card:var(--gray-2);--card-foreground:var(--gray-12);
+}
+body :is(.workspace,.admin-workspace,.admin-auth-page,.account-gate,.mail-settings,.page-fallback) {background:var(--gray-1);color:var(--gray-12);}
+body :is(.sidebar,.admin-workspace .admin-sidebar) {background:var(--gray-2);border-color:var(--gray-6);}
+body :is(.topbar,.conversation-heading,.main-workspace,.chat-surface,.conversation-viewport,.admin-workspace .admin-header,.admin-workspace .admin-footer) {background:var(--gray-1);border-color:var(--gray-6);}
+body :is(.brand,.breadcrumb strong,.profile strong,.conversation-title,.active .conversation-title,.message-heading>span:first-child,.welcome h1,.welcome h2,.admin-brand,.wb-multica-title>span) {color:var(--gray-12);}
+body :is(.brand-mark,.brand-mark.small) {background:var(--accent-9);color:var(--accent-contrast);box-shadow:none;border-radius:var(--radius-3);}
+body .conversation-row.active,body .admin-workspace .admin-nav-item.active {background:var(--accent-a3);border-color:var(--accent-a6);color:var(--accent-11);box-shadow:none;}
+body :is(.conversation-row:hover:not(.active),.admin-workspace .admin-nav-item:hover,.multica-table tbody tr:hover) {background:var(--gray-a3);}
+body .conversation-row,body .prompt-card {border-radius:var(--radius-2);box-shadow:none;}
+body .active .conversation-icon {background:none;color:var(--accent-11);}
+body :is(.conversation-selected,.connection-dot.online,.history-indicator.status-completed) {background:var(--green-9);}
+body :is(.email-reply,.reply-preface,.wb-detail,.admin-card,.rw-summary,.prompt-card,.selected-task,.details-panel,.account-gate-card,.login-panel,.mail-settings section,.gmail-send-dialog,.tenant-admin-dialog,.admin-auth-card) {background:var(--gray-2);color:var(--gray-12);border-color:var(--gray-6);box-shadow:none;}
+body :is(.email-subject,.aui-code-header,.multica-table th) {background:var(--gray-3);border-color:var(--gray-6);color:var(--gray-11);}
+body :is(.email-body,.email-subject>strong,.assistant-content,.reply-preface p) {color:var(--gray-12);}
+body :is(.email-subject>span,.email-body-heading>span,.reply-preface,.reply-preface summary,.gmail-more>summary,.mail-compose-alternatives,.mail-settings p,.mail-settings label,.admin-workspace .admin-nav-item) {color:var(--gray-11);}
+body :is(.assistant-content a,.mail-settings a,.gmail-send-dialog a) {color:var(--accent-11);}
+body :is(.account-actions,.gmail-more-menu) {background:var(--color-panel-solid);color:var(--gray-12);border-color:var(--gray-6);box-shadow:var(--shadow-4);}
+body :is(.sidebar-footer,.profile,.message-actions:has(.mail-compose),.email-subject,.multica-table,.multica-table td,.admin-table td,.admin-table th,.wb-mode,.rw-insights) {border-color:var(--gray-6);}
+body .composer-area {background:var(--gray-1);}
+body .composer {background:var(--gray-2);border-color:var(--gray-7);border-radius:var(--radius-3);box-shadow:none;}
+body .composer:focus-within {border-color:var(--accent-8);box-shadow:0 0 0 1px var(--accent-8);}
+body .composer textarea {background:transparent;color:var(--gray-12);}
+body .composer textarea::placeholder {color:var(--gray-10);}
+body :is(.markdown-body pre,.markdown-body code,.wb-result) {background:var(--gray-3);color:var(--gray-12);border-color:var(--gray-6);}
+body :is(.gmail-send-dialog .gmail-send-panel,.gmail-send-dialog-heading,.gmail-send-preview,.tenant-admin-dialog header) {background:var(--gray-2);color:var(--gray-12);border-color:var(--gray-6);}
+body :is(.gmail-send-dialog,.tenant-admin-dialog)::backdrop {background:#0009;}
+body :is(.gmail-send-dialog p,.tenant-admin-dialog p) {color:var(--gray-11);}
+body :is(select,input:not(.rt-reset),textarea:not(.rt-reset)) {background:var(--gray-2);color:var(--gray-12);border-color:var(--gray-7);accent-color:var(--accent-9);}
+body :is(.workspace-label>span,.sidebar-section-label>span,.badge,.mode-badge,.wb-badge,.admin-badge) {background:var(--gray-3);color:var(--gray-11);border-color:var(--gray-6);}
+body :is(.wb-completed,.wb-ended,.wb-done,.wb-merged) {background:var(--green-a3);color:var(--green-11);}
+body :is(.wb-failed,.wb-expired,.run-notice) {color:var(--red-11);border-color:var(--red-7);}
+body :is(.wb-waiting,.wb-blocked,.wb-waiting_input) {background:var(--amber-a3);color:var(--amber-11);}
+body .wb-mode button[aria-pressed=true] {color:var(--accent-11);border-bottom-color:var(--accent-9);}
+body .multica-table tr[data-state=selected] {background:var(--accent-a3);}
+/* Keep slots inside library controls from inheriting legacy input/button geometry. */
+body .rt-TextFieldRoot {width:100%;min-width:0;}
+body .rt-TextAreaRoot {width:100%;}
+body .rt-BaseButton {cursor:pointer;}
+body .rt-BaseButton:disabled {cursor:not-allowed;}
+body .rt-BaseButton.conversation-link {width:100%;justify-content:flex-start;}
+body .rt-BaseButton.conversation-link .new-conversation-arrow {margin-left:auto;}
+body .rt-BaseButton.send-button {width:34px;height:34px;padding:0;flex-shrink:0;}
+body .rt-BaseButton.conversation-rename {padding:0;width:28px;height:28px;}
+body .rt-BaseButton.admin-nav-item {justify-content:flex-start;width:100%;height:auto;white-space:normal;}
+body .rt-BaseButton.text-action {font-size:12px;}
+body .rt-BaseButton.admin-button {white-space:nowrap;}
+body .rt-BaseButton:focus-visible,body summary:focus-visible,body a:focus-visible {outline:2px solid var(--accent-8);outline-offset:3px;}
+body .profile #account-owner {font-size:11px;}
+
+body .rt-BaseButton.admin-nav-item {box-sizing:border-box;margin:0;min-width:0;max-width:100%;}
+body .admin-workspace .admin-sidebar nav {min-width:0;}
+body .admin-workspace :is(.admin-overview>div,.admin-stat) {background:var(--gray-2);border-color:var(--gray-6);}
+body .admin-workspace .admin-sidebar {position:relative;top:auto;}
+@media(max-width:760px){body .rt-BaseButton.admin-nav-item {justify-content:center;padding:8px 6px;}body .rt-BaseButton.admin-nav-item strong {white-space:normal;}body .admin-workspace .admin-sidebar nav {gap:4px;}}
+
+/* Visibility is semantic, not a component skin; retain the native hidden contract. */
+[hidden] {display:none!important;}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important;}}
+
+/* Responsive visibility and navigation geometry are layout, not button variants. */
+body .rt-BaseButton:is(.sidebar-close,.mobile-menu,.sidebar-scrim,.admin-mobile-return) {display:none;}
+body .rt-BaseButton:is(.conversation-select,.task-history-item) {box-sizing:border-box;margin:0;width:100%;height:auto;justify-content:flex-start;text-align:left;padding:10px 8px;}
+body .rt-BaseButton.conversation-select {min-height:56px;}
+@media(max-width:760px) {
+ body .rt-BaseButton:is(.sidebar-close,.mobile-menu,.admin-mobile-return) {display:inline-flex;margin:0;}
+ body .rt-BaseButton.sidebar-scrim {display:block;width:100vw;height:100dvh;margin:0;padding:0;border-radius:0;}
+ body .rt-BaseButton.conversation-select {min-height:64px;}
+}
+
+/* Disclosure and link actions follow the same compact ghost treatment. */
+body :is(.gmail-more>summary,.mail-compose-alternatives>summary,.account-menu>summary,.connection-details>summary,.voice-options>summary) {box-sizing:border-box;min-height:32px;display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;color:var(--gray-11);font-size:12px;line-height:20px;cursor:pointer;}
+body :is(.gmail-more>summary,.mail-compose-alternatives>summary,.account-menu>summary,.connection-details>summary,.voice-options>summary):hover {background:var(--gray-a3);color:var(--gray-12);}
+body :is(.gmail-more-menu>a,.account-actions>a,.gmail-send-dialog a) {display:inline-flex;align-items:center;min-height:32px;padding:6px 8px;border-radius:6px;font-size:12px;line-height:20px;}
+
+/* A single control box model avoids ghost-link negative-margin differences. */
+body .rt-Button.ui-control {box-sizing:border-box;margin:0;min-height:32px;}
+body :is(.account-actions,.gmail-more-menu) .rt-Button.ui-control {width:100%;justify-content:flex-start;font-size:12px;}
+body .sidebar-product-links .rt-Button.ui-control {height:40px;min-height:40px;font-size:13px;}
+@media(pointer:coarse){body .rt-Button.ui-control {min-height:40px;}}
+
+@media(pointer:coarse){body .ui-control:is(.send-button,.icon-button,.conversation-scroll-latest){width:40px;height:40px;min-width:40px;min-height:40px;}}
+
+/* Shared Doubao-inspired light surfaces across chat, administration and mail. */
+.radix-themes.light {
+ --surface:var(--gray-1);--page-canvas:var(--gray-2);--input:var(--gray-7);
+ --primary:var(--gray-12);--primary-foreground:var(--gray-1);
+ --destructive:var(--red-11);--ring:var(--gray-8);
+}
+body .admin-workspace {--admin-green:var(--gray-12);background:var(--gray-1);color:var(--gray-12);}
+body .admin-workspace .admin-sidebar {background:var(--gray-2);}
+body .admin-workspace :is(.admin-main,.admin-content,.workbench,.wb-panel,.wb-recent-tasks,.wb-task-list,.wb-detail,.wb-result,.wb-stat,.wb-stats,.wb-recent,.wb-card) {color:var(--gray-12);}
+body .admin-workspace :is(.admin-card,.wb-detail,.wb-recent,.wb-recent-tasks,.wb-task-list,.wb-card,.wb-stat,.wb-stats) {background:var(--gray-1);border-color:var(--gray-6);}
+body .admin-workspace :is(h1,h2,h3,h4,strong,.wb-task-title) {color:var(--gray-12);}
+body .admin-workspace :is(.admin-brand-mark,.brand-mark) {background:var(--gray-12);color:var(--gray-1);}
+body .admin-workspace .admin-nav-item.active {background:var(--gray-a4);color:var(--gray-12);border-color:transparent;}
+body .admin-workspace .wb-mode button[aria-pressed=true] {color:var(--gray-12);border-bottom-color:var(--gray-12);}
+
+body .admin-tenant-current {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:13px;}
+body .admin-settings-nav>summary {cursor:pointer;padding:10px 12px;color:var(--gray-11);font-size:13px;border-radius:6px;}
+body .admin-settings-nav>summary:hover {background:var(--gray-a3);}
+body .admin-settings-nav .admin-nav-item {padding-left:20px;}

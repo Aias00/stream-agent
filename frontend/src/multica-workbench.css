@@ -1,0 +1,35 @@
+/* Multica-derived table styles, no global preflight/reset. */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@import "../vendor/multica/packages/ui/styles/tokens.css";
+@source "../vendor/multica/packages";
+@layer legacy {
+.multica-table {
+ min-width:0;width:100%;border:1px solid var(--border);border-radius:10px;overflow:hidden;
+}
+.multica-table table { border-collapse:collapse; }
+.multica-table th { text-align:left;font-size:12px;color:var(--muted-foreground); }
+.multica-table td { font-size:13px; }
+.multica-table tr[data-state=selected] { background:var(--surface-selected); }
+.multica-credit { display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:11px;color:#76836e;margin:12px 0; }
+.multica-credit img { width:88px;height:22px;object-fit:contain; }
+.wb-multica-list { min-width:0; }
+.wb-multica-list .multica-table > div { max-height:70vh; }
+.wb-multica-title { border:0;background:none;text-align:left;color:inherit;font:inherit;padding:6px 0;cursor:pointer;white-space:normal;overflow-wrap:anywhere; }
+.wb-multica-title small { display:block;margin-top:5px;color:#7c8776;font-size:11px; }
+@media(max-width:1000px){.wb-multica-list .multica-table > div{max-height:320px;}}
+/* Host presentation bridge; retain upstream table behavior without spreadsheet gridlines. */
+.multica-credit { font-size:10px;gap:8px;margin:0 0 10px;line-height:1.5;color:#8b958e; }
+.multica-credit img { width:65px;height:18px; }.multica-credit > span { flex:1; }
+.multica-table { border-color:#e1e7e3;border-radius:10px;box-shadow:0 1px 3px #263e3010; }
+.multica-table th { border-color:#e9eeea;border-right:0;background:#f8faf8;color:#7b877e;font-weight:500;height:38px; }
+.multica-table td { border-color:#edf1ed;border-right:0;padding:10px 14px;vertical-align:middle; }
+.multica-table tr { border-color:#edf1ed; }.multica-table tbody tr:hover { background:#f5f8f4; }.multica-table tr[data-state=selected] { background:#edf5ed; }
+.multica-table button.wb-multica-title { display:block;width:100%;padding:2px 0;line-height:1.45; }
+.wb-multica-title > span { display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:13px;font-weight:500;color:#344d40; }
+.wb-multica-title small { font-size:10px;margin-top:6px;color:#929b92; }
+.wb-multica-list .multica-table > div { max-height:calc(100vh - 340px); }
+@media(max-width:1100px){.wb-multica-list .multica-table > div{max-height:340px;}}
+
+
+}

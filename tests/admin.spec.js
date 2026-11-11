@@ -8,7 +8,7 @@ import { resolve, extname, sep } from "node:path";
 let server, origin;
 test.beforeAll(async () => {
   const roots = [
-    resolve("target/frontend-dist"),
+    resolve(process.env.ADMIN_WEB_DIST || "target/frontend-dist"),
     resolve("src/main/resources/static"),
   ];
   const types = {
@@ -173,13 +173,18 @@ async function fixture(page, { enabled = true, disabled = false } = {}) {
           },
         ],
       });
+    if (path === "/tools" && method === "GET") return json({items:[{name:"read_file",version:"1",executor:"MODEL",effect:"READ",available:true},{name:"search_knowledge",version:"1",executor:"MODEL",effect:"READ",available:true}]});
+    if (path === "/agents/validate" && method === "POST") {
+      const draft=request.postDataJSON();return json({agentId:draft.id,revision:draft.revision,processorCount:0,processorPlanSha256:null});
+    }
+    if (path === "/agent-presets" && method === "GET") return json({items:[],source:"fixture"});
     if (path === "/agents" && method === "GET")
       return json({ items: state.agents });
     if (path === "/agents" && method === "POST") {
       const input = request.postDataJSON();
       if (state.agents.some((agent) => agent.id === input.id))
         return json({ error: "agent_exists" }, 409);
-      const created = { ...input, revision: 1, updatedAt: Date.now() };
+      const created = { ...input, name: input.name?.trim() || input.id, revision: 1, updatedAt: Date.now() };
       state.agents.push(created);
       return json(created);
     }
@@ -350,11 +355,17 @@ async function login(page) {
   await page.goto(origin + "/admin/");
   await page.locator("#admin-login-key").fill("fixture-bootstrap-key");
   await page.locator("#admin-login-submit").click();
+  await page.getByRole("button",{name:"角色设定",exact:true}).click();
   await expect(page.locator("#admin-agent-save")).toBeVisible();
+  await page.locator(".admin-settings-nav>summary").click();
+}
+async function chooseTenant(page) {
+  await expect(page.locator(".admin-tenant-current,.admin-tenant-chips").first()).toBeVisible();
+  const choice=page.getByRole("button",{name:/engineering/});if(await choice.count())await choice.click();
 }
 async function selectUser(page) {
   await page.locator("#admin-nav-users").click();
-  await page.getByRole("button", { name: /engineering/ }).click();
+  await chooseTenant(page);
   await page.getByRole("button", { name: /Alice/ }).click();
   await expect(page.locator("#admin-user-save")).toBeVisible();
 }
@@ -368,6 +379,7 @@ test("management login clears the bootstrap key, keeps it out of browser storage
   await page.locator("#admin-login-key").fill("fixture-bootstrap-key");
   await page.locator("#admin-login-submit").click();
   await expect(page.locator("#admin-login-key")).toHaveValue("");
+  await page.getByRole("button",{name:"角色设定",exact:true}).click();
   await expect(page.locator("#admin-agent-save")).toBeVisible();
   const storage = await page.evaluate(() =>
     JSON.stringify({
@@ -508,7 +520,7 @@ test("anonymous deployments keep user and quota writes disabled while agent conf
     page.getByRole("button", { name: "禁用用户", exact: true }),
   ).toBeDisabled();
   await page.locator("#admin-nav-quota").click();
-  await page.getByRole("button", { name: /engineering/ }).click();
+  await chooseTenant(page);
   await expect(page.locator("#admin-quota-save")).toBeDisabled();
   await expect(page.locator("#admin-resources-save")).toBeDisabled();
   expect(state.writes).toHaveLength(0);
@@ -520,7 +532,7 @@ test("tenant budgets validate monthly against daily limits before saving", async
   const state = await fixture(page);
   await login(page);
   await page.locator("#admin-nav-quota").click();
-  await page.getByRole("button", { name: /engineering/ }).click();
+  await chooseTenant(page);
   await page.locator("input[name=maxActiveRuns]").fill("4");
   await page.locator("input[name=monthlyTokens]").fill("1");
   await page.locator("#admin-quota-save").click();
@@ -537,7 +549,7 @@ test("tenant connection and execution limits validate and save independently fro
   const state = await fixture(page);
   await login(page);
   await page.locator("#admin-nav-quota").click();
-  await page.getByRole("button", { name: /engineering/ }).click();
+  await chooseTenant(page);
   await page.locator("input[name=maxConnections]").fill("0");
   await page.locator("#admin-resources-save").click();
   expect(state.writes).toHaveLength(0);
@@ -552,7 +564,7 @@ test("tenant connection and execution limits validate and save independently fro
 
 test("organization roles and provisioned members persist before enabling membership checks", async ({ page }) => {
   const state=await fixture(page);await login(page);
-  await page.locator("#admin-nav-organization").click();await page.getByRole("button", { name:/engineering/ }).click();
+  await page.locator("#admin-nav-organization").click();await chooseTenant(page);
   await page.locator("input[name=organizationName]").fill("工程团队");await page.locator("#admin-organization-save").click();
   await expect(page.getByText("组织策略已保存。", { exact:true })).toBeVisible();expect(state.organization.managed).toBe(false);
   await page.locator("input[name=roleId]").fill("writer");await page.locator("input[name=roleName]").fill("工程编辑者");
@@ -572,13 +584,13 @@ test("organization roles and provisioned members persist before enabling members
   expect(state.roles[0].permissions).toEqual(["run:create"]);expect(state.roles[0].allowedAgents).toEqual(["default"]);
   expect(state.roles[0].name).toBe("工程编辑者");await expect(page.locator("input[name=roleName]")).toHaveValue("未保存的角色名称");
   expect(state.writes.every(write=>write.csrf==="fixture-csrf")).toBe(true);
-  await page.reload();await page.locator("#admin-nav-organization").click();await page.getByRole("button", { name:/engineering/ }).click();
+  await page.reload();await page.locator(".admin-settings-nav>summary").click();await page.locator("#admin-nav-organization").click();await chooseTenant(page);
   await expect(page.locator("input[name=organizationManaged]")).toBeChecked();await expect(page.getByText("Alice <img src=x> · alice@example.test", { exact:true })).toBeVisible();
   expect(await page.locator("img[src=x]").count()).toBe(0);expect(state.errors).toEqual([]);
 });
 
 test("organization conflicts preserve the draft until explicit reload", async ({ page }) => {
-  const state=await fixture(page);await login(page);await page.locator("#admin-nav-organization").click();await page.getByRole("button", { name:/engineering/ }).click();
+  const state=await fixture(page);await login(page);await page.locator("#admin-nav-organization").click();await chooseTenant(page);
   state.organizationConflict=true;await page.locator("input[name=organizationName]").fill("未提交的组织名称");await page.locator("#admin-organization-save").click();
   await expect(page.getByRole("alert")).toContainText("配置已被其他管理员修改");await expect(page.locator("input[name=organizationName]")).toHaveValue("未提交的组织名称");
   state.organizationConflict=false;state.organization={ ...state.organization,revision:1,name:"其他管理员的组织名称" };
@@ -589,7 +601,7 @@ test("organization conflicts preserve the draft until explicit reload", async ({
 test("organization and member writes remain disabled without user authentication", async ({ page }) => {
   const state=await fixture(page,{ enabled:false });state.organization.revision=1;
   state.roles=[{ id:"reader",revision:1,name:"Reader",enabled:true,permissions:[],allowedAgents:[],updatedAt:0 }];
-  await login(page);await page.locator("#admin-nav-organization").click();await page.getByRole("button", { name:/engineering/ }).click();
+  await login(page);await page.locator("#admin-nav-organization").click();await chooseTenant(page);
   await expect(page.locator("#admin-organization-save")).toBeDisabled();await expect(page.locator("#admin-role-save")).toBeDisabled();
   await page.locator("input[name=memberLookup]").fill("alice");await page.getByRole("button", { name:"加载或新增成员", exact:true }).click();
   await expect(page.locator("#admin-member-save")).toBeDisabled();expect(state.writes).toHaveLength(0);expect(state.errors).toEqual([]);
@@ -648,7 +660,7 @@ test("audit values remain text on mobile and an expired session clears privilege
 test("login account management clears passwords and preserves conflicting profile drafts",async({page})=>{
   const state=await fixture(page);state.organization.revision=1;state.organization.managed=true;
   state.roles=[{id:"member",revision:1,name:"Member",enabled:true,permissions:[],allowedAgents:[],updatedAt:0}];
-  await login(page);await page.locator("#admin-nav-accounts").click();await page.getByRole("button",{name:/engineering/}).click();
+  await login(page);await page.locator("#admin-nav-accounts").click();await chooseTenant(page);
   await page.locator("input[name=accountLoginName]").fill("Alice");await page.locator("input[name=accountDisplayName]").fill("Alice <img src=x>");
   await page.getByRole("checkbox",{name:"账号角色 member",exact:true}).check();
   const secret="initial admin account password 123";await page.locator("input[name=accountPassword]").fill(secret);await page.locator("input[name=accountPasswordConfirm]").fill(secret);
@@ -669,7 +681,7 @@ test("login account management clears passwords and preserves conflicting profil
 
 test("shared knowledge policy and documents persist with explicit reader and Agent scope", async ({page}) => {
   const state=await fixture(page);state.organization={...state.organization,revision:1,managed:true};state.roles=[{id:"reader",revision:1,name:"Reader",enabled:true,permissions:["knowledge:read"],allowedAgents:["default"],updatedAt:0}];
-  await login(page);await page.locator("#admin-nav-organization").click();await page.getByRole("button",{name:/engineering/}).click();
+  await login(page);await page.locator("#admin-nav-organization").click();await chooseTenant(page);
   const panel=page.getByRole("region",{name:"共享知识库"});
   await panel.locator("input[name=libraryId]").fill("team");await panel.locator("input[name=libraryName]").fill("团队手册");await panel.locator("textarea[name=libraryReaders]").fill("alice, bob");
   await expect(panel.getByRole("button",{name:"保存知识库",exact:true})).toBeDisabled();
@@ -684,4 +696,43 @@ test("shared knowledge policy and documents persist with explicit reader and Age
   state.knowledgeConflict=true;await panel.locator("input[name=libraryName]").fill("保留未保存草稿");await panel.getByRole("button",{name:"保存知识库",exact:true}).click();await expect(panel.getByRole("alert")).toContainText("配置已被其他管理员修改");await expect(panel.locator("input[name=libraryName]")).toHaveValue("保留未保存草稿");
   state.knowledgeConflict=false;await panel.getByRole("button",{name:"重新加载知识库",exact:true}).click();await expect(panel.locator("input[name=libraryName]")).toHaveValue("团队手册");
   await panel.getByRole("button",{name:"删除共享文档 Orchid manual",exact:true}).click();await expect(panel.getByRole("button",{name:"删除共享文档 Orchid manual",exact:true})).toHaveCount(0);expect(state.libraries[0].revision).toBe(3);expect(state.errors).toEqual([]);
+});
+
+test('management shares the light neutral conversation palette and routing settings preserve revisions',async({page})=>{
+ await fixture(page);let config={revision:0,policy:{id:'native-chat',version:'1',rules:[],defaultTarget:{id:'default',version:'current'}},requirements:{}};
+ await page.route('**/api/admin/console/chat-routing',async route=>{
+  if(route.request().method()==='PUT'){const body=route.request().postDataJSON();expect(body.revision).toBe(config.revision);config={...body,revision:body.revision+1};}
+  await route.fulfill({json:config});
+ });
+ await login(page);await expect(page.locator('body')).toHaveClass(/light/);await expect(page.locator('body')).not.toHaveClass(/dark/);
+ await expect(page.locator('body')).toHaveAttribute('data-accent-color','gray');
+ const colors=await page.locator('.admin-sidebar').evaluate(el=>({bg:getComputedStyle(el).backgroundColor,text:getComputedStyle(el).color}));
+ expect(Number(colors.bg.match(/\d+/)[0])).toBeGreaterThan(200);expect(colors.text).not.toBe(colors.bg);
+ await page.getByText('自动分派与执行预检',{exact:true}).click();await expect(page.getByLabel('对话路由与预检配置')).toContainText('native-chat');
+ await page.getByRole('button',{name:'保存路由与预检',exact:true}).click();await expect(page.getByText('已保存，下一次提交将使用新的预检要求；已有对话不会自动换 Agent。')).toBeVisible();
+ expect(config.revision).toBe(1);await page.screenshot({path:'/tmp/stream-agent-light-admin.png',fullPage:true});
+});
+
+test('a sole interactive space is selected automatically and shared across settings without a tenant input',async({page})=>{
+ await fixture(page);await login(page);await page.locator('#admin-nav-accounts').click();
+ await expect(page.locator('.admin-tenant-current')).toContainText('engineering');await expect(page.getByLabel('租户 ID',{exact:true})).toHaveCount(0);
+ await page.locator('#admin-nav-quota').click();await expect(page.locator('input[name=maxConnections]')).toBeVisible();await expect(page.getByLabel('租户 ID',{exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'管理其他空间'}).click();await expect(page.getByLabel('租户 ID',{exact:true})).toBeVisible();await expect(page.getByLabel('显示应用与系统资源租户')).not.toBeChecked();
+ await page.screenshot({path:'/tmp/stream-agent-default-space-admin.png',fullPage:true});
+});
+test('multiple or incomplete tenant pages never silently select the first tenant',async({page})=>{
+ const state=await fixture(page);let more=true;
+ await page.route('**/api/admin/console/tenants?**',route=>route.fulfill({json:{items:more?[{tenantId:'engineering',userCount:1,sessionCount:0,activeRuns:0}]:[{tenantId:'engineering',userCount:1},{tenantId:'finance',userCount:1}],hasMore:more,offset:0,limit:50}}));
+ await login(page);await page.locator('#admin-nav-quota').click();await expect(page.getByLabel('租户 ID',{exact:true})).toBeVisible();await expect(page.locator('input[name=maxConnections]')).toHaveCount(0);expect(state.writes).toHaveLength(0);
+ await page.getByRole('button',{name:/engineering/}).click();await expect(page.locator('input[name=maxConnections]')).toBeVisible();
+ await page.locator('#admin-nav-accounts').click();await expect(page.getByLabel('租户 ID',{exact:true})).toHaveValue('engineering');
+ more=false;await page.reload();await page.locator('.admin-settings-nav>summary').click();await page.locator('#admin-nav-quota').click();await expect(page.getByLabel('租户 ID',{exact:true})).toHaveValue('');await expect(page.locator('input[name=maxConnections]')).toHaveCount(0);
+});
+
+
+test('Agent display name is optional and an empty name falls back to its ID',async({page})=>{
+ const state=await fixture(page);await login(page);await page.locator('#admin-new-agent').click();
+ await page.locator('input[name=id]').fill('unnamed-helper');await expect(page.locator('input[name=name]')).not.toHaveAttribute('required','');
+ await page.locator('input[name=name]').fill('');await page.locator('#admin-agent-save').click();
+ await expect(page.getByText('Agent「unnamed-helper」已创建。',{exact:true})).toBeVisible();expect(state.agents.find(a=>a.id==='unnamed-helper').name).toBe('unnamed-helper');
 });

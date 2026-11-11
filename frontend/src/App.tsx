@@ -1,3 +1,7 @@
+import {PersonalTasks} from "./PersonalTasks";
+import {ConversationPage,ConversationWelcome} from "./ConversationPage";
+import {ChatButton as UiButton,UiInput,UiTextarea,UiLink} from "./ui";
+import { GmailDraft } from "./GmailDraft";
 import {
   createContext,
   useContext,
@@ -9,6 +13,8 @@ import {
 } from "react";
 import {
   AssistantRuntimeProvider,
+  ActionBarPrimitive,
+  ComposerPrimitive,
   MessagePrimitive,
   ThreadPrimitive,
   useAuiState,
@@ -16,15 +22,18 @@ import {
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
+import { MarkdownTextPrimitive, type CodeHeaderProps } from "@assistant-ui/react-markdown";
+import { RoutingFlow } from "./RoutingFlow";
 import { RunInsights } from "./RunInsights";
 import {
   Activity,
+  Mail,
+  PanelLeft,
   ArrowRight,
+  ArrowDown,
   ArrowUp,
   AudioLines,
   Check,
-  CheckCheck,
   ChevronRight,
   CircleHelp,
   Copy,
@@ -55,6 +64,7 @@ import {
 import { UserAccountLogin } from "./UserAccountLogin";
 import { TenantManagement } from "./TenantManagement";
 import { AccountSecurity } from "./AccountSecurity";
+import { parseEmailReply, isExecutionPreface, mailComposeLinks } from "./email-reply";
 
 const ControllerContext = createContext<ChatController | null>(null);
 const labels: Record<string, string> = {
@@ -100,16 +110,19 @@ function BrandMark({ small = false }: { small?: boolean }) {
 
 async function copyText(text: string) {
   if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
+    try { await navigator.clipboard.writeText(text); return; }
+    catch { /* Embedded browsers may expose Clipboard API but deny writes. */ }
   }
   // IP HTTP pages have no Clipboard API; retain a user-gesture copy fallback.
   const element = document.createElement("textarea");
   element.value = text;
-  element.style.cssText = "position:fixed;top:-9999px;left:0";
+  element.readOnly = true;
+  element.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;font-size:16px";
   const previous = document.activeElement as HTMLElement | null;
   document.body.append(element);
+  element.focus();
   element.select();
+  element.setSelectionRange(0, text.length);
   try {
     if (!document.execCommand("copy")) throw new Error("复制失败");
   } finally {
@@ -119,16 +132,16 @@ async function copyText(text: string) {
 }
 
 function DownloadReply({ text }: { text: string }) {
-  return <button type="button" className="text-action" aria-label="下载回复 Markdown" onClick={() => {
+  return <UiButton type="button" className="text-action" aria-label="下载回复 Markdown" onClick={() => {
     const url = URL.createObjectURL(new Blob([text], {type: "text/markdown;charset=utf-8"}));
     const link = document.createElement("a");
     link.href = url; link.download = "agent-response.md";
     document.body.append(link); link.click(); link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }}>下载 Markdown</button>;
+  }}>下载 Markdown</UiButton>;
 }
 
-function CopyReply({ text }: { text: string }) {
+function CopyReply({ text, label = "复制回复", caption = "复制", compact = false }: { text: string; label?: string; caption?: string; compact?: boolean }) {
   const [result, setResult] = useState("");
   useEffect(() => {
     if (result) {
@@ -137,10 +150,11 @@ function CopyReply({ text }: { text: string }) {
     }
   }, [result]);
   return (
-    <button
+    <UiButton
       type="button"
-      className="text-action"
-      aria-label="复制回复"
+      className={`text-action${compact ? " compact-copy" : ""}`}
+      aria-label={label}
+      title={label}
       onClick={() =>
         copyText(text)
           .then(() => setResult("已复制"))
@@ -148,11 +162,37 @@ function CopyReply({ text }: { text: string }) {
       }
     >
       {result === "已复制" ? <Check size={14} /> : <Copy size={14} />}
-      <span aria-live="polite">{result || "复制"}</span>
-    </button>
+      <span aria-live="polite" className={compact && !result.startsWith("复制失败") ? "visually-hidden" : undefined}>{result || caption}</span>
+    </UiButton>
   );
 }
 
+function ComposeEmail({ subject, body }: { subject: string; body: string }) {
+  const links=mailComposeLinks(subject,body);
+  const [copied,setCopied]=useState(false),[error,setError]=useState("");
+  useEffect(()=>{setCopied(false);setError("");},[subject,body]);
+  return <div className="mail-compose">
+    <GmailDraft subject={subject} body={body} />
+    <details className="mail-compose-alternatives"><summary>其他发送方式</summary>
+    <div className="mail-compose-options">
+      <DownloadReply text={`Subject: ${subject}\n\n${body}`} />
+      <div className="mail-compose-links">
+        <a href={links.mailto}>打开本地邮件应用</a>
+      </div>
+      <details className="mail-compose-fallback"><summary>复制正文备用</summary>
+        <UiButton type="button" className="text-action" onClick={()=>{copyText(body).then(()=>{setCopied(true);setError("");}).catch(()=>setError("复制失败，请使用上方正文复制按钮或手动选择正文。"));}}>{copied?"正文已复制":"复制完整正文"}</UiButton>
+      </details>
+      {error && <p role="alert">{error}</p>}
+    </div>
+    </details>
+  </div>;
+}
+
+function ReplyCopy() {
+  const copied=useAuiState(state=>state.message.isCopied);
+  return <ActionBarPrimitive.Copy asChild copiedDuration={2000}><UiButton type="button" className="text-action" aria-label="复制回复">{copied?<Check size={14}/>:<Copy size={14}/>}<span>{copied?"已复制":"复制"}</span></UiButton></ActionBarPrimitive.Copy>;
+}
+function CodeHeader({language,code}:CodeHeaderProps){return <div className="aui-code-header"><span>{language||"text"}</span><CopyReply text={code} label="复制代码" caption="复制代码"/></div>;}
 function MarkdownText() {
   return (
     <MarkdownTextPrimitive
@@ -160,6 +200,7 @@ function MarkdownText() {
       smooth={false}
       skipHtml
       components={{
+        CodeHeader,
         // External content stays text/Markdown. Never enable raw HTML or remote images.
         img: ({ alt }) => (
           <span className="image-description">
@@ -194,7 +235,10 @@ function AssistantMessage() {
     (state) => state.message.metadata.custom.run as ChatRun,
   );
   const controller = useController();
+  const connection = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const waitingForConnection = active(run) && !connection.ready;
   const text = run.text || run.partial_text || "";
+  const email = run.status === "COMPLETED" ? parseEmailReply(text) : null;
   return (
     <MessagePrimitive.Root
       className="assistant-message"
@@ -206,9 +250,18 @@ function AssistantMessage() {
       <div className="assistant-content">
         <div className="message-heading">
           <span>Stream Agent</span>
-          <Badge status={run.status} />
+          {waitingForConnection ? <span className="badge">等待恢复连接</span> : <Badge status={run.status} />}
         </div>
-        {text ? (
+        {email ? (
+          <>
+            <section className="email-reply" aria-label="邮件内容">
+              <div className="email-subject"><span>主题</span><strong>{email.subject}</strong><CopyReply text={email.subject} label="复制邮件主题" compact /></div>
+              <div className="email-body-heading"><span>正文</span><CopyReply text={email.body} label="复制邮件正文" compact /></div>
+              <pre className="email-body">{email.body}</pre>
+            </section>
+            {email.preface && !isExecutionPreface(email.preface) && <details className="reply-preface"><summary>贡献报告与补充说明</summary><p>{email.preface}</p></details>}
+          </>
+        ) : text ? (
           <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
         ) : (
           <p className="message-placeholder">
@@ -219,7 +272,7 @@ function AssistantMessage() {
                   <i />
                   <i />
                 </span>
-                正在整理思路
+                {waitingForConnection ? "连接恢复后核对执行状态；未确认消息仍保留" : "正在整理思路"}
               </>
             ) : (
               "本次任务未生成完整回复。"
@@ -236,11 +289,13 @@ function AssistantMessage() {
             {run.error || "本次执行未完成，可以重新执行。"}
           </p>
         )}
-        <div className="message-actions">
-          {text && <CopyReply text={text} />}
-          {text && run.status === "COMPLETED" && <DownloadReply text={text} />}
+        <RoutingFlow controller={controller} run={run} ready={connection.ready} />
+        <ActionBarPrimitive.Root className="message-actions" autohide="not-last" hideWhenRunning={false}>
+          {text && (email ? <CopyReply text={email.text} label="复制整封邮件" caption="复制邮件"/> : <ReplyCopy/>)}
+          {text && !email && run.status === "COMPLETED" && <DownloadReply text={text} />}
+          {email && <ComposeEmail subject={email.subject} body={email.body} />}
           {retryable.has(run.status) && (
-            <button
+            <UiButton
               className="text-action retry-action"
               onClick={() =>
                 controller.retryRun(run.id).catch(ignoreReportedError)
@@ -248,9 +303,9 @@ function AssistantMessage() {
             >
               <RotateCcw size={14} />
               重新执行（新任务）
-            </button>
+            </UiButton>
           )}
-        </div>
+        </ActionBarPrimitive.Root>
       </div>
     </MessagePrimitive.Root>
   );
@@ -299,6 +354,7 @@ function Sidebar({
   selectRun,
   selectedRunId,
   narrow,
+  collapsed,
 }: {
   snapshot: ChatSnapshot;
   open: boolean;
@@ -306,10 +362,12 @@ function Sidebar({
   selectRun: (run: ChatRun) => void;
   selectedRunId?: string;
   narrow: boolean;
+  collapsed:boolean;
 }) {
   const controller = useController();
   const runs = snapshot.state?.runs || [];
   const [newAgent, setNewAgent] = useState("");
+  const [historySearch,setHistorySearch]=useState("");
   useEffect(() => {
     if (newAgent && !snapshot.agents.some(agent => agent.id === newAgent)) setNewAgent("");
   }, [newAgent, snapshot.agents]);
@@ -318,7 +376,7 @@ function Sidebar({
   return (
     <>
       {open && (
-        <button className="sidebar-scrim" aria-label="关闭导航" onClick={close} />
+        <UiButton className="sidebar-scrim" aria-label="关闭导航" onClick={close} />
       )}
       <aside
         id="workspace-navigation"
@@ -326,7 +384,7 @@ function Sidebar({
         aria-label="工作空间导航"
         role={narrow && open ? "dialog" : undefined}
         aria-modal={narrow && open ? true : undefined}
-        inert={narrow && !open}
+        inert={narrow ? !open : collapsed}
       >
         <div className="sidebar-heading">
           <a className="brand" href="/">
@@ -336,25 +394,15 @@ function Sidebar({
               <span className="brand-period">.</span>
             </span>
           </a>
-          <button type="button" className="icon-button sidebar-close" aria-label="关闭侧栏" onClick={close}>
+          <UiButton type="button" className="icon-button sidebar-close" aria-label="关闭侧栏" onClick={close}>
             <X size={18} />
-          </button>
+          </UiButton>
         </div>
         <div className="workspace-label">
           对话工作空间 <span>个人</span>
         </div>
-        <div className="agent-picker">
-          <label htmlFor="new-conversation-agent">新对话使用的 Agent</label>
-          <div>
-            <select id="new-conversation-agent" value={newAgent} disabled={busy} onChange={event => setNewAgent(event.target.value)}>
-              <option value="">自动选择</option>
-              {snapshot.agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-            </select>
-            <button type="button" className="icon-button" aria-label="刷新 Agent 列表" disabled={busy} onClick={() => controller.refreshAgents().catch(ignoreReportedError)}><RotateCcw size={14} /></button>
-          </div>
-          <span>当前：{snapshot.agents.find(agent => agent.id === snapshot.agentId)?.name || snapshot.agentId}</span>
-        </div>
-        <button
+
+        <UiButton
           id="new-conversation"
           className="conversation-link"
           disabled={busy}
@@ -368,21 +416,34 @@ function Sidebar({
           </span>
           <span>{snapshot.switching ? "正在切换…" : "新建对话"}</span>
           <ArrowRight size={15} className="new-conversation-arrow" />
-        </button>
+        </UiButton>
+        <nav className="sidebar-product-links" aria-label="工作空间功能">{snapshot.historyEnabled&&<PersonalTasks controller={controller}/>}<UiLink href="/admin/?view=business"><Activity size={17}/>工作台</UiLink><UiLink href="/settings/mail"><Mail size={17}/>邮箱与发送</UiLink></nav><details className="agent-picker"><summary>Agent · {snapshot.agents.find(agent=>agent.id===newAgent)?.name||"自动选择"}</summary>
+          <label htmlFor="new-conversation-agent">新对话使用的 Agent</label>
+          <div>
+            <select id="new-conversation-agent" value={newAgent} disabled={busy} onChange={event => setNewAgent(event.target.value)}>
+              <option value="">自动选择</option>
+              {snapshot.agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+            </select>
+            <UiButton type="button" className="icon-button" aria-label="刷新 Agent 列表" disabled={busy} onClick={() => controller.refreshAgents().catch(ignoreReportedError)}><RotateCcw size={14} /></UiButton>
+          </div>
+          <span>当前：{snapshot.agents.find(agent => agent.id === snapshot.agentId)?.name || snapshot.agentId}</span>
+        </details>
+        <div className="chat-history-search"><UiInput type="search" aria-label="搜索对话" placeholder="搜索对话" value={historySearch} onChange={e=>setHistorySearch(e.target.value)}/></div>
         <div className="sidebar-middle">
           <section className="saved-conversations" aria-labelledby="conversations-label">
             <div className="sidebar-section-label" id="conversations-label">
-              我的对话 <span>{snapshot.conversations.length}</span>
-              {snapshot.historyEnabled && <button type="button" disabled={snapshot.historySyncing || busy} onClick={() => controller.syncConversations().catch(ignoreReportedError)}>{snapshot.historySyncing ? '同步中…' : '同步历史'}</button>}
+              最近对话 <span>{snapshot.conversations.length}</span>
+              {snapshot.historyEnabled && <UiButton type="button" disabled={snapshot.historySyncing || busy} onClick={() => controller.syncConversations().catch(ignoreReportedError)}>{snapshot.historySyncing ? '同步中…' : '同步历史'}</UiButton>}
             </div>
             {snapshot.historyError && <p role="status">{snapshot.historyError}</p>}
             <nav className="conversation-list" aria-label="保存的对话">
-              {snapshot.conversations.map((conversation) => {
+              {snapshot.conversations.filter(conversation=>conversation.title.toLocaleLowerCase().includes(historySearch.toLocaleLowerCase())).map((conversation) => {
                 const generating = conversation.status === "RUNNING" || conversation.status === "CREATED";
                 return (
                   <div className={`conversation-row${conversation.active ? " active" : ""}`} key={conversation.id}>
-                    <button
+                    <UiButton
                       type="button"
+                      className="conversation-select text-action"
                       data-conversation-id={conversation.id}
                       aria-pressed={conversation.active}
                       disabled={busy}
@@ -412,8 +473,8 @@ function Sidebar({
                         )}
                       </span>
                       {conversation.active && <span className="conversation-selected" aria-hidden="true" />}
-                    </button>
-                    <button
+                    </UiButton>
+                    <UiButton
                       type="button"
                       className="conversation-rename icon-button"
                       aria-label={`重命名对话 ${conversation.title}`}
@@ -425,22 +486,20 @@ function Sidebar({
                       }}
                     >
                       <Pencil size={14} />
-                    </button>
+                    </UiButton>
                   </div>
                 );
               })}
             </nav>
-            {snapshot.historyEnabled && snapshot.hasMoreConversations && <button type="button" disabled={snapshot.historySyncing || busy} onClick={() => controller.syncConversations(true).catch(ignoreReportedError)}>加载更多对话</button>}
+            {snapshot.historyEnabled && snapshot.hasMoreConversations && <UiButton type="button" disabled={snapshot.historySyncing || busy} onClick={() => controller.syncConversations(true).catch(ignoreReportedError)}>加载更多对话</UiButton>}
           </section>
-          <section className="current-tasks" aria-labelledby="tasks-label">
-            <div className="sidebar-section-label" id="tasks-label">
-              <History size={13} /> 当前对话任务 <span>{runs.length}</span>
-            </div>
-            <nav className="task-history" aria-label="当前会话的任务记录">
+          <section className="current-tasks" aria-label="当前对话执行记录">
+            <details className="chat-run-history"><summary>当前对话执行记录</summary><nav className="task-history" aria-label="当前会话的任务记录">
               {runs.length ? (
                 [...runs].reverse().map((run) => (
-                  <button
+                  <UiButton
                     key={run.id}
+                    className="task-history-item text-action"
                     aria-current={run.id === selectedRunId ? "true" : undefined}
                     title={run.input || "语音任务"}
                     onClick={() => {
@@ -451,7 +510,7 @@ function Sidebar({
                     <span className={`history-indicator status-${run.status.toLowerCase()}`} />
                     <span>{run.input || "语音任务"}</span>
                     <ChevronRight size={13} />
-                  </button>
+                  </UiButton>
                 ))
               ) : (
                 <div className="history-empty">
@@ -459,11 +518,11 @@ function Sidebar({
                   <p>从第一条消息开始<span>任务会随对话自动记录</span></p>
                 </div>
               )}
-            </nav>
+            </nav></details>
           </section>
         </div>
         <div className="sidebar-footer">
-          <a className="admin-entry" href="/admin/" target="_blank" rel="noopener noreferrer"><ShieldCheck size={15} />管理后台<ArrowRight size={13} /></a>
+          <UiLink className="admin-entry" href="/admin/" target="_blank" rel="noopener noreferrer"><ShieldCheck size={15} />管理后台<ArrowRight size={13} /></UiLink>
           <div className="persistence-note">
             <ShieldCheck size={17} />
             <div>
@@ -479,75 +538,15 @@ function Sidebar({
             </div>
             <span className={`connection-dot${snapshot.ready ? " online" : ""}`} />
           </div>
-          {snapshot.account && <div className="account-actions">
-            {snapshot.config.user_login?.enabled&&<AccountSecurity accountKey={snapshot.account.accountKey}/>}
+          {snapshot.account && <details className="account-menu"><summary>账号与设置 <span aria-hidden="true">⌃</span></summary><div className="account-actions">
+            {snapshot.config.user_login?.enabled&&<><AccountSecurity accountKey={snapshot.account.accountKey}/><UiLink href="/settings/mail">邮箱与发送</UiLink></>}
             <TenantManagement controller={controller} />
-            <button type="button" id="switch-account" onClick={() => controller.logoutAccount().catch(ignoreReportedError)}><RotateCcw size={13} />切换账户</button>
-            <button type="button" id="logout-account" onClick={() => controller.logoutAccount().catch(ignoreReportedError)}><LogOut size={13} />退出登录</button>
-          </div>}
+            <UiButton type="button" id="switch-account" onClick={() => controller.logoutAccount().catch(ignoreReportedError)}><RotateCcw size={13} />切换账户</UiButton>
+            <UiButton type="button" id="logout-account" onClick={() => controller.logoutAccount().catch(ignoreReportedError)}><LogOut size={13} />退出登录</UiButton>
+          </div></details>}
         </div>
       </aside>
     </>
-  );
-}
-
-function EmptyState({ choose }: { choose: (text: string) => void }) {
-  const prompts = [
-    {
-      icon: FileText,
-      title: "梳理一个想法",
-      description: "把复杂的问题拆成清晰的步骤",
-      prompt: "帮我把一个项目想法拆成可执行的计划，先问我需要补充哪些信息。",
-    },
-    {
-      icon: Terminal,
-      title: "一起解决问题",
-      description: "分析代码、排查问题或比较方案",
-      prompt: "我想排查一个技术问题，请帮我逐步分析并验证可能的原因。",
-    },
-    {
-      icon: Sparkles,
-      title: "探索新的可能",
-      description: "换个角度，找到更好的答案",
-      prompt: "我想探索一个新方向，请帮我从目标、限制和可行方案三个角度梳理。",
-    },
-  ];
-  return (
-    <section className="welcome" aria-label="开始对话">
-      <div className="welcome-eyebrow">
-        <span className="sparkle-box">
-          <Sparkles size={14} />
-        </span>
-        留一点空间，给新的想法
-      </div>
-      <h1>
-        从一个问题，
-        <br />
-        <span>开始下一步。</span>
-      </h1>
-      <p className="welcome-description">
-        一起思考、拆解和推进。把想法写下来，
-        <br className="desktop-break" />
-        让每一次对话都有所进展。
-      </p>
-      <div className="prompt-grid">
-        {prompts.map(({ icon: Icon, title, description, prompt }) => (
-          <button
-            className="prompt-card"
-            key={title}
-            onClick={() => choose(prompt)}
-          >
-            <Icon size={20} strokeWidth={1.5} />
-            <strong>{title}</strong>
-            <span>{description}</span>
-            <ArrowUp size={15} className="prompt-arrow" />
-          </button>
-        ))}
-      </div>
-      <div className="welcome-footnote">
-        <span /> 专注当下的想法，其余交给 Agent
-      </div>
-    </section>
   );
 }
 
@@ -559,13 +558,13 @@ function ClientAlerts({ snapshot }: { snapshot: ChatSnapshot }) {
         <div role="alert" className="client-alert" key={error.id}>
           <CircleHelp size={17} />
           <p>{error.message}</p>
-          <button
+          <UiButton
             className="icon-button"
             aria-label="关闭提示"
             onClick={() => controller.dismissError(error.id)}
           >
             <X size={14} />
-          </button>
+          </UiButton>
         </div>
       ))}
       {snapshot.stopped && (
@@ -574,23 +573,23 @@ function ClientAlerts({ snapshot }: { snapshot: ChatSnapshot }) {
           <p>
             当前页面的连接已停止，已保存的消息仍保留。确认其他标签页已关闭后，可以刷新重连。
           </p>
-          <button className="text-action" onClick={() => location.reload()}>
+          <UiButton className="text-action" onClick={() => location.reload()}>
             刷新页面重连
-          </button>
+          </UiButton>
         </div>
       )}
     </div>
   );
 }
 
-function Login({ visible, cancellable, creating, accountGate = false }: { visible: boolean; cancellable: boolean; creating: boolean; accountGate?: boolean }) {
+function Login({ visible, cancellable, creating, accountGate = false, onRestoringChange }: { onRestoringChange?: (restoring: boolean) => void; visible: boolean; cancellable: boolean; creating: boolean; accountGate?: boolean }) {
   const controller = useController();
   const snapshot = useSyncExternalStore(controller.subscribe,controller.getSnapshot);
   const [token, setToken] = useState("");
   useEffect(() => {
     if (!visible) setToken("");
   }, [visible]);
-  if(snapshot.config.user_login?.enabled)return <UserAccountLogin controller={controller} snapshot={snapshot} visible={visible} cancellable={cancellable} creating={creating} />;
+  if(snapshot.config.user_login?.enabled)return <UserAccountLogin controller={controller} snapshot={snapshot} visible={visible} cancellable={cancellable} creating={creating} onRestoringChange={onRestoringChange} />;
   return (
     <form
       id="identity-login"
@@ -608,7 +607,7 @@ function Login({ visible, cancellable, creating, accountGate = false }: { visibl
         <label htmlFor="identity-token">{accountGate ? "登录你的账户" : "验证身份后继续"}</label>
         <p>{accountGate ? "输入登录系统签发的访问令牌。令牌仅保留在当前页面，刷新后需重新登录。" : "输入当前账户的新访问令牌；切换用户请先退出登录。"}</p>
         <div className="login-input-row">
-          <input
+          <UiInput
             id="identity-token"
             type="password"
             value={token}
@@ -617,10 +616,10 @@ function Login({ visible, cancellable, creating, accountGate = false }: { visibl
             placeholder="访问令牌"
             required
           />
-          <button type="submit" className="primary-button">
+          <UiButton type="submit" intent="primary" className="primary-button">
             {accountGate ? "登录" : "连接"} <ArrowRight size={14} />
-          </button>
-          {cancellable && <button type="button" id="cancel-identity" className="text-action" onClick={() => controller.cancelLogin().catch(ignoreReportedError)}>{creating ? "取消新建" : "取消认证"}</button>}
+          </UiButton>
+          {cancellable && <UiButton type="button" id="cancel-identity" className="text-action" onClick={() => controller.cancelLogin().catch(ignoreReportedError)}>{creating ? "取消新建" : "取消认证"}</UiButton>}
         </div>
       </div>
     </form>
@@ -657,7 +656,7 @@ function RejectedCommand({ snapshot }: { snapshot: ChatSnapshot }) {
           !snapshot.canResolveRejected &&
           " 请先重试，以确认当前连接中的命令状态。"}
       </p>
-      <textarea
+      <UiTextarea
         id="rejected-text"
         aria-label="修正被拒绝的文字"
         hidden={!editable}
@@ -666,7 +665,7 @@ function RejectedCommand({ snapshot }: { snapshot: ChatSnapshot }) {
         onChange={(event) => setText(event.target.value)}
       />
       <div className="rejection-actions">
-        <button
+        <UiButton
           id="correct-rejected"
           hidden={!editable}
           disabled={!snapshot.canResolveRejected}
@@ -675,8 +674,8 @@ function RejectedCommand({ snapshot }: { snapshot: ChatSnapshot }) {
           }
         >
           修正后发送
-        </button>
-        <button
+        </UiButton>
+        <UiButton
           id="discard-rejected"
           disabled={!snapshot.canDiscardRejected}
           onClick={() =>
@@ -684,8 +683,8 @@ function RejectedCommand({ snapshot }: { snapshot: ChatSnapshot }) {
           }
         >
           丢弃这条被拒绝的命令
-        </button>
-        <button
+        </UiButton>
+        <UiButton
           id="refresh-identity"
           hidden={!(snapshot.authRequired && rejection?.kind === "permission" && rejection?.code !== "agent_disabled")}
           onClick={() =>
@@ -695,7 +694,7 @@ function RejectedCommand({ snapshot }: { snapshot: ChatSnapshot }) {
           }
         >
           重新登录以更新权限
-        </button>
+        </UiButton>
       </div>
     </section>
   );
@@ -714,6 +713,7 @@ function Details({
 }) {
   const controller = useController();
   const runs = snapshot.state?.runs || [];
+  const emailPreface = run?.status === "COMPLETED" ? parseEmailReply(run.text || "")?.preface : undefined;
   return (
     <aside className="details-panel" aria-label="任务概览" inert={navigationBlocked}>
       <div className="details-heading">
@@ -721,13 +721,13 @@ function Details({
           <Activity size={15} />
           任务概览
         </span>
-        <button
+        <UiButton
           className="icon-button"
           aria-label="关闭任务概览"
           onClick={close}
         >
           <X size={16} />
-        </button>
+        </UiButton>
       </div>
       <div className="details-summary">
         <span>本轮对话</span>
@@ -764,6 +764,9 @@ function Details({
           {retryable.has(run.status) && (
             <p>重新执行会创建新任务，原记录继续保留。</p>
           )}
+          {emailPreface && isExecutionPreface(emailPreface) && (
+            <details className="task-execution-notes"><summary>执行记录</summary><p>{emailPreface}</p></details>
+          )}
           <RunInsights
             controller={controller}
             run={run}
@@ -798,6 +801,14 @@ function AccountWorkspace({ restart }: { restart: () => void }) {
     controller.getSnapshot,
   );
   useEffect(() => controller.attach(), [controller]);
+  useEffect(()=>{if(snapshot.account && !snapshot.accountLocked && new URLSearchParams(location.search).get("after_login")==="mail")location.replace("/settings/mail");},[snapshot.account,snapshot.accountLocked]);
+  useEffect(() => {
+    // pagehide fences the old writer. A BFCache restoration needs a fresh
+    // controller and authenticated store; never revive the stopped writer.
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) restart(); };
+    window.addEventListener("pageshow", restored);
+    return () => window.removeEventListener("pageshow", restored);
+  }, [restart]);
   useEffect(() => {
     if (!snapshot.accountLoggedOut) return;
     let current = true;
@@ -822,16 +833,19 @@ function AccountWorkspace({ restart }: { restart: () => void }) {
 
 function AccountGate({ snapshot, restart }: { snapshot: ChatSnapshot; restart: () => void }) {
   const controller=useController();
-  return <main id="account-gate" className="account-gate" aria-label="账户登录">
+  const [restoring,setRestoring]=useState(Boolean(snapshot.config.user_login?.enabled));
+  const checking=restoring && !snapshot.stopped && !snapshot.logoutError && !snapshot.logoutPending;
+  return <main id="account-gate" className={`account-gate${checking ? " is-restoring" : ""}`} aria-label={checking ? "恢复工作空间" : "账户登录"}>
+    {checking && <div className="account-restore" role="status"><LoaderCircle size={22} className="spin" /><span>正在恢复工作空间…</span></div>}
     <a className="brand" href="/"><BrandMark /><span>stream<span className="brand-light">agent</span><span className="brand-period">.</span></span></a>
     <section className="account-gate-card">
       <span className="account-gate-icon"><ShieldCheck size={28} strokeWidth={1.5} /></span>
       <p className="account-gate-eyebrow">你的对话，只属于你的账户</p>
       <h1>验证身份，继续对话。</h1>
       <p className="account-gate-description">登录成功后恢复此账户保存在当前浏览器的历史与待确认消息。切换账户后，各自的对话独立保存。</p>
-      <Login visible={snapshot.authPrompt} cancellable={false} creating={false} accountGate />
+      <Login visible={snapshot.authPrompt} cancellable={false} creating={false} accountGate onRestoringChange={setRestoring} />
       {snapshot.logoutPending && <p role="status">正在退出服务器登录会话…</p>}
-      {snapshot.logoutError && <div role="alert"><p>{snapshot.logoutError}</p><button id="retry-server-logout" disabled={snapshot.logoutPending} onClick={()=>controller.retryLogout().then(restart).catch(ignoreReportedError)}>重试服务器退出</button></div>}
+      {snapshot.logoutError && <div role="alert"><p>{snapshot.logoutError}</p><UiButton id="retry-server-logout" disabled={snapshot.logoutPending} onClick={()=>controller.retryLogout().then(restart).catch(ignoreReportedError)}>重试服务器退出</UiButton></div>}
       {!snapshot.authPrompt && !snapshot.stopped && <p id="status" className="account-gate-status" role="status"><LoaderCircle size={15} className="spin" />{snapshot.status}</p>}
       <ClientAlerts snapshot={snapshot} />
       <p className="account-gate-note">验证成功前不会打开本地会话历史。退出登录不会删除已保存的对话。{snapshot.config.user_login?.enabled ? '账号登录退出后会撤销该登录会话，并取消由它接受的活动任务。' : '已接受的任务继续执行。'}</p>
@@ -855,6 +869,7 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
   };
   const [submitting, setSubmitting] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed,setSidebarCollapsed]=useState(false);
   const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 760px)").matches);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [selected, setSelected] = useState<string>();
@@ -899,7 +914,7 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
   const runs = snapshot.state?.runs || [];
   const messages = useMemo(() => messagesFor(runs), [snapshot.state?.runs]);
   const sendText = async (text: string) => {
-    await controller.submitText(text);
+    await controller.submitRoutedText(text);
   };
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({
     messages,
@@ -915,6 +930,7 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
     },
     onCancel: () => controller.interrupt(),
   });
+  useEffect(()=>{runtime.thread.composer.setText(draft);},[runtime,draft]);
   const selectedRun = runs.find((run) => run.id === selected) || runs.at(-1);
   const choose = (text: string) => {
     setDraft(text);
@@ -936,13 +952,14 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
   };
   return (
       <AssistantRuntimeProvider runtime={runtime}>
-        <div className={`workspace${detailsOpen ? " with-details" : ""}`}>
-          <Sidebar
+        <ConversationPage
+          navigation={<Sidebar
             snapshot={snapshot}
             open={sidebarOpen}
             close={closeSidebar}
             selectedRunId={selectedRun?.id}
             narrow={narrow}
+            collapsed={sidebarCollapsed}
             selectRun={(run) => {
               setSelected(run.id);
               setDetailsOpen(true);
@@ -952,97 +969,41 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
                   ?.scrollIntoView({ behavior: "smooth", block: "center" }),
               );
             }}
-          />
-          <main className="main-workspace" inert={narrow && sidebarOpen}>
-            <header className="topbar">
-              <div className="breadcrumb">
-                <button
-                  className="icon-button mobile-menu"
-                  aria-label="打开导航"
-                  aria-controls="workspace-navigation"
-                  aria-expanded={sidebarOpen}
-                  onClick={() => setSidebarOpen(true)}
-                >
-                  <Menu size={20} />
-                </button>
-                <span className="breadcrumb-home">工作空间</span>
-                <ChevronRight size={13} />
-                <strong title={snapshot.conversations.find((item) => item.active)?.title}>{snapshot.conversations.find((item) => item.active)?.title || "当前对话"}</strong>
-              </div>
-              <div className="topbar-actions">
-                <span className="mode-badge">
-                  <span />
-                  {snapshot.config.mode === "fake" ? "模拟模式" : "兼容模型"}
-                </span>
-                <span className="topbar-divider" />
-                <button
-                  className={`icon-button${detailsOpen ? " selected" : ""}`}
-                  aria-label="切换任务概览"
-                  aria-expanded={detailsOpen}
-                  onClick={() => setDetailsOpen((value) => !value)}
-                >
-                  <PanelRight size={18} />
-                </button>
-              </div>
-            </header>
-            <ThreadPrimitive.Root className="chat-surface">
-              <div className="conversation-heading">
-                <span>
-                  <span
-                    className={`connection-dot${snapshot.ready ? " online" : ""}`}
-                  />
-                  <span id="status" role="status">
-                    {snapshot.status}
-                  </span>
-                </span>
-                <span className="conversation-type">文字对话</span>
-              </div>
-              {snapshot.historyEnabled && snapshot.hasMoreMessages && <button type="button" disabled={snapshot.switching} onClick={() => controller.loadOlderMessages().catch(ignoreReportedError)}>加载更早消息</button>}
-              <ThreadPrimitive.Viewport
-                id="log"
-                className={`conversation-viewport${runs.length ? "" : " is-empty"}`}
-                autoScroll={runs.length > 0}
-                aria-label="对话消息"
-                aria-live="polite"
-              >
-                {!runs.length && <EmptyState choose={choose} />}
-                <div className="messages">
-                  <ThreadPrimitive.Messages>
-                    {({ message }) =>
-                      message.role === "user" ? (
-                        <UserMessage />
-                      ) : (
-                        <AssistantMessage />
-                      )
-                    }
-                  </ThreadPrimitive.Messages>
-                </div>
-                <ClientAlerts snapshot={snapshot} />
-                {runs.length > 0 && (
-                  <div className="conversation-end">
-                    <CheckCheck size={13} />
-                    输出随对话自动保存
+          />}
+          header={<header className="topbar">
+            <div className="conversation-header-left"><UiButton className="icon-button mobile-menu" aria-label={narrow?"打开导航":sidebarCollapsed?"展开导航":"收起导航"} aria-controls="workspace-navigation" aria-expanded={narrow?sidebarOpen:!sidebarCollapsed} onClick={()=>narrow?setSidebarOpen(true):setSidebarCollapsed(value=>!value)}><PanelLeft size={18}/></UiButton></div>
+            <div className="conversation-title-block"><strong title={snapshot.conversations.find(item=>item.active)?.title}>{snapshot.conversations.find(item=>item.active)?.title||"新对话"}</strong><span>{snapshot.agents.find(agent=>agent.id===snapshot.agentId)?.name||"Stream Agent"}</span></div>
+            <div className="topbar-actions"><span className="chat-header-status" data-ready={snapshot.ready}><span className={`connection-dot${snapshot.ready?" online":""}`}/><span id="status" role="status">{snapshot.status}</span></span><UiButton className={`icon-button${detailsOpen?" selected":""}`} aria-label="切换任务概览" aria-expanded={detailsOpen} onClick={()=>setDetailsOpen(value=>!value)}><PanelRight size={18}/></UiButton></div>
+          </header>}
+          sidebarCollapsed={sidebarCollapsed}
+          hasMessages={runs.length>0}
+          empty={<ConversationWelcome/>}
+          blocked={narrow && sidebarOpen}
+          historyLoader={snapshot.historyEnabled && snapshot.hasMoreMessages ? <UiButton type="button" disabled={snapshot.switching} onClick={()=>controller.loadOlderMessages().catch(ignoreReportedError)}>加载更早消息</UiButton>:null}
+          notifications={<ClientAlerts snapshot={snapshot}/>}
+          composer={<>                <Login visible={snapshot.authPrompt} cancellable={snapshot.authCancellable} creating={snapshot.switching} />
+                {!snapshot.ready && !snapshot.authPrompt && !snapshot.switching && Boolean(snapshot.state?.pending.length) && (
+                  <div className="recovery-button" role="status">
+                    消息尚未确认送达，正在等待连接恢复。不会重复创建任务。
+                    <UiButton type="button" onClick={() => controller.connect().catch(ignoreReportedError)}>重试连接</UiButton>
                   </div>
                 )}
-              </ThreadPrimitive.Viewport>
-              <div className="composer-area">
-                <Login visible={snapshot.authPrompt} cancellable={snapshot.authCancellable} creating={snapshot.switching} />
                 <RejectedCommand snapshot={snapshot} />
                 {snapshot.connectionBlocked && (
-                  <button
+                  <UiButton
                     id="reconnect-session"
-                    className="recovery-button"
+                    intent="secondary" className="recovery-button"
                     onClick={() =>
                       controller.connect().catch(ignoreReportedError)
                     }
                   >
                     <RotateCcw size={14} />
                     {snapshot.config.account_channels ? "重试连接" : snapshot.historyEnabled ? "在此设备继续" : "重新连接或登录"}
-                  </button>
+                  </UiButton>
                 )}
-                <button
+                <UiButton
                   id="retry-pending"
-                  className="recovery-button"
+                  intent="secondary" className="recovery-button"
                   hidden={!(snapshot.state?.pending.length && snapshot.halted)}
                   onClick={() =>
                     controller.retryPending().catch(ignoreReportedError)
@@ -1050,8 +1011,9 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
                 >
                   <RotateCcw size={14} />
                   重试未确认命令
-                </button>
-                <form
+                </UiButton>
+                <ComposerPrimitive.Root
+                  compact
                   id="chat"
                   className="composer"
                   onSubmit={(event) => {
@@ -1059,13 +1021,16 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
                     void submit();
                   }}
                 >
-                  <textarea
+                  <ComposerPrimitive.Input
+                    submitMode="none"
+                    autoFocus={false}
+                    minRows={1}
+                    maxRows={6}
                     ref={inputRef}
                     id="text"
                     aria-label="输入消息"
-                    rows={2}
                     maxLength={4000}
-                    placeholder="写下你的问题，或展开一个想法…"
+                    placeholder="发消息，或描述你想完成的任务"
                     value={draft}
                     disabled={snapshot.switching || snapshot.stopped}
                     onChange={(event) => setDraft(event.target.value)}
@@ -1080,34 +1045,11 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
                       }
                     }}
                   />
-                  <div className="composer-bottom">
-                    <span>
-                      <span className="composer-dot" />{" "}
-                      {snapshot.ready
-                        ? "准备好，一起向前"
-                        : snapshot.authPrompt
-                          ? "验证身份后即可开始"
-                          : snapshot.config.account_channels ? "多设备已同步，可直接发送" : "消息会先保存在本机"}
-                    </span>
-                    <div>
-                      <span className="character-count">
-                        {draft.length ? `${draft.length} / 4000` : "Enter 发送"}
-                      </span>
-                      <button
-                        id="send"
-                        className="send-button"
-                        type="submit"
-                        disabled={submitting || snapshot.switching || snapshot.stopped}
-                        aria-label="发送消息"
-                      >
-                        <ArrowUp size={20} />
-                      </button>
-                    </div>
-                  </div>
-                </form>
-                <div className="composer-tools">
-                  <div>
-                    <button
+                  <div className="composer-bottom"><div className="composer-tools composer-utilities">
+                  <details className="voice-options" open={snapshot.recording || undefined}>
+                    <summary><Mic size={14} />{snapshot.recording ? "正在录音" : "语音"}</summary>
+                    <div className="voice-options-content">
+                    <UiButton type="button"
                       id="record"
                       className={`text-action${snapshot.recording ? " recording" : ""}`}
                       disabled={
@@ -1128,8 +1070,8 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
                         <Mic size={14} />
                       )}
                       {snapshot.recording ? "结束录音并可靠提交" : "开始录音"}
-                    </button>
-                    <button
+                    </UiButton>
+                    <UiButton type="button"
                       id="enable-audio"
                       className="text-action"
                       aria-label="启用语音播放"
@@ -1139,8 +1081,13 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
                     >
                       <AudioLines size={14} />
                       {snapshot.playbackEnabled ? "语音已启用" : "语音播放"}
-                    </button>
-                    <button
+                    </UiButton>
+
+                      {!snapshot.canRecord && <p className="recording-support">录音需要 HTTPS 或本机地址。</p>}
+                    </div>
+                  </details>
+                  {(runs.some(active) || snapshot.recording || snapshot.playbackEnabled || Boolean(snapshot.state?.audio_pending.length)) && (
+                    <UiButton type="button"
                       id="stop"
                       className="text-action"
                       aria-label="打断回复"
@@ -1151,15 +1098,12 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
                     >
                       <Square size={12} />
                       停止
-                    </button>
-                  </div>
-                  <span className="composer-hint">Shift + Enter 换行</span>
-                </div>
-                <p id="recording-support" className="recording-support">
-                  {!snapshot.canRecord &&
-                    "当前地址支持文字聊天；录音需要 HTTPS 或本机地址。"}
-                </p>
-                <p id="pending" className="delivery-status">
+                    </UiButton>
+                  )}
+                  <details className="connection-details">
+                    <summary>连接详情</summary>
+                    <div className="connection-details-content">
+                <p id="pending" className={`delivery-status${!snapshot.state?.pending.length && !snapshot.state?.audio_pending.length ? " is-idle" : ""}`}>
                   <span>
                     本地未确认命令 {snapshot.state?.pending.length || 0}
                   </span>
@@ -1168,31 +1112,38 @@ function ConversationWorkspace({ controller, snapshot, drafts }: {
                     待播放片段 {snapshot.state?.audio_pending.length || 0}
                   </span>
                 </p>
-              </div>
-            </ThreadPrimitive.Root>
-            <footer className="workspace-footer">
-              <span>
-                STREAM AGENT <span className="footer-dot">·</span> THINK. MAKE.
-                CONTINUE.
-              </span>
-              <a
-                href="/third-party-notices.txt"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                开源许可 <ArrowRight size={11} />
-              </a>
-            </footer>
-          </main>
-          {detailsOpen && (
-            <Details
-              snapshot={snapshot}
-              run={selectedRun}
-              navigationBlocked={narrow && sidebarOpen}
-              close={() => setDetailsOpen(false)}
-            />
-          )}
-        </div>
+                      <a href="/third-party-notices.txt" target="_blank" rel="noopener noreferrer">开源许可</a>
+                    </div>
+                  </details>
+                </div>
+                    <div>
+                      <span className="character-count">
+                        {draft.length ? `${draft.length} / 4000` : "Enter 发送"}
+                      </span>
+                      <UiButton
+                        id="send"
+                        intent="primary"
+                        className="send-button"
+                        type="submit"
+                        disabled={submitting || snapshot.switching || snapshot.stopped}
+                        aria-label="发送消息"
+                      >
+                        <ArrowUp size={20} />
+                      </UiButton>
+                    </div>
+                  </div>
+                </ComposerPrimitive.Root>
+                </>}
+          details={detailsOpen ? <Details snapshot={snapshot} run={selectedRun} navigationBlocked={narrow&&sidebarOpen} close={()=>setDetailsOpen(false)}/>:null}
+        ><ThreadPrimitive.Messages>
+                    {({ message }) =>
+                      message.role === "user" ? (
+                        <UserMessage />
+                      ) : (
+                        <AssistantMessage />
+                      )
+                    }
+                  </ThreadPrimitive.Messages></ConversationPage>
       </AssistantRuntimeProvider>
   );
 }

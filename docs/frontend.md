@@ -6,6 +6,14 @@
 
 构建会收集运行时依赖许可到 `/third-party-notices.txt`，页面底部提供入口，原始归属说明见 [第三方声明](../THIRD_PARTY_NOTICES.md)。左侧提供本机保存的会话列表与新建入口；当前会话包含任务记录与可展开的任务概览，展示真实任务状态、输出长度、执行步骤、Token 用量、工具记录和召回来源。
 
+有效的浏览器登录通过 Cookie 自动恢复；检查期间只显示工作空间恢复状态，不闪现登录表单，也不提前展示未验证的历史。登录失效、强制改密或恢复失败时再显示登录入口。
+
+## 复用的对话组件
+
+对话页使用已安装的 assistant-ui 公开组件：`ComposerPrimitive.Root/Input` 提供自动伸缩输入框；`ActionBarPrimitive.Root/Copy` 提供消息操作和复制反馈；`ThreadPrimitive.ScrollToBottom` 提供回到最新消息；Markdown 的 `CodeHeader` 插槽提供代码语言和复制操作。布局采用简洁的中性色消息、轻量操作栏和圆角输入区。
+
+提交仍经过现有可靠命令链路：Enter 发送，Shift+Enter 换行，输入法组合输入不触发发送。邮件卡片保留独立的干净正文复制、下载及 Gmail 连接操作。这里复用组件和交互，没有替换服务端协议或另建消息存储。
+
 ## 数据与协议
 
 ```mermaid
@@ -130,3 +138,44 @@ Markdown 渲染不执行模型输出中的 HTML / script，不允许 `javascript
 供应商未返回实际用量时显示“未上报”，部分请求缺失时标明“部分记录”，不填成 0。fake 模式不会伪造供应商用量。没有知识来源或工具调用时明确显示空记录，不创建演示数据。知识库编辑、全量工具管理、跨设备会话同步和生产身份系统接入仍属于后续能力。
 
 浏览器回归以任务 ID、状态属性和可访问控件定位，避免依赖页面布局。现有认证、音频、HTTP IP、ACK 丢失、进程强杀和心跳恢复测试继续覆盖同一可靠协议；新增页面测试覆盖 Markdown 安全与刷新、失败任务显式重试、小屏长代码布局、真实用量与缺失用量、详情权限的局部降级。控制器故障注入覆盖 StrictMode、TTS 降级、停止生命周期、凭据隔离和详情取消；步骤接口另有数据库与授权测试。多会话验收位于 `tests/conversations.spec.js`，使用真实 Java / WebSocket 与受控模型流，验证旧存储升级、新建与切回、后台任务回放、离线发件箱、ACK 丢失去重、失败或取消时保留原会话、标题安全与 HTTP 标签页互斥。
+
+工作台任务详情使用[统一任务操作描述](task-interactions.md)；业务后端声明当前操作，前端校验版本和目标后渲染，实际提交继续通过所属业务授权。
+
+账号侧栏提供独立的[邮箱与发送设置](gmail-oauth.md#account-mail-settings)入口 `/settings/mail`，配置 Gmail 与默认发件地址，不需要先生成邮件。
+
+
+## Shared UI components
+
+The application uses Radix Themes 3.3.0 for buttons, text fields and text areas across conversation, mail, business and administration pages. `frontend/src/ui.tsx` preserves native form submission and input events while selecting library variants. Non-text inputs retain their native semantics. Management uses the library's dark appearance, blue accent and slate gray scale; conversation uses the platform chat page's light neutral theme.
+
+`main.tsx` supplies the Theme provider and the body portal host uses the same attributes so native dialogs inherit the palette. Legacy application CSS is isolated in the `legacy` cascade layer for layout; Multica retains table behaviors but no longer supplies a second application shell palette. `product-theme.css` maps existing layout surfaces onto Radix semantic tokens. Avoid literal per-page color overrides and do not style Radix input internals with old input selectors.
+
+Dependency versions are locked, and the existing frontend license collector includes Radix and its runtime dependencies. Theme and native form behavior have browser coverage in `tests/product-theme.spec.js`.
+
+
+## Conversation page
+
+`frontend/src/ConversationPage.tsx` owns the native conversation shell. Its layout follows the publicly visible Doubao page at https://www.doubao.com/chat/1636660018494722: 280px pale sidebar, centered title, wide transcript, and rounded bottom composer with inline controls. Desktop sidebar collapse is independent of the mobile modal navigation. The linked conversation is not publicly readable without login; no private transcript or proprietary source/assets are copied.
+
+The component continues the MIT assistant-ui page composition and runtime primitives used by the earlier ChatGPT template; pinned source and license remain in `frontend/vendor/assistant-ui-chatgpt`. App supplies history, authorized navigation, message rendering, input commands, recovery notices and task insights as slots. Radix provides controls. Chat stays light and neutral; the management page keeps its existing theme.
+
+History search filters loaded conversations. Navigation points to the actual workbench and mail settings. Voice, stop and playback buttons within the composer explicitly use `type=button` to avoid submitting a text task. Mail authorization and explicit sending confirmation are unchanged.
+
+
+### Button intents
+
+`UiButton` accepts explicit `intent=primary|secondary|ghost|danger`. Primary uses Radix solid, high-contrast neutral gray; secondary uses surface; lightweight actions use ghost; destructive actions use red. `ChatButton` defaults to ghost so a layout class cannot turn navigation or copy actions into primary buttons. Existing admin class inference remains a compatibility fallback; new actions should declare intent.
+
+Menu rows and action links use ghost buttons (`UiLink` for links); regular prose links stay native. Copy and scroll controls use assistant-ui `asChild` with the same button component. Page CSS owns placement and shape, while Radix owns foreground, background, borders and hover/disabled colors. Disclosures and `UiLink` action links share the compact ghost treatment and a 32px minimum control height (40px for coarse pointers). Gmail send/preview/confirmation are primary, cancellation is secondary, and close/refresh are ghost.
+
+### 实际模型路由流转
+
+对话的每条 Agent 回复提供折叠的“路由流转”面板，参考 [Magpie routing](https://github.com/yetone/magpie) 的请求路径交互：Agent → 路由 → Provider／模型。每条路径对应一次真实模型调用，不把静态配置关系当成运行证据。仅调用中使用流动虚线，完成、失败、取消为静态路径；遵守系统减少动画设置。
+
+Worker 在模型预留后记录当时选择的 Agent、route、provider、model、protocol；响应回调只更新内存，终态由 Worker 持久化，与上游 usage 是否返回无关。记录不包含供应商 URL、凭据、输入、输出或隐藏推理。记录失败不改变业务结果。旧轮次、租约过期或任务结束而无终态回执的调用显示“状态待核对”，不冒充仍在执行。
+
+授权读取接口为 `GET /api/account/conversations/{id}/runs/{run}/routing`，原生 Session 提供同名 `/api/sessions/{id}/runs/{run}/routing`，复用账号会话归属或 `runs:read` 校验。最多返回最近 100 次调用及总数；面板展开且任务活动时每 2.5 秒读取，收起、切换、卸载时取消。历史数据不回填。
+
+这里展示的是中台实际选择的上游接口和模型。若上游是 Magpie 的 `free` 分组，该组内部最终选中的渠道尚未有统一回执，页面明确标注未回传，不推测供应商，也不将此功能描述为新增智能路由策略。
+
+管理工作台、邮箱设置和对话统一使用 Radix 浅色中性色主题（豆包参考）：浅灰侧栏、白色内容区、深色主操作。`main.tsx` 同时设置 body 与 Theme 的颜色模式；`product-theme.css` 统一 `--surface`、`--page-canvas` 和文字语义变量，避免业务卡片回退成白底却继承暗色文字。

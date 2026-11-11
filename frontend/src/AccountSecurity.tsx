@@ -1,3 +1,4 @@
+import {UiButton,UiInput} from "./ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { loginRequest, loginError } from "./UserAccountLogin";
@@ -7,7 +8,7 @@ class AccountSessionError extends Error {}
 interface Session { authenticated:boolean; accountKey:string; csrfToken:string; hasPassword:boolean }
 export function AccountSecurity({accountKey}:{accountKey:string}) {
   const [open,setOpen]=useState(false);
-  return <><button type="button" id="account-security" onClick={()=>setOpen(true)}>账号安全</button>{open&&createPortal(<SecurityDialog key={accountKey} accountKey={accountKey} close={()=>setOpen(false)}/>,document.body)}</>;
+  return <><UiButton type="button" intent="ghost" id="account-security" onClick={()=>setOpen(true)}>账号安全</UiButton>{open&&createPortal(<SecurityDialog key={accountKey} accountKey={accountKey} close={()=>setOpen(false)}/>,document.body)}</>;
 }
 function SecurityDialog({accountKey,close}:{accountKey:string;close:()=>void}) {
   const ref=useRef<HTMLDialogElement>(null),pending=useRef<AbortController|null>(null);
@@ -39,7 +40,7 @@ function SecurityDialog({accountKey,close}:{accountKey:string;close:()=>void}) {
     finally{if(!action.signal.aborted)setBusy(false);}
   }
   return <dialog ref={ref} className="tenant-admin-dialog" aria-label="账号安全" onCancel={event=>{event.preventDefault();if(!busy)close();}}>
-    <header><h1>账号安全</h1><button type="button" disabled={busy} onClick={close}>关闭</button></header>
+    <header><h1>账号安全</h1><UiButton type="button" disabled={busy} onClick={close}>关闭</UiButton></header>
     <div className="tenant-admin-content">
       {busy&&!session&&<p role="status">正在验证当前账户…</p>}
       {error&&<p role="alert">{error}</p>}
@@ -48,10 +49,10 @@ function SecurityDialog({accountKey,close}:{accountKey:string;close:()=>void}) {
       {session?.hasPassword&&<form onSubmit={submit}>
         <p>修改后将撤销此账户的现有登录并停止相关活动任务，随后重新载入当前账户。已保存的对话仍会保留。</p>
         <fieldset disabled={busy}><legend>修改密码</legend>
-          <label>当前密码<input name="currentPassword" type="password" autoComplete="current-password" required maxLength={256} value={current} onChange={event=>setCurrent(event.target.value)}/></label>
-          <label>新密码<input name="newPassword" type="password" autoComplete="new-password" required maxLength={256} value={next} onChange={event=>setNext(event.target.value)}/></label>
-          <label>确认新密码<input name="confirmPassword" type="password" autoComplete="new-password" required maxLength={256} value={confirm} onChange={event=>setConfirm(event.target.value)}/></label>
-          <button type="submit">{busy?"正在更新…":"更新密码"}</button>
+          <label>当前密码<UiInput name="currentPassword" type="password" autoComplete="current-password" required maxLength={256} value={current} onChange={event=>setCurrent(event.target.value)}/></label>
+          <label>新密码<UiInput name="newPassword" type="password" autoComplete="new-password" required maxLength={256} value={next} onChange={event=>setNext(event.target.value)}/></label>
+          <label>确认新密码<UiInput name="confirmPassword" type="password" autoComplete="new-password" required maxLength={256} value={confirm} onChange={event=>setConfirm(event.target.value)}/></label>
+          <UiButton type="submit">{busy?"正在更新…":"更新密码"}</UiButton>
         </fieldset>
       </form>}
     </div>
@@ -84,8 +85,8 @@ function LoginSessions({accountKey}:{accountKey:string}) {
     {error&&<p role="alert">{error}</p>}{busy&&<p role="status">正在更新登录会话…</p>}
     {page&&<ul>{page.items.map(item=><li key={item.id} data-login-session={item.id}>
       <span>{item.current?"当前登录":"其他登录"} · {item.source==="oidc"?"企业登录":"密码登录"} · {new Date(item.createdAt).toLocaleString()} · 到期 {new Date(item.expiresAt).toLocaleString()}</span>
-      {!item.current&&<button type="button" disabled={busy} onClick={()=>revoke(item.id)}>撤销此登录</button>}
+      {!item.current&&<UiButton type="button" disabled={busy} onClick={()=>revoke(item.id)}>撤销此登录</UiButton>}
     </li>)}</ul>}
-    <div className="tenant-admin-actions"><button type="button" disabled={busy||!page} onClick={()=>revoke()}>撤销其他所有登录</button><button type="button" disabled={busy} onClick={()=>setRevision(value=>value+1)}>刷新登录会话</button><button type="button" disabled={busy||cursors.length===1} onClick={()=>setCursors(value=>value.slice(0,-1))}>上一页登录</button><button type="button" disabled={busy||!page?.nextCursor} onClick={()=>setCursors(value=>[...value,page!.nextCursor])}>下一页登录</button></div>
+    <div className="tenant-admin-actions"><UiButton type="button" disabled={busy||!page} onClick={()=>revoke()}>撤销其他所有登录</UiButton><UiButton type="button" disabled={busy} onClick={()=>setRevision(value=>value+1)}>刷新登录会话</UiButton><UiButton type="button" disabled={busy||cursors.length===1} onClick={()=>setCursors(value=>value.slice(0,-1))}>上一页登录</UiButton><UiButton type="button" disabled={busy||!page?.nextCursor} onClick={()=>setCursors(value=>[...value,page!.nextCursor])}>下一页登录</UiButton></div>
   </section>;
 }
