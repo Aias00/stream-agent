@@ -14,6 +14,8 @@ mvn verify
 
 其他平台的 `grpc.codegen.version` 默认跟随 `grpc.version`，Linux CI 与既有部署的默认版本不变。命令行显式传入 `-Dgrpc.codegen.version=...` 仍可覆盖自动配置。跳过前端构建时追加 `-Dfrontend.skip=true`，该选项不会生成完整前端资源。
 
+后端 Java 代码统一使用 google-java-format 1.36.1 的 AOSP 风格，范围为 `src/main/java` 和 `src/test/java`（含数据库迁移）。提交前运行 `mvn spotless:apply` 自动格式化；`mvn verify` 和 CI 会通过 Spotless 检查格式，不符合要求时构建失败。
+
 ## 1. 会话与连接
 
 `POST /api/sessions`：
