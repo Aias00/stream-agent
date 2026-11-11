@@ -1,0 +1,57 @@
+{
+  "id": "incident.evidence",
+  "version": "1",
+  "agentId": "incident-evidence-collector",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "text": {
+        "type": "string",
+        "maxLength": 16000
+      }
+    },
+    "required": [
+      "text"
+    ]
+  },
+  "resultSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "type": "string",
+        "enum": [
+          "EVIDENCE_COLLECTED"
+        ]
+      },
+      "summary": {
+        "type": "string",
+        "maxLength": 1500
+      },
+      "evidence": {
+        "type": "array",
+        "maxItems": 6,
+        "items": {
+          "type": "string",
+          "maxLength": 800
+        }
+      },
+      "gaps": {
+        "type": "array",
+        "maxItems": 6,
+        "items": {
+          "type": "string",
+          "maxLength": 300
+        }
+      }
+    },
+    "required": [
+      "status",
+      "summary",
+      "evidence",
+      "gaps"
+    ]
+  },
+  "deadlineSeconds": 180
+}

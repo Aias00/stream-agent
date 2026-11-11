@@ -1,0 +1,67 @@
+{
+  "id": "problem-handoff",
+  "version": "3",
+  "rules": [
+    {
+      "id": "ci-failure",
+      "priority": 100,
+      "all": [
+        {
+          "pointer": "/task_type",
+          "operator": "EQUALS",
+          "value": "ci.failure"
+        }
+      ],
+      "target": {
+        "id": "ops.diagnose",
+        "version": "2"
+      }
+    },
+    {
+      "id": "execution-failure",
+      "priority": 100,
+      "all": [
+        {
+          "pointer": "/task_type",
+          "operator": "EQUALS",
+          "value": "execution.failure"
+        }
+      ],
+      "target": {
+        "id": "ops.diagnose",
+        "version": "2"
+      }
+    },
+    {
+      "id": "service-failure",
+      "priority": 100,
+      "all": [
+        {
+          "pointer": "/task_type",
+          "operator": "EQUALS",
+          "value": "service.failure"
+        }
+      ],
+      "target": {
+        "id": "ops.diagnose",
+        "version": "2"
+      }
+    },
+    {
+      "id": "collect-evidence",
+      "priority": 100,
+      "all": [
+        {
+          "pointer": "/task_type",
+          "operator": "EQUALS",
+          "value": "evidence.collect"
+        }
+      ],
+      "target": {
+        "id": "ops.collect-evidence",
+        "version": "1"
+      }
+    }
+  ],
+  "defaultTarget": null
+}

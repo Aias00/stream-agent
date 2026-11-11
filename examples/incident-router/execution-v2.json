@@ -1,0 +1,115 @@
+{
+  "id": "ops.diagnose",
+  "version": "2",
+  "mode": "SINGLE_AGENT",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "text": {
+        "type": "string",
+        "maxLength": 16000
+      }
+    },
+    "required": [
+      "text"
+    ]
+  },
+  "resultSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "DIAGNOSED",
+          "NEEDS_EVIDENCE"
+        ]
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "next_steps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "verification": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "next_action": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "REQUEST_CAPABILITY",
+              "WAIT_EXTERNAL",
+              "REQUEST_HUMAN",
+              "AWAIT_VERIFICATION"
+            ]
+          },
+          "task_type": {
+            "type": "string",
+            "enum": [
+              "",
+              "evidence.collect",
+              "repair.execute",
+              "recovery.verify"
+            ]
+          },
+          "instruction": {
+            "type": "string",
+            "maxLength": 6000
+          },
+          "human_reason": {
+            "type": "string",
+            "enum": [
+              "NONE",
+              "AUTHORIZATION_REQUIRED",
+              "USER_ONLY_INFORMATION",
+              "UNCERTAIN_EXTERNAL_EFFECT"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "task_type",
+          "instruction",
+          "human_reason"
+        ]
+      }
+    },
+    "required": [
+      "summary",
+      "status",
+      "evidence",
+      "next_steps",
+      "verification",
+      "next_action"
+    ]
+  },
+  "limits": {
+    "maxTokens": 72000,
+    "deadlineSeconds": 180,
+    "maxParallel": 1,
+    "maxSteps": 1
+  },
+  "single": {
+    "capability": {
+      "id": "problem.diagnosis",
+      "version": "2"
+    }
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "id": "ops.diagnose",
+  "version": "1",
+  "mode": "SINGLE_AGENT",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "text": {
+        "type": "string",
+        "maxLength": 16000
+      }
+    },
+    "required": [
+      "text"
+    ]
+  },
+  "resultSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "DIAGNOSED",
+          "NEEDS_EVIDENCE"
+        ]
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "next_steps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "verification": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "summary",
+      "status",
+      "evidence",
+      "next_steps",
+      "verification"
+    ]
+  },
+  "limits": {
+    "maxTokens": 72000,
+    "deadlineSeconds": 180,
+    "maxParallel": 1,
+    "maxSteps": 1
+  },
+  "single": {
+    "capability": {
+      "id": "problem.diagnosis",
+      "version": "1"
+    }
+  }
+}

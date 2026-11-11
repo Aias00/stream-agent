@@ -1,0 +1,52 @@
+{
+  "id": "problem-handoff",
+  "version": "1",
+  "rules": [
+    {
+      "id": "ci-failure",
+      "priority": 100,
+      "all": [
+        {
+          "pointer": "/task_type",
+          "operator": "EQUALS",
+          "value": "ci.failure"
+        }
+      ],
+      "target": {
+        "id": "ops.diagnose",
+        "version": "1"
+      }
+    },
+    {
+      "id": "execution-failure",
+      "priority": 100,
+      "all": [
+        {
+          "pointer": "/task_type",
+          "operator": "EQUALS",
+          "value": "execution.failure"
+        }
+      ],
+      "target": {
+        "id": "ops.diagnose",
+        "version": "1"
+      }
+    },
+    {
+      "id": "service-failure",
+      "priority": 100,
+      "all": [
+        {
+          "pointer": "/task_type",
+          "operator": "EQUALS",
+          "value": "service.failure"
+        }
+      ],
+      "target": {
+        "id": "ops.diagnose",
+        "version": "1"
+      }
+    }
+  ],
+  "defaultTarget": null
+}

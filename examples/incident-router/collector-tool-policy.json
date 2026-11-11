@@ -1,0 +1,40 @@
+{
+  "tools": [
+    {
+      "name": "incident_evidence_read",
+      "version": "1",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "section": {
+            "type": "string",
+            "enum": [
+              "source",
+              "execution"
+            ]
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 12000
+          }
+        },
+        "required": [
+          "section",
+          "offset"
+        ],
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "required": [
+          "incident_id",
+          "section",
+          "observed_at",
+          "has_more",
+          "limitations"
+        ]
+      }
+    }
+  ]
+}

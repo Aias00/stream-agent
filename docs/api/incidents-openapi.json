@@ -1,0 +1,356 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Routed incident handoff",
+    "version": "1"
+  },
+  "components": {
+    "securitySchemes": {
+      "applicationKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key"
+      },
+      "managementSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "stream_agent_admin"
+      }
+    },
+    "schemas": {
+      "IncidentReport": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "event_key",
+          "task_type",
+          "code",
+          "evidence_ref"
+        ],
+        "properties": {
+          "event_key": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "task_type": {
+            "type": "string",
+            "enum": [
+              "ci.failure",
+              "execution.failure",
+              "service.failure"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "source_task": {
+            "type": "string"
+          },
+          "evidence_ref": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "evidence": {
+            "type": "string",
+            "maxLength": 12000
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "applicationKey": []
+    }
+  ],
+  "paths": {
+    "/api/v3/incidents": {
+      "post": {
+        "summary": "Register a scoped durable incident",
+        "responses": {
+          "200": {
+            "description": "Durable incident projection"
+          },
+          "401": {
+            "description": "Invalid application credential"
+          },
+          "403": {
+            "description": "Scope denied"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IncidentReport"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "List latest 100 scoped incidents",
+        "responses": {
+          "200": {
+            "description": "Durable incident projection"
+          },
+          "401": {
+            "description": "Invalid application credential"
+          },
+          "403": {
+            "description": "Scope denied"
+          }
+        }
+      }
+    },
+    "/api/v3/incidents/{id}": {
+      "get": {
+        "summary": "Read scoped incident",
+        "responses": {
+          "200": {
+            "description": "Durable incident projection"
+          },
+          "401": {
+            "description": "Invalid application credential"
+          },
+          "403": {
+            "description": "Scope denied"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v3/incidents/{id}/retry": {
+      "post": {
+        "summary": "Explicit bounded retry after routing configuration is corrected",
+        "responses": {
+          "200": {
+            "description": "Durable incident projection"
+          },
+          "401": {
+            "description": "Invalid application credential"
+          },
+          "403": {
+            "description": "Scope denied"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v3/incidents/{id}/recovered": {
+      "post": {
+        "summary": "Record recovery observed by the authenticated source adapter",
+        "responses": {
+          "200": {
+            "description": "Durable incident projection"
+          },
+          "401": {
+            "description": "Invalid application credential"
+          },
+          "403": {
+            "description": "Scope denied"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "evidence_ref"
+                ],
+                "properties": {
+                  "evidence_ref": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/incidents": {
+      "get": {
+        "summary": "List latest 100 incidents for administrator",
+        "security": [
+          {
+            "managementSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Incident view"
+          },
+          "403": {
+            "description": "Management authentication or CSRF rejected"
+          },
+          "409": {
+            "description": "Revision conflict or unsafe transition"
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/incidents/{id}": {
+      "get": {
+        "summary": "Read source, routing, handler attempts and human history",
+        "security": [
+          {
+            "managementSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Incident view"
+          },
+          "403": {
+            "description": "Management authentication or CSRF rejected"
+          },
+          "409": {
+            "description": "Revision conflict or unsafe transition"
+          }
+        }
+      }
+    },
+    "/api/admin/console/integrations/clients/{client}/incidents/{id}/actions": {
+      "post": {
+        "summary": "Claim, annotate, retry, manually verify recovery or dismiss",
+        "security": [
+          {
+            "managementSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "client",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Incident view"
+          },
+          "403": {
+            "description": "Management authentication or CSRF rejected"
+          },
+          "409": {
+            "description": "Revision conflict or unsafe transition"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "revision",
+                  "action",
+                  "note",
+                  "evidence_ref"
+                ],
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "CLAIM",
+                      "NOTE",
+                      "RETRY",
+                      "RESOLVE",
+                      "DISMISS"
+                    ]
+                  },
+                  "note": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  },
+                  "evidence_ref": {
+                    "type": "string",
+                    "maxLength": 512
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
