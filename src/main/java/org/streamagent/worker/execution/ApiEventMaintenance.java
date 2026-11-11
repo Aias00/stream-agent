@@ -9,10 +9,20 @@ import org.streamagent.domain.access.ApiTaskEvents;
 /** Bounded public-journal retention; execution and native audit history are untouched. */
 @Component
 @EnabledRole("worker")
-@ConditionalOnProperty(name="agent.api.enabled",havingValue="true")
+@ConditionalOnProperty(name = "agent.api.enabled", havingValue = "true")
 public final class ApiEventMaintenance {
     private final ApiTaskEvents events;
-    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.access.ExecutionTaskEvents executionEvents;
-    public ApiEventMaintenance(ApiTaskEvents events){this.events=events;}
-    @Scheduled(fixedDelayString="${agent.api.events.cleanup-delay-ms:60000}") public void cleanup(){events.cleanup();if(executionEvents!=null)executionEvents.cleanup();}
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.streamagent.domain.access.ExecutionTaskEvents executionEvents;
+
+    public ApiEventMaintenance(ApiTaskEvents events) {
+        this.events = events;
+    }
+
+    @Scheduled(fixedDelayString = "${agent.api.events.cleanup-delay-ms:60000}")
+    public void cleanup() {
+        events.cleanup();
+        if (executionEvents != null) executionEvents.cleanup();
+    }
 }

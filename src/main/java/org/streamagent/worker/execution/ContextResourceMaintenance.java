@@ -2,16 +2,19 @@ package org.streamagent.worker.execution;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.streamagent.bootstrap.deployment.EnabledRole;
 import org.streamagent.domain.access.ContextResourceRetention;
 
-/** Worker-only bounded retention. Counters contain no application, tenant or resource identifiers. */
+/**
+ * Worker-only bounded retention. Counters contain no application, tenant or resource identifiers.
+ */
 @Component
 @EnabledRole("worker")
-@ConditionalOnProperty(name="agent.api.enabled", havingValue="true")
+@ConditionalOnProperty(name = "agent.api.enabled", havingValue = "true")
 public final class ContextResourceMaintenance {
     private final ContextResourceRetention retention;
     private final Counter scanned, eligible, purged, purgedBytes, skipped, failed;
@@ -27,7 +30,7 @@ public final class ContextResourceMaintenance {
         failed = meters.counter("agent.api.context.cleanup.failed", "mode", mode);
     }
 
-    @Scheduled(fixedDelayString="${agent.api.context.cleanup-delay-ms:60000}")
+    @Scheduled(fixedDelayString = "${agent.api.context.cleanup-delay-ms:60000}")
     public void cleanup() {
         if (!retention.enabled()) return;
         final ContextResourceRetention.Result result;
