@@ -52,6 +52,8 @@ public class ConversationPreflight {
         var settings=settings();var marker=db.queryForList("SELECT automatic,resolved FROM agent_chat_routing_session WHERE session_id=?",session);
         boolean automatic=!marker.isEmpty() && yes(marker.getFirst().get("automatic"));
         boolean first=automatic && !yes(marker.getFirst().get("resolved"));
+        // Paused bound Agents reject new commands without consuming their retry identity.
+        if(!first || audio)agents.requireEnabled(current);
         // Audio is checked against the bound Agent; task intent is not guessed from untranscribed PCM.
         var envelope=json.createObjectNode().put("text",text==null?"":text).put("channel",audio?"audio":"text");
         var identity=security.identity(session);var permitted=new HashSet<RuleRouter.Target>();

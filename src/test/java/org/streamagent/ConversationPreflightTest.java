@@ -52,6 +52,15 @@ class ConversationPreflightTest {
         assertEquals("CREATED",x.f.store.run(first.runId()).status());
         assertEquals("default",x.f.db.queryForObject("SELECT agent_id FROM agent_session WHERE session_id=?",String.class,explicit.sessionId()));
     }}
+    @Test void pausedBoundAgentRejectsNewCommandsWithoutConsumingTheirIdentity(){try(var x=new Fixture()){
+        var b=x.bind(false);var first=DurableStoreTest.command(1,"before pause");x.f.store.accept(b,first);
+        doThrow(new DurableStore.ProtocolException("agent_disabled",0)).when(x.agents).requireEnabled("default");
+        assertTrue(x.f.store.accept(b,first).duplicate());var next=DurableStoreTest.command(2,"retry after pause");
+        assertEquals("agent_disabled",assertThrows(DurableStore.ProtocolException.class,()->x.f.store.accept(b,next)).code);
+        assertEquals(2,x.f.store.unacceptedSequence(b,next));assertEquals(1,x.f.db.queryForObject("SELECT COUNT(*) FROM agent_run",Integer.class));
+        doNothing().when(x.agents).requireEnabled("default");assertFalse(x.f.store.accept(b,next).duplicate());
+        assertEquals(2,x.f.db.queryForObject("SELECT COUNT(*) FROM agent_run",Integer.class));
+    }}
     @Test void policyUsesOptimisticRevisionAndRejectsUnknownFields(){try(var x=new Fixture()){
         var old=x.service.settings();x.service.save(old,"test");assertThrows(AgentConfiguration.Conflict.class,()->x.service.save(old,"test"));
         assertThrows(IllegalArgumentException.class,()->x.service.request("{\"revision\":0,\"unknown\":true}"));
