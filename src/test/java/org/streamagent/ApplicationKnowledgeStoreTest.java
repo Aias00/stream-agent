@@ -173,7 +173,7 @@ class ApplicationKnowledgeStoreTest {
     void migrationAddsEmptyCatalogWithoutChangingExistingRunsOrGrantingNativePrivileges(String backend)throws Exception {
         try(var f=new DurableStoreTest.Fixture(backend)) {
             var old=Flyway.configure().dataSource(f.db.getDataSource()).cleanDisabled(false).target("61").load();old.clean();old.migrate();
-            var binding=DurableStoreTest.bind(f.store);f.store.accept(binding,DurableStoreTest.command(1,"saved request"));var before=f.db.queryForList("SELECT * FROM agent_run ORDER BY run_id");
+            var binding=DurableStoreTest.bind(f.store);DurableStoreTest.legacyRun(f,binding,"saved request");var before=f.db.queryForList("SELECT * FROM agent_run ORDER BY run_id");
             var upgrade=Flyway.configure().dataSource(f.db.getDataSource()).target("62").load();assertEquals(1,upgrade.migrate().migrationsExecuted);upgrade.validate();assertEquals(before,f.db.queryForList("SELECT * FROM agent_run ORDER BY run_id"));
             for(String table:List.of("agent_api_knowledge_library","agent_api_knowledge_document","agent_api_knowledge_chunk","agent_api_retrieval_profile","agent_api_task_knowledge"))assertEquals(0,f.db.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class));
         }

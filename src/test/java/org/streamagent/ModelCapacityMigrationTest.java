@@ -14,7 +14,7 @@ class ModelCapacityMigrationTest {
     void upgradePreservesExistingRunsAndUsageAndDoesNotInventAnOperatorPolicy(String backend){
         try(var f=new DurableStoreTest.Fixture(backend)){
             var old=Flyway.configure().dataSource(f.db.getDataSource()).cleanDisabled(false).target("54").load();old.clean();old.migrate();
-            var binding=DurableStoreTest.bind(f.store);String id=f.store.accept(binding,DurableStoreTest.command(1,"legacy run")).runId();
+            var binding=DurableStoreTest.bind(f.store);String id=DurableStoreTest.legacyRun(f,binding,"legacy run");
             // Seed the V54 claim directly; the current dispatcher requires later wait columns.
             long at=f.store.now();f.db.update("UPDATE agent_run SET status='RUNNING',owner_id='old-worker',execution_epoch=1,lease_until=?,started_at=?,updated_at=? WHERE run_id=?",at+60000,at,at,id);
             var run=f.store.run(id);

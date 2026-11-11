@@ -55,6 +55,15 @@ class DurableStoreTest {
             return built;
         }
     }
+    /** Seed a historical accepted run without invoking commands that require the current schema. */
+    static String legacyRun(Fixture f,DurableStore.Binding binding,String text) {
+        return f.store.sessionTransaction(binding.sessionId(),()->{
+            String run=UUID.randomUUID().toString(),command=UUID.randomUUID().toString();long at=f.store.now();
+            f.db.update("INSERT INTO agent_run(run_id,session_id,command_id,status,input_text,output_text,created_at,updated_at) VALUES(?,?,?,'CREATED',?,'',?,?)",run,binding.sessionId(),command,text,at,at);
+            f.store.append(binding.sessionId(),org.streamagent.proto.ServerEvent.newBuilder().setType("run.created").setGenerationId(run).setCommandId(command).setText(text));
+            return run;
+        });
+    }
     static DurableStore.Command command(long seq,String text){return new DurableStore.Command(UUID.randomUUID().toString(),seq,"text.submit",text,"",null);}
     static DurableStore.Binding bind(DurableStore store){var c=store.create(UUID.randomUUID().toString());return store.attach(c.session_id(),c.resume_token(),c.client_stream_id(),0);}
     @ParameterizedTest @MethodSource("databases") void rejectionProofExcludesConsumedSequencesIdsAndStaleConnections(String backend) {

@@ -54,6 +54,8 @@ class ExecutionTaskEventsTest {
             .withBean(org.streamagent.infrastructure.persistence.DurableStore.class,()->mock(org.streamagent.infrastructure.persistence.DurableStore.class))
             .withBean(TransactionTemplate.class,()->mock(TransactionTemplate.class))
             .withBean(TenantGovernance.class,()->mock(TenantGovernance.class))
+            .withBean(org.streamagent.domain.security.AgentAcl.class,()->mock(org.streamagent.domain.security.AgentAcl.class))
+            .withBean(DeliveryToolCatalog.class,()->mock(DeliveryToolCatalog.class))
             .withBean(ApiEventNotifications.class,ApiEventNotifications::new)
             .run(context->{assertNull(context.getStartupFailure());assertNotNull(context.getBean(ExecutionTaskEvents.class));assertTrue(context.getBeansOfType(ApiWorkflows.class).isEmpty());});
     }

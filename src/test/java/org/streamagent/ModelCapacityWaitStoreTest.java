@@ -50,8 +50,8 @@ class ModelCapacityWaitStoreTest {
     void upgradePreservesExistingQueuedAndRunningRowsWithoutInventingWaits(String backend){
         try(var f=new DurableStoreTest.Fixture(backend)) {
             var old=Flyway.configure().dataSource(f.db.getDataSource()).cleanDisabled(false).target("59").load();old.clean();old.migrate();
-            var queued=DurableStoreTest.bind(f.store);String queuedId=f.store.accept(queued,DurableStoreTest.command(1,"queued before upgrade")).runId();
-            var active=DurableStoreTest.bind(f.store);String activeId=f.store.accept(active,DurableStoreTest.command(1,"running before upgrade")).runId();
+            var queued=DurableStoreTest.bind(f.store);String queuedId=DurableStoreTest.legacyRun(f,queued,"queued before upgrade");
+            var active=DurableStoreTest.bind(f.store);String activeId=DurableStoreTest.legacyRun(f,active,"running before upgrade");
             long at=f.store.now();f.db.update("UPDATE agent_run SET status='RUNNING',owner_id='old-worker',execution_epoch=3,lease_until=?,started_at=?,updated_at=? WHERE run_id=?",at+60000,at,at,activeId);
             var before=f.db.queryForList("SELECT * FROM agent_run ORDER BY run_id");
             var upgrade=Flyway.configure().dataSource(f.db.getDataSource()).target("60").load();assertEquals(1,upgrade.migrate().migrationsExecuted);upgrade.validate();assertEquals(0,upgrade.migrate().migrationsExecuted);

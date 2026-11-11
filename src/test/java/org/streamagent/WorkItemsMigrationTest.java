@@ -12,7 +12,7 @@ class WorkItemsMigrationTest {
  @ParameterizedTest @MethodSource("databases") void upgradePreservesAcceptedWorkAndDoesNotInventOwnership(String backend){
   try(var f=new DurableStoreTest.Fixture(backend)){
    var old=Flyway.configure().dataSource(f.db.getDataSource()).cleanDisabled(false).target("62").load();old.clean();old.migrate();
-   var binding=DurableStoreTest.bind(f.store);String run=f.store.accept(binding,DurableStoreTest.command(1,"existing task")).runId();
+   var binding=DurableStoreTest.bind(f.store);String run=DurableStoreTest.legacyRun(f,binding,"existing task");
    var before=f.db.queryForMap("SELECT * FROM agent_run WHERE run_id=?",run);var events=f.db.queryForList("SELECT event_id,server_seq FROM agent_event ORDER BY server_seq");
    var upgraded=Flyway.configure().dataSource(f.db.getDataSource()).target("63").load();assertEquals(1,upgraded.migrate().migrationsExecuted);upgraded.validate();assertEquals(0,upgraded.migrate().migrationsExecuted);
    assertEquals(before,f.db.queryForMap("SELECT * FROM agent_run WHERE run_id=?",run));assertEquals(events,f.db.queryForList("SELECT event_id,server_seq FROM agent_event ORDER BY server_seq"));

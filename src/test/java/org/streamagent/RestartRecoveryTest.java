@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class RestartRecoveryTest {
     @TempDir Path directory;
     Process process;
+    boolean contextReads;
     String base;
     // File database fsync and child JVM scheduling can pause for seconds on shared CI hosts.
     void start()throws Exception {start(100);}
@@ -24,7 +25,7 @@ class RestartRecoveryTest {
         int port;try(var socket=new java.net.ServerSocket(0)){port=socket.getLocalPort();}base="http://127.0.0.1:"+port;
         String javaBinary=Path.of(System.getProperty("java.home"),"bin","java").toString();
         String cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
-        var arguments=new ArrayList<>(List.of(javaBinary,"-cp",cp,pauseWorker?QueuedApplication.class.getName():"org.streamagent.Application","--server.port="+port,"--agent.grpc.port=0","--agent.models.mode=fake",
+        var arguments=new ArrayList<>(List.of(javaBinary,"-cp",cp,pauseWorker?QueuedApplication.class.getName():contextReads?ContextApplication.class.getName():"org.streamagent.Application","--server.port="+port,"--agent.grpc.port=0","--agent.models.mode=fake",
             "--spring.datasource.url=jdbc:h2:file:"+directory.resolve("state")+";MODE=MySQL;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0",
             "--agent.worker.poll-ms="+pollMs,"--agent.worker.lease-ms=5000","--agent.worker.renew-ms=300","--agent.kafka.enabled=false"));
         // Replace defaults rather than supplying duplicate Spring command-line properties.
@@ -34,11 +35,23 @@ class RestartRecoveryTest {
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(25);
         while(System.nanoTime()<end){
             if(!process.isAlive())throw new AssertionError("child failed: "+Files.readString(processLog(port)));
+            if(contextReads && !Files.readString(processLog(port)).contains("RESTART_FIXTURE_CONTEXT_ALLOWED")){Thread.sleep(50);continue;}
             if(pauseWorker && !Files.readString(processLog(port)).contains("RESTART_FIXTURE_WORKER_STOPPED")){Thread.sleep(50);continue;}
             try {if(HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(base+"/api/config")).timeout(java.time.Duration.ofSeconds(1)).build(),HttpResponse.BodyHandlers.discarding()).statusCode()==200)return;}catch(Exception ignored){}
             Thread.sleep(50);
         }
         throw new AssertionError("child startup timeout");
+    }
+    /** This context fixture explicitly grants the resources its completed run must retrieve. */
+    public static final class ContextApplication {
+        public static void main(String[] arguments) {
+            var app=org.springframework.boot.SpringApplication.run(org.streamagent.Application.class,arguments);
+            var acl=app.getBean(org.streamagent.domain.security.AgentAcl.class);
+            if(acl.get("default","","").revision()==0)acl.save("default",new org.streamagent.domain.security.AgentAcl.Policy("default","","",0,List.of(
+                new org.streamagent.domain.security.AgentAcl.Permission("knowledge:session:self",Set.of("read")),
+                new org.streamagent.domain.security.AgentAcl.Permission("memory:session:self",Set.of("read")))),"restart-fixture");
+            System.out.println("RESTART_FIXTURE_CONTEXT_ALLOWED");
+        }
     }
     /** Test-only launcher: keep Gateway/Runtime alive while no Worker can claim the queue. */
     public static final class QueuedApplication {
@@ -113,6 +126,7 @@ class RestartRecoveryTest {
         var response=HttpClient.newHttpClient().send(request.build(),HttpResponse.BodyHandlers.ofString());assertEquals(200,response.statusCode(),response.body());return WirePeer.JSON.readTree(response.body());
     }
     @Test void knowledgeAndMemorySurviveHardRestartAndAreUsedByTheWorker()throws Exception {
+        contextReads=true;
         try {
             start();JsonNode credentials;String document;
             try(var peer=new WirePeer(base,null,0)) {

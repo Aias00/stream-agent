@@ -48,7 +48,12 @@ class ExecutionEventMigrationTest {
             assertThrows(DataIntegrityViolationException.class,()->f.db.update("INSERT INTO agent_execution_event(task_id,event_seq,event_type,data_json,created_at) VALUES(?,1,'task.snapshot','{}',3)",active));
             assertThrows(DataIntegrityViolationException.class,()->f.db.update("INSERT INTO agent_execution_event(task_id,event_seq,event_type,data_json,created_at) VALUES(?,1,'task.snapshot','{}',3)",UUID.randomUUID().toString()));
             assertThrows(DataIntegrityViolationException.class,()->f.db.update("INSERT INTO agent_execution_event_consumer(task_id,consumer_id,preview,created_at,updated_at) VALUES(?,'orphan',FALSE,3,3)",UUID.randomUUID().toString()));
-            assertThrows(DataIntegrityViolationException.class,()->f.db.update("UPDATE agent_execution_event_consumer SET last_ack_seq=2 WHERE task_id=? AND consumer_id='reader'",active));
+            // MySQL reports CHECK failures as HY000/3819, outside Spring's integrity translation.
+            try(var connection=f.db.getDataSource().getConnection();var update=connection.prepareStatement("UPDATE agent_execution_event_consumer SET last_ack_seq=2 WHERE task_id=? AND consumer_id='reader'")) {
+                update.setString(1,active);
+                var violation=assertThrows(java.sql.SQLException.class,update::executeUpdate);
+                assertEquals(backend.equals("h2")?23513:3819,violation.getErrorCode());
+            }catch(java.sql.SQLException failure){throw new AssertionError(failure);}
             assertEquals(0,f.db.queryForObject("SELECT last_ack_seq FROM agent_execution_event_consumer WHERE task_id=? AND consumer_id='reader'",Long.class,active).longValue());
         }
     }

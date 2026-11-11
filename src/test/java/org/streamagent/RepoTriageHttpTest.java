@@ -53,7 +53,7 @@ class RepoTriageHttpTest {
  }
  @Test void collectsDeduplicatesClarifiesResumesAndAcceptsWithoutGithubWrites()throws Exception {
   Path root=Path.of("examples/repo-triage");
-  var bootstrapCommand=List.of("python3",root.resolve("bootstrap.py").toString(),"--directory",directory.resolve("registration").toString(),"--subject","triage-bot");
+  var bootstrapCommand=List.of("python3",root.resolve("bootstrap.py").toString(),"--directory",directory.resolve("registration").toString(),"--subject","triage-bot","--version","1");
   for(int repeat=0;repeat<2;repeat++){
    var builder=new ProcessBuilder(bootstrapCommand).redirectErrorStream(true);builder.environment().put("AGENT_API_URL","http://127.0.0.1:"+port);builder.environment().put("AGENT_ADMIN_KEY",AdminConsoleSecurityTest.KEY);
    var process=builder.start();assertTrue(process.waitFor(25,TimeUnit.SECONDS));String output=new String(process.getInputStream().readAllBytes(),StandardCharsets.UTF_8);assertEquals(0,process.exitValue(),output);assertEquals("READY",JSON.readTree(output).path("status").asText());

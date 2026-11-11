@@ -57,7 +57,7 @@ class RecoveryReplayGuardStoreTest {
     void upgradeMarksLegacyInFlightAndRequeuedWorkUnknownWithoutChangingOtherData(String backend) {
         try(var f=new DurableStoreTest.Fixture(backend)) {
             var old=Flyway.configure().dataSource(f.db.getDataSource()).cleanDisabled(false).target("60").load();old.clean();old.migrate();
-            String queued=submit(f,false),running=submit(f,false),requeued=submit(f,false),completed=submit(f,false);
+            String queued=DurableStoreTest.legacyRun(f,DurableStoreTest.bind(f.store),"queued"),running=DurableStoreTest.legacyRun(f,DurableStoreTest.bind(f.store),"running"),requeued=DurableStoreTest.legacyRun(f,DurableStoreTest.bind(f.store),"requeued"),completed=DurableStoreTest.legacyRun(f,DurableStoreTest.bind(f.store),"completed");
             f.db.update("UPDATE agent_run SET status='RUNNING',execution_epoch=1,owner_id='legacy',lease_until=0 WHERE run_id=?",running);
             f.db.update("UPDATE agent_run SET execution_epoch=2 WHERE run_id=?",requeued);
             f.db.update("UPDATE agent_run SET status='COMPLETED',execution_epoch=1,output_text='saved' WHERE run_id=?",completed);
@@ -65,6 +65,8 @@ class RecoveryReplayGuardStoreTest {
             var upgrade=Flyway.configure().dataSource(f.db.getDataSource()).target("61").load();assertEquals(1,upgrade.migrate().migrationsExecuted);upgrade.validate();assertEquals(0,upgrade.migrate().migrationsExecuted);
             var after=f.db.queryForList("SELECT * FROM agent_run ORDER BY run_id");after.forEach(row->row.remove("recovery_mode"));assertEquals(before,after);
             assertEquals("UNSTARTED",mode(f,queued));assertEquals("UNSTARTED",mode(f,completed));assertEquals("UNKNOWN",mode(f,running));assertEquals("UNKNOWN",mode(f,requeued));
+            // Exercise current dispatch only after the migration preservation assertions.
+            Flyway.configure().dataSource(f.db.getDataSource()).load().migrate();
             assertNull(f.store.claim(requeued,"new",60000));assertEquals("RECOVERY_REQUIRED",f.store.run(requeued).status());assertEquals("preparation_unknown",reason(f,requeued));
             assertEquals(1,f.store.recoverExpired(32,250,2));assertEquals("lease_expired_blocked_preparation",reason(f,running));
             assertNotNull(f.store.claim(queued,"new",60000));assertEquals("saved",f.store.run(completed).output());
