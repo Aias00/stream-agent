@@ -72,7 +72,7 @@ def remember(processor,row):
             processor.store.db.execute('INSERT INTO event_execution_attempts VALUES(?,?,?,?,?)',(row['id'],prior+1,row['task_id'],row['input_id'],row['attempt_id']))
 
 
-def root(processor,row,task):
+def root(processor,row,task,allow_retry=True):
     """Return a recovery outcome for terminal technical failure; never manufacture a business result."""
     import integration
     policy=integration.frozen(processor,row)
@@ -90,15 +90,17 @@ def root(processor,row,task):
         with store.db:store.db.execute('INSERT OR REPLACE INTO event_recovery VALUES(?,?,?,?,?,?)',(row['id'],status,error,retry_at,attempt,row['task_id']))
         saved=store.db.execute('SELECT * FROM event_recovery WHERE event_id=?',(row['id'],)).fetchone()
     status=saved['status'];retry_at=saved['retry_at']
-    if status=='RECOVERING' and retry_at<=time.time():
+    if allow_retry and status=='RECOVERING' and retry_at<=time.time():
         path=triage.ROOT+'/'+row['work_id'];view=processor.api.request('GET',path)
         receipt=processor.mutation(row['event_key']+'.retry-input.'+str(attempt),path+'/inputs/'+row['input_id']+'/retry',{'expected_revision':view['revision']})
         # Execute the same immutable task request/context snapshot on a successor input.
         with store.db:
             store.db.execute("UPDATE events SET input_id=?,task_id=NULL,attempt_id=NULL,state='DISPATCHING' WHERE id=?",(receipt['input_id'],row['id']))
         return {'item':f"{row['repo']}#{row['number']}",'state':'RECOVERING','work_id':row['work_id'],'retry_at':None}
+    state='RECOVERY_BLOCKED' if status=='BLOCKED' else 'RECOVERING'
+    if not allow_retry:store.update(row['id'],state=state)
     publish(processor,row,status,saved['error_code'],retry_at,attempt)
-    state='RECOVERY_BLOCKED' if status=='BLOCKED' else 'RECOVERING';store.update(row['id'],state=state)
+    store.update(row['id'],state=state)
     return {'item':f"{row['repo']}#{row['number']}",'state':state,'error_code':saved['error_code'],'retry_at':retry_at or None,'work_id':row['work_id']}
 
 
@@ -144,6 +146,7 @@ def resume(processor,repo,number,key,event_id=None):
             store.db.execute("UPDATE review_nodes SET state='PENDING',task_id=NULL,retry=retry+1,retry_at=0 WHERE event_id=? AND state='RECOVERY_BLOCKED'",(row['id'],))
             store.db.execute("UPDATE events SET state='DISPATCHING' WHERE id=?",(row['id'],))
         else:store.db.execute("UPDATE events SET state='DISPATCHING',input_id=?,task_id=NULL,attempt_id=NULL,report_body=NULL WHERE id=?",(next_input,row['id']))
+        store.db.execute('DELETE FROM event_processing WHERE event_id=?',(row['id'],))
         store.db.execute('INSERT INTO recovery_commands VALUES(?,?)',(command,row['id']))
     return {'state':'ACCEPTED','event_id':row['id'],'replayed':False}
 
@@ -156,3 +159,20 @@ if __name__=='__main__':
     with contextlib.closing(triage.Store(args.db)) as store:
         binding=json.loads(store.db.execute('SELECT value FROM binding WHERE id=1').fetchone()['value'])
         print(triage.encoded(resume(triage.Processor(store,triage.api_from_env(),version=binding['version']),args.repo,args.number,args.key,args.event_id)))
+
+
+def reconcile_terminals(processor):
+    """Settle accepted single-task failures before intake; never submit or publish."""
+    import integration
+    initialize(processor.store)
+    outcomes=[]
+    rows=processor.store.db.execute("SELECT e.*,i.work_id FROM events e JOIN items i USING(repo,number) WHERE e.task_id IS NOT NULL AND e.state='RUNNING' ORDER BY e.id").fetchall()
+    for row in rows:
+        if __import__("operator_actions").pending(processor.store,row["id"]):continue
+        try:
+            task=processor.api.request('GET',integration.task_path(processor.store,row['task_id']))
+            if task['status'] in ('FAILED','EXPIRED','CANCELLED'):
+                outcomes.append(root(processor,row,task,allow_retry=False))
+        except (RuntimeError,ValueError) as error:
+            outcomes.append({'state':'RECONCILIATION_PENDING','event_id':row['id'],'error_code':getattr(error,'code','RECONCILIATION_FAILED')})
+    return outcomes

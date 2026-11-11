@@ -63,7 +63,7 @@ class Schedule:
         old = self.db.execute("SELECT failures FROM jobs WHERE job=?", (job,)).fetchone()
         failures = 0 if result["ok"] else min(30, (old[0] if old else 0) + 1)
         delay = interval
-        if result.get('code') == 'CONTEXT_STORAGE_LIMITED':
+        if result.get('code') in ('CONTEXT_STORAGE_LIMITED','WORK_STORAGE_LIMITED','WORK_CAPACITY_LIMITED'):
             # Per-scope capacity pressure must not stall every repository for half an hour.
             failures = 0
             delay = max(interval, result.get('retry_after') or 0)
@@ -104,7 +104,13 @@ def run_child(command, stop, timeout):
     try:
         value = json.loads(stdout if child.returncode == 0 or child.returncode == 2 else stderr)
     except (ValueError, UnicodeError):
-        return {"ok": False, "code": "CHILD_FAILED"}  # Never log arbitrary child output or model drafts.
+        # Keep finite traceback metadata only, never raw child output or model drafts.
+        details={"child_exit_code":child.returncode}
+        error_lines=re.findall(rb"(?:^|\n)([A-Za-z][A-Za-z0-9_]*(?:Error|Exception)):",stderr)
+        if error_lines:details["exception"]=error_lines[-1].decode("ascii")
+        sites=re.findall(rb'File "[^"\n]*/([A-Za-z0-9_.-]+\.py)", line ([0-9]+)',stderr)
+        if sites:details["site"]=sites[-1][0].decode("ascii")+":"+sites[-1][1].decode("ascii")
+        return {"ok": False, "code": "CHILD_FAILED","counts":details}
     if child.returncode == 0:
         counts = dict(collections.Counter("ALREADY_PUBLISHED" if x.get("state")=="PUBLISHED" and x.get("replayed") else x.get("state", "UNKNOWN") for x in value)) if isinstance(value, list) else (value["usage_sync"] if "usage_sync" in value else {"new_events": value.get("new_events", 0)})
         return {"ok": True, "code": "OK", "counts": counts}
@@ -136,7 +142,7 @@ def tick(schedule, jobs, stop, timeout, runner=run_child, clock=time.time, log=p
     return 2 if failed else 0
 
 
-def main():
+def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", default="data/repo-triage/inbox.sqlite")
     parser.add_argument("--env-file", help="Private adapter-env.json produced by bootstrap")
@@ -154,11 +160,17 @@ def main():
     parser.add_argument("--capability", default="repo.triage")
     parser.add_argument("--version", default="10")
     parser.add_argument("--followup-ci-seconds", type=int, default=0, help="Opt-in persistent pending-CI followups; 0 disables, otherwise 60..86400 seconds, v4/v5/v6/v7 only")
+    parser.add_argument("--platform-managed", action="store_true", help="Claim schedules from the platform; local intervals are ignored and there is no local fallback")
     parser.add_argument("--once", action="store_true", help="Run due jobs once, for cron/systemd timers")
     parser.add_argument("--publish-reviews", action="store_true", help="Publish validated PR results as GitHub COMMENT reviews (requires write permission)")
     parser.add_argument("--source-cache", action="append", type=lambda value: __import__("sources").binding(value), default=[])
     parser.add_argument("--coalesce-pending", action="store_true", help="Keep only latest unexecuted GitHub snapshot per item, retaining history")
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main():
+    args = parse_arguments()
+    parser = argparse.ArgumentParser(description=__doc__)
     windows = dict(args.repo_latest_items)
     if len(windows) != len(args.repo_latest_items) or not set(windows) <= set(args.repo):
         parser.error("Repository windows must be unique and refer to a configured --repo")
@@ -184,6 +196,12 @@ def main():
     with contextlib.closing(schedule):
         # Validate local configuration before installing any recurring work; no HTTP call here.
         api = triage.api_from_env()
+        schedule_api=None
+        if args.platform_managed:
+            schedule_key=os.environ.get("AGENT_SCHEDULE_API_KEY","")
+            if not schedule_key:
+                raise ValueError("AGENT_SCHEDULE_API_KEY is required for platform managed scheduling")
+            schedule_api=triage.Http(api.origin,{**api.headers,"X-API-Key":schedule_key},timeout=10,keep_alive=api.keep_alive)
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", args.capability) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", args.version):
             raise ValueError("Invalid capability/version")
         with contextlib.closing(triage.Store(database)) as inbox:
@@ -209,13 +227,25 @@ def main():
                          base+["collect-new-issues","--repo",repo,"--max-pages",str(args.max_pages),"--lookback-hours",str(args.new_issue_lookback_hours)]))
         if args.followup_ci_seconds:
             jobs.append(("followups:ci", args.process_interval, base + ["followups", "--delay-seconds", str(args.followup_ci_seconds)]))
+        jobs.append(("sources:sync", 900, base + ["sync-sources"]))
         jobs.append(("usage:sync", 60, base + ["sync-usage", "--limit", "32"]))
         while not stop.is_set():
-            outcome = tick(schedule, jobs, stop, args.job_timeout)
+            if args.platform_managed:
+                import platform_schedule
+                try:
+                    outcome=platform_schedule.tick(schedule_api,jobs,stop,args.job_timeout,run_child)
+                except (triage.RemoteError,triage.AdapterError,OSError) as error:
+                    print(triage.encoded({'job':'platform-schedules','outcome':'PLATFORM_UNAVAILABLE','error_code':getattr(error,'code','IO_ERROR'),'http_status':getattr(error,'status',None),'transport_phase':getattr(error,'transport_phase',None)}),flush=True)
+                    stop.wait(5)
+                    outcome=2
+            else:
+                outcome = tick(schedule, jobs, stop, args.job_timeout)
             if args.once:
                 return outcome
             if stop.is_set():
                 break
+            if args.platform_managed:
+                continue
             # Fixed delay, persisted wall-clock deadlines: restart runs overdue jobs once, never catches up old ticks.
             now = time.time()
             next_run = min(schedule.db.execute("SELECT next_run FROM jobs WHERE job=?", (job,)).fetchone()[0] for job, _, _ in jobs)

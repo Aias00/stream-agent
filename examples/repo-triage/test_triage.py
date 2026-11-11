@@ -33,6 +33,21 @@ class StateTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.reanalyze("example/project", 12, "source-review-1", "Changed intent")
 
+    def test_issue_context_preserves_captured_discussion_and_replays_receipt(self):
+        calls=[]
+        class Api:
+            def request(self,method,path,body=None,idem=None):
+                calls.append((path,body))
+                return {"resource_id":"issue","revision":1,"sha256":"f"*64}
+        with tempfile.TemporaryDirectory() as directory, contextlib.closing(m.Store(Path(directory)/"db")) as store:
+            evidence=snapshot()|{"kind":"ISSUE","body":"Evidence "*300,"coverage":["Only captured comments are included."]}
+            row={"repo":"example/project","kind":"ISSUE","event_key":"issue-event","payload":m.encoded(evidence)}
+            processor=m.Processor(store,Api(),version="11")
+            refs=processor.source_refs(row)
+            self.assertEqual(refs,processor.source_refs(row))
+            self.assertEqual(1,len(calls))
+            self.assertEqual(evidence,json.loads(calls[0][1]["text"]))
+
     def test_platform_source_references_preserve_pr_versions_and_immutable_operation_keys(self):
         calls = []
         class Api:

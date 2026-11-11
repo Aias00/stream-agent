@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import triage
 import followups
 
@@ -77,6 +78,13 @@ class FollowupTest(unittest.TestCase):
         self.assertEqual(1,self.github.calls)
         self.store.coalesce_pending()
         self.assertEqual('PENDING',self.store.db.execute('SELECT state FROM events WHERE id=?',(child['id'],)).fetchone()[0])
+
+    def test_ci_reuse_ignores_wakeup_input_without_creating_new_event(self):
+        self.run_followup();self.api.fire();self.github.value['checks'][0].update(status='completed',conclusion='success')
+        with patch('ci_refresh.capture',return_value=True):self.assertEqual('CI_REFRESHED',self.run_followup()[0]['state'])
+        self.assertEqual(1,self.store.db.execute('SELECT COUNT(*) FROM events').fetchone()[0])
+        self.assertTrue(self.api.calls[-1][0].endswith('/inputs/child/disposition'))
+        self.assertFalse(any('/execute' in c[0] for c in self.api.calls))
 
     def test_unchanged_or_timestamp_only_never_creates_task_or_rearms(self):
         self.run_followup();self.api.fire();self.github.value['updated_at']='later'

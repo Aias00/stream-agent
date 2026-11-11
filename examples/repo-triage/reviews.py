@@ -28,6 +28,8 @@ class Publisher:
     def __init__(self, store, github, refresh_on_change=False,tools=None):
         self.store, self.github = store, github
         self.refresh_on_change = refresh_on_change
+        import ci_refresh
+        ci_refresh.initialize(store)
         from delivery_tools import Denied
         self.tools=tools if tools is not None else Denied()
         with store.db:
@@ -74,6 +76,21 @@ class Publisher:
             evidence=batched_review.verified(self.store,row,evidence)
             if evidence and evidence.get('base_sha')!=(live.get('base') or {}).get('sha'):
                 return {'state':'SKIPPED','code':'BASE_CHANGED'}
+        import ci_refresh
+        refreshed=ci_refresh.pending(self.store,row['id'])
+        if refreshed and evidence:
+            if snapshot.get('base_sha')!=(live.get('base') or {}).get('sha'):return {'state':'SKIPPED','code':'BASE_CHANGED'}
+            current=json.loads(refreshed['snapshot'])
+            if triage.digest(ci_refresh.code_evidence(current))==triage.digest(ci_refresh.code_evidence(snapshot)):
+                # Keep code evidence and verdict immutable; fetch complete live CI,
+                # rather than trusting the bounded check summary from collection.
+                fresh_ci=approval.ci(self.github,repo,sha)
+                evidence=dict(evidence,ci=fresh_ci)
+                import problem_handoff
+                from types import SimpleNamespace
+                producer=SimpleNamespace(store=self.store)
+                problem_handoff.observe_ci(producer,row,fresh_ci)
+                problem_handoff.observe_recovery(producer,row,fresh_ci)
         proposed, reason = approval.proposed(result, snapshot, evidence)
         if proposed=='APPROVE' and evidence and 'single_review' in evidence:
             import single_review
@@ -179,6 +196,8 @@ class Publisher:
         # effects on ANY event of this PR must still take the reconciliation path.
         pending=self.store.db.execute("SELECT 1 FROM github_review_deliveries d JOIN events e ON e.id=d.event_id WHERE e.repo=? AND e.number=? AND d.state='SUBMITTING' LIMIT 1",(repo,number)).fetchone()
         if pending:return None
+        import ci_refresh
+        if ci_refresh.pending(self.store,event_id):return None
         row=self.store.db.execute("SELECT payload,state FROM events WHERE id=?",(event_id,)).fetchone()
         if not row or row['state']!='DONE':return None
         sha=json.loads(row['payload']).get('head_sha')
@@ -193,7 +212,10 @@ class Publisher:
         receipt=self.local_receipt(repo,number,latest['id']) if latest else None
         if receipt:return receipt
         try:
+            import ci_refresh
+            refresh=ci_refresh.pending(self.store,latest['id']) if latest else None
             result = self.publish(repo, number) | {'number': number}
+            if refresh and result.get('state')=='PUBLISHED':ci_refresh.evaluated(self.store,latest['id'],refresh['fingerprint'])
             if self.refresh_on_change and result.get('code') in ('HEAD_CHANGED','BASE_CHANGED'):
                 ignored = {r['review_id']:r['author_id'] for r in self.store.db.execute("SELECT review_id,author_id FROM github_review_deliveries WHERE state='PUBLISHED'")}
                 collector = triage.GitHub(self.github, ignored_reviews=ignored)
@@ -207,6 +229,11 @@ class Publisher:
             if getattr(error,'code',None) in ('DELIVERY_TOOL_NOT_AUTHORIZED', 'AGENT_PERMISSION_DENIED', 'AGENT_PERMISSION_SNAPSHOT_MISSING', 'DELIVERY_PERMISSION_MAPPING_MISSING','DELIVERY_TOOL_AUTHORITY_REVOKED','DELIVERY_TOOL_UNREGISTERED','DELIVERY_TOOL_CONTRACT_CHANGED','SCOPE_DENIED'):
                 return {'number':number,'state':'ADVICE_ONLY','code':'DELIVERY_TOOL_NOT_AUTHORIZED'}
             code = error.code if isinstance(error, (triage.RemoteError, triage.AdapterError)) else 'REVIEW_CHECK_REQUIRED'
+            if latest:
+                import problem_handoff
+                from types import SimpleNamespace
+                source=self.store.db.execute('SELECT * FROM events WHERE id=?',(latest['id'],)).fetchone()
+                if source:problem_handoff.observe_error(SimpleNamespace(store=self.store),source,code)
             return {'number': number, 'state': 'OPERATOR_REQUIRED', 'error_code': code,
                     'retry_after': error.retry_after if isinstance(error, triage.RemoteError) else None}
 
@@ -222,6 +249,8 @@ class Publisher:
 
 def scan_numbers(store, repo, limit):
     """Durable round-robin cursor: a slow repository cannot starve its tail."""
+    import ci_refresh
+    ci_refresh.initialize(store)
     with store.db:
         store.db.execute('CREATE TABLE IF NOT EXISTS review_scan_cursor(repo TEXT PRIMARY KEY,last_number INTEGER NOT NULL)')
     cursor=store.db.execute('SELECT last_number FROM review_scan_cursor WHERE repo=?',(repo,)).fetchone()
@@ -232,6 +261,7 @@ def scan_numbers(store, repo, limit):
             WHERE e.id=(SELECT MAX(x.id) FROM events x WHERE x.repo=i.repo AND x.number=i.number)
             AND d.state='PUBLISHED' AND d.review_id IS NOT NULL AND d.url IS NOT NULL
             AND d.commit_sha=json_extract(e.payload,'$.head_sha'))
+          OR EXISTS (SELECT 1 FROM review_ci_refresh c WHERE c.event_id=(SELECT MAX(x.id) FROM events x WHERE x.repo=i.repo AND x.number=i.number) AND (c.evaluated_fingerprint IS NULL OR c.evaluated_fingerprint!=c.fingerprint))
           OR EXISTS (SELECT 1 FROM github_review_deliveries d JOIN events e ON e.id=d.event_id
             WHERE e.repo=i.repo AND e.number=i.number AND d.state='SUBMITTING'))
         ORDER BY CASE WHEN i.number>? THEN 0 ELSE 1 END,i.number LIMIT ?""",(repo,after,limit)).fetchall()

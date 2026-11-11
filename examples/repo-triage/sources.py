@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import signal
+import uuid
+import threading
 import time
 import triage
 
@@ -15,7 +18,10 @@ def binding(value):
     return triage.repository(repo), str(Path(path))
 
 
-def ensure(repo, cache, versions, timeout=45):
+def ensure(repo, cache, versions, timeout=None):
+    if timeout is None:
+        from backpressure import number
+        timeout=number('REPO_TRIAGE_SOURCE_FETCH_SECONDS',90,1,300)
     try:
         return _ensure(repo, cache, versions, timeout)
     except OSError:
@@ -36,8 +42,17 @@ def _ensure(repo, cache, versions, timeout=45):
     def run(args):
         remaining=deadline-time.monotonic()
         if remaining<=0:raise triage.AdapterError('SOURCE_FETCH_TIMEOUT')
-        try:return subprocess.run(base+args,env=env,capture_output=True,timeout=remaining)
-        except subprocess.TimeoutExpired:raise triage.AdapterError('SOURCE_FETCH_TIMEOUT') from None
+        # A timed-out git process can leave git-remote-https/index-pack behind.
+        # Own the process group and reap it before releasing the mirror lock.
+        shallow_lock=path/'shallow.lock'
+        existed=shallow_lock.exists()
+        try:return run_git(base+args,env,remaining)
+        except BaseException as error:
+            # The entire owned process group has been reaped. Preserve a lock that
+            # predates this command; quarantine only a lock created by this fetch.
+            if (getattr(error,'code',None)=='SOURCE_FETCH_TIMEOUT' or isinstance(error,(KeyboardInterrupt,SystemExit))) and args[0]=='fetch' and not existed and shallow_lock.exists():
+                shallow_lock.replace(path/('stream-agent-aborted-'+uuid.uuid4().hex+'.lock'))
+            raise
     with (path/'stream-agent-fetch.lock').open('a') as lock:
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:raise triage.AdapterError('SOURCE_CACHE_BUSY') from None
@@ -50,3 +65,30 @@ def _ensure(repo, cache, versions, timeout=45):
             if result.returncode!=0:raise triage.AdapterError('SOURCE_FETCH_FAILED')
             if run(['cat-file','-e',revision+'^{commit}']).returncode!=0:
                 raise triage.AdapterError('SOURCE_VERSION_UNAVAILABLE')
+
+
+def run_git(command, env, timeout):
+    child=subprocess.Popen(command,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+    previous=None
+    if threading.current_thread() is threading.main_thread():
+        previous=signal.getsignal(signal.SIGTERM)
+        def terminate(signum,frame):raise KeyboardInterrupt("source process terminated")
+        signal.signal(signal.SIGTERM,terminate)
+    try:
+        stdout,stderr=child.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(command,child.returncode,stdout,stderr)
+    except BaseException as error:
+        try:os.killpg(child.pid,signal.SIGKILL)
+        except ProcessLookupError:pass
+        child.communicate()
+        if isinstance(error,subprocess.TimeoutExpired):raise triage.AdapterError('SOURCE_FETCH_TIMEOUT') from None
+        raise
+    finally:
+        if previous is not None:signal.signal(signal.SIGTERM,previous)
+
+
+def defer_busy(store,event_id,attempts,now=None):
+    """Mirror contention is resource waiting, not an execution failure attempt."""
+    now=time.time() if now is None else now
+    with store.db:
+        store.db.execute('INSERT OR REPLACE INTO event_processing VALUES(?,?,?,?)',(event_id,attempts,now+15,'SOURCE_CACHE_BUSY'))

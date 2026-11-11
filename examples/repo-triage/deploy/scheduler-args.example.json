@@ -1,0 +1,10 @@
+[
+  "--repo", "apache/shenyu",
+  "--state", "all",
+  "--capability", "repo.triage",
+  "--version", "11",
+  "--repo-latest-items", "apache/shenyu=5",
+  "--publish-reviews",
+  "--coalesce-pending",
+  "--job-timeout", "600"
+]

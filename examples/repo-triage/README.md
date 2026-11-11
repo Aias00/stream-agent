@@ -701,3 +701,77 @@ v10 为默认接入版本，使用工具型 Task（协议 v2），由 WorkItem �
 ### 结构化结果收尾
 
 已授权启用结果修复的客户端：唯一、完整且符合发布 Schema 的结果对象可从说明文字或代码围栏中规范化提取，原始输出保持审计留存。多个对象、重复字段或不完整对象不自动选取。纯文本回答可复用当前有界对话上下文做一次无工具收尾，不重新读取仓库、不重放工具；仍受任务期限、取消、模型预算及用量记录约束。收尾须保留不确定性，不代表审阅通过；最终发布仍受业务证据和权限校验。
+
+## 本地台账容量与故障恢复
+
+历史条目与运行中背压分别管理。默认保留至多 10,000 个仓库条目、100,000 条事件；可通过适配器环境文件设置 `REPO_TRIAGE_MAX_ITEMS`（1..1,000,000）和 `REPO_TRIAGE_MAX_EVENTS`（1..10,000,000）。这两个限额不增加模型并发。达到限额返回 `LOCAL_ITEM_STORAGE_LIMITED` / `LOCAL_EVENT_STORAGE_LIMITED`，不再伪装为命令失败；既有事件去重先于存储容量检查，历史与发布回执不自动删除。
+
+Issue 输入明确要求分类、调查建议和必要的复现信息；缺少 PR/diff 本身不是要求补充输入的理由。`WAITING` 表示已报告 `NEEDS_INPUT`、等待业务补充，不等同于模型任务未结束。已有 attention 不自动回答、不自动重做历史 Issue。
+
+源码镜像 Git 命令使用独立进程组，超时后清理并回收该组再释放镜像维护锁。既有 `shallow.lock` 不自动删除：先暂停使用镜像的业务进程，确认没有 Git 进程、无人持有锁，再备份隔离残留文件。恢复只重置未提交任务的源码获取错误，不清除已接受任务、发布回执或人工等待。
+
+源码获取预算可用 `REPO_TRIAGE_SOURCE_FETCH_SECONDS` 配置，默认90秒，范围1..300。调度进程超时应覆盖一次 process 中多个源码准备操作，当前本地部署为600秒。Git 在独立进程组运行；父进程 SIGTERM 时先清理该组。超时或终止后，仅隔离本次 fetch 新产生的 `shallow.lock`，不会自动移除执行前已有的锁。已有锁需确认无进程持有后人工备份隔离。
+
+`SOURCE_CACHE_BUSY` 单独作为资源等待处理，15秒后再检查，不增加失败尝试数，不消耗8次技术失败重试预算。源码验证和业务调度访问同一镜像时会出现短暂竞争，这不应当让业务进入永久受阻。
+
+手动恢复受阻执行时，接受恢复命令、更新后继输入与清除该事件的 `event_processing` 旧延迟记录必须在同一业务事务中完成。否则恢复回执为 ACCEPTED，调度却可能因旧 `INVALID_LOCAL_STATE` 永久延迟而继续跳过。恢复命令重放仍返回原事件，不创建额外后继输入；不会借重放清除后来发生的新故障。
+
+
+### Review contract v11
+
+`repo.triage@11` keeps the v10 whole-PR review and permissions, and adds three
+synthetic output examples in `agent-v11.json`: PASS, NEEDS_CHANGES and INCONCLUSIVE.
+`review-result-examples.json` is validated against `capability-v11.json` by the
+platform schema tests. Choose `--version 11` explicitly when bootstrapping or
+running the scheduler. Existing v10 tasks and grants remain valid; accepted events
+retain their frozen integration policy. A default-version switch may retain
+RECOVERY_BLOCKED records only when they already pin the previous execution version;
+RUNNING/DISPATCHING and unpinned accepted records still block switching.
+
+The deployed gateway currently declares `json_object` for explicit final/repair
+requests. This is JSON syntax enforcement, not strict field-schema enforcement.
+The generic platform also supports opt-in strict schema for the supported subset;
+see `docs/agent-model-selection.md`. Local schema checks, immutable repair facts,
+evidence coverage, CI and commit-bound GitHub delivery gates remain mandatory.
+
+
+### CI-only updates reuse completed reviews
+
+Collection still polls hourly, but an open PR's CI-only changes no longer create
+an Agent task when the latest completed recommendation has the exact same head,
+base, code/discussion evidence and frozen execution version. The prior Task,
+result and frozen attachment stay immutable. A durable `review_ci_refresh` record
+stores the latest check snapshot/fingerprint and its publication evaluation;
+status/API exposes `ci_refresh` with source event, check time and pending or
+evaluated state. Repeated snapshots and CI reversions are handled idempotently.
+
+The review scanner considers pending refreshes even if a COMMENT already exists.
+It obtains complete live CI again, reuses code evidence, and applies the usual
+head/base, coverage, permission, write-effect reconciliation and deduplication
+gates. No Task, context upload or model request is created for this path. A prior
+explicit PASS can become eligible for approval after CI passes; INCONCLUSIVE is
+never silently promoted. New code/base, discussions, missing/expired evidence,
+failed tasks and changed execution contracts retain normal analysis/recovery.
+CI wakeup inputs are explicitly ignored after recording reuse rather than executed.
+
+
+### Problems discovered during review
+
+Failed CI metadata and adapter diagnostics go through `problem_handoff.py`'s
+persistent outbox to the generic incident/Router API. CI is not scanned separately.
+Repeated sightings of a workflow run/attempt create one incident; the current
+attempt must still be failed. Delivery retries do not repeat the PR review.
+`problem_handoffs` in status exposes queued/blocked/delivered/recovered handoffs.
+Current routing leads to a no-tools diagnosis Agent, not an automatic repairer;
+missing logs remain an explicit evidence gap. Source-observed passing CI on the
+same head can close the incident, while model completion alone cannot.
+
+### 中台托管周期
+
+使用 `scheduler.py --platform-managed` 时，本地 interval 参数不决定运行时间。管理员在中台工作台「周期任务」设置周期与启停，业务进程通过专用 `AGENT_SCHEDULE_API_KEY`（仅 `schedules:execute` 权限）领取到期任务。调度身份仍绑定应用、业务租户和用户。本地仅保存已登记 job key 到固定业务命令的映射，不接受中台传入任意脚本或 URL。
+
+中台使用数据库时间、持久回执与执行租约。每个任务不重叠，执行期间续租，完成后按完成时间加间隔计算下一次；停机恢复不会补跑所有错过的周期。领取与完成回执支持幂等重试。进程退出、任务超时或失联可能发生外部操作时，不盲目重派，需核对业务台账后恢复周期；管理页保留核对说明。运行明细保存七天，每应用最多 100000 条；到达上限后停止新派发。旧本地模式保留兼容，但启用中台托管后不自动退回旧模式。
+
+### 跨平台执行器
+
+标准部署入口为 [Docker Compose／Linux systemd](deploy/README.md)。run_executor.py 强制使用中台托管调度，并要求显式应用、调度和 GitHub 凭据；不依赖 macOS 或宿主钥匙串。上文 launchd 操作仅描述旧本机部署，不再作为推荐部署方式。迁移时应同时搬迁队列与回执，停用旧服务，避免两套执行器并行。

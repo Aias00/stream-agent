@@ -22,7 +22,18 @@ def ci(github, repo, sha):
             all(x.get('status') == 'completed' and x.get('conclusion') in ('success','neutral','skipped') for x in checks)
             and all(x.get('state') == 'success' for x in contexts)
             and (any(x.get('conclusion') == 'success' for x in checks) or bool(contexts)))
-        return {'passed': bool(passed), 'complete': bool(complete), 'check_count': len(checks),
+        failed=[]
+        for check in checks:
+            if check.get('status')!='completed' or check.get('conclusion') not in ('failure','timed_out','action_required','startup_failure'):continue
+            match=re.fullmatch(r'https://github.com/'+re.escape(repo)+r'/actions/runs/([0-9]+)(?:/.*)?',check.get('details_url') or '')
+            if not match:continue
+            run_id=int(match[1])
+            try:run=github.request('GET',f'/repos/{repo}/actions/runs/{run_id}')
+            except (triage.RemoteError,triage.AdapterError):continue
+            if run.get('head_sha')!=sha or type(run.get('run_attempt')) is not int or run.get('status')!='completed' or run.get('conclusion') not in ('failure','timed_out','action_required','startup_failure'):continue
+            failed.append({'run_id':run_id,'run_attempt':run['run_attempt'],'head_sha':sha,'name':triage.clip(check.get('name'),80),'conclusion':check.get('conclusion')})
+            if len(failed)>=8:break
+        return {'failed_checks':failed,'passed': bool(passed), 'complete': bool(complete), 'check_count': len(checks),
                 'status_count': len(contexts), 'checks': [{'name':triage.clip(x.get('name'),80), 'status':x.get('status'), 'conclusion':x.get('conclusion')} for x in checks[:8]],
                 'legacy_state': status.get('state')}
     except (triage.RemoteError, triage.AdapterError):

@@ -1,0 +1,16 @@
+{
+  "id": "committer_nomination",
+  "revision": 6,
+  "name": "GitHub 贡献与 committer 提名草稿",
+  "enabled": true,
+  "allowedAgents": [
+    "default"
+  ],
+  "requiredTools": [
+    "mcp_community_collect",
+    "mcp_community_read_evidence"
+  ],
+  "requiredPermissions": [],
+  "maxReferences": 0,
+  "references": []
+}

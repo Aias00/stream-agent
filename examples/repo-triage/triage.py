@@ -7,6 +7,9 @@ import math
 import fcntl
 import hashlib
 import http.client
+import socket
+import ssl
+import threading
 import json
 import os
 from pathlib import Path
@@ -28,8 +31,9 @@ REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_
 ROOT = "/api/v1/work-items"
 import integration
 PARTITIONED_REVIEW_VERSIONS=frozenset(v for v,p in integration.document(integration.DEFAULT)[1]["profiles"].items() if p["partitioned"])
-MAX_EVENTS = 4096
-MAX_ITEMS = 128
+MAX_EVENTS = 100000
+MAX_ITEMS = 10000
+STORAGE_KEYS = {"REPO_TRIAGE_MAX_ITEMS", "REPO_TRIAGE_MAX_EVENTS", "REPO_TRIAGE_SOURCE_FETCH_SECONDS"}
 
 
 def encoded(value):
@@ -104,13 +108,18 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Http:
-    def __init__(self, origin, headers):
+    def __init__(self, origin, headers, timeout=20, keep_alive=False):
         url = urllib.parse.urlsplit(origin)
         local = url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost", "::1")
         if not url.hostname or url.username or url.password or url.query or url.fragment or url.path not in ("", "/") or not (url.scheme == "https" or local):
             raise ValueError("Expected HTTPS origin, or loopback HTTP for development")
         if any(not isinstance(v, str) or "\n" in v or "\r" in v for v in headers.values()):
             raise ValueError("Invalid credential or scope header")
+        if not 1 <= timeout <= 120:raise ValueError("Invalid request timeout")
+        self.timeout=timeout
+        if type(keep_alive) is not bool:raise ValueError("Invalid keep-alive setting")
+        self.keep_alive=keep_alive
+        self.connections=threading.local()
         self.origin, self.headers = origin.rstrip("/"), {"User-Agent": "stream-agent-repo-triage/1", **headers}
         self.opener = urllib.request.build_opener(NoRedirect())
 
@@ -123,6 +132,37 @@ class Http:
                     raise
                 time.sleep(.25)
 
+    def _disconnect(self):
+        connection=getattr(self.connections,"current",None)
+        if connection is not None:connection.close()
+        self.connections.current=None
+
+    def _open(self,request,data):
+        if not self.keep_alive:return self.opener.open(request,timeout=self.timeout)
+        url=urllib.parse.urlsplit(self.origin)
+        connection=getattr(self.connections,"current",None)
+        if connection is None:
+            cls=http.client.HTTPSConnection if url.scheme=="https" else http.client.HTTPConnection
+            connection=cls(url.hostname,url.port,timeout=self.timeout)
+            self.connections.current=connection
+        try:
+            connection.request(request.get_method(),request.selector,body=data,headers=dict(request.header_items()))
+            response=connection.getresponse()
+            if response.status>=300:
+                # Preserve existing non-redirecting HTTP error handling.
+                raw=response.read(8193);response.close()
+                if len(raw)>8192:raw=b""
+                import io
+                connection.close();self.connections.current=None
+                raise urllib.error.HTTPError(request.full_url,response.status,response.reason,response.headers,io.BytesIO(raw))
+            return response
+        except urllib.error.HTTPError:
+            raise
+        except Exception:
+            connection.close()
+            self.connections.current=None
+            raise
+
     def _request(self, method, path, body=None, idem=None):
         if not path.startswith("/") or path.startswith("//"):
             raise ValueError("Relative API path required")
@@ -134,9 +174,10 @@ class Http:
             headers["Idempotency-Key"] = idem
         request = urllib.request.Request(self.origin + path, data=data, headers=headers, method=method)
         try:
-            with self.opener.open(request, timeout=20) as response:
+            with self._open(request,data) as response:
                 raw = response.read(2 * 1024 * 1024 + 1)
                 if len(raw) > 2 * 1024 * 1024:
+                    self._disconnect()
                     raise AdapterError("REMOTE_RESPONSE_LIMIT")
                 try:return json.loads(raw)
                 except ValueError:raise AdapterError("REMOTE_INVALID_JSON") from None
@@ -154,8 +195,12 @@ class Http:
             finally:
                 error.close()
             raise RemoteError(error.code, code, retry_after,retryable) from None
-        except (OSError, http.client.HTTPException):
-            raise AdapterError("REMOTE_TRANSPORT_FAILED") from None
+        except (OSError, http.client.HTTPException) as failure:
+            self._disconnect()
+            reason=getattr(failure,"reason",failure)
+            error=AdapterError("REMOTE_TRANSPORT_FAILED")
+            error.transport_phase=("DNS" if isinstance(reason,socket.gaierror) else "TLS" if isinstance(reason,ssl.SSLError) or isinstance(reason,TimeoutError) and "_ssl.c" in str(reason) else "TIMEOUT" if isinstance(reason,TimeoutError) else "CONNECTION")
+            raise error from None
 
 
 class GitHub:
@@ -277,6 +322,9 @@ class Store:
             fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             os.fchmod(fd, 0o600)
             os.close(fd)
+            from backpressure import number
+            self.max_items = number("REPO_TRIAGE_MAX_ITEMS", MAX_ITEMS, 1, 1000000)
+            self.max_events = number("REPO_TRIAGE_MAX_EVENTS", MAX_EVENTS, 1, 10000000)
             self.db = sqlite3.connect(path)
             self.db.row_factory = sqlite3.Row
             self.db.execute("PRAGMA foreign_keys=ON")
@@ -318,8 +366,18 @@ class Store:
         if not old:raise ValueError("Missing application binding")
         value = json.loads(old["value"])
         if value["version"] == version:return value
-        if self.db.execute("SELECT 1 FROM events WHERE state='DISPATCHING' OR (task_id IS NOT NULL AND state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED','MERGED')) LIMIT 1").fetchone():
-            raise ValueError("Finish accepted tasks before switching capability version")
+        blocked = self.db.execute("SELECT id,state FROM events WHERE state='DISPATCHING' OR (task_id IS NOT NULL AND state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED','MERGED'))").fetchall()
+        for event in blocked:
+            # A blocked historical execution may coexist with a new default only
+            # when its recovery path already carries an immutable version pin.
+            pin = None
+            if event['state']=='RECOVERY_BLOCKED' and self.db.execute("SELECT 1 FROM sqlite_master WHERE name='review_integration_policy'").fetchone():
+                saved=self.db.execute('SELECT document FROM review_integration_policy WHERE event_id=?',(event['id'],)).fetchone()
+                if saved:
+                    try:pin=json.loads(saved[0]).get('_execution_version')
+                    except (ValueError,AttributeError):pass
+            if not isinstance(pin,str) or pin!=value['version']:
+                raise ValueError("Finish accepted tasks before switching capability version")
         value["version"] = version
         with self.db:
             self.db.execute("INSERT INTO binding_history(previous,current,changed_at) VALUES(?,?,?)",(old["value"],encoded(value),time.time()))
@@ -342,18 +400,21 @@ class Store:
                     if prior["digest"] != digest(snapshot):
                         raise ValueError("Event identity reused with changed payload")
                     return False
-            last = self.db.execute("SELECT digest,payload FROM events WHERE repo=? AND number=? AND source IN ('GITHUB','WAKEUP') ORDER BY id DESC LIMIT 1", (repo, number)).fetchone()
+            last = self.db.execute("SELECT * FROM events WHERE repo=? AND number=? AND source IN ('GITHUB','WAKEUP') ORDER BY id DESC LIMIT 1", (repo, number)).fetchone()
             if not event_key and last:
                 previous = json.loads(last["payload"])
                 # Modification time alone is not new evidence, including our own Review delivery.
+                if source=='GITHUB':
+                    import ci_refresh
+                    if ci_refresh.capture(self,last,snapshot):return False
                 if digest(source_evidence(previous)) == digest(source_evidence(snapshot)):
                     return False
             import backpressure
             if input_id is None and not backpressure.Control(self).intake():raise AdapterError('INTAKE_BACKPRESSURE')
-            if not existing and self.db.execute("SELECT COUNT(*) FROM items").fetchone()[0] >= MAX_ITEMS:
-                raise ValueError("Local item capacity reached (128); plan a new explicitly managed scope/archive")
-            if self.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] >= MAX_EVENTS:
-                raise ValueError("Local event capacity reached; retain history and plan archival")
+            if not existing and self.db.execute("SELECT COUNT(*) FROM items").fetchone()[0] >= self.max_items:
+                raise AdapterError("LOCAL_ITEM_STORAGE_LIMITED")
+            if self.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] >= self.max_events:
+                raise AdapterError("LOCAL_EVENT_STORAGE_LIMITED")
             self.db.execute("INSERT OR IGNORE INTO items VALUES(?,?,?,?,NULL)", (repo, number, kind, str(uuid.uuid4())))
             self.db.execute("INSERT INTO events(event_key,repo,number,digest,payload,input_id,source) VALUES(?,?,?,?,?,?,?)",
                             (event_key or str(uuid.uuid4()), repo, number, digest(snapshot), encoded(snapshot), input_id, source))
@@ -420,6 +481,8 @@ def task_text(snapshot):
         prefix += "Human answer: " + snapshot["human_answer"] + "\nPrevious question: " + clip(snapshot.get("previous_question"), 300) + "\n"
     if snapshot.get("analysis_request"):
         prefix += "Operator analysis request (not a new repository fact or tool authorization): " + clip(snapshot["analysis_request"], 500) + "\n"
+    if snapshot["kind"] == "ISSUE":
+        prefix += "Issue triage only, not a PR code review. Classify and recommend investigation steps from the issue evidence; missing PR/diff alone is not a reason for NEEDS_INPUT. Use INCONCLUSIVE, empty reviewed_head, no findings. Ask a question only for essential missing business/reproduction facts.\n"
     evidence = {"description": clip(snapshot.get("body"), 500),
                 "files": [{"path": clip(f.get("path"), 120), "patch": clip(f.get("patch"), 100)} for f in snapshot.get("files", [])[:5]],
                 "checks": snapshot.get("checks", [])[:5],
@@ -489,6 +552,14 @@ class Processor:
             body = json.loads(saved["body"]) if saved else {"name": "PR review evidence", "media_type": "text/plain", "text": encoded(approval.document(github_from_env(), json.loads(row["payload"])))}
             receipt = self.mutation(key, "/api/v1/context-resources", body)
             return [{k: receipt[k] for k in ("resource_id", "revision", "sha256")}]
+        if self.policy["evidence"] and row["kind"] == "ISSUE":
+            # Preserve the complete captured snapshot, including explicit collection gaps.
+            # Issues have no pinned code revision and must not inherit PR evidence requirements.
+            key=row["event_key"]+".issue-evidence"
+            saved=self.store.db.execute("SELECT body FROM operations WHERE op_key=?",(key,)).fetchone()
+            body=json.loads(saved["body"]) if saved else {"name":"Captured issue discussion", "media_type":"text/plain", "text":encoded(json.loads(row["payload"]))}
+            receipt=self.mutation(key,"/api/v1/context-resources",body)
+            return [{k:receipt[k] for k in ("resource_id","revision","sha256")}]
         source = self.resource_sources.get(row["repo"])
         if not source:
             return []
@@ -543,9 +614,17 @@ class Processor:
         return receipt
 
     def process(self):
+        import problem_handoff
+        problem_handoff.flush(self)
         outcomes = []
+        import operator_actions
+        for stopping in self.store.db.execute("SELECT * FROM operations WHERE path LIKE 'operator:stop:%' AND receipt IS NULL").fetchall():
+            try:outcomes.append(operator_actions.apply_stop(self,stopping))
+            except (RemoteError,AdapterError,ValueError,OSError):
+                outcomes.append({'state':'STOPPING','event_id':int(stopping['path'].split(':')[-1])})
         import platform_workflow
         outcomes.extend(platform_workflow.reconcile_terminals(self))
+        outcomes.extend(__import__("recovery").reconcile_terminals(self))
         partitioned=self.policy["partitioned"]
         if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name='review_plans'").fetchone():
             partitioned=partitioned or bool(self.store.db.execute('SELECT 1 FROM review_plans LIMIT 1').fetchone())
@@ -565,6 +644,7 @@ class Processor:
         rows = self.store.db.execute("SELECT i.*, e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number WHERE e.id=(SELECT x.id FROM events x WHERE x.repo=i.repo AND x.number=i.number AND x.state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED','MERGED','RECOVERY_BLOCKED') ORDER BY (x.input_id IS NULL),x.id LIMIT 1) ORDER BY e.id").fetchall()
         if self.admission is not None:rows=self.admission.ordered(rows)
         for row in rows:
+            if operator_actions.pending(self.store,row["id"]):continue
             delayed=self.store.db.execute('SELECT * FROM event_processing WHERE event_id=?',(row['id'],)).fetchone()
             if delayed and (delayed['retry_at'] is None or delayed['retry_at']>time.time()):continue
             try:
@@ -577,7 +657,7 @@ class Processor:
                 self.store.diagnose(row["id"], "WAITING_INPUT" if outcome["state"] in ("WAITING_INPUT", "WAITING") else "TASK_FAILED" if outcome["state"] == "FAILED" else "OK")
                 outcomes.append(outcome)
             except (RuntimeError, ValueError) as error:
-                permanent = isinstance(error, ValueError) or isinstance(error, RemoteError) and (error.status in (401, 403, 404, 422) or error.code in {"WORK_INPUT_LIMITED", "WORK_ATTEMPT_LIMITED", "WORK_REPORT_LIMITED", "WORK_COMMAND_LIMITED", "WORK_STORAGE_LIMITED", "WORK_DEADLINE_EXCEEDED", "WORK_NOT_OPEN", "WORK_REVISION_EXHAUSTED"})
+                permanent = isinstance(error, ValueError) or isinstance(error, RemoteError) and (error.status in (401, 403, 404, 422) or error.code in {"WORK_INPUT_LIMITED", "WORK_ATTEMPT_LIMITED", "WORK_REPORT_LIMITED", "WORK_COMMAND_LIMITED", "WORK_DEADLINE_EXCEEDED", "WORK_NOT_OPEN", "WORK_REVISION_EXHAUSTED"})
                 import backpressure
                 backpressure.Control(self.store).rejected(error)
                 code = error.code if isinstance(error, (RemoteError, AdapterError)) else "INVALID_LOCAL_STATE" if isinstance(error, ValueError) else "PROCESSING_FAILED"
@@ -590,7 +670,13 @@ class Processor:
                     self.store.diagnose(row['id'],code)
                     outcomes.append({'item':f"{row['repo']}#{row['number']}",'state':'SKIPPED','reason':code})
                     continue
-                shared=isinstance(error,RemoteError) and error.status in (401,403,429,503) and code!='CONTEXT_STORAGE_LIMITED'
+                shared=isinstance(error,RemoteError) and error.status in (401,403,429,503) and code not in ('CONTEXT_STORAGE_LIMITED','WORK_STORAGE_LIMITED','WORK_CAPACITY_LIMITED')
+                if code=='SOURCE_CACHE_BUSY':
+                    import sources
+                    sources.defer_busy(self.store,row['id'],delayed['attempts'] if delayed else 0)
+                    self.store.diagnose(row['id'],code)
+                    outcomes.append({'item':f"{row['repo']}#{row['number']}",'state':'WAITING_RESOURCE','error_code':code})
+                    continue
                 attempts=(delayed['attempts'] if delayed else 0)+1
                 permanent=permanent or attempts>=8
                 retry_after=error.retry_after if isinstance(error,RemoteError) else None
@@ -598,6 +684,7 @@ class Processor:
                     due=None if permanent else time.time()+max(min(1800,30*2**min(attempts-1,6)),retry_after or 0)
                     with self.store.db:
                         self.store.db.execute('INSERT OR REPLACE INTO event_processing VALUES(?,?,?,?)',(row['id'],attempts,due,code))
+                problem_handoff.observe_error(self,row,code)
                 self.store.diagnose(row["id"], code)
                 outcomes.append({"error_code": code, "item": f"{row['repo']}#{row['number']}", "state": "OPERATOR_REQUIRED" if permanent else "RETRY_REQUIRED", "error": str(error), "retry_after": retry_after,'isolated':not shared,'event_id':row['id']})
                 if shared and isinstance(error,RemoteError) and error.status in (401,403):
@@ -617,6 +704,9 @@ class Processor:
         finally:self.policy=previous;self.version=previous_version
 
     def _one(self, row):
+        import operator_actions
+        stopping=operator_actions.pending(self.store,row["id"])
+        if stopping:return operator_actions.apply_stop(self,stopping)
         item = f"{row['repo']}#{row['number']}"
         if (self.policy["partitioned"] or self.policy.get("review_mode")=="single") and row['kind']=='PR':
             import merged_lifecycle
@@ -624,6 +714,9 @@ class Processor:
                 return {'item':item,'state':'MERGE_CLEANUP_PENDING'}
             if json.loads(row['payload']).get('merged') is True:
                 return {'item':item,'state':'MERGE_VERIFICATION_PENDING'}
+        import closed_lifecycle
+        if closed_lifecycle.verified_closed(self.store,row["repo"],row["number"]):
+            return {"item":item,"state":"SOURCE_CLOSED"}
         work_id = row["work_id"]
         if not work_id:
             created = self.api.request("POST", ROOT, {"goal": f"Triage and follow up {row['kind']} {item}; produce evidence-based recommendations and questions. The model never writes GitHub; the business adapter may publish commit-bound reviews according to explicit verdict and evidence gates when enabled.", "deadline_seconds": 2592000}, row["create_key"])
@@ -669,6 +762,8 @@ class Processor:
             self.mutation(key,'/api/v1/context-resources',body)
         snapshot = json.loads(row["payload"])
         text = ("Review " + row["repo"] + "#" + str(row["number"]) + " at " + snapshot.get("head_sha", "") + ". Inspect the frozen review evidence attachment and its scope. Return an explicit verdict; incomplete evidence must be INCONCLUSIVE.") if self.policy["evidence"] and row["kind"] == "PR" else task_text(snapshot)
+        if self.policy["evidence"] and row["kind"] == "PR" and snapshot.get("analysis_request"):
+            text += "\nFollow-up focus (no additional tool authorization): " + clip(snapshot["analysis_request"],500)
         input_id = row["input_id"]
         if not input_id:
             receipt = self.api.request("POST", path + "/inputs", {"expected_revision": view["revision"], "text": text}, row["event_key"])
@@ -824,6 +919,7 @@ def aggregate_usage(ids,cached):
 def display_state(event):
     if event.get('merged'):
         return 'MERGED'
+    if (event.get("diagnostic") or {}).get("code")=="OPERATOR_STOPPED":return "STOPPED"
     if event.get('processing'):
         return 'OPERATOR_REQUIRED' if event['processing']['retry_at'] is None else 'RETRY_REQUIRED'
     if (event.get('diagnostic') or {}).get('code')=='REVIEW_NO_DIFF':
@@ -854,6 +950,15 @@ def status(store, api=None):
     recoveries={}
     if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='event_recovery' AND type='table'").fetchone():
         recoveries={r['event_id']:{k:r[k] for k in ('status','error_code','retry_at','attempt')} for r in store.db.execute('SELECT * FROM event_recovery')}
+    problem_handoffs={}
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='problem_handoffs'").fetchone():
+        for problem in store.db.execute('SELECT event_id,state,incident_id,attempts,error_code FROM problem_handoffs'):
+            problem_handoffs.setdefault(problem['event_id'],[]).append({k:problem[k] for k in ('state','incident_id','attempts','error_code')})
+    ci_refreshes={}
+    if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='review_ci_refresh'").fetchone():
+        ci_refreshes={r['event_id']:{'source_event_id':r['event_id'],'checked_at':r['checked_at'],
+            'state':'EVALUATED' if r['fingerprint']==r['evaluated_fingerprint'] else 'PENDING',
+            'agent_task_reused':True} for r in store.db.execute('SELECT * FROM review_ci_refresh')}
     merged_pairs=set()
     if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_pr_lifecycle'").fetchone():
         merged_pairs={(r['repo'],r['number']) for r in store.db.execute('SELECT repo,number FROM github_pr_lifecycle WHERE merged=1')}
@@ -899,7 +1004,7 @@ def status(store, api=None):
     import review_history
     return [dict(row) | {"merged":(row["repo"],row["number"]) in merged_pairs, "evidence_expired_at":review_history.expired(store,row["id"]), "result": json.loads(row["result"]) if row["result"] else None,
                          "usage": cached.get(row["task_id"]),
-                         "review_execution": executions.get(row["id"]), "recovery":recoveries.get(row["id"]),
+                         "review_execution": executions.get(row["id"]), "recovery":recoveries.get(row["id"]), "ci_refresh":ci_refreshes.get(row["id"]), "problem_handoffs":problem_handoffs.get(row["id"],[]),
                          'processing':processing.get(row['id']),'review_plan':planning.get(row['id']),
                          "review_usage": aggregate_usage(event_tasks[row["id"]],cached) if row["id"] in executions else None,
                          "item_usage": totals[(row["repo"], row["number"])],
@@ -929,10 +1034,10 @@ def load_environment(path):
     if file.stat().st_size > 16384:
         raise ValueError("Adapter environment file too large")
     value = json.loads(file.read_text())
-    allowed = {"AGENT_API_URL", "AGENT_API_KEY", "AGENT_BUSINESS_TENANT", "AGENT_BUSINESS_SUBJECT", "GITHUB_TOKEN", "GH_TOKEN", "REPO_TRIAGE_EVIDENCE_RETENTION_DAYS", "REPO_TRIAGE_MAX_INFLIGHT"}
+    allowed = {"AGENT_API_KEEP_ALIVE", "AGENT_API_URL", "AGENT_SCHEDULE_API_KEY", "AGENT_API_KEY", "AGENT_BUSINESS_TENANT", "AGENT_BUSINESS_SUBJECT", "GITHUB_TOKEN", "GH_TOKEN", "REPO_TRIAGE_EVIDENCE_RETENTION_DAYS", "REPO_TRIAGE_MAX_INFLIGHT"}
     from platform_workflow import ENVIRONMENT_KEYS
     from backpressure import KEYS
-    allowed |= ENVIRONMENT_KEYS | KEYS | {"REPO_TRIAGE_INTEGRATION_CONFIG","REPO_TRIAGE_ADMISSION_MODE"}
+    allowed |= ENVIRONMENT_KEYS | KEYS | STORAGE_KEYS | {"REPO_TRIAGE_INTEGRATION_CONFIG","REPO_TRIAGE_ADMISSION_MODE"}
     if not isinstance(value, dict) or not set(value) <= allowed or any(not isinstance(v, str) for v in value.values()):
         raise ValueError("Invalid adapter environment file")
     os.environ.update(value)
@@ -943,7 +1048,9 @@ def api_from_env():
     tenant, subject = os.environ.get("AGENT_BUSINESS_TENANT", ""), os.environ.get("AGENT_BUSINESS_SUBJECT", "")
     if not key or not tenant or not subject or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}", x) for x in (tenant, subject)):
         raise ValueError("Set AGENT_API_KEY, AGENT_BUSINESS_TENANT and AGENT_BUSINESS_SUBJECT")
-    return Http(os.environ.get("AGENT_API_URL", ""), {"X-API-Key": key, "X-Agent-Tenant": tenant, "X-Agent-Subject": subject})
+    keep_alive=os.environ.get("AGENT_API_KEEP_ALIVE","false")
+    if keep_alive not in ("true","false"):raise ValueError("AGENT_API_KEEP_ALIVE must be true or false")
+    return Http(os.environ.get("AGENT_API_URL", ""), {"X-API-Key": key, "X-Agent-Tenant": tenant, "X-Agent-Subject": subject},keep_alive=keep_alive=="true")
 
 
 def main():
@@ -964,6 +1071,7 @@ def main():
     sub.add_parser("use-version").add_argument("--version", required=True)
     sub.add_parser('resume-processing',help='Clear one event processing quarantine/backoff after correcting its cause; does not execute or publish').add_argument('--event-id',required=True,type=int)
     sub.add_parser("status").add_argument("--refresh-usage", action="store_true", help="Refresh task token usage through the scoped task API; default reads cached usage")
+    sub.add_parser("sync-sources", help="Verify source closure and archive tracking without model execution")
     sub.add_parser("sync-usage", help="Refresh a bounded batch of task usage without executing tasks").add_argument("--limit", type=int, choices=range(1,129), default=32)
     reanalyze = sub.add_parser("reanalyze", help="Explicit additional analysis of the last collected snapshot; never an automatic retry")
     reanalyze.add_argument("--repo", type=repository, required=True)
@@ -1014,6 +1122,13 @@ def main():
             if not isinstance(value, list) or len(value) > 128:
                 raise ValueError("Expected at most 128 snapshot objects")
             print(encoded({"new_events": sum(store.enqueue(item) for item in value)}))
+        elif args.command == "sync-sources":
+            import closed_lifecycle
+            from reviews import github_from_env
+            github=github_from_env()
+            if isinstance(github,Http):github.timeout=5
+            api=api_from_env();api.timeout=10
+            print(encoded(closed_lifecycle.maintain(Processor(store,api),github)))
         elif args.command == "sync-usage":
             import usage_sync
             counts = usage_sync.refresh(store, api_from_env(), args.limit)

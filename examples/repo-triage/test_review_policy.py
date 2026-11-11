@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch,Mock
 
 import batched_review as batch
 import review_policy as policy
@@ -86,12 +86,12 @@ class ProcessingIsolationTest(unittest.TestCase):
     def test_bad_event_is_quarantined_other_items_continue_and_resume_is_explicit(self):
         with tempfile.TemporaryDirectory() as directory,contextlib.closing(triage.Store(Path(directory)/'db')) as store:
             for number in (1,2):store.enqueue({'repository':'example/project','number':number,'kind':'ISSUE','state':'open','title':'x'})
-            processor=triage.Processor(store,object());seen=[]
+            processor=triage.Processor(store,Mock(request=Mock(side_effect=triage.AdapterError("REMOTE_TRANSPORT_FAILED"))));seen=[]
             def one(row):
                 seen.append(row['number'])
                 if row['number']==1:raise ValueError('bad local state')
                 return {'state':'RUNNING'}
-            with patch.object(processor,'one',side_effect=one):
+            with patch('problem_handoff.flush'),patch.object(processor,'one',side_effect=one):
                 outcomes=processor.process();processor.process()
             self.assertEqual([1,2,2],seen)
             self.assertTrue(outcomes[0]['isolated'])
@@ -104,10 +104,10 @@ class ProcessingIsolationTest(unittest.TestCase):
             path=Path(directory)/'db'
             with contextlib.closing(triage.Store(path)) as store:
                 store.enqueue({'repository':'example/project','number':1,'kind':'ISSUE','state':'open','title':'x'})
-                processor=triage.Processor(store,object())
+                processor=triage.Processor(store,Mock(request=Mock(side_effect=triage.AdapterError("REMOTE_TRANSPORT_FAILED"))))
                 with patch.object(processor,'one',side_effect=triage.AdapterError('TEMPORARY')),patch('triage.time.time',return_value=100):processor.process()
             with contextlib.closing(triage.Store(path)) as store:
-                processor=triage.Processor(store,object())
+                processor=triage.Processor(store,Mock(request=Mock(side_effect=triage.AdapterError("REMOTE_TRANSPORT_FAILED"))))
                 with patch.object(processor,'one',return_value={'state':'RUNNING'}) as one,patch('triage.time.time',return_value=110):
                     self.assertEqual([],processor.process());one.assert_not_called()
                 with patch.object(processor,'one',return_value={'state':'RUNNING'}),patch('triage.time.time',return_value=131):processor.process()
@@ -116,7 +116,7 @@ class ProcessingIsolationTest(unittest.TestCase):
     def test_shared_auth_failure_remains_a_scheduler_failure(self):
         with tempfile.TemporaryDirectory() as directory,contextlib.closing(triage.Store(Path(directory)/'db')) as store:
             for number in (1,2):store.enqueue({'repository':'example/project','number':number,'kind':'ISSUE','state':'open','title':'x'})
-            processor=triage.Processor(store,object())
+            processor=triage.Processor(store,Mock(request=Mock(side_effect=triage.AdapterError("REMOTE_TRANSPORT_FAILED"))))
             with patch.object(processor,'one',side_effect=triage.RemoteError(401,'UNAUTHORIZED')) as one:
                 outcomes=processor.process()
             self.assertEqual(1,one.call_count)
@@ -126,7 +126,7 @@ class ProcessingIsolationTest(unittest.TestCase):
     def test_empty_diff_terminates_without_approval_or_model_execution(self):
         with tempfile.TemporaryDirectory() as directory,contextlib.closing(triage.Store(Path(directory)/'db')) as store:
             store.enqueue({'repository':'example/project','number':1,'kind':'ISSUE','state':'open','title':'x'})
-            processor=triage.Processor(store,object())
+            processor=triage.Processor(store,Mock(request=Mock(side_effect=triage.AdapterError("REMOTE_TRANSPORT_FAILED"))))
             with patch.object(processor,'one',side_effect=triage.AdapterError('REVIEW_NO_DIFF')):
                 self.assertEqual('SKIPPED',processor.process()[0]['state']);self.assertEqual([],processor.process())
             self.assertEqual('DONE',store.db.execute('SELECT state FROM events').fetchone()[0])

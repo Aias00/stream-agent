@@ -88,7 +88,7 @@ class SchedulerTest(unittest.TestCase):
     def test_context_storage_pressure_does_not_exponentially_delay_every_item(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.closing(m.Schedule(Path(directory)/'inbox.sqlite')) as schedule:
             for now in (100,130,160,190):
-                self.assertEqual(now+30,schedule.finish('process',30,{'ok':False,'code':'CONTEXT_STORAGE_LIMITED'},now,lambda:0))
+                self.assertEqual(now+30,schedule.finish('process',30,{'ok':False,'code':'WORK_STORAGE_LIMITED'},now,lambda:0))
             self.assertEqual(0,schedule.db.execute('SELECT failures FROM jobs').fetchone()[0])
             self.assertEqual(800,schedule.finish('process',30,{'ok':False,'code':'CONTEXT_STORAGE_LIMITED','retry_after':600},200,lambda:0))
 

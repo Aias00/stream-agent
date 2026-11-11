@@ -192,6 +192,27 @@
         "tool_policy": "tool-policy-v10.json"
       },
       "review_mode": "single"
+    },
+    "11": {
+      "evidence": true,
+      "partitioned": false,
+      "evidence_characters": 16000,
+      "retry_delays": [
+        30,
+        120,
+        600,
+        1800
+      ],
+      "publication": "auto",
+      "files": {
+        "agent": "agent-v11.json",
+        "capability": "capability-v11.json",
+        "client": "client.json",
+        "tenant_policy": "business-tenants.json",
+        "execution_profile": "execution-profile-v10.json",
+        "tool_policy": "tool-policy-v10.json"
+      },
+      "review_mode": "single"
     }
   }
 }

@@ -16,6 +16,17 @@ class ContinuousRecoveryTest(unittest.TestCase):
         with self.store.db:self.store.db.execute("UPDATE items SET work_id='work'")
         self.row=self.store.db.execute('SELECT e.*,i.kind,i.work_id,i.create_key FROM events e JOIN items i USING(repo,number)').fetchone()
     def tearDown(self):self.store.close();self.temp.cleanup()
+    def test_reconcile_failed_accepted_task_disallows_retry_and_publication(self):
+        with self.store.db:self.store.db.execute("UPDATE events SET state='RUNNING',task_id='accepted',input_id='input',attempt_id='attempt'")
+        processor=triage.Processor(self.store,Api(),version='8')
+        with patch.object(processor.api,'request',return_value={'status':'FAILED','error':'EXECUTION_FAILED'}) as request,patch('recovery.root',return_value={'state':'RECOVERING'}) as root:
+            self.assertEqual([{'state':'RECOVERING'}],recovery.reconcile_terminals(processor))
+            self.assertEqual('GET',request.call_args.args[0]);self.assertFalse(root.call_args.kwargs['allow_retry'])
+    def test_reconcile_failure_is_isolated(self):
+        with self.store.db:self.store.db.execute("UPDATE events SET state='RUNNING',task_id='accepted'")
+        processor=triage.Processor(self.store,Api(),version='8')
+        with patch.object(processor.api,'request',side_effect=triage.RemoteError(429,'WORK_STORAGE_LIMITED')):
+            self.assertEqual('RECONCILIATION_PENDING',recovery.reconcile_terminals(processor)[0]['state'])
     def test_v8_enters_partitions_before_dispatching_final_task(self):
         api=Api()
         def request(method,path,body=None,key=None):
@@ -63,6 +74,7 @@ class ContinuousRecoveryTest(unittest.TestCase):
                     if path.endswith('/task'):return {'status':'COMPLETED'}
                     self.assertEqual(triage.ROOT+'/created-work',path)
                     return {'status':'OPEN','stage':'IDLE','revision':1,'attention':[],'recovery':None}
+                if path=='/api/v1/context-resources':return {'resource_id':'issue','revision':1,'sha256':'f'*64}
                 if path==triage.ROOT:return {'id':'created-work'}
                 if path.endswith('/inputs'):return {'input_id':'input'}
                 if path.endswith('/execute'):return {'task':{'id':'task'},'attempt_id':'attempt'}
@@ -102,8 +114,10 @@ class ContinuousRecoveryTest(unittest.TestCase):
         p=triage.Processor(self.store,API(),version='1');selected=[]
         with patch.object(p,'one',side_effect=lambda row:selected.append(row['id']) or {'state':'RUNNING'}):p.process()
         self.assertEqual([2],selected)
+        with self.store.db:self.store.db.execute("INSERT INTO event_processing VALUES(1,1,NULL,'INVALID_LOCAL_STATE')")
         value=recovery.resume(p,'example/project',1,'repaired',event_id=1)
         self.assertEqual(1,value['event_id']);self.assertFalse(value['replayed'])
+        self.assertIsNone(self.store.db.execute('SELECT 1 FROM event_processing WHERE event_id=1').fetchone())
         self.assertTrue(recovery.resume(p,'example/project',1,'repaired',event_id=1)['replayed'])
         self.assertEqual('PENDING',self.store.db.execute('SELECT state FROM events WHERE id=2').fetchone()['state'])
 

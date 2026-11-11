@@ -67,12 +67,13 @@ class RecoveryTest(unittest.TestCase):
 
     def test_exact_commit_cache_uses_only_canonical_allowlisted_public_remote(self):
         calls=[];available=set()
-        def run(command,**kwargs):
+        def run(command,env,timeout):
+            kwargs={"env":env,"timeout":timeout}
             calls.append((command,kwargs));verb=next(x for x in command if x in ('rev-parse','cat-file','fetch'))
             if verb=='rev-parse':return subprocess.CompletedProcess(command,0,stdout=b'true\n')
             if verb=='cat-file':return subprocess.CompletedProcess(command,0 if command[-1].split('^')[0] in available else 1,stdout=b'')
             available.add(command[-1]);return subprocess.CompletedProcess(command,0,stdout=b'')
-        with tempfile.TemporaryDirectory() as directory,patch('sources.subprocess.run',side_effect=run):
+        with tempfile.TemporaryDirectory() as directory,patch('sources.run_git',side_effect=run):
             sources.ensure('example/project',directory,['a'*40,'b'*40])
             fetches=[c for c,_ in calls if 'fetch' in c]
             self.assertEqual(2,len(fetches));self.assertTrue(all('https://github.com/example/project.git' in c for c in fetches))
@@ -88,6 +89,19 @@ class RecoveryTest(unittest.TestCase):
             store.enqueue({'repository':'example/project','number':1,'kind':'ISSUE','state':'open','title':'Issue'})
             store.update(1,state='RUNNING',task_id='accepted-task')
             with self.assertRaises(ValueError):store.use_version('3')
+
+    def test_capability_switch_allows_only_explicitly_pinned_blocked_history(self):
+        with tempfile.TemporaryDirectory() as directory,contextlib.closing(triage.Store(Path(directory)/'db')) as store:
+            store.bind({'origin':'https://agent.test','tenant':'team','subject':'bot','capability':'repo.triage','version':'10'})
+            store.enqueue({'repository':'example/project','number':1,'kind':'ISSUE','state':'open','title':'Issue'})
+            store.update(1,state='RECOVERY_BLOCKED',task_id='old-task')
+            with self.assertRaises(ValueError):store.use_version('11')
+            with store.db:
+                store.db.execute('CREATE TABLE review_integration_policy(event_id INTEGER PRIMARY KEY,document TEXT NOT NULL)')
+                store.db.execute('INSERT INTO review_integration_policy VALUES(?,?)',(1,json.dumps({'_execution_version':'10'})))
+            self.assertEqual('11',store.use_version('11')['version'])
+            self.assertEqual('RECOVERY_BLOCKED',store.db.execute('SELECT state FROM events WHERE id=1').fetchone()[0])
+            self.assertEqual('10',json.loads(store.db.execute('SELECT document FROM review_integration_policy WHERE event_id=1').fetchone()[0])['_execution_version'])
 
     def test_background_filesystem_denial_becomes_an_item_diagnostic(self):
         with patch('sources._ensure',side_effect=PermissionError(1,'private path denied')):

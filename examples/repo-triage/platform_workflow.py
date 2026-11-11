@@ -244,6 +244,7 @@ def reconcile_terminals(processor):
             db.execute("UPDATE events SET state='SUPERSEDED' WHERE source='GITHUB' AND state='DISPATCHING' AND task_id IS NULL AND EXISTS (SELECT 1 FROM review_workflow_backend b WHERE b.event_id=events.id AND b.backend='platform' AND b.workflow_id IS NULL) AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.op_key=events.event_key||'.platform-review.create' AND NOT EXISTS (SELECT 1 FROM review_workflow_submissions s WHERE s.op_key=o.op_key AND s.status='REJECTED')) AND EXISTS (SELECT 1 FROM events newer WHERE newer.repo=events.repo AND newer.number=events.number AND newer.source='GITHUB' AND newer.id>events.id)")
     rows=db.execute("SELECT e.*,b.workflow_id,b.terminal_json FROM review_workflow_backend b JOIN events e ON e.id=b.event_id WHERE b.backend='platform' AND b.workflow_id IS NOT NULL AND e.state IN ('DISPATCHING','RUNNING','RECOVERING','RECOVERY_BLOCKED') ORDER BY e.id").fetchall()
     for row in rows:
+        if __import__("operator_actions").pending(processor.store,row["id"]):continue
         if row['terminal_json']:continue
         try:
             view=processor.api.request('GET','/api/v2/workflows/'+row['workflow_id'])

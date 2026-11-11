@@ -76,6 +76,28 @@ def fixture(directory, waiting=False, automatic=False):
 
 
 class WebTest(unittest.TestCase):
+    def test_manual_intake_is_authenticated_repository_scoped_and_deduplicated(self):
+        from unittest.mock import patch
+        body={'repository':'example/project','number':99}
+        self.assertEqual(401,self.call('/api/intake',body)[0]);self.login()
+        self.assertEqual(403,self.call('/api/intake',body,csrf='wrong')[0])
+        with patch('triage.GitHub') as collector:
+            self.assertEqual(403,self.call('/api/intake',{'repository':'foreign/project','number':99})[0]);collector.assert_not_called()
+            collector.return_value.get.return_value={'number':99}
+            collector.return_value.snapshot.return_value={'repository':'example/project','number':99,'kind':'ISSUE','state':'open','title':'new item','body':''}
+            self.app.github_factory=lambda:object()
+            first=self.call('/api/intake',body);self.assertEqual(200,first[0]);self.assertTrue(json.loads(first[1])['new_snapshot'])
+            second=self.call('/api/intake',body);self.assertEqual(200,second[0]);self.assertFalse(json.loads(second[1])['new_snapshot'])
+        self.assertEqual([],self.app.api.calls,'Intake never executes a model or publishes a review')
+    def test_manual_retry_targets_exact_latest_blocked_event(self):
+        from unittest.mock import patch
+        self.login()
+        with contextlib.closing(triage.Store(self.app.database)) as store:store.update(1,state='RECOVERY_BLOCKED')
+        with patch('recovery.resume',return_value={'state':'ACCEPTED','event_id':1,'replayed':True}) as resume:
+            self.assertEqual(200,self.call('/api/events/1/retry',{'key':'retry-exact'})[0]);self.assertEqual(1,resume.call_args.kwargs['event_id']);self.assertEqual('retry-exact',resume.call_args.args[3])
+        self.assertEqual([],self.app.api.calls)
+    def test_retry_rejects_nonblocked_event_without_effects(self):
+        self.login();self.assertEqual(409,self.call('/api/events/1/retry',{'key':'manual-retry'})[0]);self.assertEqual([],self.app.api.calls)
     def test_analytics_requires_login_filters_repository_and_never_calls_upstream(self):
         self.assertEqual(401,self.call('/api/analytics')[0])
         self.login();before=list(self.app.api.calls)
@@ -110,6 +132,21 @@ class WebTest(unittest.TestCase):
         status,body,headers=self.call('/api/login',{'key':ACCESS});self.assertEqual(200,status)
         self.csrf=json.loads(body)['csrf']
         self.assertIn('HttpOnly',headers['Set-Cookie']);self.assertIn('SameSite=Strict',headers['Set-Cookie'])
+
+    def test_workspace_bridge_bootstrap(self):
+        bridge='b'*43
+        self.app.auth['workspace_bridge_key']=bridge
+        self.assertEqual(401,self.call('/api/session')[0])
+        for key in ['wrong',bridge]:
+            req=urllib.request.Request(self.app.origin+'/reviews/api/session',headers={'X-Workspace-Bridge':key})
+            try: response=self.http.open(req,timeout=3)
+            except urllib.error.HTTPError as e: response=e
+            with response:
+                self.assertEqual(200 if key==bridge else 401,response.status)
+                if key==bridge:self.csrf=json.loads(response.read())['csrf']
+        self.assertEqual(200,self.call('/api/items')[0])
+        self.assertEqual(403,self.call('/api/logout',{},csrf='wrong')[0])
+        self.assertEqual(200,self.call('/api/logout',{})[0])
 
     def test_auth_data_minimization_and_logout(self):
         self.assertEqual(401,self.call('/api/items')[0]);self.assertEqual(401,self.call('/api/login',{'key':'invalid'})[0])
@@ -210,6 +247,30 @@ class WebTest(unittest.TestCase):
         status,raw,_=self.call('/api/events/1/publish',{})
         self.assertEqual(409,status);self.assertEqual('EVENT_SUPERSEDED',json.loads(raw)['code'])
         self.assertEqual([],self.app.api.calls)
+
+    def test_supplement_endpoint_reuses_queue_and_requires_csrf(self):
+        self.login();body={'key':'supplement-once','text':'Check compatibility'}
+        self.assertEqual(403,self.call('/api/events/1/supplement',body,csrf='invalid')[0])
+        self.assertEqual(200,self.call('/api/events/1/supplement',body)[0])
+        self.assertEqual(200,self.call('/api/events/1/supplement',body)[0])
+        with self.app.read_db() as db:self.assertEqual(1,db.execute("SELECT COUNT(*) FROM events WHERE source='OPERATOR'").fetchone()[0])
+        self.assertEqual([],self.app.api.calls)
+        self.assertEqual(400,self.call('/api/events/1/supplement',body|{'text':'Changed'})[0])
+
+    def test_stop_endpoint_cancels_only_known_task_and_is_idempotent(self):
+        with contextlib.closing(triage.Store(self.app.database)) as store:store.update(1,state='RUNNING',result=None)
+        state={'value':'RUNNING'};calls=[]
+        def request(method,path,body=None,idem=None):
+            calls.append((method,path))
+            if method=='GET':return {'status':state['value']}
+            if path.endswith('/cancel'):state['value']='CANCELLED';return {'status':'CANCELLED'}
+            raise AssertionError('No submission or publication allowed')
+        self.app.api.request=request;self.login();body={'key':'stop-once','text':'Stop current execution'}
+        self.assertEqual(200,self.call('/api/events/1/stop',body)[0])
+        self.assertEqual(200,self.call('/api/events/1/stop',body)[0])
+        self.assertEqual(1,len([c for c in calls if c[0]=='POST']))
+        self.assertEqual('STOPPED',self.app.data(1)['state'])
+        self.assertEqual(409,self.call('/api/events/1/stop',body|{'key':'another'})[0])
 
 
 if __name__=='__main__':

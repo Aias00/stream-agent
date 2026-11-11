@@ -1,0 +1,69 @@
+[
+  {
+    "scenario": "full coverage, passing CI, no concrete blocker",
+    "result": {
+      "summary": "Fixture change reviewed.",
+      "question": "",
+      "reply_draft": "",
+      "category": "MAINTENANCE",
+      "priority": "P2",
+      "decision": "RECOMMENDATION",
+      "next_steps": [],
+      "evidence": [
+        "Fixture: entire frozen diff read and CI passed."
+      ],
+      "review_verdict": "PASS",
+      "review_reason": "Fixture: complete coverage, passing CI and no concrete blocking defect.",
+      "reviewed_head": "1111111111111111111111111111111111111111",
+      "blocking_findings": []
+    }
+  },
+  {
+    "scenario": "verified high severity defect",
+    "result": {
+      "summary": "Fixture: resource is closed before use.",
+      "question": "",
+      "reply_draft": "",
+      "category": "BUG",
+      "priority": "P1",
+      "decision": "RECOMMENDATION",
+      "next_steps": [],
+      "evidence": [
+        "Fixture: src/Example.java RIGHT line 12 closes the resource before use."
+      ],
+      "review_verdict": "NEEDS_CHANGES",
+      "review_reason": "Fixture: the changed call uses a closed resource.",
+      "reviewed_head": "1111111111111111111111111111111111111111",
+      "blocking_findings": [
+        {
+          "path": "src/Example.java",
+          "line": 12,
+          "side": "RIGHT",
+          "severity": "HIGH",
+          "message": "Fixture: the resource is closed before this use."
+        }
+      ]
+    }
+  },
+  {
+    "scenario": "missing evidence or unfinished CI",
+    "result": {
+      "summary": "Fixture: coverage incomplete.",
+      "question": "",
+      "reply_draft": "",
+      "category": "MAINTENANCE",
+      "priority": "P2",
+      "decision": "RECOMMENDATION",
+      "next_steps": [
+        "Retry the missing evidence read."
+      ],
+      "evidence": [
+        "Fixture: only the first page was read."
+      ],
+      "review_verdict": "INCONCLUSIVE",
+      "review_reason": "Fixture: a remaining diff page could not be read; no PASS conclusion.",
+      "reviewed_head": "1111111111111111111111111111111111111111",
+      "blocking_findings": []
+    }
+  }
+]

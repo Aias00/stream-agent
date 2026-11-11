@@ -18,6 +18,15 @@ class SingleTest(unittest.TestCase):
         self.assertEqual(1,len(refs));self.assertEqual('WHOLE_PR',evidence['scope']);self.assertEqual(plan['files'],evidence['files'])
         self.assertEqual('FULL_DIFF',evidence['single_review']['mode']);self.assertEqual(0,self.f.store.db.execute('select count(*) from review_nodes').fetchone()[0]);self.assertEqual(0,self.f.api.calls)
         self.assertEqual(refs,self.prepare(plan));self.assertEqual(1,self.f.store.db.execute('select count(*) from review_plans').fetchone()[0])
+    def test_followup_evidence_is_retained_in_whole_pr_attachment(self):
+        row=dict(self.f.row);snapshot=json.loads(row['payload'])
+        snapshot.update(analysis_request='Verify previously missing cross-file evidence.',previous_question='Which CI check failed?')
+        row['payload']=triage.encoded(snapshot);self.f.row=row
+        self.prepare(fixtures.plan(2,2))
+        evidence=approval.frozen_document(self.f.store,row)
+        self.assertEqual(snapshot['analysis_request'],evidence['follow_up']['analysis_request'])
+        self.assertEqual(snapshot['previous_question'],evidence['follow_up']['previous_question'])
+
     def test_large_pr_requires_resource_access_and_never_truncates_into_passing_evidence(self):
         with self.assertRaises(triage.AdapterError) as error:self.prepare(fixtures.plan(20,500))
         self.assertEqual('REVIEW_SOURCE_REQUIRED',error.exception.code)

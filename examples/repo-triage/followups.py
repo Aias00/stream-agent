@@ -88,6 +88,13 @@ def one(processor, row, github):
         # Freeze once so a crash never reuses the same event key with changed facts.
         update(store, row['event_id'], 'REFRESHED', snapshot=triage.encoded(snapshot))
     baseline = json.loads(row['payload'])
+    import ci_refresh
+    baseline_row=store.db.execute('SELECT * FROM events WHERE id=?',(row['event_id'],)).fetchone()
+    with store.db:reused=ci_refresh.capture(store,baseline_row,snapshot)
+    if reused:
+        ignore(processor,row,view,input_id,'CI-only refresh reuses the completed code review; no new Agent task.')
+        update(store,row['event_id'],'CI_REFRESHED',last_error=None)
+        return 'CI_REFRESHED'
     if (snapshot.get('state') != 'open' or snapshot.get('merged')
             or triage.digest(triage.source_evidence(snapshot)) == triage.digest(triage.source_evidence(baseline))):
         ignore(processor, row, view, input_id, 'No new actionable evidence; periodic collection continues without model execution.')

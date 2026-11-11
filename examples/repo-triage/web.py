@@ -128,11 +128,13 @@ class Application:
         with self.read_db() as db:
             events = triage.status(type('ReadStore', (), {'db': db})())
             snapshots = {r['id']: json.loads(r['payload']) for r in db.execute('SELECT id,payload FROM events')}
+            stopping={int(r['path'].split(':')[-1]) for r in db.execute("SELECT path FROM operations WHERE path LIKE 'operator:stop:%' AND receipt IS NULL")}
         groups = {}
         for event in events:
             snapshot = snapshots[event['id']]
             # Only business display fields are exposed, never local credentials or raw operations.
-            event['display_state'] = triage.display_state(event)
+            event['stop_pending']=event['id'] in stopping
+            event['display_state'] = 'STOPPING' if event['stop_pending'] else triage.display_state(event)
             event['snapshot'] = {k: snapshot.get(k) for k in ('title', 'state', 'updated_at', 'author', 'head_sha', 'base_sha', 'coverage')}
             groups.setdefault((event['repo'], event['number']), []).append(event)
         result = []
@@ -142,7 +144,8 @@ class Application:
             result.append({'repo': repo, 'number': number, 'kind': latest['kind'],
                            'title': latest['snapshot']['title'], 'state': latest['display_state'], 'queue_state': latest['state'],
                            'github_url': f'https://github.com/{repo}/{"pull" if latest["kind"] == "PR" else "issues"}/{number}',
-                           'event_count': len(history), 'latest': latest, 'history': history, 'review': publication})
+                           'event_count': len(history), 'latest': latest, 'history': history, 'review': publication,
+                           'interaction': __import__('operator_actions').describe(latest)})
         if event_id is not None:
             for item in result:
                 if any(event['id'] == event_id for event in item['history']):
@@ -165,12 +168,46 @@ class Application:
             if not known:
                 raise Problem(404, 'TASK_NOT_FOUND')
 
+    def intake(self, body):
+        if set(body) != {'repository','number'} or type(body['number']) is not int or not 1 <= body['number'] <= 2147483647:
+            raise Problem(400,'INVALID_ITEM')
+        try:repo=triage.repository(body['repository'])
+        except (ValueError,TypeError):raise Problem(400,'INVALID_ITEM') from None
+        # Only repositories already enrolled in this adapter; a browser cannot expand credential scope.
+        with self.read_db() as db:
+            if not db.execute('SELECT 1 FROM items WHERE repo=? LIMIT 1',(repo,)).fetchone():raise Problem(403,'REPOSITORY_NOT_REGISTERED')
+            ignored=triage.ignored_review_ids(type('ReadStore',(),{'db':db})())
+        github=triage.GitHub(self.github_factory(),ignored)
+        issue=github.get(f"/repos/{repo}/issues/{body['number']}")
+        snapshot=github.snapshot(repo,issue)
+        with contextlib.closing(triage.Store(self.database)) as store:
+            queued=store.enqueue(snapshot)
+            event=store.db.execute('SELECT id,state FROM events WHERE repo=? AND number=? ORDER BY id DESC LIMIT 1',(repo,body['number'])).fetchone()
+        return {'accepted':True,'new_snapshot':queued,'event_id':event['id'],'state':event['state'],'dispatch':'scheduled'}
+
     def action(self, event_id, action, body=None):
         # Existing nonblocking inbox lock serializes against CLI and scheduler mutations.
         with contextlib.closing(triage.Store(self.database)) as store:
             row = store.db.execute('SELECT * FROM events WHERE id=?', (event_id,)).fetchone()
             if not row:
                 raise Problem(404, 'EVENT_NOT_FOUND')
+            if action in ('supplement','stop'):
+                import operator_actions
+                try:
+                    if action=='supplement':return operator_actions.supplement(store,row,body)
+                    binding=json.loads(store.db.execute('SELECT value FROM binding WHERE id=1').fetchone()[0])
+                    return operator_actions.stop(triage.Processor(store,self.api,binding['capability'],binding['version']),row,body)
+                except ValueError:raise Problem(400,'INVALID_OPERATOR_INPUT') from None
+                except triage.AdapterError as error:raise Problem(409,error.code) from None
+            if action == 'retry':
+                body=body or {}
+                if set(body)!={'key'} or not isinstance(body['key'],str):raise Problem(400,'INVALID_RETRY')
+                latest=store.db.execute('SELECT MAX(id) FROM events WHERE repo=? AND number=?',(row['repo'],row['number'])).fetchone()[0]
+                if latest!=event_id:raise Problem(409,'EVENT_SUPERSEDED')
+                if row['state']!='RECOVERY_BLOCKED':raise Problem(409,'RECOVERY_NOT_BLOCKED')
+                import recovery
+                binding=json.loads(store.db.execute('SELECT value FROM binding WHERE id=1').fetchone()[0])
+                return recovery.resume(triage.Processor(store,self.api,binding['capability'],binding['version']),row['repo'],row['number'],body['key'],event_id=event_id)
             if action == 'usage':
                 task_ids=triage.event_task_ids(store,event_id)
                 if not task_ids:raise Problem(409,'TASK_NOT_READY')
@@ -270,6 +307,17 @@ def handler(application):
                 if path == PREFIX+'/api/login':
                     token, csrf = app.login(body.get('password', body.get('key')))
                     return self.reply(200, {'csrf': csrf}, cookie=self.cookie(token))
+            bridge = app.auth.get('workspace_bridge_key')
+            if self.command == 'GET' and path == PREFIX+'/api/session' and isinstance(bridge,str) and re.fullmatch(r'[A-Za-z0-9_-]{43,100}',bridge) and hmac.compare_digest(self.headers.get('X-Workspace-Bridge',''),bridge):
+                try:
+                    _, csrf = app.session(self.headers.get('Cookie', ''))
+                    return self.reply(200, {'csrf': csrf})
+                except Problem:
+                    token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+                    with app.session_db() as db:
+                        db.execute('DELETE FROM sessions WHERE expires<=?', (time.time(),))
+                        db.execute('INSERT INTO sessions VALUES(?,?,?)', (triage.digest(token), csrf, time.time()+3600))
+                    return self.reply(200, {'csrf': csrf}, cookie=self.cookie(token))
             token, csrf = app.session(self.headers.get('Cookie', ''))
             if self.command == 'POST' and not hmac.compare_digest(self.headers.get('X-CSRF-Token', '').encode(), csrf.encode()):
                 raise Problem(403, 'INVALID_CSRF')
@@ -279,6 +327,8 @@ def handler(application):
                 with app.session_db() as db:
                     db.execute('DELETE FROM sessions WHERE hash=?', (triage.digest(token),))
                 return self.reply(200, {'ok': True}, cookie=self.cookie('', 0))
+            if self.command == 'POST' and path == PREFIX+'/api/intake':
+                return self.reply(200,app.intake(body))
             if self.command == 'GET' and path == PREFIX+'/api/items':
                 return self.reply(200, {'items': app.data(), 'automatic_reviews': app.auto_publish})
             if self.command == 'GET' and path == PREFIX+'/api/analytics':
@@ -290,7 +340,7 @@ def handler(application):
             item_match = re.fullmatch(PREFIX+r'/api/items/([1-9][0-9]*)', path)
             if self.command == 'GET' and item_match:
                 return self.reply(200, app.data(int(item_match[1])))
-            match = re.fullmatch(PREFIX+r'/api/events/([1-9][0-9]*)/(usage|publish|answer)', path)
+            match = re.fullmatch(PREFIX+r'/api/events/([1-9][0-9]*)/(usage|publish|answer|retry|supplement|stop)', path)
             if self.command == 'POST' and match:
                 return self.reply(200, app.action(int(match[1]), match[2], body))
             timing = re.fullmatch(PREFIX+r'/api/tasks/([^/]+)/observations', path)
@@ -381,12 +431,13 @@ def main():
     parser.add_argument('--auth-file', required=True, help='Private JSON with a generated access_key, never sent to the browser')
     parser.add_argument('--origin', required=True)
     parser.add_argument('--port', type=int, default=18082)
+    parser.add_argument('--host', choices=('127.0.0.1','0.0.0.0'), default='127.0.0.1')
     parser.add_argument('--publish-reviews', action='store_true', help='Display automatic submission mode; must match the scheduler publication setting')
     args = parser.parse_args()
     triage.load_environment(args.env_file)
     app = Application(args.db, args.auth_file, triage.api_from_env(), args.origin, auto_publish=args.publish_reviews)
-    with Server(('127.0.0.1', args.port), app) as server:
-        print('Repository review console listening on loopback', flush=True)
+    with Server((args.host, args.port), app) as server:
+        print('Repository review console listening', flush=True)
         server.serve_forever()
 
 

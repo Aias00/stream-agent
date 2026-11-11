@@ -1,0 +1,36 @@
+name: Repository executor portability
+on:
+  push:
+    paths:
+      - 'examples/repo-triage/**'
+      - 'sdk/python/**'
+      - '.dockerignore'
+      - '.github/workflows/repo-executor.yml'
+  pull_request:
+    paths:
+      - 'examples/repo-triage/**'
+      - 'sdk/python/**'
+      - '.dockerignore'
+      - '.github/workflows/repo-executor.yml'
+jobs:
+  linux-container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test executor lifecycle
+        run: |
+          python3 -m unittest discover -s examples/repo-triage -p test_run_executor.py
+          python3 -m unittest discover -s examples/repo-triage -p test_scheduler.py
+          python3 -m unittest discover -s examples/repo-triage -p test_platform_schedule.py
+      - name: Build portable image
+        run: docker build -f examples/repo-triage/deploy/Dockerfile -t repo-executor:test .
+      - name: Validate non-root startup without network
+        run: |
+          mkdir -p "$RUNNER_TEMP/executor-smoke"
+          chmod 755 "$RUNNER_TEMP/executor-smoke"
+          cp examples/repo-triage/deploy/scheduler-args.example.json "$RUNNER_TEMP/executor-smoke/args.json"
+          cat > "$RUNNER_TEMP/executor-smoke/env.json" <<'JSON'
+          {"AGENT_API_URL":"https://platform.example.com","AGENT_API_KEY":"placeholder","AGENT_SCHEDULE_API_KEY":"placeholder","AGENT_BUSINESS_TENANT":"team","AGENT_BUSINESS_SUBJECT":"worker","GH_TOKEN":"placeholder"}
+          JSON
+          chmod 644 "$RUNNER_TEMP/executor-smoke/"*.json
+          docker run --rm --network none --read-only --cap-drop ALL             -v "$RUNNER_TEMP/executor-smoke:/fixture:ro"             repo-executor:test --config /fixture/args.json --environment /fixture/env.json --check
