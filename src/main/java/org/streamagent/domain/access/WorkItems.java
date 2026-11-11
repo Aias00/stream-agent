@@ -15,6 +15,24 @@ import java.util.function.Supplier;
 public final class WorkItems {
     public static final int MAX_LINEAGE_DEPTH=8;
     public static final int MAX_WORKS=1024,MAX_SCOPE_WORKS=128,MAX_INPUTS=256,MAX_ATTEMPTS=32,MAX_REPORTS=256,MAX_COMMANDS=2048;
+    @org.springframework.beans.factory.annotation.Value("${agent.api.work-items.max-open:1024}")
+    private int maxOpen=1024;
+    @org.springframework.beans.factory.annotation.Value("${agent.api.work-items.max-scope-open:128}")
+    private int maxScopeOpen=128;
+    @org.springframework.beans.factory.annotation.Value("${agent.api.work-items.max-retained:8192}")
+    private int maxRetained=8192;
+    @org.springframework.beans.factory.annotation.Value("${agent.api.work-items.max-scope-retained:1024}")
+    private int maxScopeRetained=1024;
+    @jakarta.annotation.PostConstruct void validateLimits(){
+        if(maxOpen<1 || maxScopeOpen<1 || maxScopeOpen>maxOpen || maxRetained<maxOpen || maxScopeRetained<maxScopeOpen || maxScopeRetained>maxRetained || maxRetained>1000000)
+            throw new IllegalArgumentException("invalid work item capacity limits");
+    }
+    private static final String ALLOCATED="(EXISTS(SELECT 1 FROM agent_work_input i WHERE i.work_id=w.work_id AND i.state IN ('PENDING','RETURNED')) OR EXISTS(SELECT 1 FROM agent_work_attempt a JOIN agent_api_task t ON t.task_id=a.task_id JOIN agent_run r ON r.run_id=t.run_id WHERE a.work_id=w.work_id AND r.status IN ('CREATED','RUNNING')))";
+    private void requireOpenCapacity(ApiAccess.Principal caller){
+        int all=db.queryForObject("SELECT COUNT(*) FROM agent_work_item w WHERE w.client_id=? AND w.status='OPEN' AND w.deadline>? AND "+ALLOCATED,Integer.class,caller.clientId(),store.now());
+        int scope=db.queryForObject("SELECT COUNT(*) FROM agent_work_item w WHERE w.client_id=? AND w.tenant_hash=? AND w.subject_hash=? AND w.status='OPEN' AND w.deadline>? AND "+ALLOCATED,Integer.class,caller.clientId(),ApiAccess.hash(caller.businessTenant()),ApiAccess.hash(caller.businessSubject()),store.now());
+        if(all>=maxOpen || scope>=maxScopeOpen)throw new ApiProblem(429,"WORK_CAPACITY_LIMITED");
+    }
     private static final long MAX_REVISION=9007199254740991L;
     private final ApiAccess access;
     private final ApiTasks tasks;
@@ -44,7 +62,14 @@ public final class WorkItems {
     void revision(Map<String,Object> work,long expected){if(expected<1 || expected>MAX_REVISION || number(work,"revision")!=expected)throw new ApiProblem(409,"WORK_REVISION_CONFLICT");}
     void advance(String work){if(db.update("UPDATE agent_work_item SET revision=revision+1 WHERE work_id=? AND revision<?",work,MAX_REVISION)!=1)throw new ApiProblem(409,"WORK_REVISION_EXHAUSTED");}
     void open(Map<String,Object> work){if(!"OPEN".equals(work.get("status")))throw new ApiProblem(409,"WORK_NOT_OPEN");if(number(work,"deadline")<=store.now())throw new ApiProblem(409,"WORK_DEADLINE_EXCEEDED");}
-    void inputQuota(String work){if(db.queryForObject("SELECT COUNT(*) FROM agent_work_input WHERE origin_work_id=? OR work_id=?",Integer.class,work,work)>=MAX_INPUTS)throw new ApiProblem(429,"WORK_INPUT_LIMITED");}
+    void inputQuota(String work){
+        if(db.queryForObject("SELECT COUNT(*) FROM agent_work_input WHERE origin_work_id=? OR work_id=?",Integer.class,work,work)>=MAX_INPUTS)throw new ApiProblem(429,"WORK_INPUT_LIMITED");
+        var owners=rows("SELECT w.* FROM agent_work_item w WHERE w.work_id=? AND "+ALLOCATED,work);
+        if(owners.isEmpty()){
+            var owner=db.queryForMap("SELECT client_id,business_tenant,business_subject FROM agent_work_item WHERE work_id=?",work);
+            requireOpenCapacity(access.workflowPrincipal(owner,Set.of()));
+        }
+    }
     private List<Map<String,Object>> executions(String work){return rows("SELECT a.attempt_id,a.input_id,a.task_id,a.attempt_no,a.created_at,r.status AS run_status,t.error_code,t.protocol_version FROM agent_work_attempt a JOIN agent_api_task t ON t.task_id=a.task_id JOIN agent_run r ON r.run_id=t.run_id WHERE a.work_id=? ORDER BY a.attempt_no",work);}
     private boolean active(String work){return executions(work).stream().anyMatch(row->Set.of("CREATED","RUNNING").contains(row.get("run_status")));}
     private Map<String,Object> viewLocked(ApiAccess.Principal caller,String id) {
@@ -68,7 +93,7 @@ public final class WorkItems {
             if(number(work,"deadline")<=store.now())stage="EXPIRED";
         }
         result.put("wakeups",rows("SELECT wakeup_id,wakeup_key,version,source_input_id,about,due_at,next_check_at,status,input_id,last_error,created_at,finished_at FROM agent_work_wakeup WHERE work_id=? ORDER BY created_at,wakeup_id",id));
-        result.put("stage",stage);result.put("inputs",inputs);result.put("executions",attempts);result.put("attention",attentions);
+        result.put("stage",stage);result.put("lifecycle",TaskLifecycle.of(stage));result.put("inputs",inputs);result.put("executions",attempts);result.put("attention",attentions);
         result.put("history",rows("SELECT event_id,input_id,action,target_work_id,reason,created_at FROM agent_work_history WHERE work_id=? ORDER BY created_at,event_id",id));
         result.put("reports",rows("SELECT report_id,attempt_id,kind,summary,created_at FROM agent_work_report WHERE work_id=? ORDER BY created_at,report_id",id));return result;
     }
@@ -90,7 +115,7 @@ public final class WorkItems {
             access.requireBusinessCreation(caller);
             int all=db.queryForObject("SELECT COUNT(*) FROM agent_work_item WHERE client_id=?",Integer.class,caller.clientId());
             int scope=db.queryForObject("SELECT COUNT(*) FROM agent_work_item WHERE client_id=? AND tenant_hash=? AND subject_hash=?",Integer.class,caller.clientId(),ApiAccess.hash(caller.businessTenant()),ApiAccess.hash(caller.businessSubject()));
-            if(all>=MAX_WORKS || scope>=MAX_SCOPE_WORKS)throw new ApiProblem(429,"WORK_STORAGE_LIMITED");
+            if(all>=maxRetained || scope>=maxScopeRetained)throw new ApiProblem(429,"WORK_STORAGE_LIMITED");
             String work=UUID.randomUUID().toString();long at=store.now();
             db.update("INSERT INTO agent_work_item(work_id,client_id,business_tenant,business_subject,tenant_hash,subject_hash,goal,created_at,deadline,idempotency_hash,request_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?)",work,caller.clientId(),caller.businessTenant(),caller.businessSubject(),ApiAccess.hash(caller.businessTenant()),ApiAccess.hash(caller.businessSubject()),goal,at,at+1000L*seconds,identity,fingerprint);
             return viewLocked(caller,work);
@@ -101,7 +126,15 @@ public final class WorkItems {
         if(limit<1||limit>100)throw new ApiProblem(400,"INVALID_LIMIT");if(cursor!=null)id(cursor);String client=access.client(clientId).id();
         return governance.tenant(ApiAccess.tenant(client),()->{
             var args=new ArrayList<Object>();args.add(client);if(cursor!=null)args.add(cursor);args.add(limit+1);
-            var found=rows("SELECT work_id,business_tenant,business_subject,goal,status,revision,created_at,deadline FROM agent_work_item WHERE client_id=?"+(cursor==null?"":" AND work_id>?")+" ORDER BY work_id LIMIT ?",args.toArray());
+            var found=rows("SELECT work_id,business_tenant,business_subject,goal,status,revision,created_at,deadline,                 (SELECT COUNT(*) FROM agent_work_attention a WHERE a.work_id=agent_work_item.work_id AND a.state='OPEN') AS attention_count,                 (SELECT COUNT(*) FROM agent_work_attempt a JOIN agent_api_task t ON t.task_id=a.task_id JOIN agent_run r ON r.run_id=t.run_id WHERE a.work_id=agent_work_item.work_id AND r.status IN ('CREATED','RUNNING')) AS active_count,                 (SELECT MAX(r.status) FROM agent_work_recovery r WHERE r.work_id=agent_work_item.work_id) AS recovery_status, (SELECT COUNT(*) FROM agent_work_input i WHERE i.work_id=agent_work_item.work_id AND i.state='RETURNED') AS returned_count, (SELECT COUNT(*) FROM agent_work_input i WHERE i.work_id=agent_work_item.work_id AND i.state='PENDING') AS pending_count, (SELECT COUNT(*) FROM agent_work_wakeup w WHERE w.work_id=agent_work_item.work_id AND w.status='SCHEDULED') AS scheduled_count, (SELECT COUNT(*) FROM agent_work_wakeup w WHERE w.work_id=agent_work_item.work_id AND w.status='BLOCKED' AND NOT EXISTS(SELECT 1 FROM agent_work_wakeup n WHERE n.work_id=w.work_id AND n.wakeup_hash=w.wakeup_hash AND n.version>w.version)) AS blocked_wakeup_count FROM agent_work_item WHERE client_id=?"+(cursor==null?"":" AND work_id>?")+" ORDER BY work_id LIMIT ?",args.toArray());
+            for(var row:found){
+                String stage=(String)row.get("status");
+                if("OPEN".equals(stage)) {
+                    stage=number(row,"attention_count")>0?"WAITING_INPUT":number(row,"active_count")>0?"WORKING":"BLOCKED".equals(row.get("recovery_status"))?"BLOCKED":"RECOVERING".equals(row.get("recovery_status"))?"RECOVERING":number(row,"returned_count")>0?"ROUTING":number(row,"pending_count")>0?"IDLE":number(row,"scheduled_count")>0?"WAITING_EVENT":number(row,"blocked_wakeup_count")>0?"BLOCKED":"IDLE";
+                    if(number(row,"deadline")<=store.now())stage="EXPIRED";
+                }
+                row.put("stage",stage);row.put("lifecycle",TaskLifecycle.of(stage));
+            }
             boolean more=found.size()>limit;var items=found.subList(0,Math.min(limit,found.size()));var result=new LinkedHashMap<String,Object>();result.put("items",List.copyOf(items));result.put("nextCursor",more?items.getLast().get("work_id"):null);return result;
         });
     }
@@ -110,6 +143,24 @@ public final class WorkItems {
             var found=rows("SELECT business_tenant,business_subject FROM agent_work_item WHERE client_id=? AND work_id=?",client,work);
             if(found.isEmpty())throw new ApiProblem(404,"WORK_NOT_FOUND");var row=found.getFirst();
             return viewLocked(new ApiAccess.Principal(client,"",Set.of(),(String)row.get("business_tenant"),(String)row.get("business_subject")),work);
+        });
+    }
+    /** Read-only console projection; task must belong to the exact selected work and client. */
+    public Map<String,Object> adminExecution(String clientId,String work,String task){
+        String client=access.client(clientId).id();id(work);id(task);
+        return governance.tenant(ApiAccess.tenant(client),()->{
+            var workRows=rows("SELECT business_tenant,business_subject FROM agent_work_item WHERE client_id=? AND work_id=?",client,work);
+            if(workRows.isEmpty())throw new ApiProblem(404,"WORK_NOT_FOUND");
+            var found=rows("SELECT t.*,r.status AS run_status,r.updated_at,r.finished_at FROM agent_work_attempt a JOIN agent_api_task t ON t.task_id=a.task_id JOIN agent_run r ON r.run_id=t.run_id WHERE a.work_id=? AND a.task_id=? AND t.client_id=?",work,task,client);
+            if(found.size()!=1)throw new ApiProblem(404,"TASK_NOT_FOUND");
+            var row=found.getFirst();var scope=workRows.getFirst();
+            access.requireTaskScope(new ApiAccess.Principal(client,"",Set.of(),(String)scope.get("business_tenant"),(String)scope.get("business_subject")),(String)row.get("session_id"),"TASK_NOT_FOUND");
+            var view=tasks.viewRow(row);
+            var result=new LinkedHashMap<String,Object>();result.put("execution",TaskExecutionReport.read(db,row,view,store.now()));
+            String body=(String)row.get("result_json");boolean valid="VALIDATED".equals(row.get("result_status"));
+            result.put("result_available",valid&&body!=null);result.put("result_omitted",valid&&body!=null&&body.length()>64000);
+            if(valid&&body!=null&&body.length()<=64000)result.put("result",access.decode(body,JsonNode.class));
+            return result;
         });
     }
     public Map<String,Object> list(ApiAccess.Principal caller,String cursor,int limit) {
@@ -212,7 +263,9 @@ public final class WorkItems {
                 if(action.equals("RETURN")){if(!state.equals("PENDING"))throw new ApiProblem(409,"WORK_INPUT_NOT_PENDING");db.update("UPDATE agent_work_input SET state='RETURNED' WHERE input_id=?",input);}
                 else if(action.equals("IGNORE")){if(!Set.of("PENDING","RETURNED").contains(state))throw new ApiProblem(409,"WORK_INPUT_OWNED_BY_EXECUTION");db.update("UPDATE agent_work_input SET state='IGNORED' WHERE input_id=?",input);}
                 else {
-                    if(!state.equals("RETURNED") || work.equals(target))throw new ApiProblem(409,"WORK_INPUT_NOT_RETURNED");var destination=owned(caller,target);revision(destination,targetRevision);open(destination);inputQuota(target);
+                    if(!state.equals("RETURNED") || work.equals(target))throw new ApiProblem(409,"WORK_INPUT_NOT_RETURNED");var destination=owned(caller,target);revision(destination,targetRevision);open(destination);
+                    // Transfer the reservation atomically; rollback restores the source on refusal.
+                    db.update("UPDATE agent_work_input SET state='IGNORED' WHERE input_id=?",input);inputQuota(target);
                     if(number(item,"route_count")>=8)throw new ApiProblem(409,"WORK_ROUTE_LIMITED");
                     if(number(item,"lineage_depth")>=MAX_LINEAGE_DEPTH)throw new ApiProblem(409,"WORK_LINEAGE_LIMITED");
                     db.update("UPDATE agent_work_input SET work_id=?,state='PENDING',route_count=route_count+1,lineage_depth=lineage_depth+1 WHERE input_id=?",target,input);advance(target);
@@ -256,14 +309,14 @@ public final class WorkItems {
         });
     }
     public Map<String,Object> transition(ApiAccess.Principal caller,String work,String idem,long expected,String action,String reason) {
-        text(reason,1000);if(!Set.of("END","RESUME","STOP").contains(action))throw new ApiProblem(400,"INVALID_WORK_TRANSITION");
+        boolean archive="ARCHIVE".equals(action);text(reason,1000);if(!Set.of("END","RESUME","STOP","ARCHIVE").contains(action))throw new ApiProblem(400,"INVALID_WORK_TRANSITION");
         return command(caller,"work:write",()->{
             var parent=owned(caller,work);return journal(work,idem,List.of("transition",expected,action,reason),()->{
-                revision(parent,expected);if(!action.equals("STOP") && number(parent,"deadline")<=store.now())throw new ApiProblem(409,"WORK_DEADLINE_EXCEEDED");
+                revision(parent,expected);if(!action.equals("STOP") && !archive && number(parent,"deadline")<=store.now())throw new ApiProblem(409,"WORK_DEADLINE_EXCEEDED");
                 if(action.equals("RESUME")){if(!parent.get("status").equals("ENDED"))throw new ApiProblem(409,"WORK_NOT_RESUMABLE");}
                 else {
-                    if(action.equals("STOP")){if(!parent.get("status").equals("OPEN"))throw new ApiProblem(409,"WORK_NOT_OPEN");}else open(parent);
-                    if(action.equals("STOP")) {
+                    if(action.equals("STOP")||archive){if(!parent.get("status").equals("OPEN"))throw new ApiProblem(409,"WORK_NOT_OPEN");}else open(parent);
+                    if(action.equals("STOP")||archive) {
                         access.requireKey(caller,"tasks:cancel");
                         for(var execution:executions(work))if(Set.of("CREATED","RUNNING").contains(execution.get("run_status")))tasks.cancelWorkInput(caller,(String)execution.get("task_id"));
                         db.update("UPDATE agent_work_input SET state='IGNORED' WHERE work_id=? AND state IN ('PENDING','RETURNED')",work);

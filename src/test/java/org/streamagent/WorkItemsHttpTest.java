@@ -128,6 +128,9 @@ class WorkItemsHttpTest {
   for(String path:List.of(root,root+"/"+item.path("id").asText())) {
    var response=http.send(HttpRequest.newBuilder(URI.create(base()+path)).header("Cookie",cookie).GET().build(),HttpResponse.BodyHandlers.ofString());assertEquals(200,response.statusCode(),response.body());assertTrue(response.body().contains("admin projection"));
   }
+  String missingTask=root+"/"+item.path("id").asText()+"/executions/"+UUID.randomUUID();
+  assertEquals(401,call("GET",missingTask,key,null,null,null,null).statusCode());
+  var missing=http.send(HttpRequest.newBuilder(URI.create(base()+missingTask)).header("Cookie",cookie).GET().build(),HttpResponse.BodyHandlers.ofString());assertEquals(404,missing.statusCode());
   assertEquals(baseline,CALLS.get());
  }
 

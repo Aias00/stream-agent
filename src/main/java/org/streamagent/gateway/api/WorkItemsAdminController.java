@@ -20,4 +20,5 @@ public final class WorkItemsAdminController {
  @ModelAttribute void headers(ServerHttpResponse response){response.getHeaders().setCacheControl("no-store");response.getHeaders().set("X-Content-Type-Options","nosniff");}
  @GetMapping public Mono<Map<String,Object>> list(ServerHttpRequest request,@PathVariable String clientId,@RequestParam(required=false)String cursor,@RequestParam(defaultValue="50")int limit){return database.call(()->{transport.require(request);admin.authenticate(request,false);return work.adminList(clientId,cursor,limit);});}
  @GetMapping("/{id}") public Mono<Map<String,Object>> view(ServerHttpRequest request,@PathVariable String clientId,@PathVariable String id){return database.call(()->{transport.require(request);admin.authenticate(request,false);return work.adminView(clientId,id);});}
+ @GetMapping("/{id}/executions/{taskId}") public Mono<Map<String,Object>> execution(ServerHttpRequest request,@PathVariable String clientId,@PathVariable String id,@PathVariable String taskId){return database.call(()->{transport.require(request);admin.authenticate(request,false);return work.adminExecution(clientId,id,taskId);});}
 }

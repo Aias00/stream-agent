@@ -1158,7 +1158,8 @@
                     "enum": [
                       "END",
                       "RESUME",
-                      "STOP"
+                      "STOP",
+                      "ARCHIVE"
                     ]
                   },
                   "reason": {
@@ -1176,7 +1177,7 @@
             }
           }
         },
-        "description": "STOP additionally requires tasks:cancel. STOP works after expiry; RESUME never extends deadline."
+        "description": "STOP and ARCHIVE additionally require tasks:cancel and work after expiry. ARCHIVE cancels outstanding inputs, attention, recovery and executions, retaining history with ENDED status; verified source reopening can RESUME within the original deadline. Execution admission counts queued or active work; idle tracking remains subject to retained storage limits. RESUME never extends deadline."
       }
     },
     "/api/admin/console/integrations/clients/{clientId}/work-items": {
@@ -1830,6 +1831,82 @@
             }
           }
         }
+      }
+    },
+    "/api/admin/console/integrations/clients/{clientId}/work-items/{id}/executions/{taskId}": {
+      "get": {
+        "summary": "Read execution evidence and bounded validated result for an exact work/task pair",
+        "security": [
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "clientId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only execution report, result_available, result_omitted, and optional validated result (at most 64000 characters in stored JSON).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "execution": {
+                      "type": "object"
+                    },
+                    "result_available": {
+                      "type": "boolean"
+                    },
+                    "result_omitted": {
+                      "type": "boolean"
+                    },
+                    "result": {}
+                  },
+                  "required": [
+                    "execution",
+                    "result_available",
+                    "result_omitted"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Administrator session required"
+          },
+          "404": {
+            "description": "Disabled or missing resource"
+          }
+        },
+        "operationId": "adminWorkExecution"
       }
     }
   },

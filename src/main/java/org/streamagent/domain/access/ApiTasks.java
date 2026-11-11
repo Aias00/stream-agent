@@ -358,11 +358,11 @@ public class ApiTasks {
         tx.setReadOnly(true);tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
         return tx.execute(status->{var row=owned(caller,taskId,protocol);return TaskExecutionReport.read(db,row,viewRow(row),store.now());});
     }
-    private Map<String,Object> viewRow(Map<String,Object> row) {
+    Map<String,Object> viewRow(Map<String,Object> row) {
         String taskId=(String)row.get("task_id");String run=(String)row.get("run_status"),validation=(String)row.get("result_status");
         boolean expired="TASK_DEADLINE_EXCEEDED".equals(row.get("error_code"));
         String state=switch(run){case "CREATED"->"QUEUED";case "RUNNING"->"RUNNING";case "COMPLETED"->validation.equals("VALIDATED")?"COMPLETED":"FAILED";case "CANCELLED"->expired?"EXPIRED":"CANCELLED";default->"FAILED";};
-        var result=new LinkedHashMap<String,Object>();result.put("id",taskId);result.put("status",state);result.put("capability_id",row.get("capability_id"));result.put("capability_version",row.get("capability_version"));
+        var result=new LinkedHashMap<String,Object>();result.put("id",taskId);result.put("status",state);result.put("lifecycle",TaskLifecycle.of(state));result.put("capability_id",row.get("capability_id"));result.put("capability_version",row.get("capability_version"));
         var repairs=db.queryForList("SELECT mode,status,error_code,attempt_no,execution_epoch FROM agent_result_repair WHERE run_id=? ORDER BY execution_epoch DESC,attempt_no DESC LIMIT 2",row.get("run_id"));
         if(!repairs.isEmpty()) {
             var repair=new LinkedHashMap<String,Object>();repair.put("attempts",repairs.size());

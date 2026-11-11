@@ -26,6 +26,49 @@ class WorkItemsTest {
   String task(Map<String,Object> receipt){return (String)((Map<?,?>)receipt.get("task")).get("id");}
   void complete(String task){String run=base.db.queryForObject("SELECT run_id FROM agent_api_task WHERE task_id=?",String.class,task);var claimed=base.store.claim(run,"fixture",60000);assertNotNull(claimed);base.store.complete(claimed,"{\"answer\":\"ok\"}");}
  }
+ @ParameterizedTest @MethodSource("databases") void consoleExecutionIsReadOnlyAndBoundToExactWorkAndClient(String backend)throws Exception {
+  try(var f=new Fixture(backend)){
+   String work=f.create("review"),other=f.create("other");String input=f.append(work);String task=f.task(f.dispatch(work,input));
+   var running=f.work.adminExecution("alpha",work,task);assertEquals("QUEUED",((Map<?,?>)running.get("execution")).get("status"));
+   assertEquals(404,assertThrows(ApiProblem.class,()->f.work.adminExecution("alpha",other,task)).status);
+   f.client("bravo");assertEquals(404,assertThrows(ApiProblem.class,()->f.work.adminExecution("bravo",work,task)).status);
+   f.complete(task);var complete=f.work.adminExecution("alpha",work,task);assertEquals(true,complete.get("result_available"));assertNotNull(complete.get("result"));
+   assertEquals(1,f.base.db.queryForObject("SELECT COUNT(*) FROM agent_api_task",Integer.class));
+   var page=f.work.adminList("alpha",null,100);assertTrue(((List<Map<String,Object>>)page.get("items")).stream().allMatch(w->w.containsKey("attention_count")&&w.containsKey("active_count")));
+  }
+ }
+ @ParameterizedTest @MethodSource("databases") void idleTrackingDoesNotConsumeExecutionCapacity(String backend)throws Exception {
+  try(var f=new Fixture(backend)){
+   ReflectionTestUtils.setField(f.work,"maxScopeOpen",1);
+   ReflectionTestUtils.setField(f.work,"maxScopeRetained",3);
+   String first=f.create("first"),second=f.create("second");f.append(first);
+   assertEquals("WORK_CAPACITY_LIMITED",assertThrows(ApiProblem.class,()->f.append(second)).code);
+   f.work.transition(f.caller,first,"archive",f.revision(first),"ARCHIVE","Source closed; retain history");
+   f.append(second);
+   f.work.transition(f.caller,first,"resume",f.revision(first),"RESUME","Source reopened");
+   assertEquals("OPEN",f.work.view(f.caller,first).get("status"));
+   assertEquals("WORK_CAPACITY_LIMITED",assertThrows(ApiProblem.class,()->f.append(first)).code);
+   f.create("third");
+   assertEquals("WORK_STORAGE_LIMITED",assertThrows(ApiProblem.class,()->f.create("fourth")).code);
+   assertEquals(1,f.base.db.queryForObject("SELECT COUNT(*) FROM agent_work_history WHERE action='ARCHIVE'",Integer.class));
+  }
+ }
+
+ @ParameterizedTest @MethodSource("databases") void routingTransfersCapacityAndRefusalRollsBack(String backend)throws Exception {
+  try(var f=new Fixture(backend)){
+   ReflectionTestUtils.setField(f.work,"maxScopeOpen",1);
+   String source=f.create("source"),target=f.create("target"),input=f.append(source);
+   f.work.disposition(f.caller,source,input,"return",f.revision(source),"RETURN",null,0,"handoff");
+   f.work.disposition(f.caller,source,input,"route",f.revision(source),"ROUTE",target,f.revision(target),"transfer");
+   assertEquals("PENDING",f.work.input(f.caller,target,input).get("state"));
+   assertEquals("WORK_CAPACITY_LIMITED",assertThrows(ApiProblem.class,()->f.append(source)).code);
+   String second=f.append(target);
+   f.work.disposition(f.caller,target,input,"return2",f.revision(target),"RETURN",null,0,"handoff");
+   assertEquals("WORK_CAPACITY_LIMITED",assertThrows(ApiProblem.class,()->f.work.disposition(f.caller,target,input,"refused",f.revision(target),"ROUTE",source,f.revision(source),"source still occupied")).code);
+   assertEquals("RETURNED",f.work.input(f.caller,target,input).get("state"));
+  }
+ }
+
  @ParameterizedTest @MethodSource("databases") void idempotentDispatchIsPrivateAndDurable(String backend)throws Exception {
   try(var f=new Fixture(backend)){
    var created=f.work.create(f.caller,"goal","plan menu");String id=(String)created.get("id");assertEquals(created,f.work.create(f.caller,"goal","plan menu"));assertEquals(409,assertThrows(ApiProblem.class,()->f.work.create(f.caller,"goal","changed")).status);

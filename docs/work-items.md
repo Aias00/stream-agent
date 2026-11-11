@@ -35,7 +35,7 @@
 
 | 对象 | 状态或行为 |
 |---|---|
-| WorkItem | OPEN → END → ENDED；ENDED → RESUME → OPEN；OPEN → STOP → STOPPED，STOPPED 不可恢复 |
+| WorkItem | OPEN → END → ENDED；ENDED → RESUME → OPEN；OPEN → STOP → STOPPED，STOPPED 不可恢复；OPEN → ARCHIVE → ENDED，保留恢复入口 |
 | OPEN 阶段投影 | WAITING_INPUT（有待办）、WORKING（有活动任务）、ROUTING（有退回输入）、WAITING_EVENT（等待预约）、BLOCKED（续办受阻）、IDLE；到期显示 EXPIRED |
 | Input | PENDING → DISPATCHED → PROCESSED；PENDING → RETURNED → ROUTE 后在目标变为 PENDING；PENDING/RETURNED 可 IGNORE |
 | Report | PROGRESS 仅用于活动执行；WAITING_INPUT、READY、BLOCKED、FAILED、DROPPED 为最终报告；READY 要求 Run 已 COMPLETED |
@@ -45,7 +45,7 @@
 
 GET 输入只是读取，不写“模型已读”确认；DISPATCHED 表示任务已绑定，PROCESSED 表示可信后端已提交最终报告，均不能据此推断最终用户已消费结果。结果流的可选业务 ACK 仍使用既有 Task 消费协议。
 
-输入归属转交必须先 RETURN，再显式 ROUTE；不自动猜测目标。原始来源不变，当前归属改变，原拥有者不再读取正文。转交/忽略/退回及 END/RESUME/STOP 原因持久记录在 history。每条输入最多转交 8 次。
+输入归属转交必须先 RETURN，再显式 ROUTE；不自动猜测目标。原始来源不变，当前归属改变，原拥有者不再读取正文。转交/忽略/退回及 END/RESUME/STOP/ARCHIVE 原因持久记录在 history。每条输入最多转交 8 次。
 
 END 要求没有活动执行、未处理输入和未回答待办；不会因为模型说“完成”而自动结束。RESUME 不延长原期限。STOP 使用既有任务取消机制取消活动任务、忽略未派发输入并取消待办；过期后仍可 STOP 释放资源。取消依赖原 Worker 的持久取消与租约机制，不保证正在进行的外部副作用可撤销。
 
@@ -87,7 +87,9 @@ Report 来自持有 work:report 的可信业务后端，并校验真实 Run 状�
 
 ## 容量与管理
 
-当前硬限制：每应用 1024 个工作项、每租户/用户作用域 128 个；每工作项最多 256 条输入（当前或原始归属均计数）、32 次执行、256 条报告、2048 条命令。goal/summary 最多 2000、正文 4000、原因 1000 个 UTF-16 代码单元；请求体最多 32768 字节，拒绝非法 UTF-8、未知字段及重复 JSON 字段。计数包括已结束记录，暂不自动删除；这属于受控试运行容量，不能当作无限长期存档。
+执行准入默认限制：每应用 1024 个、每租户/用户作用域 128 个有待处理输入或活跃 Run 的工作项。空闲跟踪、等待补充资料和技术阻塞本身不占用执行名额；新输入、回答、重试和预约触发在进入队列时检查容量。存储配额独立计算，默认每应用 8192 个、每作用域 1024 个留存工作项，包含已结束记录。限制分别通过 `AGENT_API_WORK_MAX_OPEN` / `MAX_SCOPE_OPEN` 与 `MAX_RETAINED` / `MAX_SCOPE_RETAINED` 配置。
+
+每工作项最多 256 条输入（当前或原始归属均计数）、32 次执行、256 条报告、2048 条命令。goal/summary 最多 2000、正文 4000、原因 1000 个 UTF-16 代码单元；请求体最多 32768 字节，拒绝非法 UTF-8、未知字段及重复 JSON 字段。历史记录暂不自动删除；执行配额与存储配额不能混为一谈。
 
 管理后台“应用接入 → 持续工作与人工待办”按需加载，提供列表分页、作用域、执行尝试、输入归属、报告和待办的只读视图；浏览器没有业务 API Key，也没有自动执行权限。管理接口为 `/api/admin/console/integrations/clients/{clientId}/work-items` 及 `/{id}`，沿用现有管理员认证。
 
@@ -131,3 +133,15 @@ GET 工作项新增 `wakeups` 元数据；没有其他待处理输入时，等�
 参考 OpenSuperAgent 的 Task/Run 分层、持久 Inbox 和恢复输入；保留本工程多租户、CAS、lineage、租约、fencing 以及显式授权边界，不引入它的单实例锁或任意 shell 执行。
 
 V69 调整：报告和人工待办的问题字段使用 LONGTEXT。`POST /{id}/reports` 的完整请求体技术上限为 512 KiB（包含 JSON 转义和信封），summary 最多 65536 UTF-16 单元；这是传输/存储边界，不是回答篇幅策略。其他工作项接口的 32 KiB 请求体及原字段校验不变。完整澄清问题持久保存并进入 attention，不进行静默裁剪。
+
+### 归档与来源关闭
+
+`ARCHIVE` 转换需要 `work:write` 和 `tasks:cancel`，使用 revision 与 Idempotency-Key。它取消未完成输入、预约、待办与活跃执行，解除技术恢复状态，将工作项标为 ENDED，保留报告和尝试历史。归档不撤销已经发生的外部业务操作。来源真实重开后，可在原期限内 RESUME；不会自动延长期限。
+
+GitHub 来源状态由业务适配器核验，中台不认识 PR 或 Issue。适配器的 `sources:sync` 为独立中台预约任务，每 15 分钟核验至多四条最久未检查的来源，同一来源至少间隔一小时。未合并关闭的 PR 与关闭 Issue 自动归档；合并 PR 继续使用原有回执对账及清理链路。查询失败不视作关闭，未知交付回执阻止清理，真实重开来源保留恢复路径。
+
+### 2026-11-10 存量事项处理记录
+
+本轮核实的 128 条开放事项中，21 条 GitHub 来源已经关闭、2 条为演示数据，均通过带幂等键的 ARCHIVE 命令归档，保留全部历史。另有 12 条等待输入事项完成当前 GitHub 快照补采，并以明确标注的自动证据补充解除原问题，创建独立复核输入；这不是人工确认或业务事实补造，复核仍可提出真正缺失的问题。7 条技术阻塞创建新的复核事件，旧失败、恢复次数和交付身份均保留，只有新复核成功才解除技术恢复状态。
+
+部署后即时观测：105 条 OPEN，其中 98 条 IDLE、7 条 BLOCKED；IDLE 不等于执行已成功，其中包含待调度输入。19 条复核请求已进入业务队列，尚未计为完成。新的来源关闭核验属于中台持久调度下的独立业务任务，不插入每次审阅的关键路径。
