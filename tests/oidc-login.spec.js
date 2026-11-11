@@ -1,3 +1,4 @@
+import {accountAction,adminSettings,selectAdminTenant} from "./browser-controls.js";
 import { test, expect } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { generateKeyPairSync, sign, createHash, randomUUID } from "node:crypto";
@@ -14,7 +15,8 @@ const codes=new Map();let exchanges=0,tokenStatus=0,keyStatus=0,tokenGate=null;
 const {privateKey,publicKey}=generateKeyPairSync("rsa",{modulusLength:2048});const jwk={...publicKey.export({format:"jwk"}),kid:"browser-key",use:"sig",alg:"RS256"};
 async function unusedPort(){const socket=net.createServer();await new Promise(resolve=>socket.listen(0,"127.0.0.1",resolve));const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));return port;}
 const escaped=value=>value.replaceAll("&","&amp;").replaceAll('"',"&quot;").replaceAll("<","&lt;");
-test.beforeAll(async()=>{
+test.beforeEach(async()=>{
+  codes.clear();exchanges=0;tokenStatus=0;keyStatus=0;tokenGate=null;
   const port=await unusedPort();origin=`http://127.0.0.1:${port}`;
   provider=http.createServer(async(req,res)=>{
     const url=new URL(req.url,issuer),p=url.searchParams;
@@ -56,7 +58,7 @@ test.beforeAll(async()=>{
   const session=await response.json(),cookie=response.headers.get("set-cookie").split(";")[0];
   admin=async(path,method="GET",body)=>{const r=await fetch(origin+"/api/admin/console"+path,{method,headers:{Origin:origin,Cookie:cookie,"X-CSRF-Token":session.csrfToken,"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});expect(r.status,await r.clone().text()).toBeLessThan(300);return r.json();};
 });
-test.afterAll(async()=>{if(application?.exitCode===null){const exited=once(application,"exit");application.kill("SIGTERM");await exited;}if(provider){provider.closeAllConnections();await new Promise(resolve=>provider.close(resolve));}});
+test.afterEach(async({context})=>{await context.close();if(application?.exitCode===null){const exited=once(application,"exit");application.kill("SIGTERM");await exited;}if(provider){provider.closeAllConnections();await new Promise(resolve=>provider.close(resolve));}});
 async function provision(tenant,bind=true){
   await admin(`/tenants/${tenant}/organization`,"PUT",{tenantId:tenant,revision:0,name:tenant,managed:true,enabled:true,updatedAt:0});
   await admin(`/tenants/${tenant}/roles/member`,"PUT",{id:"member",revision:0,name:"Member",enabled:true,permissions:["runs:read","runs:execute","runs:cancel"],allowedAgents:["default"],updatedAt:0});
@@ -99,19 +101,19 @@ test("SSO capacity failure shows the account login limit without disturbing exis
 
 test("real admin binding, enterprise redirect and password login share the same isolated account",async({page})=>{
   const tenant="oidc-browser-dual",account=await provision(tenant,false);const errors=[];page.on("pageerror",e=>errors.push(e.message));
-  await page.goto(origin+"/admin/");await page.locator("#admin-login-key").fill(adminKey);await page.locator("#admin-login-submit").click();await page.locator("#admin-nav-accounts").click();await page.getByRole("button",{name:new RegExp(tenant)}).click();
+  await page.goto(origin+"/admin/");await page.locator("#admin-login-key").fill(adminKey);await page.locator("#admin-login-submit").click();await adminSettings(page,"#admin-nav-accounts");await selectAdminTenant(page,tenant);
   await page.getByRole("button",{name:/Alice · alice/}).click();await page.locator("input[name=accountDisplayName]").fill("Unsaved account profile");await page.locator("input[name=oidcSubject]").fill("idp-alice");await page.locator("#admin-oidc-binding-save").click();await expect(page.getByText("企业身份绑定已保存，旧登录已撤销。",{exact:true})).toBeVisible();
   await expect(page.locator("input[name=accountDisplayName]")).toHaveValue("Unsaved account profile");
   await admin(`/tenants/${tenant}/administrators/${account.userId}`,"PUT",{userId:account.userId,revision:0,enabled:true,capabilities:["members","knowledge"],permissions:["runs:read"],allowedAgents:["default"],updatedAt:0});
   await sso(page,tenant);await connected(page);expect(page.url()).toBe(origin+"/");await chat(page,"shared SSO and password history");
-  await page.locator("#open-tenant-admin").click();await expect(page.getByRole("dialog",{name:"租户管理",exact:true}).getByRole("heading",{name:"组织成员",exact:true})).toBeVisible();await page.getByRole("button",{name:"关闭租户管理",exact:true}).click();
-  const knowledge=await (async()=>{await page.locator("#open-tenant-admin").click();const dialog=page.getByRole("dialog",{name:"租户管理",exact:true});await dialog.getByRole("button",{name:"知识库",exact:true}).click();return dialog.getByRole("region",{name:"共享知识库"});})();
+  await accountAction(page,"#open-tenant-admin");await expect(page.getByRole("dialog",{name:"租户管理",exact:true}).getByRole("heading",{name:"组织成员",exact:true})).toBeVisible();await page.getByRole("button",{name:"关闭租户管理",exact:true}).click();
+  const knowledge=await (async()=>{await accountAction(page,"#open-tenant-admin");const dialog=page.getByRole("dialog",{name:"租户管理",exact:true});await dialog.getByRole("button",{name:"知识库",exact:true}).click();return dialog.getByRole("region",{name:"共享知识库"});})();
   await knowledge.locator("input[name=libraryId]").fill("sso-team");await knowledge.locator("input[name=libraryName]").fill("SSO shared library");await knowledge.getByRole("checkbox",{name:"知识库 Agent default",exact:true}).check();await knowledge.getByRole("button",{name:"保存知识库",exact:true}).click();await expect(knowledge.getByLabel("选择知识库")).toHaveValue("sso-team");await page.getByRole("button",{name:"关闭租户管理",exact:true}).click();
   const key=await page.locator("[data-account-key]").getAttribute("data-account-key");expect(key).toBe(createHash("sha256").update(tenant+"\0"+account.userId).digest("hex"));
   await page.reload();await connected(page);await expect(page.locator("#log")).toContainText("shared SSO and password history");
   const stored=await page.evaluate(()=>JSON.stringify({local:{...localStorage},session:{...sessionStorage},url:location.href}));expect(stored).not.toContain("upstream-access-never-sent-to-browser");expect(stored).not.toContain(clientSecret);
-  await page.locator("#logout-account").click();await expect(page.locator("#login-tenant")).toBeVisible();
-  await page.locator("#login-tenant").fill(tenant);await page.locator("#login-name").fill("alice");await page.locator("#login-password").fill("browser dual identity password 123");await page.locator("#account-login-submit").click();await connected(page);await expect(page.locator("#log")).toContainText("shared SSO and password history");await page.locator("#open-tenant-admin").click();await expect(page.getByRole("dialog",{name:"租户管理",exact:true}).getByRole("heading",{name:"组织成员",exact:true})).toBeVisible();await page.getByRole("button",{name:"关闭租户管理",exact:true}).click();await page.locator("#open-tenant-admin").click();const passwordKnowledge=page.getByRole("dialog",{name:"租户管理",exact:true});await passwordKnowledge.getByRole("button",{name:"知识库",exact:true}).click();await expect(passwordKnowledge.getByRole("option",{name:/SSO shared library/})).toHaveCount(1);await page.getByRole("button",{name:"关闭租户管理",exact:true}).click();expect(errors).toEqual([]);
+  await accountAction(page,"#logout-account");await expect(page.locator("#login-tenant")).toBeVisible();
+  await page.locator("#login-tenant").fill(tenant);await page.locator("#login-name").fill("alice");await page.locator("#login-password").fill("browser dual identity password 123");await page.locator("#account-login-submit").click();await connected(page);await expect(page.locator("#log")).toContainText("shared SSO and password history");await accountAction(page,"#open-tenant-admin");await expect(page.getByRole("dialog",{name:"租户管理",exact:true}).getByRole("heading",{name:"组织成员",exact:true})).toBeVisible();await page.getByRole("button",{name:"关闭租户管理",exact:true}).click();await accountAction(page,"#open-tenant-admin");const passwordKnowledge=page.getByRole("dialog",{name:"租户管理",exact:true});await passwordKnowledge.getByRole("button",{name:"知识库",exact:true}).click();await expect(passwordKnowledge.getByRole("option",{name:/SSO shared library/})).toHaveCount(1);await page.getByRole("button",{name:"关闭租户管理",exact:true}).click();expect(errors).toEqual([]);
 });
 
 test("same-email unbound subjects and provider denial show safe errors without enrolling an account",async({page})=>{

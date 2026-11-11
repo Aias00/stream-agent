@@ -32,8 +32,9 @@ test('non-secure HTTP preserves text, durable state and refresh recovery without
     const page=await context.newPage();await page.goto(origin);
     expect(await page.evaluate(()=>({secure:isSecureContext,locks:typeof navigator.locks,randomUUID:typeof crypto.randomUUID,indexedDB:typeof indexedDB,getRandomValues:typeof crypto.getRandomValues}))).toEqual({secure:false,locks:'undefined',randomUUID:'undefined',indexedDB:'object',getRandomValues:'function'});
     await expect(page.locator('#status')).toContainText('已连接');
+    await page.locator('details.voice-options > summary').click();
     await expect(page.locator('#record')).toBeDisabled();
-    await expect(page.locator('#recording-support')).toContainText('录音需要 HTTPS');
+    await expect(page.locator('#record')).toHaveAttribute('title','录音需要 HTTPS 或本机地址');
     await submit(page,'HTTP IP 入口的可靠文字');
     await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');
     await expect(page.locator('#pending')).toContainText('本地未确认命令 0');

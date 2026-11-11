@@ -1,3 +1,4 @@
+import {accountAction} from "./browser-controls.js";
 import { test, expect } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { mkdtempSync, openSync, closeSync, existsSync } from "node:fs";
@@ -49,7 +50,7 @@ async function login(page, user) {
   return jwt;
 }
 async function logout(page) {
-  await page.locator("#logout-account").click();
+  await accountAction(page,"#logout-account");
   await expect(page.locator("#account-gate")).toBeVisible();
   await expect(page.locator("#log")).toHaveCount(0);
 }
@@ -95,7 +96,7 @@ async function createSession(user) {
   return response.json();
 }
 
-test.beforeAll(async () => {
+test.beforeEach(async () => {
   const directory = mkdtempSync(join(tmpdir(), "stream-agent-accounts-")),
     socket = net.createServer();
   await new Promise((resolve) => socket.listen(0, "127.0.0.1", resolve));
@@ -136,7 +137,8 @@ test.beforeAll(async () => {
     )
     .toBe(200);
 });
-test.afterAll(async () => {
+test.afterEach(async ({context}) => {
+  await context.close();
   if (server?.exitCode === null) {
     const exited = once(server, "exit");
     server.kill("SIGTERM");
@@ -222,7 +224,7 @@ test("explicit account switching preserves the owner outbox while another accoun
   await expect(page.locator("#pending")).toContainText("本地未确认命令 1");
   const alice = await state(page, "alice"),
     pending = alice.pending[0];
-  await page.locator("#switch-account").click();
+  await accountAction(page,"#switch-account");
   await expect(page.locator("#account-gate")).toBeVisible();
   await expect(page.locator("#log")).toHaveCount(0);
   await login(page, "bob");

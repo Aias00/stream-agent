@@ -65,7 +65,7 @@ async function withEditor(run,options={}) {
   try {
     await server.listen();browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH}:{})});const page=await browser.newPage(),errors=[];
     page.on("pageerror",error=>errors.push(error.message));await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/fixture.html`);
-    await expect(page.getByLabel("Agent 名称",{exact:true})).toHaveValue(options.creation?"":"Fixture Agent");
+    await expect(page.locator('input[name="name"]')).toHaveValue(options.creation?"":"Fixture Agent");
     await page.getByText("高级设置 · 执行处理器",{exact:true}).click();
     await run(page);assert.deepEqual(errors,[]);
   }finally{await browser?.close();await server.close();}
@@ -77,10 +77,11 @@ async function submitAgain(page){await page.getByRole("form",{name:"Agent 配置
 
 test("AI fills the form directly but requires save, and advanced budgets start collapsed",async()=>withEditor(async page=>{
   await expect(page.locator('input[name="contextMaxCharacters"]')).not.toBeVisible();
+  await page.getByText("高级设置 · 实际生效限制",{exact:true}).click();
   await expect(page.getByText(/设置 16000 \/ 部署 12000/)).toBeVisible();
   await page.getByLabel("你希望助手做什么？",{exact:true}).fill("Build a read-only support assistant");
   await page.getByRole("button",{name:"AI 填写表单",exact:true}).click();
-  await expect(page.getByLabel("Agent 名称",{exact:true})).toHaveValue("AI Assistant");
+  await expect(page.locator('input[name="name"]')).toHaveValue("AI Assistant");
   assert.equal((await requests(page,"PUT")).length,0);
   await save(page);await expect(page.getByText("Agent 配置已保存。",{exact:true})).toBeVisible();
   assert.equal((await requests(page,"PUT")).length,1);
@@ -91,7 +92,7 @@ test("empty creation form gets an ID and fields without creating an Agent",async
   await page.getByLabel("你希望助手做什么？",{exact:true}).fill("创建中文客服");
   await page.getByRole("button",{name:"AI 填写表单",exact:true}).click();
   await expect(page.locator('input[name="id"]')).toHaveValue("generated-assistant");
-  await expect(page.getByLabel("Agent 名称",{exact:true})).toHaveValue("AI Assistant");
+  await expect(page.locator('input[name="name"]')).toHaveValue("AI Assistant");
   const mutations=await requests(page,"POST");assert.equal(mutations.length,1);assert.equal(mutations[0].path,"/agents/assist");assert.equal(mutations[0].body.creation,true);
 },{creation:true}));
 
@@ -99,10 +100,10 @@ test("late AI response cannot overwrite subsequent edits",async()=>withEditor(as
   await page.getByLabel("你希望助手做什么？",{exact:true}).fill("Help configure");
   await page.getByRole("button",{name:"AI 填写表单",exact:true}).click();
   await page.waitForFunction(()=>typeof window.completeAssistant==="function");
-  await page.getByLabel("Agent 名称",{exact:true}).fill("My later edit");
+  await page.locator('input[name="name"]').fill("My later edit");
   await page.evaluate(()=>window.completeAssistant());
   await expect(page.getByRole("button",{name:"AI 填写表单",exact:true})).toBeEnabled();
-  await expect(page.getByLabel("Agent 名称",{exact:true})).toHaveValue("My later edit");
+  await expect(page.locator('input[name="name"]')).toHaveValue("My later edit");
   await expect(page.getByRole("button",{name:"应用草稿到表单",exact:true})).toHaveCount(0);
 },{holdAssistant:true}));
 
@@ -125,12 +126,12 @@ test("processor rules configure all builtins and preserve the explicit order thr
 
 test("an unavailable version stays intact and only an otherwise unchanged disable can be saved",async()=>withEditor(async page=>{
   const config=page.getByLabel("保留的配置 · context.static@9",{exact:true});await expect(config).toHaveValue(JSON.stringify({text:"Keep this configuration"},null,2));
-  await page.getByLabel("Agent 名称",{exact:true}).fill("Changed policy");await page.locator("input[name=enabled]").uncheck();await save(page);
+  await page.locator('input[name="name"]').fill("Changed policy");await page.locator("input[name=enabled]").uncheck();await save(page);
   await expect(page.getByText(/以下处理器版本不可用/)).toBeVisible();assert.equal((await requests(page,"PUT")).length,0);
-  await page.getByLabel("Agent 名称",{exact:true}).fill("Fixture Agent");await save(page);
+  await page.locator('input[name="name"]').fill("Fixture Agent");await save(page);
   await expect(page.getByText("Agent 配置已保存。",{exact:true})).toBeVisible();
   const body=(await requests(page,"PUT"))[0].body;assert.equal(body.enabled,false);assert.deepEqual(body.processors,{bindings:[{kind:"CONTEXT",id:"context.static",version:"9",config:{text:"Keep this configuration"}}]});
-  await page.getByLabel("Agent 名称",{exact:true}).fill("Cannot change disabled policy");await save(page);await expect(page.getByText(/以下处理器版本不可用/)).toBeVisible();assert.equal((await requests(page,"PUT")).length,1);
+  await page.locator('input[name="name"]').fill("Cannot change disabled policy");await save(page);await expect(page.getByText(/以下处理器版本不可用/)).toBeVisible();assert.equal((await requests(page,"PUT")).length,1);
 },{plan:{bindings:[{kind:"CONTEXT",id:"context.static",version:"9",config:{text:"Keep this configuration"}}]}}));
 
 test("removing the last unavailable rule is explicit and validates a null plan",async()=>withEditor(async page=>{
@@ -140,16 +141,16 @@ test("removing the last unavailable rule is explicit and validates a null plan",
 },{plan:{bindings:[{kind:"CONTEXT",id:"context.static",version:"9",config:{text:"Keep until removed"}}]}}));
 
 test("catalog failure preserves the saved plan and other draft edits until an explicit successful retry",async()=>withEditor(async page=>{
-  await expect(page.getByText(/处理器目录读取失败/)).toBeVisible();await page.getByLabel("Agent 名称",{exact:true}).fill("Keep this draft");await save(page);
+  await expect(page.getByText(/处理器目录读取失败/)).toBeVisible();await page.locator('input[name="name"]').fill("Keep this draft");await save(page);
   await expect(page.getByText(/请先成功读取处理器目录/)).toBeVisible();assert.equal((await requests(page,"PUT")).length,0);
   await expect(page.getByLabel("保留的配置 · context.static@1",{exact:true})).toHaveValue(/Original reference/);
   await page.evaluate(()=>window.state.catalogFailure=false);await page.getByRole("button",{name:"重试读取目录",exact:true}).click();
-  await expect(page.getByLabel("补充上下文",{exact:true})).toHaveValue("Original reference");await expect(page.getByLabel("Agent 名称",{exact:true})).toHaveValue("Keep this draft");
+  await expect(page.getByLabel("补充上下文",{exact:true})).toHaveValue("Original reference");await expect(page.locator('input[name="name"]')).toHaveValue("Keep this draft");
   await save(page);await expect(page.getByText("Agent 配置已保存。",{exact:true})).toBeVisible();assert.deepEqual((await requests(page,"PUT"))[0].body.processors,contextPlan);
 },{plan:contextPlan,catalogFailure:true}));
 
 test("a catalog outage does not prevent an old Agent without a processor plan from being edited",async()=>withEditor(async page=>{
-  await expect(page.getByText(/处理器目录读取失败/)).toBeVisible();await page.getByLabel("Agent 名称",{exact:true}).fill("Legacy edit");await save(page);
+  await expect(page.getByText(/处理器目录读取失败/)).toBeVisible();await page.locator('input[name="name"]').fill("Legacy edit");await save(page);
   await expect(page.getByText("Agent 配置已保存。",{exact:true})).toBeVisible();assert.equal((await requests(page,"POST")).length,1);assert.equal((await requests(page,"PUT"))[0].body.processors,undefined);
 },{catalogFailure:true}));
 

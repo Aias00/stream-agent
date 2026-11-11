@@ -1,3 +1,4 @@
+import {accountAction,adminSettings,selectAdminTenant} from "./browser-controls.js";
 import { test, expect } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { mkdtempSync, openSync, closeSync } from "node:fs";
@@ -9,7 +10,7 @@ import net from "node:net";
 let server, origin, admin;
 const initialPassword = "initial browser password 123", changedPassword = "changed browser password 456";
 const adminKey = "local-login-browser-bootstrap-key-at-least-32-bytes";
-test.beforeAll(async () => {
+test.beforeEach(async () => {
   const directory = mkdtempSync(join(tmpdir(), "stream-agent-login-")), socket = net.createServer();
   await new Promise(resolve => socket.listen(0,"127.0.0.1",resolve));const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));
   origin=`http://127.0.0.1:${port}`;const fd=openSync(join(directory,"server.log"),"a");
@@ -29,7 +30,7 @@ test.beforeAll(async () => {
     expect(r.status,await r.clone().text()).toBeLessThan(300);return r.json();
   };
 });
-test.afterAll(async()=>{if(server?.exitCode===null){const exited=once(server,"exit");server.kill("SIGTERM");await exited;}});
+test.afterEach(async({context})=>{await context.close();if(server?.exitCode===null){const exited=once(server,"exit");server.kill("SIGTERM");await exited;}});
 async function provision(tenant,change=false){
   await admin(`/tenants/${tenant}/organization`,"PUT",{tenantId:tenant,revision:0,name:tenant,managed:true,enabled:true,updatedAt:0});
   await admin(`/tenants/${tenant}/roles/member`,"PUT",{id:"member",revision:0,name:"Member",enabled:true,permissions:["runs:read","runs:execute","runs:cancel"],allowedAgents:["default"],updatedAt:0});
@@ -37,7 +38,7 @@ async function provision(tenant,change=false){
 }
 async function createAccount(tenant,name,change=false){return admin(`/tenants/${tenant}/accounts`,"POST",{loginName:name,displayName:name,password:initialPassword,mustChangePassword:change,roleIds:["member"]});}
 async function login(page,tenant,name="alice",password=initialPassword){
-  await expect(page.locator("#login-tenant")).toBeVisible();await page.locator("#login-tenant").fill(tenant);await page.locator("#login-name").fill(name);await page.locator("#login-password").fill(password);await page.locator("#account-login-submit").click();
+  await expect(page.locator("#login-tenant")).toHaveCount(0);await expect(page.locator("#login-name")).toBeVisible();await page.locator("#login-name").fill(name);await page.locator("#login-password").fill(password);await page.locator("#account-login-submit").click();
 }
 async function connected(page){await expect(page.locator("#status")).toContainText("已连接");}
 async function chat(page,text){await page.locator("#text").fill(text);await page.locator("#send").click();await expect(page.locator("[data-run-id]").last()).toHaveAttribute("data-run-status","COMPLETED");}
@@ -49,7 +50,7 @@ for(const status of [502,503])test(`login service ${status} preserves account in
   await login(page,tenant);
   await expect(page.locator("#account-login").getByRole("alert")).toHaveText("登录服务暂时不可用，请稍后重试。");
   await expect(page.locator("#login-password")).toHaveValue("");
-  await expect(page.locator("#login-tenant")).toHaveValue(tenant);await expect(page.locator("#login-name")).toHaveValue("alice");
+  await expect(page.locator("#login-tenant")).toHaveCount(0);await expect(page.locator("#login-name")).toHaveValue("alice");
   await expect(page.locator("#account-login-submit")).toBeEnabled();
   await page.unroute("**/api/login/password");await page.locator("#login-password").fill(initialPassword);
   await page.locator("#account-login-submit").click();await connected(page);
@@ -70,35 +71,35 @@ test("first password change, cookie restore and explicit logout keep credentials
   });
   for(const secret of [initialPassword,changedPassword,result.accessToken,result.csrfToken])expect(saved).not.toContain(secret);
   const cookie=(await page.context().cookies()).find(c=>c.name==="stream_user_login");expect(cookie.httpOnly).toBe(true);expect(cookie.path).toBe("/api/login");
-  await page.locator("#logout-account").click();await expect(page.locator("#login-tenant")).toBeVisible();await expect(page.locator("#log")).toHaveCount(0);
+  await accountAction(page,"#logout-account");await expect(page.locator("#login-name")).toBeVisible();await expect(page.locator("#log")).toHaveCount(0);
   expect((await page.context().cookies()).some(c=>c.name==="stream_user_login")).toBe(false);
-  await page.reload();await expect(page.locator("#login-tenant")).toBeVisible();await login(page,tenant,"alice",changedPassword);await connected(page);await expect(page.locator("#log")).toContainText("saved local account conversation");
+  await page.reload();await expect(page.locator("#login-name")).toBeVisible();await login(page,tenant,"alice",changedPassword);await connected(page);await expect(page.locator("#log")).toContainText("saved local account conversation");
 });
 
 test("account security changes a voluntary password, revokes old access and restores history",async({page})=>{
   const tenant="browser-self-password";await provision(tenant);await page.goto(origin);
   const issued=page.waitForResponse(r=>r.url().endsWith("/api/login/password"));await login(page,tenant);const old=await(await issued).json();await connected(page);await chat(page,"history survives voluntary password change");
-  await page.locator("#account-security").click();const dialog=page.getByRole("dialog",{name:"账号安全"});
+  await accountAction(page,"#account-security");const dialog=page.getByRole("dialog",{name:"账号安全"});
   await dialog.getByLabel("当前密码",{exact:true}).fill(initialPassword);await dialog.getByLabel("新密码",{exact:true}).fill(changedPassword);await dialog.getByLabel("确认新密码").fill(changedPassword);
   const change=page.waitForResponse(r=>r.url().endsWith("/api/login/password/change"));await dialog.getByRole("button",{name:"更新密码",exact:true}).click();expect((await change).status()).toBe(200);
   await expect(dialog).toHaveCount(0);await connected(page);await expect(page.locator("#log")).toContainText("history survives voluntary password change");await chat(page,"new credential connection works");
   const rejected=await fetch(origin+"/api/identity",{headers:{Authorization:"Bearer "+old.accessToken}});expect(rejected.status).toBe(401);
-  await page.locator("#logout-account").click();await login(page,tenant,"alice",initialPassword);await expect(page.locator("#account-login").getByRole("alert")).toBeVisible();await login(page,tenant,"alice",changedPassword);await connected(page);
+  await accountAction(page,"#logout-account");await login(page,tenant,"alice",initialPassword);await expect(page.locator("#account-login").getByRole("alert")).toBeVisible();await login(page,tenant,"alice",changedPassword);await connected(page);
 });
 
 test("account security rejects another account cookie and clears passwords after a failed attempt",async({page,context})=>{
   const tenant="browser-self-password-guard";await provision(tenant);await createAccount(tenant,"bob");await page.goto(origin);await login(page,tenant);await connected(page);
-  await page.locator("#account-security").click();let dialog=page.getByRole("dialog",{name:"账号安全"});
+  await accountAction(page,"#account-security");let dialog=page.getByRole("dialog",{name:"账号安全"});
   await dialog.getByLabel("当前密码",{exact:true}).fill("wrong password");await dialog.getByLabel("新密码",{exact:true}).fill(changedPassword);await dialog.getByLabel("确认新密码").fill(changedPassword);await dialog.getByRole("button",{name:"更新密码",exact:true}).click();await expect(dialog.getByRole("alert")).toBeVisible();
   for(const name of ["当前密码","新密码","确认新密码"])await expect(dialog.getByLabel(name,{exact:true})).toHaveValue("");await dialog.getByRole("button",{name:"关闭",exact:true}).click();
   const bob=await context.newPage();await bob.addInitScript(()=>sessionStorage.setItem("stream-agent-login-manual","1"));await bob.goto(origin);await login(bob,tenant,"bob");await connected(bob);
-  await page.locator("#account-security").click();dialog=page.getByRole("dialog",{name:"账号安全"});await expect(dialog.getByRole("alert")).toContainText("其他账户");await expect(dialog.getByLabel("当前密码",{exact:true})).toHaveCount(0);
+  await accountAction(page,"#account-security");dialog=page.getByRole("dialog",{name:"账号安全"});await expect(dialog.getByRole("alert")).toContainText("其他账户");await expect(dialog.getByLabel("当前密码",{exact:true})).toHaveCount(0);
 });
 
 test("password change rejects a cookie switch after the session check was read",async({page,context})=>{
   const tenant="browser-password-cookie-race";await provision(tenant);await createAccount(tenant,"bob");await page.goto(origin);
   const initial=page.waitForResponse(r=>r.url().endsWith("/api/login/password"));await login(page,tenant);const alice=await(await initial).json();await connected(page);
-  await page.locator("#account-security").click();const dialog=page.getByRole("dialog",{name:"账号安全"});
+  await accountAction(page,"#account-security");const dialog=page.getByRole("dialog",{name:"账号安全"});
   await dialog.getByLabel("当前密码",{exact:true}).fill(initialPassword);await dialog.getByLabel("新密码",{exact:true}).fill(changedPassword);await dialog.getByLabel("确认新密码").fill(changedPassword);
   let notify,release;const checked=new Promise(resolve=>notify=resolve),resume=new Promise(resolve=>release=resolve);let intercepted=false;
   await page.route("**/api/login/session",async route=>{if(intercepted)return route.continue();intercepted=true;const response=await route.fetch();notify();await resume;await route.fulfill({response});});
@@ -117,7 +118,7 @@ test("account security revokes another browser login while the current login kee
   const second=await browser.newContext();
   try {
     const other=await second.newPage();await other.goto(origin);const issued=other.waitForResponse(r=>r.url().endsWith("/api/login/password"));await login(other,tenant);const old=await(await issued).json();await connected(other);
-    await page.locator("#account-security").click();const dialog=page.getByRole("dialog",{name:"账号安全"}),sessions=dialog.getByRole("region",{name:"登录会话"});
+    await accountAction(page,"#account-security");const dialog=page.getByRole("dialog",{name:"账号安全"}),sessions=dialog.getByRole("region",{name:"登录会话"});
     await expect(sessions.locator("li")).toHaveCount(2);await expect(sessions.getByText(/当前登录/).last()).toBeVisible();
     const revoke=page.waitForResponse(r=>r.url().endsWith("/revoke"));await sessions.getByRole("button",{name:"撤销此登录"}).click();expect((await revoke).status()).toBe(204);await expect(sessions.locator("li")).toHaveCount(1);
     expect((await fetch(origin+"/api/identity",{headers:{Authorization:"Bearer "+old.accessToken}})).status).toBe(401);
@@ -130,7 +131,7 @@ test("account security can revoke all other logins with confirmation while prese
   const contexts=[];const tokens=[];
   try {
     for(let i=0;i<2;i++){const context=await browser.newContext();contexts.push(context);const other=await context.newPage();await other.goto(origin);const issued=other.waitForResponse(r=>r.url().endsWith("/api/login/password"));await login(other,tenant);tokens.push((await(await issued).json()).accessToken);await connected(other);}
-    await page.locator("#account-security").click();const dialog=page.getByRole("dialog",{name:"账号安全"}),sessions=dialog.getByRole("region",{name:"登录会话"});await expect(sessions.locator("li")).toHaveCount(3);
+    await accountAction(page,"#account-security");const dialog=page.getByRole("dialog",{name:"账号安全"}),sessions=dialog.getByRole("region",{name:"登录会话"});await expect(sessions.locator("li")).toHaveCount(3);
     page.once("dialog",dialog=>dialog.dismiss());await sessions.getByRole("button",{name:"撤销其他所有登录",exact:true}).click();await expect(sessions.locator("li")).toHaveCount(3);
     page.once("dialog",dialog=>dialog.accept());const revoked=page.waitForResponse(r=>r.url().endsWith("/api/login/sessions/revoke-others"));await sessions.getByRole("button",{name:"撤销其他所有登录",exact:true}).click();expect((await(await revoked).json()).revoked).toBe(2);await expect(sessions.locator("li")).toHaveCount(1);
     for(const token of tokens)expect((await fetch(origin+"/api/identity",{headers:{Authorization:"Bearer "+token}})).status).toBe(401);
@@ -149,7 +150,7 @@ for(const scope of ["member","organization"])test(`reenabling ${scope} requires 
   const tenant=`browser-lifecycle-${scope}`,account=await provision(tenant);await page.goto(origin);const issued=page.waitForResponse(r=>r.url().endsWith("/api/login/password"));await login(page,tenant);const old=await(await issued).json();await connected(page);await chat(page,"history before lifecycle disable");
   const path=scope==="member"?`/tenants/${tenant}/members/${account.userId}`:`/tenants/${tenant}/organization`,record=await admin(path);const disabled=await admin(path,"PUT",{...record,enabled:false});await admin(path,"PUT",{...disabled,enabled:true});
   expect((await fetch(origin+"/api/identity",{headers:{Authorization:"Bearer "+old.accessToken}})).status).toBe(401);
-  await page.reload();await expect(page.locator("#login-tenant")).toBeVisible();await login(page,tenant);await connected(page);await expect(page.locator("#log")).toContainText("history before lifecycle disable");await chat(page,"fresh login after lifecycle enable");
+  await page.reload();await expect(page.locator("#login-name")).toBeVisible();await login(page,tenant);await connected(page);await expect(page.locator("#log")).toContainText("history before lifecycle disable");await chat(page,"fresh login after lifecycle enable");
 });
 
 test("account login limit preserves existing browsers and a revoked login frees a slot",async({page,browser})=>{
@@ -157,12 +158,12 @@ test("account login limit preserves existing browsers and a revoked login frees 
   try {
     for(let i=0;i<2;i++){const context=await browser.newContext();contexts.push(context);const other=await context.newPage();await other.goto(origin);await login(other,tenant);await connected(other);}
     const blockedContext=await browser.newContext();contexts.push(blockedContext);const blocked=await blockedContext.newPage();await blocked.goto(origin);await login(blocked,tenant);await expect(blocked.locator("#account-login").getByRole("alert")).toHaveText("此账户的有效登录已达上限，请在已登录设备的账号安全中撤销其他登录，或联系管理员。");
-    await expect(blocked.locator("#login-password")).toHaveValue("");await page.locator("#account-security").click();const dialog=page.getByRole("dialog",{name:"账号安全"});await expect(dialog.locator("[data-login-session]")).toHaveCount(3);await dialog.getByRole("button",{name:"撤销此登录"}).first().click();await expect(dialog.locator("[data-login-session]")).toHaveCount(2);await login(blocked,tenant);await connected(blocked);await dialog.getByRole("button",{name:"关闭",exact:true}).click();await chat(page,"original browser survives account login capacity");
+    await expect(blocked.locator("#login-password")).toHaveValue("");await accountAction(page,"#account-security");const dialog=page.getByRole("dialog",{name:"账号安全"});await expect(dialog.locator("[data-login-session]")).toHaveCount(3);await dialog.getByRole("button",{name:"撤销此登录"}).first().click();await expect(dialog.locator("[data-login-session]")).toHaveCount(2);await login(blocked,tenant);await connected(blocked);await dialog.getByRole("button",{name:"关闭",exact:true}).click();await chat(page,"original browser survives account login capacity");
   }finally{await Promise.all(contexts.map(context=>context.close()));}
 });
 
 test("platform invitation enrolls a password once without switching another logged-in account",async({page,context,browser})=>{
-  const tenant="browser-platform-invitation";await provision(tenant);await page.goto(origin+"/admin/");await page.locator("#admin-login-key").fill(adminKey);await page.locator("#admin-login-submit").click();await page.locator("#admin-nav-accounts").click();await page.getByRole("button",{name:new RegExp(tenant)}).click();
+  const tenant="browser-platform-invitation";await provision(tenant);await page.goto(origin+"/admin/");await page.locator("#admin-login-key").fill(adminKey);await page.locator("#admin-login-submit").click();await adminSettings(page,"#admin-nav-accounts");await selectAdminTenant(page,tenant);
   const creator=page.getByRole("region",{name:"邀请开户"});await creator.getByRole("button",{name:"邀请新账号",exact:true}).click();await creator.locator("[name=inviteLoginName]").fill("invited");await creator.locator("[name=inviteDisplayName]").fill("Invited user");await creator.getByRole("checkbox",{name:"邀请角色 member",exact:true}).check();await creator.getByRole("button",{name:"生成一次性邀请",exact:true}).click();const link=await creator.locator("[name=invitationLink]").inputValue();
   await page.goto(origin);await login(page,tenant);await connected(page);await chat(page,"alice history before accepting another invite");
   const invited=await context.newPage();await invited.goto(link);await expect(invited.locator("#invite-target")).toContainText("invited");expect(invited.url()).toBe(origin+"/invite.html");await invited.locator("#invite-password").fill(changedPassword);await invited.locator("#invite-confirm").fill(changedPassword);await invited.getByRole("button",{name:"接受邀请并设置密码",exact:true}).click();await expect(invited.locator("#invite-success")).toBeVisible();
@@ -183,9 +184,9 @@ test("logout transport failure stays locked until server revocation retry succee
   const tenant="browser-logout";await provision(tenant);await page.goto(origin);
   const issued=page.waitForResponse(r=>r.url().endsWith("/api/login/password"));await login(page,tenant);const {accessToken}=await(await issued).json();await connected(page);
   let fail=true;await page.route("**/api/login/logout",route=>fail?route.abort("failed"):route.continue());
-  await page.locator("#logout-account").click();await expect(page.locator("#retry-server-logout")).toBeVisible();await expect(page.locator("#log")).toHaveCount(0);
+  await accountAction(page,"#logout-account");await expect(page.locator("#retry-server-logout")).toBeVisible();await expect(page.locator("#log")).toHaveCount(0);
   expect((await fetch(origin+"/api/identity",{headers:{Authorization:"Bearer "+accessToken}})).status).toBe(200);
-  fail=false;await page.locator("#retry-server-logout").click();await expect(page.locator("#login-tenant")).toBeVisible();
+  fail=false;await page.locator("#retry-server-logout").click();await expect(page.locator("#login-name")).toBeVisible();
   expect((await fetch(origin+"/api/identity",{headers:{Authorization:"Bearer "+accessToken}})).status).toBe(401);
 });
 
@@ -194,7 +195,7 @@ test("same-origin cookie changes never renew or restore another accounts history
   const bob=await context.newPage();await bob.addInitScript(()=>sessionStorage.setItem("stream-agent-login-manual","1"));await bob.goto(origin);await login(bob,tenant,"bob");await connected(bob);await chat(bob,"private bob conversation");
   await page.reload();await expect(page.getByRole("alert")).toContainText("其他账户");await expect(page.locator("#log")).toHaveCount(0);
   await login(page,tenant);await connected(page);await expect(page.locator("#log")).toContainText("private alice conversation");await expect(page.locator("#log")).not.toContainText("private bob conversation");
-  await bob.locator("#logout-account").click();await expect(bob.locator("#login-tenant")).toBeVisible();await chat(page,"alice remains active after bob logout");
+  await accountAction(bob,"#logout-account");await expect(bob.locator("#login-name")).toBeVisible();await chat(page,"alice remains active after bob logout");
   await bob.close();
 });
 
@@ -217,7 +218,7 @@ async function delegateFixture(tenant,grant=true){
   if(grant)await admin(root+`/administrators/${account.userId}`,'PUT',{userId:account.userId,revision:0,enabled:true,capabilities:['members','roles','audit'],permissions:['runs:read','runs:execute','runs:cancel'],allowedAgents:['default'],updatedAt:0});
   return {account,ordinary,root};
 }
-async function openTenantManagement(page){await page.locator('#open-tenant-admin').click();const dialog=page.getByRole('dialog',{name:'租户管理',exact:true});await expect(dialog).toBeVisible();return dialog;}
+async function openTenantManagement(page){await accountAction(page,"#open-tenant-admin");const dialog=page.getByRole('dialog',{name:'租户管理',exact:true});await expect(dialog).toBeVisible();return dialog;}
 
 test('delegated audit pages recover from 503 and disappear after grant revocation',async({page})=>{
   const tenant='browser-audit-pages',{account,root}=await delegateFixture(tenant);
@@ -249,7 +250,7 @@ test('delegated audit pages recover from 503 and disappear after grant revocatio
 
 test('platform delegation and password identity manage bounded roles and members without an administrator cookie',async({page})=>{
   const tenant='browser-tenant-delegation',{account,ordinary,root}=await delegateFixture(tenant,false);
-  await page.goto(origin+'/admin/');await page.locator('#admin-login-key').fill(adminKey);await page.locator('#admin-login-submit').click();await page.locator('#admin-nav-organization').click();await page.getByRole('button',{name:new RegExp(tenant)}).click();
+  await page.goto(origin+'/admin/');await page.locator('#admin-login-key').fill(adminKey);await page.locator('#admin-login-submit').click();await adminSettings(page,"#admin-nav-organization");await selectAdminTenant(page,tenant);
   await page.locator('input[name=administratorUser]').fill(account.userId);await page.getByRole('button',{name:'读取管理员委派',exact:true}).click();
   await page.getByRole('checkbox',{name:'启用管理员委派',exact:true}).check();await page.getByRole('checkbox',{name:'维护普通成员',exact:true}).check();await page.getByRole('checkbox',{name:'维护普通角色',exact:true}).check();await page.getByRole('checkbox',{name:'查看组织管理审计',exact:true}).check();
   await page.getByRole('checkbox',{name:'委派权限 runs:read',exact:true}).check();await page.getByRole('checkbox',{name:'委派权限 runs:execute',exact:true}).check();await page.getByRole('checkbox',{name:'委派权限 runs:cancel',exact:true}).check();await page.getByRole('checkbox',{name:'委派 Agent default',exact:true}).check();await page.locator('#admin-delegation-save').click();await expect(page.getByText('管理员委派已保存。',{exact:true})).toBeVisible();
@@ -276,7 +277,7 @@ test('delegated member conflicts preserve drafts and revoked authority clears ma
 test('ordinary users cannot open management and mobile management remains within its viewport',async({page})=>{
   const tenant='browser-delegate-mobile',{account,ordinary}=await delegateFixture(tenant);await page.setViewportSize({width:390,height:844});await page.goto(origin);await login(page,tenant,'bob');await connected(page);
   await page.getByRole('button',{name:'打开导航',exact:true}).click();const denied=await openTenantManagement(page);await expect(denied.getByRole('alert')).toContainText('当前登录未获租户管理授权');await denied.getByRole('button',{name:'关闭租户管理',exact:true}).click();
-  await page.locator('#logout-account').click();await expect(page.locator('#login-tenant')).toBeVisible();await login(page,tenant);await connected(page);await page.getByRole('button',{name:'打开导航',exact:true}).click();const dialog=await openTenantManagement(page);await expect(dialog.getByRole('heading',{name:'组织成员',exact:true})).toBeVisible();await dialog.getByRole('button',{name:new RegExp(ordinary.userId)}).click();
+  await accountAction(page,"#logout-account");await expect(page.locator('#login-name')).toBeVisible();await login(page,tenant);await connected(page);await page.getByRole('button',{name:'打开导航',exact:true}).click();const dialog=await openTenantManagement(page);await expect(dialog.getByRole('heading',{name:'组织成员',exact:true})).toBeVisible();await dialog.getByRole('button',{name:new RegExp(ordinary.userId)}).click();
   expect(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth+1)).toBe(true);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await dialog.getByRole('button',{name:'关闭租户管理',exact:true}).click();
 });
@@ -289,7 +290,7 @@ async function temporaryPassword(dialog,value){await dialog.locator('input[name=
 
 test('delegated account creation and reset force password change and preserve an unsaved profile',async({page,browser})=>{
   const tenant='browser-delegated-accounts',{account,root}=await delegateFixture(tenant);const password='delegated browser temporary password 123',replacement='delegated browser replacement password 456';
-  await page.goto(origin+'/admin/');await page.locator('#admin-login-key').fill(adminKey);await page.locator('#admin-login-submit').click();await page.locator('#admin-nav-organization').click();await page.getByRole('button',{name:new RegExp(tenant)}).click();await page.locator('input[name=administratorUser]').fill(account.userId);await page.getByRole('button',{name:'读取管理员委派',exact:true}).click();
+  await page.goto(origin+'/admin/');await page.locator('#admin-login-key').fill(adminKey);await page.locator('#admin-login-submit').click();await adminSettings(page,"#admin-nav-organization");await selectAdminTenant(page,tenant);await page.locator('input[name=administratorUser]').fill(account.userId);await page.getByRole('button',{name:'读取管理员委派',exact:true}).click();
   await expect(page.getByRole('checkbox',{name:'维护普通登录账号',exact:true})).not.toBeChecked();await expect(page.getByRole('checkbox',{name:'重置普通账号的已有密码',exact:true})).not.toBeChecked();await page.getByRole('checkbox',{name:'维护普通登录账号',exact:true}).check();await page.getByRole('checkbox',{name:'重置普通账号的已有密码',exact:true}).check();await page.locator('#admin-delegation-save').click();await expect(page.getByText('管理员委派已保存。',{exact:true})).toBeVisible();
   await page.goto(origin);await login(page,tenant);await connected(page);const dialog=await accountTab(page);await dialog.getByRole('button',{name:'新建账号',exact:true}).click();await dialog.locator('input[name=tenantAccountLogin]').fill('charlie');await dialog.locator('input[name=tenantAccountDisplayName]').fill('Charlie');await dialog.getByRole('checkbox',{name:'账号初始角色 member',exact:true}).check();await temporaryPassword(dialog,password);
   const created=page.waitForResponse(r=>r.url().endsWith('/api/tenant-admin/accounts')&&r.request().method()==='POST');await dialog.locator('#tenant-account-create').click();const response=await created;expect(response.status()).toBe(201);const ordinary=await response.json();expect(ordinary.passwordChangeRequired).toBe(true);await expect(dialog.getByRole('heading',{name:'账号：charlie',exact:true})).toBeVisible();await expect(dialog.locator('input[name=tenantAccountPassword]')).toHaveValue('');
@@ -321,7 +322,7 @@ test('knowledge delegation exposes only bounded libraries and supports document 
   const tenant='browser-shared-delegation',{account,ordinary,root}=await delegateFixture(tenant);
   const original=await admin('/agents/default'),outside=tenant+'-outside';await admin('/agents','POST',{...original,id:outside,revision:0,name:'Outside scope'});
   await admin(root+'/knowledge/wide','PUT',{id:'wide',revision:0,name:'Hidden wide library',enabled:true,readUsers:[ordinary.userId],readRoles:[],allowedAgents:['default',outside],updatedAt:0});
-  await page.goto(origin+'/admin/');await page.locator('#admin-login-key').fill(adminKey);await page.locator('#admin-login-submit').click();await page.locator('#admin-nav-organization').click();await page.getByRole('button',{name:new RegExp(tenant)}).click();await page.locator('input[name=administratorUser]').fill(account.userId);await page.getByRole('button',{name:'读取管理员委派',exact:true}).click();
+  await page.goto(origin+'/admin/');await page.locator('#admin-login-key').fill(adminKey);await page.locator('#admin-login-submit').click();await adminSettings(page,"#admin-nav-organization");await selectAdminTenant(page,tenant);await page.locator('input[name=administratorUser]').fill(account.userId);await page.getByRole('button',{name:'读取管理员委派',exact:true}).click();
   const capability=page.getByRole('checkbox',{name:'维护范围内共享知识库',exact:true});await expect(capability).not.toBeChecked();await capability.check();await page.locator('#admin-delegation-save').click();await expect(page.getByText('管理员委派已保存。',{exact:true})).toBeVisible();
   await page.goto(origin);await login(page,tenant);await connected(page);const dialog=await openTenantManagement(page);await dialog.getByRole('button',{name:'知识库',exact:true}).click();const panel=dialog.getByRole('region',{name:'共享知识库'});
   await expect(panel.getByRole('option',{name:/Hidden wide library/})).toHaveCount(0);await expect(panel.getByRole('checkbox',{name:`知识库 Agent ${outside}`,exact:true})).toHaveCount(0);

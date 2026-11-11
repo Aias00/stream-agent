@@ -1,3 +1,4 @@
+import {selectAgent} from "./browser-controls.js";
 import { test, expect } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { mkdtempSync, openSync, closeSync, existsSync } from "node:fs";
@@ -126,7 +127,7 @@ async function startServer(auth) {
       revision: 0,
       updatedAt: 0,
       systemPrompt: "PRIVATE_ALPHA_INSTRUCTION: answer ALPHA_REPLY.",
-      allowedTools: [],
+      tools: [],
     },
   });
   await server.admin("/agents", {
@@ -138,9 +139,13 @@ async function startServer(auth) {
       revision: 0,
       updatedAt: 0,
       systemPrompt: "PRIVATE_BETA_INSTRUCTION: answer BETA_REPLY.",
-      allowedTools: [],
+      tools: [],
     },
   });
+  if(auth) {
+    const routing=await server.admin("/chat-routing");
+    await server.admin("/chat-routing",{method:"PUT",body:{...routing,policy:{...routing.policy,defaultTarget:{id:"alpha",version:"current"}}}});
+  }
   return server;
 }
 async function updateAgent(server, id, changes) {
@@ -203,7 +208,7 @@ async function complete(page, reply) {
 }
 async function newConversation(page, agent) {
   const previous = (await stored(page)).credentials.session_id;
-  await page.locator("#new-conversation-agent").selectOption(agent);
+  await selectAgent(page,agent);
   await page.locator("#new-conversation").click();
   await expect
     .poll(async () => (await stored(page)).credentials.session_id)
@@ -269,6 +274,7 @@ test("the real admin page logs in and edits an independently stored agent", asyn
   await page.goto(anonymous.origin + "/admin/");
   await page.locator("#admin-login-key").fill(adminKey);
   await page.locator("#admin-login-submit").click();
+  await page.getByRole("button",{name:"角色设定",exact:true}).click();
   await expect(page.locator("#admin-agent-save")).toBeVisible();
   await page.locator("[data-admin-agent-id=beta]").click();
   await expect(page.locator("input[name=name]")).toHaveValue("Beta 支持助手");
@@ -308,7 +314,7 @@ test("new conversation selection binds agents while history and refresh preserve
   await expect(page.locator("#status")).toContainText("已连接");
   await expect(page.locator("#log")).toContainText("ALPHA_REPLY");
   await expect(page.locator("#log")).not.toContainText("BETA_REPLY");
-  await page.locator("#new-conversation-agent").selectOption("beta");
+  await selectAgent(page,"beta");
   expect((await stored(page)).credentials.agent_id).toBe("alpha");
   await page.reload();
   await expect(page.locator("#status")).toContainText("已连接");
@@ -414,7 +420,7 @@ test("an authenticated user whose default agent is forbidden starts with an allo
       agent_id: "beta",
     }),
   });
-  expect(denied.status).toBe(401);
+  expect(denied.status).toBe(403);
 });
 
 test("admin permissions never grant scopes absent from a user JWT and login refresh retries the same command", async ({

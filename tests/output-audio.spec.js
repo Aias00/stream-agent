@@ -42,7 +42,7 @@ test('duplicate PCM frames save once and unplayed audio survives refresh',async 
   await page.reload();await expect(page.locator('#status')).toContainText('已连接');
   const restored = await state(page);expect(restored.audio_pending).toEqual(before.audio_pending);
   await killApp();await startApp();await expect(page.locator('#status')).toContainText('已连接',{timeout:15000});expect((await state(page)).audio_pending).toEqual(before.audio_pending);
-  await page.getByRole('button',{name:'启用语音播放'}).click();
+  await page.locator('details.voice-options > summary').click();await page.getByRole('button',{name:'启用语音播放'}).click();
   await expect.poll(async () => (await state(page)).audio_pending.length,{timeout:10000}).toBe(0);
   const played = await state(page);expect(Object.values(played.played).some(seq => seq > 0)).toBe(true);
   await expect.poll(async () => {

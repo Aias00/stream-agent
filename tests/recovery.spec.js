@@ -5,8 +5,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
 import net from 'node:net';
+import http from 'node:http';
 
-let processHandle, origin, directory, port;
+let processHandle, origin, directory, port, upstream, releaseCrash=false, crashRequests=0;
 const java = process.env.JAVA_HOME ? join(process.env.JAVA_HOME,'bin/java') : existsSync('/opt/homebrew/opt/openjdk@21/bin/java') ? '/opt/homebrew/opt/openjdk@21/bin/java' : 'java';
 async function stop() {
   if (processHandle && processHandle.exitCode === null) { const exited = once(processHandle,'exit'); processHandle.kill('SIGKILL'); await exited; }
@@ -14,16 +15,24 @@ async function stop() {
 }
 async function start() {
   const fd = openSync(join(directory,`server-${Date.now()}.log`),'a');
-  processHandle = spawn(java,['-jar',(process.env.AGENT_TEST_JAR || 'target/stream-agent-0.1.0-SNAPSHOT.jar'),`--server.port=${port}`,'--agent.grpc.port=0','--agent.models.mode=fake','--agent.kafka.enabled=false','--agent.worker.lease-ms=1000','--agent.worker.renew-ms=200',`--spring.datasource.url=jdbc:h2:file:${join(directory,'database')};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`],{stdio:['ignore',fd,fd]});
+  processHandle = spawn(java,['-jar',(process.env.AGENT_TEST_JAR || 'target/stream-agent-0.1.0-SNAPSHOT.jar'),`--server.port=${port}`,'--agent.grpc.port=0','--agent.models.mode=compatible',`--agent.models.base-url=http://127.0.0.1:${upstream.address().port}/v1`,'--agent.models.chat-model=recovery-fixture','--agent.models.tts-enabled=false','--agent.kafka.enabled=false','--agent.worker.lease-ms=1000','--agent.worker.renew-ms=200',`--spring.datasource.url=jdbc:h2:file:${join(directory,'database')};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`],{stdio:['ignore',fd,fd]});
   closeSync(fd);
   await expect.poll(async () => { try { return (await fetch(origin+'/api/config')).status; } catch (_) { return 0; } },{timeout:25000}).toBe(200);
 }
 test.beforeAll(async () => {
+  upstream=http.createServer((request,response)=>{
+    let body='';request.on('data',chunk=>body+=chunk);request.on('end',()=>{
+      const input=JSON.parse(body),text=input.messages.filter(message=>message.role==='user').at(-1).content;
+      if(text==='ACK丢失然后强杀'){crashRequests++;if(!releaseCrash)return;}
+      response.writeHead(200,{'Content-Type':'text/event-stream'});
+      response.end('data: '+JSON.stringify({choices:[{delta:{content:'已收到：'+text},finish_reason:null}]})+'\n\ndata: [DONE]\n\n');
+    });
+  });await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));
   directory = mkdtempSync(join(tmpdir(),'stream-agent-browser-'));
   const socket = net.createServer(); await new Promise(resolve => socket.listen(0,'127.0.0.1',resolve)); port = socket.address().port; await new Promise(resolve => socket.close(resolve));
   origin = `http://127.0.0.1:${port}`; await start();
 });
-test.afterAll(stop);
+test.afterAll(async()=>{await stop();upstream?.closeAllConnections();await new Promise(resolve=>upstream.close(resolve));});
 
 test('IndexedDB outbox, lost ACK, browser reload and server hard restart',async ({page,context}) => {
   let dropAck = false;
@@ -45,9 +54,11 @@ test('IndexedDB outbox, lost ACK, browser reload and server hard restart',async 
   dropAck = true;
   await page.locator('#text').fill('ACK丢失然后强杀');await page.locator('#send').click();
   await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','RUNNING');await expect(page.locator('#pending')).toContainText('本地未确认命令 1');
+  await expect.poll(()=>crashRequests).toBe(1);
   await stop();await start();
   await expect(page.locator('#pending')).toContainText('本地未确认命令 0',{timeout:15000});
   await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','RECOVERY_REQUIRED');expect(await page.locator('[data-run-id]').count()).toBe(2);
+  expect(crashRequests).toBe(1);releaseCrash=true;
   await page.getByRole('button',{name:'重新执行（新任务）'}).click();
   await expect(page.locator('[data-run-id]').last()).toHaveAttribute('data-run-status','COMPLETED');expect(await page.locator('[data-run-id]').count()).toBe(3);
   await stop();await expect(page.locator('#status')).toContainText('中断');
