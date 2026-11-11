@@ -63,4 +63,16 @@ class LocalLoginOriginsTest {
         assertThrows(UserLogins.Rejected.class,()->controller.password(request("http://127.0.0.1:18080/api/login/password","http://evil.example","127.0.0.1"),credentials));
         assertFalse(controller.password(request("http://127.0.0.1:18081/api/login/password","http://127.0.0.1:18081","127.0.0.1"),credentials).block().getHeaders().getFirst("Set-Cookie").contains("Secure"));
     }
+    @Test void oidcRequiresTheConfiguredPublicOriginIncludingForHttpDevelopment() {
+        var logins=mock(UserLogins.class);var tasks=mock(DatabaseTasks.class);var oidc=mock(OidcLogin.class);
+        when(logins.enabled()).thenReturn(true);when(logins.settings()).thenReturn(new UserLoginSettings(true,false,"http://localhost:18888",900000,28800000,4,12,120));
+        when(tasks.call(any())).thenAnswer(invocation->Mono.fromCallable((Callable<?>)invocation.getArgument(0)));
+        when(oidc.start(eq("team"),isNull(),anyString())).thenReturn(new OidcLogin.Started("https://idp.example/authorize","flow-cookie"));
+        var controller=new UserLoginController(logins,tasks);ReflectionTestUtils.setField(controller,"localOrigins",new LocalLoginOrigins(""));ReflectionTestUtils.setField(controller,"oidc",oidc);
+        var body=new UserLoginController.SsoStart("team",null);
+        assertEquals("https://idp.example/authorize",controller.oidcStart(request("http://localhost:18888/api/login/oidc/start","http://localhost:18888","127.0.0.1"),body).block().getBody().get("authorizationUrl"));
+        var rejected=assertThrows(UserLogins.Rejected.class,()->controller.oidcStart(request("http://localhost:18889/api/login/oidc/start","http://localhost:18889","127.0.0.1"),body).block());
+        assertEquals(403,rejected.status);verify(oidc,times(1)).start(eq("team"),isNull(),anyString());
+    }
+
 }

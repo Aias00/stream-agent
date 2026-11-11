@@ -48,7 +48,7 @@ public class UserLoginController {
     public record SsoStart(String tenant,String accountKey){}
     @PostMapping("/oidc/start") public Mono<ResponseEntity<Map<String,String>>> oidcStart(ServerHttpRequest request,@RequestBody SsoStart body) {
         origin(request);return tasks.call(()->{
-            if(localOrigins.allows(request))throw new UserLogins.Rejected(403,"oidc_requires_public_origin");
+            if(!logins.settings().publicOrigin().equals(single(request,HttpHeaders.ORIGIN)))throw new UserLogins.Rejected(403,"oidc_requires_public_origin");
             var started=oidc.start(body.tenant(),body.accountKey(),address(request));
             return ResponseEntity.ok().header(HttpHeaders.SET_COOKIE,flowCookie(started.cookie(),OidcLogin.FLOW_TTL_MS).toString()).body(Map.of("authorizationUrl",started.authorizationUrl()));
         });
