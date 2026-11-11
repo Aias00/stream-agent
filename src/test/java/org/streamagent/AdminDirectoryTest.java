@@ -19,6 +19,16 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 class AdminDirectoryTest {
+    @ParameterizedTest @MethodSource("databases") void interactiveSpacesExcludeServicePoliciesWithoutChangingAllTenantManagement(String backend){
+        try(var f=new DurableStoreTest.Fixture(backend)){
+            var human=f.store.create("human");var service=f.store.create("service");
+            f.db.update("UPDATE agent_session SET tenant_id='personal',user_id='alice',execution_kind='CHAT' WHERE session_id=?",human.session_id());
+            f.db.update("UPDATE agent_session SET tenant_id='api:business',user_id='app',execution_kind='API' WHERE session_id=?",service.session_id());
+            var directory=directory(f);
+            assertEquals(List.of("personal"),items(directory.tenants(50,0,true)).stream().map(row->row.get("tenantId")).toList());
+            assertEquals(Set.of("personal","api:business"),new HashSet<>(items(directory.tenants(50,0)).stream().map(row->row.get("tenantId")).toList()));
+        }
+    }
     @ParameterizedTest @MethodSource("databases") void cursorCanTraverseMoreThanTenThousandAuditRecords(String backend) {
         try(var f=new DurableStoreTest.Fixture(backend)) {
             var rows=new ArrayList<Object[]>();

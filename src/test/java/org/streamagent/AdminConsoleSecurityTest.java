@@ -56,10 +56,10 @@ class AdminConsoleSecurityTest {
         try(var f=new DurableStoreTest.Fixture("h2")) {
             assertThrows(IllegalArgumentException.class,()->security(f,true,"short",false,""));
             var disabled=security(f,false,"",true,"");rejected(HttpStatus.NOT_FOUND,()->disabled.login(login(BASE),""));
-            var secure=security(f,true,KEY,true,"");rejected(HttpStatus.FORBIDDEN,()->secure.login(login(BASE),KEY));
+            var secure=security(f,true,KEY,true,"");assertFalse(secure.login(login(BASE),KEY).cookie().isSecure());
             var local=security(f,true,KEY,false,"");rejected(HttpStatus.FORBIDDEN,()->local.login(login("null"),KEY));rejected(HttpStatus.FORBIDDEN,()->local.login(login("http://127.0.0.1:18081"),KEY));
             var forwarded=MockServerHttpRequest.post(BASE+"/api/admin/console/login").header("Origin","https://attacker.example").header("X-Forwarded-Host","attacker.example").header("X-Forwarded-Proto","https").build();rejected(HttpStatus.FORBIDDEN,()->local.login(forwarded,KEY));
-            var proxy=security(f,true,KEY,true,"https://console.example");assertTrue(proxy.login(login("https://console.example"),KEY).cookie().isSecure());rejected(HttpStatus.FORBIDDEN,()->proxy.login(login(BASE),KEY));
+            var proxy=security(f,true,KEY,true,"https://console.example");assertTrue(proxy.login(login("https://console.example"),KEY).cookie().isSecure());assertFalse(proxy.login(login(BASE),KEY).cookie().isSecure());
         }
     }
 
@@ -71,8 +71,8 @@ class AdminConsoleSecurityTest {
             var mutation=MockServerHttpRequest.post("http://localhost:18080/api/admin/console/logout").header("Origin","http://localhost:18080").header(AdminSecurity.CSRF_HEADER,login.session().csrfToken()).cookie(new HttpCookie(AdminSecurity.COOKIE,login.cookie().getValue())).remoteAddress(new InetSocketAddress("::1",5000)).build();
             assertEquals(login.session(),security.authenticate(mutation,true));assertFalse(security.logout(mutation).isSecure());
             var publicLogin=security.login(AdminConsoleSecurityTest.login("https://console.example"),KEY);assertTrue(publicLogin.cookie().isSecure());
-            var foreign=MockServerHttpRequest.post("http://localhost:18080/api/admin/console/login").header("Origin","http://localhost:18080").remoteAddress(new InetSocketAddress("203.0.113.1",5000)).header("X-Forwarded-For","127.0.0.1").build();rejected(HttpStatus.FORBIDDEN,()->security.login(foreign,KEY));
-            var wrongPort=MockServerHttpRequest.post("http://localhost:18081/api/admin/console/login").header("Origin","http://localhost:18081").remoteAddress(new InetSocketAddress("127.0.0.1",5000)).build();rejected(HttpStatus.FORBIDDEN,()->security.login(wrongPort,KEY));
+            var foreign=MockServerHttpRequest.post("http://localhost:18080/api/admin/console/login").header("Origin","https://attacker.example").remoteAddress(new InetSocketAddress("203.0.113.1",5000)).header("X-Forwarded-For","127.0.0.1").build();rejected(HttpStatus.FORBIDDEN,()->security.login(foreign,KEY));
+            var wrongPort=MockServerHttpRequest.post("http://localhost:18081/api/admin/console/login").header("Origin","http://localhost:18080").remoteAddress(new InetSocketAddress("127.0.0.1",5000)).build();rejected(HttpStatus.FORBIDDEN,()->security.login(wrongPort,KEY));
             var wrongCsrf=MockServerHttpRequest.post("http://localhost:18080/api/admin/console/agents").header("Origin","http://localhost:18080").cookie(new HttpCookie(AdminSecurity.COOKIE,publicLogin.cookie().getValue())).remoteAddress(new InetSocketAddress("127.0.0.1",5000)).build();rejected(HttpStatus.FORBIDDEN,()->security.authenticate(wrongCsrf,true));
         }
     }

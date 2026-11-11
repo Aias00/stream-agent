@@ -261,6 +261,39 @@ class UserLoginsTest {
     }
     static Stream<String> databases(){return DurableStoreTest.databases();}
     static final String PASSWORD="temporary account password 123",CHANGED="replacement account password 456";
+    @org.junit.jupiter.api.Test void passwordLoginResolvesTenantAndRejectsAmbiguousNamesWithoutOpeningSessions() {
+        try(var f=new DurableStoreTest.Fixture("h2")) {
+            var s=new Setup(f);var account=s.create("unique",false);
+            var issued=s.logins.password(null,"UNIQUE",PASSWORD,"discovery-address",null);
+            assertEquals(account.userId(),s.identity(issued).user());assertEquals("team",s.identity(issued).tenant());
+            assertEquals(401,assertThrows(UserLogins.Rejected.class,()->s.logins.password(null,"missing",PASSWORD,"missing-address",null)).status);
+            s.organization.organization("other",true);s.organization.role("other","member",UserAccessPolicyTest.FULL,null);
+            s.logins.create("other",new UserLogins.Created("unique","Other",PASSWORD,false,Set.of("member")),"admin");
+            int count=f.db.queryForObject("SELECT COUNT(*) FROM agent_login_session",Integer.class);
+            assertEquals(401,assertThrows(UserLogins.Rejected.class,()->s.logins.password("","unique",PASSWORD,"ambiguous-address",null)).status);
+            assertEquals(count,f.db.queryForObject("SELECT COUNT(*) FROM agent_login_session",Integer.class));
+            assertNotNull(s.logins.password("team","unique",PASSWORD,"legacy-address",null));
+        }
+    }
+    @org.junit.jupiter.api.Test void acceptedNativeRunOutlivesAccessTokenButNotItsLoginSession()throws Exception {
+        try(var f=new DurableStoreTest.Fixture("h2")) {
+            var s=new Setup(f);s.create("task-owner",false);var issued=s.login("task-owner");var caller=s.identity(issued);var security=s.organization.base.security;
+            var shortCaller=new SessionSecurity.Identity(caller.tenant(),caller.user(),caller.permissions(),caller.profile(),System.currentTimeMillis()+10000,caller.loginSession());
+            var session=f.store.create(java.util.UUID.randomUUID().toString(),shortCaller,"default");
+            var channels=new org.streamagent.domain.security.ConversationChannels(f.db,f.store,security,org.mockito.Mockito.mock(org.streamagent.infrastructure.output.AudioStorage.class),16,32);
+            var opened=channels.open("Bearer "+s.token(issued),session.session_id(),"web","device",List.of());
+            var accepted=channels.submit("Bearer "+s.token(issued),session.session_id(),"web","device",((Number)opened.get("connection_epoch")).longValue(),new DurableStore.Command("accepted-native",1,"text.submit","accepted work","",null));
+            var run=f.store.claim(accepted.runId(),"worker",10000);assertNotNull(run);
+            var frozen=new com.fasterxml.jackson.databind.ObjectMapper().readValue(f.db.queryForObject("SELECT caller_identity_json FROM agent_run WHERE run_id=?",String.class,run.id()),SessionSecurity.Identity.class);
+            assertTrue(frozen.expiresAt()>caller.expiresAt());assertEquals(caller.permissions(),frozen.permissions());assertEquals(caller.loginSession(),frozen.loginSession());
+            var expired=new SessionSecurity.Identity(shortCaller.tenant(),shortCaller.user(),shortCaller.permissions(),shortCaller.profile(),1,shortCaller.loginSession());
+            f.db.update("UPDATE agent_session SET identity_expires_at=1,identity_json=? WHERE session_id=?",new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(expired),session.session_id());
+            assertTrue(f.store.active(run));assertTrue(f.store.beginExecution(run));assertTrue(f.store.renew(run,10000));
+            try(var scope=security.openRunPermissions(run)){assertTrue(f.store.active(run));}
+            f.db.update("UPDATE agent_login_session SET expires_at=1 WHERE session_id=?",caller.loginSession());
+            assertFalse(f.store.active(run));assertFalse(f.store.renew(run,10000));
+        }
+    }
     static final class Setup {
         final OrganizationAccessTest.Setup organization;
         final UserLogins logins,second;

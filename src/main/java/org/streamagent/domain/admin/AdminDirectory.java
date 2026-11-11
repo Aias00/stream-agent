@@ -29,9 +29,11 @@ public class AdminDirectory {
             "activeRuns",count("SELECT COUNT(*) FROM agent_run r JOIN agent_session s ON s.session_id=r.session_id WHERE s.tenant_id<>'' AND s.user_id<>'' AND r.status IN ('CREATED','RUNNING')"));
     }
 
-    public Map<String,Object> tenants(int limit,int offset) {
+    private static final String INTERACTIVE_TENANTS="SELECT tenant_id FROM agent_user_account UNION SELECT tenant_id FROM agent_organization UNION SELECT tenant_id FROM agent_org_member UNION SELECT tenant_id FROM agent_session WHERE tenant_id<>'' AND user_id<>'' AND execution_kind='CHAT'";
+    public Map<String,Object> tenants(int limit,int offset){return tenants(limit,offset,false);}
+    public Map<String,Object> tenants(int limit,int offset,boolean interactive) {
         pageBounds(limit,offset);
-        var ids=db.queryForList("SELECT tenant_id FROM ("+TENANTS+") t ORDER BY tenant_id LIMIT ? OFFSET ?",String.class,limit+1,offset);
+        var ids=db.queryForList("SELECT tenant_id FROM ("+(interactive?INTERACTIVE_TENANTS:TENANTS)+") t ORDER BY tenant_id LIMIT ? OFFSET ?",String.class,limit+1,offset);
         boolean more=ids.size()>limit;var items=new ArrayList<Map<String,Object>>();
         var defaults=governance==null?new TenantGovernance.Policy(16,1000000,20000000):governance.defaults();
         for(String tenant:ids.subList(0,Math.min(limit,ids.size()))) {

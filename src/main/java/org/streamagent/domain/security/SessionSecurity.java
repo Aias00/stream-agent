@@ -132,6 +132,20 @@ public class SessionSecurity {
         catch(java.security.NoSuchAlgorithmException ex){throw new IllegalStateException(ex);}
     }
     /** Freeze the verified submitting JWT ceiling; later session refreshes cannot widen this run. */
+    /** Called only while accepting an authorized command, never on arbitrary client claims. */
+    public Identity acceptedRunIdentity(Identity identity) {
+        if(identity==null || expired(identity))throw denied();
+        checkBlocked(identity);
+        if(identity.loginSession()==null)return identity; // External JWT expiry remains its delegation boundary.
+        var local=logins==null?null:logins.getIfAvailable();if(local==null)throw denied();
+        return local.acceptedRunIdentity(identity);
+    }
+    /** Worker fences use the submitting identity even before policy/Skill scopes open.
+     * The live owner, revocations and permission ceiling are still checked by identity(). */
+    public Identity executionIdentity(DurableStore.Run run) {
+        if(CURRENT_RUN.get()!=null)return identity(run.sessionId());
+        try(var scope=openRunPermissions(run)){return identity(run.sessionId());}
+    }
     public PermissionScope openRunPermissions(DurableStore.Run run) {
         if(!enabled)return new PermissionScope(false);
         if(CURRENT_RUN.get()!=null)throw new IllegalStateException("nested run permission scope");
@@ -220,13 +234,16 @@ public class SessionSecurity {
     public Identity identity(String session) {
         return org.streamagent.infrastructure.observability.WorkerObservations.measure(observations,org.streamagent.infrastructure.observability.WorkerObservations.Stage.AUTHORIZATION,()->readIdentity(session));
     }
-    private Identity readIdentity(String session) {
+    public Identity preflightIdentity(String session,String agent){requireAgent(identity(session),agent);return readIdentity(session,agent);}
+    private Identity readIdentity(String session){return readIdentity(session,null);}
+    private Identity readIdentity(String session,String overrideAgent) {
         if(!enabled)return new Identity("","",Set.of(),Map.of(),0);
         var rows=db.query("SELECT tenant_id,user_id,identity_json,identity_expires_at,agent_id,login_session_id FROM agent_session WHERE session_id=?",(r,i)-> {
             try {var identity=json.readValue(r.getString(3),Identity.class);if(!identity.tenant().equals(r.getString(1)) || !identity.user().equals(r.getString(2)) || identity.expiresAt()!=r.getLong(4) || !Objects.equals(identity.loginSession(),r.getString(6)))throw denied();return new StoredIdentity(identity,r.getString(5));}
             catch(Exception ex){throw denied();}
         },session);
         if(rows.isEmpty())throw denied();
+        String selectedAgent=overrideAgent==null?rows.getFirst().agent():overrideAgent;
         var identity=rows.getFirst().identity();var run=CURRENT_RUN.get();var caller=ACCOUNT_CALLER.get();
         Identity selected=caller!=null && caller.session().equals(session)?caller.identity():run!=null && run.session().equals(session)?run.identity():null;
         if(selected!=null){if(!selected.tenant().equals(identity.tenant()) || !selected.user().equals(identity.user()) || db.queryForObject("SELECT identity_expires_at FROM agent_session WHERE session_id=?",Long.class,session)<0)throw denied();identity=selected;}
@@ -237,14 +254,14 @@ public class SessionSecurity {
         if(access!=null && access.serviceIdentity(identity)) {
             // Session validation already checks the live application/agent grant.
             // Service identities have no additional native-user policy projection.
-            access.requireServiceSession(session,identity,rows.getFirst().agent());
+            access.requireServiceSession(session,identity,selectedAgent);
             effective=identity;
-        }else effective=effective(identity,rows.getFirst().agent());
+        }else effective=effective(identity,selectedAgent);
         if(run!=null && run.session().equals(session)) {
             var capped=new HashSet<>(effective.permissions());capped.retainAll(run.permissions());
             effective=effective.withPermissions(capped);
         }
-        requireKnowledgeDependencies(session,effective,rows.getFirst().agent());
+        requireKnowledgeDependencies(session,effective,selectedAgent);
         return effective;
     }
     public boolean allowsAgent(Identity identity,String agent) {
@@ -256,7 +273,10 @@ public class SessionSecurity {
     public void requireAgent(Identity identity,String agent){if(!allowsAgent(identity,agent))throw denied();}
     public void require(String session,String permission){if(enabled && !identity(session).permissions().contains(permission))throw denied();}
     public boolean allowsTool(String session,String name,boolean writes){
-        if(!enabled)return true;var identity=identity(session);
+        return allowsTool(identity(session),name,writes);
+    }
+    public boolean allowsTool(Identity identity,String name,boolean writes){
+        if(!enabled)return true;
         String resource= switch(name){case "knowledge_search" -> "knowledge:read";case "memory_search", "user_memory_search" -> "memory:read";case "memory_put", "user_memory_put" -> "memory:write";default -> "";};
         var access=api();
         // Isolated code execution is the only service-side write-shaped operation.

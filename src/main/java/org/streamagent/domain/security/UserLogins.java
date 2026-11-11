@@ -195,7 +195,15 @@ public class UserLogins {
         });
     }
     static void validateSubject(String subject){if(subject==null || subject.isBlank() || !subject.matches("[\\x20-\\x7e]{1,255}"))throw new IllegalArgumentException("invalid OIDC subject");}
+    /** Resolve a unique account name without revealing tenant membership. Explicit tenant remains API-compatible. */
     public Issued password(String tenant,String name,String password,String address,String expectedAccountKey) {
+        if(tenant!=null && !tenant.isBlank())return passwordInTenant(tenant,name,password,address,expectedAccountKey);
+        available();String normalized=loginName(name);throttle("account-discovery",normalized,address);
+        var tenants=db.queryForList("SELECT tenant_id FROM agent_user_account WHERE login_name=? ORDER BY tenant_id LIMIT 2",String.class,normalized);
+        if(tenants.size()!=1){hasher.matches(password,null);throw new Rejected(401,"invalid_login");}
+        return passwordInTenant(tenants.getFirst(),normalized,password,address,expectedAccountKey);
+    }
+    private Issued passwordInTenant(String tenant,String name,String password,String address,String expectedAccountKey) {
         available();requireLoginTenant(tenant);name=loginName(name);TenantGovernance.validateId(tenant);throttle(tenant,name,address);
         var rows=stored(tenant,name,false);var candidate=rows.isEmpty()?null:rows.getFirst();
         boolean matches=hasher.matches(password,candidate==null?null:candidate.hash());
@@ -299,6 +307,12 @@ public class UserLogins {
         try {String[] values=json.readValue((String)row.get("permissions_json"),String[].class);if(values==null || values.length>128 || Arrays.stream(values).anyMatch(v->v==null || !v.matches("[a-zA-Z0-9_.:-]{1,100}")))throw SessionSecurity.denied();
             return new SessionSecurity.Identity(session.tenant(),session.user(),Set.copyOf(Arrays.asList(values)),Map.of("display_name",session.displayName()),Math.min(expiry,session.expiresAt()),session.id());
         }catch(java.io.IOException ex){throw SessionSecurity.denied();}
+    }
+    /** An accepted task outlives its short access token, but never its revocable login session. */
+    public SessionSecurity.Identity acceptedRunIdentity(SessionSecurity.Identity identity) {
+        var session=live(identity.loginSession(),true);
+        if(!session.tenant().equals(identity.tenant()) || !session.user().equals(identity.user()) || identity.expiresAt()>session.expiresAt())throw SessionSecurity.denied();
+        return new SessionSecurity.Identity(identity.tenant(),identity.user(),identity.permissions(),identity.profile(),session.expiresAt(),identity.loginSession());
     }
     public void requireLive(SessionSecurity.Identity identity) {
         var live=live(identity.loginSession(),true);if(!live.tenant().equals(identity.tenant()) || !live.user().equals(identity.user()) || identity.expiresAt()>live.expiresAt())throw SessionSecurity.denied();

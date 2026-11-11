@@ -36,8 +36,9 @@ public class AdminSecurity {
     private final String key,publicOrigin;
     private String fingerprint,consolePassword="";
     private org.streamagent.infrastructure.transport.LoopbackOrigins localOrigins=new org.streamagent.infrastructure.transport.LoopbackOrigins("");
+    public void configureLocalOrigins(String configured){configureLocalOrigins(configured, "");}
     @org.springframework.beans.factory.annotation.Autowired
-    public void configureLocalOrigins(@Value("${agent.admin.local-origins:}")String configured){localOrigins=new org.streamagent.infrastructure.transport.LoopbackOrigins(configured);}
+    public void configureLocalOrigins(@Value("${agent.admin.local-origins:}")String configured,@Value("${agent.admin.tailscale-origins:}")String tailscale){localOrigins=new org.streamagent.infrastructure.transport.LoopbackOrigins(configured,tailscale);}
     private long globalAt;private int globalCount;
     public AdminSecurity(JdbcTemplate db,TransactionTemplate tx,AdminAudit audit,
         @Value("${agent.admin.console-enabled:false}")boolean enabled,@Value("${agent.admin.key:}")String key,
@@ -100,12 +101,12 @@ public class AdminSecurity {
         var values=request.getHeaders().get(HttpHeaders.ORIGIN);
         if(values==null || values.size()!=1)throw new Rejected(HttpStatus.FORBIDDEN,"invalid_admin_origin");
         String supplied=values.getFirst();String expected=publicOrigin.isEmpty()?origin(request.getURI().toString()):publicOrigin;
-        if(!supplied.equals(expected) && !localOrigins.allows(request))throw new Rejected(HttpStatus.FORBIDDEN,"invalid_admin_origin");
+        if(!supplied.equals(expected) && !org.streamagent.infrastructure.transport.PageLoginOrigins.matches(request))throw new Rejected(HttpStatus.FORBIDDEN,"invalid_admin_origin");
         String fetchSite=request.getHeaders().getFirst("Sec-Fetch-Site");
         if(fetchSite!=null && !Set.of("same-origin","none").contains(fetchSite))throw new Rejected(HttpStatus.FORBIDDEN,"invalid_admin_origin");
     }
     private void requireSecureTransport(ServerHttpRequest request) {
-        if(localOrigins.allows(request))return;
+        if(org.streamagent.infrastructure.transport.PageLoginOrigins.matches(request))return;
         if(secure && !"https".equalsIgnoreCase(request.getURI().getScheme()) && !(publicOrigin.startsWith("https://") && publicOrigin.equals(request.getHeaders().getOrigin())))throw new Rejected(HttpStatus.FORBIDDEN,"secure_admin_transport_required");
     }
     private static String origin(String value) {
@@ -125,7 +126,7 @@ public class AdminSecurity {
         if(globalCount>=60 || state!=null && state.count>=10 || state==null && attempts.size()>=1024)throw new Rejected(HttpStatus.TOO_MANY_REQUESTS,"admin_login_rate_limited");
         if(state==null){state=new Attempts(now);attempts.put(remote,state);}state.count++;globalCount++;
     }
-    private ResponseCookie cookie(ServerHttpRequest request,String value,long ttl){return ResponseCookie.from(COOKIE,value).path("/api/admin/console").httpOnly(true).secure(secure && !localOrigins.allows(request)).sameSite("Strict").maxAge(Duration.ofMillis(ttl)).build();}
+    private ResponseCookie cookie(ServerHttpRequest request,String value,long ttl){return ResponseCookie.from(COOKIE,value).path("/api/admin/console").httpOnly(true).secure(secure && !org.streamagent.infrastructure.transport.PageLoginOrigins.http(request)).sameSite("Strict").maxAge(Duration.ofMillis(ttl)).build();}
     private String csrf(String raw) {
         try{var mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8),"HmacSHA256"));return Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(("csrf:"+raw).getBytes(StandardCharsets.UTF_8)));}
         catch(GeneralSecurityException ex){throw new IllegalStateException("admin CSRF unavailable",ex);}

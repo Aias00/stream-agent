@@ -8,6 +8,8 @@ import org.streamagent.infrastructure.transport.LoopbackOrigins;
 @Component
 public final class LocalLoginOrigins {
     private final LoopbackOrigins origins;
-    public LocalLoginOrigins(@Value("${agent.login.local-origins:}") String configured){origins=new LoopbackOrigins(configured);}
-    public boolean allows(ServerHttpRequest request){return origins.allows(request);}
+    public LocalLoginOrigins(String configured){this(configured, "");}
+    @org.springframework.beans.factory.annotation.Autowired
+    public LocalLoginOrigins(@Value("${agent.login.local-origins:}") String configured,@Value("${agent.login.tailscale-origins:}") String tailscale){origins=new LoopbackOrigins(configured,tailscale);}
+    public boolean allows(ServerHttpRequest request){return org.streamagent.infrastructure.transport.PageLoginOrigins.http(request);}
 }

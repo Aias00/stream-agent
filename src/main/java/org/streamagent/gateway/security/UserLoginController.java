@@ -114,7 +114,7 @@ public class UserLoginController {
         String origin=single(request,HttpHeaders.ORIGIN),expected=logins.settings().publicOrigin();
         if(expected.isEmpty()){var uri=request.getURI();int port=uri.getPort();expected=uri.getScheme()+"://"+uri.getHost()+(port<0 || port==80 && uri.getScheme().equals("http") || port==443 && uri.getScheme().equals("https")?"":":"+port);}
         boolean local=localOrigins.allows(request);
-        if(!local && (origin==null || !origin.equals(expected)))throw new UserLogins.Rejected(403,"invalid_login_origin");
+        if(!org.streamagent.infrastructure.transport.PageLoginOrigins.matches(request) && !local && (origin==null || !origin.equals(expected)))throw new UserLogins.Rejected(403,"invalid_login_origin");
         String site=request.getHeaders().getFirst("Sec-Fetch-Site");if(site!=null && !Set.of("same-origin","none").contains(site))throw new UserLogins.Rejected(403,"invalid_login_origin");
         if(!local && logins.settings().cookieSecure() && !"https".equals(request.getURI().getScheme()) && !expected.startsWith("https://"))throw new UserLogins.Rejected(403,"secure_login_transport_required");
     }

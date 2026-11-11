@@ -240,26 +240,6 @@ V24 为 `agent_admin_audit` 增加 `(tenant_id, created_at, audit_id)` 复合索
 
 登录错误区分浏览器未收到响应（`network`）、代理返回非JSON响应（显示HTTP状态及可用的Cloudflare Ray）和成功响应格式异常。页面不显示原始错误响应正文、提交密钥或Cookie。若仍失败，可提供错误类别和Ray用于排查，不应发送管理密钥。一次成功的本机浏览器验收不能证明所有客户端网络均可达。
 
-### 管理页面密码登录
-
-部署可设置 `AGENT_ADMIN_CONSOLE_PASSWORD`（12–128 字符）。启用后，浏览器控制台仅验证该密码，原管理 API Key 不再能用于网页登录，旧浏览器会话失效。`AGENT_ADMIN_KEY` 继续作为独立的机器管理凭证及会话签名材料，不应替换成网页登录密码。密码仅配置在部署环境，不写入仓库；登录继续受限流、同源、Cookie 和 CSRF 校验保护。Review 工作台使用自己的密码哈希配置，两者可以设置为相同的人工登录密码。
-
-### 同时启用公网与本机用户登录
-
-公网保持 `AGENT_LOGIN_PUBLIC_ORIGIN=https://agent.example` 和 `AGENT_LOGIN_COOKIE_SECURE=true`。如需本机密码登录，可显式设置 `AGENT_LOGIN_LOCAL_ORIGINS=http://127.0.0.1:18080,http://localhost:18080`（默认空）。本机例外要求 TCP 对端为回环地址，Origin 与实际请求 origin 完全一致；不信任转发头，不支持通配符或 Tailscale/LAN HTTP 地址。仅本机登录 Cookie 不带 Secure，仍为 HttpOnly/SameSite=Lax，续期、改密和退出继续校验来源与 CSRF。OIDC 仍使用公网 HTTPS 入口。此项配置不开放管理后台的本地登录。
-
-若配置了 `AGENT_GATEWAY_ALLOWED_ORIGINS`，同时加入这些精确的本机 origin，确保密码登录后 WebSocket 可以建立连接；保留原有公网 HTTPS origin。
-
-
-## 自动任务路由
-
-启用 `AGENT_ROUTING_ENABLED=true` 后，在“接入应用”选择一个应用，可管理“自动任务路由”：发布不可变规则版本、使用修订号切换活动版本与影子／自动／停用模式、查看绑定历史，以及选择有效应用 Key ID 进行不执行任务的规则试跑。密钥正文不进入表单。未启用时显示部署未启用提示。目标能力仍需先发布和授权，详见 [任务路由](task-routing.md)。
-
-
-## Agent Provider 选择
-
-Agent 的 `providerBindingId` 引用 Provider＋模型组合；后台“Provider 选择”显示接入身份和模型。未选择时继承部署默认 Provider 和模型，能力／会话显式发布配置优先。通用接口 `/providers` 和 `/provider-bindings` 不依赖应用 API 开关；Provider 端点、凭据及协议由部署方管理。旧 modelBindingId 与模型绑定接口保留兼容，见 [Provider 绑定规则](agent-model-selection.md)。
-
 
 ## localhost 管理登录
 
@@ -271,3 +251,38 @@ AGENT_ADMIN_LOCAL_ORIGINS=http://localhost:18080,http://127.0.0.1:18080
 ```
 
 原生聊天地址为 `http://localhost:18080/`，管理后台为 `http://localhost:18080/admin/`；使用半角冒号。仅明确登记的地址、同源请求和真实 loopback 对端可例外使用 HTTP。管理员仍需密码和 CSRF；本机 Cookie 使用 HttpOnly、SameSite=Strict，公网 Cookie 保持 Secure。不信任转发头来判断本机身份，不开放任意 IP 或通配 Origin。公网登录地址继续由原 public-origin 配置控制。
+
+### 默认空间与简化设置
+
+管理页默认查询 `/api/admin/console/tenants?scope=interactive`，按登录账号、组织／成员及原生 CHAT 会话的实际归属列出交互空间，不通过租户 ID 前缀猜测类型。只有完整第一页明确包含一个空间（`hasMore=false`）时才自动选择；多空间、分页未完和请求失败均不擅自选择。原 `/tenants` 默认 `scope=all` 保持兼容。
+
+只有一个空间时隐藏租户 ID 表单，保留“管理其他空间”入口；展开后可选择“显示应用与系统资源租户”或输入其他 ID。应用及系统资源配额仍可管理。选择在当前管理会话内的账号、组织、权限和配额页面之间共享，不写入浏览器持久存储；退出管理后清空。所有请求仍携带明确租户，后端权限与归属校验不变。
+
+侧栏将账号、组织、权限及租户配额收入“设置”，Agent 的实际生效限制放入高级设置。创建账号继续沿用当前空间；不会为简化界面自动创建管理员角色、授予工具权限或合并业务用户身份。模型／预算现有默认值与覆盖规则保持原契约，不将已保存的显式配置假称为动态继承。
+
+Agent 展示名称为选填；创建或更新时未提供、空字符串或仅空白都会保存为 Agent ID。显式名称仍去除首尾空白并受长度与控制字符校验；ID 及已有路由、授权身份不变。
+
+
+工作台新增“问题与人工接手”（`/admin?view=incidents`）。按应用查看最近100条
+问题及来源任务、路由决策、诊断结果、历次处理与人工记录。不能自动完成的事项
+保留为需要人工处理或等待验证；可认领、补充说明、修正后重试、带验证依据确认
+恢复，或说明原因后结束跟进。人工操作复用管理会话与CSRF检查，并发更新通过
+revision拒绝覆盖。诊断完成不等于恢复；结束跟进也不等于已修复。
+
+补充证据后重试会作为不可信参考附到下一次处理输入；不会增加工具权限。
+历次处理任务独立留存。旧“待验证”记录若诊断结果为NEEDS_EVIDENCE，
+后台恢复扫描会校正为人工证据待办，不会错误标记为已恢复。
+
+
+### 周期任务
+工作台的“周期任务”页按应用管理周期、启停、下次运行和最近 50 条执行记录。中台持久保存周期并发放租约，业务进程只映射 job key 到部署方登记的命令。消费者须使用独立的 schedules:execute 密钥，并且租户、用户必须匹配。租约失效后的未知效果不自动重派，管理员核对业务回执、确认执行器已停止后填写说明恢复周期。暂停只阻止新领取，不会撤销已经提交的外部操作。运行记录保留七天。
+
+### 周期任务的时间轮引擎
+
+Worker 使用共享 Netty HashedWheelTimer 驱动周期任务到期，不在时间轮线程执行业务或访问数据库。到期回调提交给有界数据库队列，校验配置版本、启停、应用状态及数据库时间后，写入持久就绪标记；业务执行器仍通过领取接口获取任务。单实例默认 1 秒刻度、512 槽、4096 个内存登记，数据库队列最多 1024 个回调。拒绝或失败的回调由恢复扫描补载。
+
+时间轮仅加载未来五分钟及已逾期的任务，每 30 秒从数据库恢复一次，配置提交和执行完成后也会通知本机 Worker 刷新。多个 Worker 可重复唤醒同一任务，就绪标记和执行租约仍由数据库去重。重启后恢复到期任务一次，不补跑所有错过的周期。
+
+配置环境变量：AGENT_SCHEDULE_WHEEL_ENABLED、AGENT_SCHEDULE_WHEEL_TICK_MS、AGENT_SCHEDULE_WHEEL_SLOTS、AGENT_SCHEDULE_WHEEL_RECOVERY_MS、AGENT_SCHEDULE_WHEEL_HORIZON_MS、AGENT_SCHEDULE_WHEEL_MAX_PENDING。需要部署 Worker 角色。停用时间轮时可兼容原数据库到期判定模式。
+
+观测包括 agent.schedule.wheel.pending、agent.schedule.wheel.events（ready / failed / deferred）、agent.schedule.ready.lag。就绪延迟是数据库计划时间到就绪标记提交前的时间差；不代表业务执行已开始，也不包含执行器领取等待。定时精度是近似值，受刻度、数据库负载和执行器领取间隔共同影响。实现参考 [Netty HashedWheelTimer](https://netty.io/4.1/api/io/netty/util/HashedWheelTimer.html)。

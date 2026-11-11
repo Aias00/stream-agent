@@ -33,6 +33,10 @@ class AdminConsoleHttpTest {
         assertTrue(config.path("tools").isArray());assertFalse(config.has("allowedTools"));assertFalse(config.has("toolConfiguration"));
         assertEquals(401,call("GET","/tools",null,null,null,null).statusCode());
         var toolCatalog=call("GET","/tools",null,cookie,null,null);assertEquals(200,toolCatalog.statusCode());assertTrue(JSON.readTree(toolCatalog.body()).path("items").isArray());
+        assertEquals(401,call("GET","/agent-presets",null,null,null,null).statusCode());
+        var presets=call("GET","/agent-presets",null,cookie,null,null);assertEquals(200,presets.statusCode());
+        var presetItems=JSON.readTree(presets.body()).path("items");assertEquals(10,presetItems.size());
+        assertEquals(1,JSON.readTree(call("GET","/agents",null,cookie,null,null).body()).path("items").size(),"Browsing presets must not create or grant roles");
         var assist=Map.of("requirements","Create a helpful assistant","configuration",config);
         assertEquals(401,call("POST","/agents/assist",assist,null,null,base()).statusCode());
         assertEquals(403,call("POST","/agents/assist",assist,cookie,null,base()).statusCode());
