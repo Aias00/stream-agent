@@ -263,9 +263,11 @@ public final class ApplicationSchedules {
                                 db.update(
                                         "UPDATE agent_application_schedule_run SET"
                                             + " status='UNKNOWN',code='EXECUTOR_LEASE_EXPIRED',finished_at=?"
-                                            + " WHERE run_id=?",
+                                            + " WHERE run_id=? AND status='RUNNING' AND"
+                                            + " lease_until<=?",
                                         now,
-                                        active);
+                                        active,
+                                        now);
                             continue; // Unknown effects require reconciliation, never blind
                             // redelivery.
                         }
@@ -346,8 +348,23 @@ public final class ApplicationSchedules {
             String code) {
         return tx.execute(
                 t -> {
-                    access.requireKey(caller, "schedules:execute");
-                    lock(caller.clientId());
+                    access.requireControlPlaneKey(caller, "schedules:execute");
+                    var scheduleIds =
+                            db.queryForList(
+                                    "SELECT schedule_id FROM agent_application_schedule_run WHERE"
+                                            + " run_id=? AND client_id=?",
+                                    String.class,
+                                    id,
+                                    caller.clientId());
+                    if (scheduleIds.isEmpty()) throw new ApiProblem(404, "SCHEDULE_RUN_NOT_FOUND");
+                    // Keep the schedule -> run lock order used by reconciliation, without taking
+                    // the application rate gate. Business requests never lock this schedule row.
+                    var s =
+                            db.queryForMap(
+                                    "SELECT * FROM agent_application_schedule WHERE client_id=? AND"
+                                            + " schedule_id=? FOR UPDATE",
+                                    caller.clientId(),
+                                    scheduleIds.getFirst());
                     var rows =
                             db.queryForList(
                                     "SELECT * FROM agent_application_schedule_run WHERE run_id=?"
@@ -389,12 +406,6 @@ public final class ApplicationSchedules {
                     }
                     if (success == null || code == null || !code.matches("[A-Z][A-Z0-9_]{0,63}"))
                         throw new ApiProblem(400, "INVALID_SCHEDULE_RECEIPT");
-                    var s =
-                            db.queryForMap(
-                                    "SELECT * FROM agent_application_schedule WHERE client_id=? AND"
-                                            + " schedule_id=? FOR UPDATE",
-                                    caller.clientId(),
-                                    r.get("schedule_id"));
                     int failures =
                             success ? 0 : Math.min(30, ((Number) s.get("failures")).intValue() + 1);
                     long delay = ((Number) s.get("interval_seconds")).longValue() * 1000;

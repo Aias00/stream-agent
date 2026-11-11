@@ -301,6 +301,11 @@ public class ApplicationTenants {
         return caller;
     }
 
+    /** Lease maintenance only uses identities already registered when the work was claimed. */
+    public void authenticateControlPlane(ApiAccess.Principal caller) {
+        if (scoped(caller)) registered(caller);
+    }
+
     private long rate(List<Map<String, Object>> rows, long window) {
         return rows.isEmpty() || ((Number) rows.getFirst().get("rate_window")).longValue() != window
                 ? 0

@@ -18,22 +18,35 @@ public class ApiTransport {
     /** Application keys authenticate a trusted backend; scope headers never replace that key. */
     public ApiAccess.Principal authenticate(
             ServerHttpRequest request, ApiAccess access, String scope) {
+        return authenticate(request, access, scope, false);
+    }
+
+    public ApiAccess.Principal authenticateControlPlane(
+            ServerHttpRequest request, ApiAccess access, String scope) {
+        return authenticate(request, access, scope, true);
+    }
+
+    private ApiAccess.Principal authenticate(
+            ServerHttpRequest request, ApiAccess access, String scope, boolean controlPlane) {
         require(request);
         var keys = request.getHeaders().get("X-API-Key");
         if (keys == null || keys.size() != 1 || request.getHeaders().containsKey("Authorization"))
             throw new ApiProblem(401, "INVALID_API_KEY");
         var tenants = request.getHeaders().get("X-Agent-Tenant");
         var subjects = request.getHeaders().get("X-Agent-Subject");
-        if (tenants == null && subjects == null)
-            return access.authenticate(keys.getFirst(), scope, "", "");
-        if (tenants == null
-                || subjects == null
-                || tenants.size() != 1
-                || subjects.size() != 1
-                || !identifier(tenants.getFirst())
-                || !identifier(subjects.getFirst()))
+        if ((tenants != null || subjects != null)
+                && (tenants == null
+                        || subjects == null
+                        || tenants.size() != 1
+                        || subjects.size() != 1
+                        || !identifier(tenants.getFirst())
+                        || !identifier(subjects.getFirst())))
             throw new ApiProblem(400, "INVALID_BUSINESS_SCOPE");
-        return access.authenticate(keys.getFirst(), scope, tenants.getFirst(), subjects.getFirst());
+        String tenant = tenants == null ? "" : tenants.getFirst();
+        String subject = subjects == null ? "" : subjects.getFirst();
+        return controlPlane
+                ? access.authenticateControlPlane(keys.getFirst(), scope, tenant, subject)
+                : access.authenticate(keys.getFirst(), scope, tenant, subject);
     }
 
     private static boolean identifier(String value) {

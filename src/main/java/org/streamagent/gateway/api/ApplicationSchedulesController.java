@@ -54,7 +54,7 @@ public final class ApplicationSchedulesController {
         return database.call(
                 () ->
                         schedules.updateRun(
-                                transport.authenticate(r, access, "schedules:execute"),
+                                transport.authenticateControlPlane(r, access, "schedules:execute"),
                                 id,
                                 body.lease_token(),
                                 true,
@@ -68,7 +68,7 @@ public final class ApplicationSchedulesController {
         return database.call(
                 () ->
                         schedules.updateRun(
-                                transport.authenticate(r, access, "schedules:execute"),
+                                transport.authenticateControlPlane(r, access, "schedules:execute"),
                                 id,
                                 body.lease_token(),
                                 false,

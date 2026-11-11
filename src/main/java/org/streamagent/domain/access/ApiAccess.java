@@ -1274,6 +1274,21 @@ public class ApiAccess {
 
     public Principal authenticate(
             String raw, String scope, String businessTenant, String businessSubject) {
+        return authenticate(raw, scope, businessTenant, businessSubject, true);
+    }
+
+    /** Existing lease maintenance must not compete with business request budgets or their gate. */
+    public Principal authenticateControlPlane(
+            String raw, String scope, String businessTenant, String businessSubject) {
+        return authenticate(raw, scope, businessTenant, businessSubject, false);
+    }
+
+    private Principal authenticate(
+            String raw,
+            String scope,
+            String businessTenant,
+            String businessSubject,
+            boolean consumeRate) {
         // Validate shape before consuming either rate budget. Headers never select an application.
         var asserted = new Principal("", "", Set.of(), businessTenant, businessSubject);
         if (raw == null
@@ -1304,15 +1319,15 @@ public class ApiAccess {
                                     hash(raw).getBytes(StandardCharsets.US_ASCII),
                                     ((String) row[1]).getBytes(StandardCharsets.US_ASCII)))
                         throw new ApiProblem(401, "INVALID_API_KEY");
-                    var client = lockedClient((String) row[0]);
+                    var client = readClient((String) row[0], consumeRate);
                     String clientId = client.id();
                     @SuppressWarnings("unchecked")
                     var keyScopes = (Set<String>) row[2];
-                    requireKey(new Principal(clientId, keyId, keyScopes), scope);
+                    requireKey(new Principal(clientId, keyId, keyScopes), scope, consumeRate);
                     if (!client.enabled()) throw new ApiProblem(401, "CLIENT_DISABLED");
                     if (!keyScopes.contains(scope) || !client.scopes().contains(scope))
                         throw new ApiProblem(403, "SCOPE_DENIED");
-                    consumeClientRate(client);
+                    if (consumeRate) consumeClientRate(client);
                     var scopes = new HashSet<>(keyScopes);
                     scopes.retainAll(client.scopes());
                     var principal =
@@ -1323,7 +1338,10 @@ public class ApiAccess {
                                     asserted.businessTenant(),
                                     asserted.businessSubject());
                     var tenants = businessTenants(principal);
-                    if (tenants != null) tenants.authenticate(principal);
+                    if (tenants != null) {
+                        if (consumeRate) tenants.authenticate(principal);
+                        else tenants.authenticateControlPlane(principal);
+                    }
                     return principal;
                 });
     }
@@ -1399,7 +1417,15 @@ public class ApiAccess {
     }
 
     public void requireKey(Principal principal, String scope) {
-        var client = lockedClient(principal.clientId());
+        requireKey(principal, scope, true);
+    }
+
+    void requireControlPlaneKey(Principal principal, String scope) {
+        requireKey(principal, scope, false);
+    }
+
+    private void requireKey(Principal principal, String scope, boolean lockClient) {
+        var client = readClient(principal.clientId(), lockClient);
         if (!client.enabled()) throw new ApiProblem(401, "CLIENT_DISABLED");
         if (!client.scopes().contains(scope)) throw new ApiProblem(403, "SCOPE_DENIED");
         var rows =

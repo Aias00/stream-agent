@@ -4,7 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.streamagent.domain.access.*;
 
@@ -35,9 +36,10 @@ class ApplicationScheduleWheelTest {
         return s;
     }
 
-    @Test
-    void twoWorkersPublishOneDurableReadyMarkerAndOneExecution() throws Exception {
-        try (var f = new ApiPlatformTest.Fixture("h2")) {
+    @ParameterizedTest
+    @MethodSource("org.streamagent.ApiPlatformTest#databases")
+    void twoWorkersPublishOneDurableReadyMarkerAndOneExecution(String backend) throws Exception {
+        try (var f = new ApiPlatformTest.Fixture(backend)) {
             f.client("alpha");
             var p = f.access.authenticate(f.key("alpha").apiKey(), "schedules:execute");
             var s = service(f);
@@ -70,9 +72,10 @@ class ApplicationScheduleWheelTest {
         }
     }
 
-    @Test
-    void pausedAndRescheduledCallbacksCannotMakeOldWorkReady() throws Exception {
-        try (var f = new ApiPlatformTest.Fixture("h2")) {
+    @ParameterizedTest
+    @MethodSource("org.streamagent.ApiPlatformTest#databases")
+    void pausedAndRescheduledCallbacksCannotMakeOldWorkReady(String backend) throws Exception {
+        try (var f = new ApiPlatformTest.Fixture(backend)) {
             f.client("alpha");
             var s = service(f);
             var created =
@@ -106,9 +109,11 @@ class ApplicationScheduleWheelTest {
         }
     }
 
-    @Test
-    void restartedWheelRecoversOverdueTaskAndDoesNotCatchUpMissedPeriods() throws Exception {
-        try (var f = new ApiPlatformTest.Fixture("h2")) {
+    @ParameterizedTest
+    @MethodSource("org.streamagent.ApiPlatformTest#databases")
+    void restartedWheelRecoversOverdueTaskAndDoesNotCatchUpMissedPeriods(String backend)
+            throws Exception {
+        try (var f = new ApiPlatformTest.Fixture(backend)) {
             f.client("alpha");
             var p = f.access.authenticate(f.key("alpha").apiKey(), "schedules:execute");
             var s = service(f);
@@ -145,9 +150,11 @@ class ApplicationScheduleWheelTest {
         }
     }
 
-    @Test
-    void futureTaskCannotBeClaimedEarlyAndSmallWheelRefillsFromDatabase() throws Exception {
-        try (var f = new ApiPlatformTest.Fixture("h2")) {
+    @ParameterizedTest
+    @MethodSource("org.streamagent.ApiPlatformTest#databases")
+    void futureTaskCannotBeClaimedEarlyAndSmallWheelRefillsFromDatabase(String backend)
+            throws Exception {
+        try (var f = new ApiPlatformTest.Fixture(backend)) {
             f.client("alpha");
             var p = f.access.authenticate(f.key("alpha").apiKey(), "schedules:execute");
             var s = service(f);
