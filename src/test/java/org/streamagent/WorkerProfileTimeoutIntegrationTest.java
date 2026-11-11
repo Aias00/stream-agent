@@ -64,6 +64,8 @@ class WorkerProfileTimeoutIntegrationTest {
             var tools=new AgentTools(models,registry,engine,toolsSettings,f.base.store,telemetry,null,null);
             AudioStorage audio=new AudioStorage(){public ServerEvent externalize(ServerEvent event){return event;}public ServerEvent hydrate(ServerEvent event){return event;}};
             var worker=new RunWorker(f.base.store,models,audio,10000,telemetry,"profile-timeout",0,1,context,tools,budgets);
+            // Exercise a single transport attempt independently of the configured recovery backoff.
+            ReflectionTestUtils.setField(worker,"modelTurnRetries",0);
             ReflectionTestUtils.setField(worker,"firstOutputTelemetry",new FirstOutputTelemetry(meters));
             try {
                 int first=scenario==Scenario.NO_FIRST_FRAME?1:4;

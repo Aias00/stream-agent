@@ -67,17 +67,21 @@ class CompatibleModelTimeoutTest {
         StepVerifier.withVirtualTime(()->chat(model,profile(40,4),false))
             .thenAwait(Duration.ofSeconds(4)).expectError(TimeoutException.class).verify(VERIFY);
     }
-    @Test void unprofiledTextAndToolRequestsRetainTheirFirstResponseDefaults() {
+    @Test void unprofiledTextAndToolRequestsUseTheSixtySecondFirstResponseDefault() {
         for(boolean tools:List.of(false,true)) {
             var model=upstream(Flux::never);
             StepVerifier.withVirtualTime(()->chat(model,null,tools))
-                .thenAwait(Duration.ofSeconds(tools?60:15)).expectError(TimeoutException.class).verify(VERIFY);
+                .expectSubscription().expectNoEvent(Duration.ofSeconds(59))
+                .thenAwait(Duration.ofSeconds(1)).expectError(TimeoutException.class).verify(VERIFY);
         }
     }
-    @Test void unprofiledRequestsRetainTheFifteenSecondIdleBudget() {
-        var model=upstream(()->Flux.concat(Flux.just(ROLE),Flux.never()));
-        StepVerifier.withVirtualTime(()->chat(model,null,true))
-            .thenAwait(Duration.ofSeconds(15)).expectError(TimeoutException.class).verify(VERIFY);
+    @Test void unprofiledTextAndToolRequestsUseTheSixtySecondIdleDefault() {
+        for(boolean tools:List.of(false,true)) {
+            var model=upstream(()->Flux.concat(Flux.just(ROLE),Flux.never()));
+            StepVerifier.withVirtualTime(()->chat(model,null,tools))
+                .expectSubscription().expectNoEvent(Duration.ofSeconds(59))
+                .thenAwait(Duration.ofSeconds(1)).expectError(TimeoutException.class).verify(VERIFY);
+        }
     }
 
     @Test void aHealthyBufferedSseResponseSurvivesDownstreamBackpressureBeyondIdle() {

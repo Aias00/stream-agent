@@ -149,7 +149,8 @@ public class SessionSecurity {
     public PermissionScope openRunPermissions(DurableStore.Run run) {
         if(!enabled)return new PermissionScope(false);
         if(CURRENT_RUN.get()!=null)throw new IllegalStateException("nested run permission scope");
-        var frozen=db.queryForMap("SELECT caller_permissions_json,caller_identity_json FROM agent_run WHERE run_id=? AND session_id=?",run.id(),run.sessionId());
+        // Worker fences also inspect legacy runs before V81 adds the optional identity snapshot.
+        var frozen=db.queryForMap("SELECT * FROM agent_run WHERE run_id=? AND session_id=?",run.id(),run.sessionId());
         String body=(String)frozen.get("caller_permissions_json");Identity runIdentity=null;
         try{if(frozen.get("caller_identity_json")!=null)runIdentity=json.readValue((String)frozen.get("caller_identity_json"),Identity.class);}catch(java.io.IOException invalid){throw new IllegalStateException("invalid run identity snapshot",invalid);}
         Set<String> permissions;

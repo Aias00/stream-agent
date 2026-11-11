@@ -99,6 +99,22 @@ class RunStepsAuthorizationTest {
     }
 
     @ParameterizedTest @MethodSource("databases")
+    void optionalRunProjectionsRemainAuthorizedWhenTheirComponentsAreAbsent(String backend) {
+        try(var h=new Harness(backend)) {
+            var owner=h.session(Set.of("runs:read","runs:execute"));var run=h.run(owner);
+            var denied=h.session(Set.of("knowledge:read"));
+            for(String section:List.of("routing","preflight")) {
+                h.http.get().uri("/api/sessions/"+owner.session_id()+"/runs/"+run.id()+"/"+section)
+                    .header("Authorization","Bearer "+owner.resume_token()).header("X-Client-Stream",owner.client_stream_id())
+                    .exchange().expectStatus().isNotFound();
+                h.http.get().uri("/api/sessions/"+denied.session_id()+"/runs/"+run.id()+"/"+section)
+                    .header("Authorization","Bearer "+denied.resume_token()).header("X-Client-Stream",denied.client_stream_id())
+                    .exchange().expectStatus().isForbidden();
+            }
+        }
+    }
+
+    @ParameterizedTest @MethodSource("databases")
     void requiresReadPermissionValidCapabilityAndMatchingClientStream(String backend) {
         try(var h=new Harness(backend)) {
             var owner=h.session(Set.of("runs:read","runs:execute"));var run=h.run(owner);h.fixture.store.step(run,"LLM","RUNNING");
