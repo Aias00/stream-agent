@@ -2,9 +2,9 @@
 
 本手册用于验证 WebSocket 在线连接、认证与租户配额、任务调度、输出 ACK 和重连。使用仓库现有的 [`load-connections.mjs`](../scripts/load-connections.mjs)，不需要安装额外 Node 依赖。历史实测及六进程细节见 [容量验证记录](capacity.md)。
 
-此前原生服务分档复测已完成 **8 万连接保持 180 秒**，但 **10 万仍未通过**。[Docker ws 客户端轮次](local-100k-docker-ws-clients-20261024.md)最高采样 96216；[onReady 轮次](local-100k-ready-callback-20261024.md)最高采样 80027；[扩展至 8 Gateway / 4 Runtime / 2 Worker](local-100k-expanded-roles-20261024.md)最高采样 83680。均未完成 10 万保持及该规模任务、重连验收；采样峰值不是稳定容量。最近两轮首先记录到 45 秒 WebSocket 接收超时，尚未定位心跳延迟的根因，不能归结为 Redis 性能或连接池耗尽。各轮数据和失败现场保留。
+此前原生服务分档复测已完成 **8 万连接保持 180 秒**，但 **10 万仍未通过**。[Docker ws 客户端轮次](load-results/local-100k-docker-ws-clients-20261024.md)最高采样 96216；[onReady 轮次](load-results/local-100k-ready-callback-20261024.md)最高采样 80027；[扩展至 8 Gateway / 4 Runtime / 2 Worker](load-results/local-100k-expanded-roles-20261024.md)最高采样 83680。均未完成 10 万保持及该规模任务、重连验收；采样峰值不是稳定容量。最近两轮首先记录到 45 秒 WebSocket 接收超时，尚未定位心跳延迟的根因，不能归结为 Redis 性能或连接池耗尽。各轮数据和失败现场保留。
 
-历史 [M4 Pro 10 万连接尝试](local-100k-results-20261023.md)未通过。压测器遗漏服务端探针回复的缺陷修正后，标准负载完成 6 万 / 120 秒，最高采样 64703；此前最高 8 万未完成保持，不能当作容量上限。失败现场和数据均保留。之前 [M4 Pro 5 万连接复测](local-50k-pool-fix.md)完成 50000 条连接保持 180 秒、64 个 fake 任务及 100 次同入口重连；该历史报告仍是当时测试条件的记录。
+历史 [M4 Pro 10 万连接尝试](load-results/local-100k-results-20261023.md)未通过。压测器遗漏服务端探针回复的缺陷修正后，标准负载完成 6 万 / 120 秒，最高采样 64703；此前最高 8 万未完成保持，不能当作容量上限。失败现场和数据均保留。之前 [M4 Pro 5 万连接复测](load-results/local-50k-pool-fix.md)完成 50000 条连接保持 180 秒、64 个 fake 任务及 100 次同入口重连；该历史报告仍是当时测试条件的记录。
 
 默认自动源端口分配曾限制本机原生客户端规模；显式复用不同目标之间的源端口后，原生 10 万纯 TCP 校验通过，最终使用原生 Node ws 客户端进行应用压测。客户端库、网络路径与旧 Docker 轮次不同，结果须分开记录。压测器现会回应服务端 `heartbeat.ping`，并采用服务端下发的 pong 超时；主动心跳间隔仍由 `AGENT_LOAD_HEARTBEAT_MS` 显式控制。按页面默认协议对照时设为 15000，不能把修正后的总控制帧负载简单按主动心跳间隔换算。
 
@@ -12,9 +12,9 @@
 
 Issue #1 的阶段计时、超时现场采集、一小时持续批次与并发阶梯代码使用见 [Worker JDBC 诊断](worker-jdbc-diagnostics.md)。新增工具尚未取得实际长测证据，不改变本页历史结论。
 
-[TCP 路径诊断结论](local-tcp-path-diagnosis-20261024.md)：新增应用观测复现 TCP 重传/超时后，去掉 Java、gRPC、Redis、MySQL 的纯 TCP 对照在约 8.8 万连接也出现同类退化，而同服务上的 100 条 Mac 原生控制连接正常。已定位到本机 Linux 容器/VM ↔ macOS 的传输路径；具体底层组件仍未确认，不能据此认定硬件绝对上限。
+[TCP 路径诊断结论](load-results/local-tcp-path-diagnosis-20261024.md)：新增应用观测复现 TCP 重传/超时后，去掉 Java、gRPC、Redis、MySQL 的纯 TCP 对照在约 8.8 万连接也出现同类退化，而同服务上的 100 条 Mac 原生控制连接正常。已定位到本机 Linux 容器/VM ↔ macOS 的传输路径；具体底层组件仍未确认，不能据此认定硬件绝对上限。
 
-[全 Linux 容器实测](local-linux-capacity-20261024.md)：VM已扩为24GiB，4 Gateway / 2 Runtime / 2 Worker完成 **10万连接保持600秒**；随后活动阶段Worker获取JDBC连接超时，300秒任务及100次重连未完成，整轮未通过。首错时VM仍有约6.5GiB可用、swap为0；后续收尾存在容器OOM，不能等同于VM整体耗尽。详见[本轮报告](local-100k-linux-24g-4gw-20261024.md)。
+[全 Linux 容器实测](load-results/local-linux-capacity-20261024.md)：VM已扩为24GiB，4 Gateway / 2 Runtime / 2 Worker完成 **10万连接保持600秒**；随后活动阶段Worker获取JDBC连接超时，300秒任务及100次重连未完成，整轮未通过。首错时VM仍有约6.5GiB可用、swap为0；后续收尾存在容器OOM，不能等同于VM整体耗尽。详见[本轮报告](load-results/local-100k-linux-24g-4gw-20261024.md)。
 
 后续压测的指标、采集命令、首错保留及观测边界见[压测链路观测](load-observability.md)。
 
@@ -247,9 +247,9 @@ docker rm -f stream-agent-load-redis
 | 文字片段 | input 1600 → persisted 1416 | 减少 11.50% |
 | ACK | received 1672 → persisted 1258 | 写事务次数减少 24.76% |
 
-fake 的 60ms 出片间隔通常超过合并窗口，但下游背压与调度仍可能形成突发，因此本轮出现少量合并；比例会随负载与调度变化，不保证重复运行相同。统计及候选 JAR 哈希见 [batching-smoke-results.json](batching-smoke-results.json)。验证结束后隔离 Java 服务已停止，内存库已销毁。
+fake 的 60ms 出片间隔通常超过合并窗口，但下游背压与调度仍可能形成突发，因此本轮出现少量合并；比例会随负载与调度变化，不保证重复运行相同。统计及候选 JAR 哈希见 [batching-smoke-results.json](load-results/batching-smoke-results.json)。验证结束后隔离 Java 服务已停止，内存库已销毁。
 
-本机 M4 Pro 的 5 万连接尝试未通过，配置、失败现场与清理结果见[本机尝试报告](local-50k-results-20261022.md)。
+本机 M4 Pro 的 5 万连接尝试未通过，配置、失败现场与清理结果见[本机尝试报告](load-results/local-50k-results-20261022.md)。
 
 心跳的检查点命中率可按 `checkpoint_hit / (checkpoint_hit + checkpoint_miss)` 计算。未命中时只进入有界的批量维护，不再退回逐连接完整鉴权；一个连接最多等待 8 个心跳回复，超限关闭。检查点的最大年龄、身份截止时间及连接 epoch 校验保持原有约束，业务命令与 ACK 仍做完整权威校验。
 

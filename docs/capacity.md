@@ -2,7 +2,7 @@
 
 首次本地执行请先看[本地压测操作手册](local-load-testing.md)，包含隔离启动、分档负载、验收和清理。本页保留历史构建实测与架构验证细节。
 
-目标是单区域万级在线连接。在线数、活动任务数和同时模型请求数分别限额；本页的本机短时 fixture 不代表生产容量、真实模型吞吐或长期稳定性验收。可复现负载脚本为 [`scripts/load-connections.mjs`](../scripts/load-connections.mjs)，观测结果保存在 [capacity-results.json](capacity-results.json)。
+目标是单区域万级在线连接。在线数、活动任务数和同时模型请求数分别限额；本页的本机短时 fixture 不代表生产容量、真实模型吞吐或长期稳定性验收。可复现负载脚本为 [`scripts/load-connections.mjs`](../scripts/load-connections.mjs)，观测结果保存在 [capacity-results.json](load-results/capacity-results.json)。
 
 ## 最新容量结论（2026-10-24 UTC）
 
@@ -16,13 +16,13 @@
 | 10万并发模型请求 | 未测试 |
 | 生产环境/一小时以上稳定性 | 未验证 |
 
-环境为M4 Pro14核/48GiB宿主、24GiB Linux VM，4 Gateway / 2 Runtime / 2 Worker，共享MySQL/Redis，压测客户端也在同一VM；fake模型、客户端任务并发上限合计32。此结论是该配置的短时实测下界，不能当作机器绝对峰值。[完整报告](local-100k-linux-24g-4gw-20261024.md)与[Worker排查](local-worker-pool-investigation-20261024.md)保留失败边界。
+环境为M4 Pro14核/48GiB宿主、24GiB Linux VM，4 Gateway / 2 Runtime / 2 Worker，共享MySQL/Redis，压测客户端也在同一VM；fake模型、客户端任务并发上限合计32。此结论是该配置的短时实测下界，不能当作机器绝对峰值。[完整报告](load-results/local-100k-linux-24g-4gw-20261024.md)与[Worker排查](load-results/local-worker-pool-investigation-20261024.md)保留失败边界。
 
-此前Mac原生服务分档复测完成 **8 万连接保持 180 秒**，未通过10万。[Docker ws 客户端轮次](local-100k-docker-ws-clients-20261024.md)最高采样 96216；[onReady 轮次](local-100k-ready-callback-20261024.md)最高采样 80027；[扩展至 8 Gateway / 4 Runtime / 2 Worker](local-100k-expanded-roles-20261024.md)最高采样 83680。均未完成 10 万保持及该规模任务、重连验收；采样峰值不是稳定容量。最近两轮首先记录到 45 秒 WebSocket 接收超时，尚未定位心跳延迟的根因，不能归结为 Redis 性能或连接池耗尽。各轮数据和失败现场保留。
+此前Mac原生服务分档复测完成 **8 万连接保持 180 秒**，未通过10万。[Docker ws 客户端轮次](load-results/local-100k-docker-ws-clients-20261024.md)最高采样 96216；[onReady 轮次](load-results/local-100k-ready-callback-20261024.md)最高采样 80027；[扩展至 8 Gateway / 4 Runtime / 2 Worker](load-results/local-100k-expanded-roles-20261024.md)最高采样 83680。均未完成 10 万保持及该规模任务、重连验收；采样峰值不是稳定容量。最近两轮首先记录到 45 秒 WebSocket 接收超时，尚未定位心跳延迟的根因，不能归结为 Redis 性能或连接池耗尽。各轮数据和失败现场保留。
 
-[TCP 路径诊断结论](local-tcp-path-diagnosis-20261024.md)：新增应用观测复现 TCP 重传/超时后，去掉 Java、gRPC、Redis、MySQL 的纯 TCP 对照在约 8.8 万连接也出现同类退化，而同服务上的 100 条 Mac 原生控制连接正常。已定位到本机 Linux 容器/VM ↔ macOS 的传输路径；具体底层组件仍未确认，不能据此认定硬件绝对上限。
+[TCP 路径诊断结论](load-results/local-tcp-path-diagnosis-20261024.md)：新增应用观测复现 TCP 重传/超时后，去掉 Java、gRPC、Redis、MySQL 的纯 TCP 对照在约 8.8 万连接也出现同类退化，而同服务上的 100 条 Mac 原生控制连接正常。已定位到本机 Linux 容器/VM ↔ macOS 的传输路径；具体底层组件仍未确认，不能据此认定硬件绝对上限。
 
-[全 Linux 容器实测](local-linux-capacity-20261024.md)：VM已扩为24GiB，4 Gateway / 2 Runtime / 2 Worker完成 **10万连接保持600秒**；随后活动阶段Worker获取JDBC连接超时，300秒任务及100次重连未完成，整轮未通过。首错时VM仍有约6.5GiB可用、swap为0；后续收尾存在容器OOM，不能等同于VM整体耗尽。详见[本轮报告](local-100k-linux-24g-4gw-20261024.md)。
+[全 Linux 容器实测](load-results/local-linux-capacity-20261024.md)：VM已扩为24GiB，4 Gateway / 2 Runtime / 2 Worker完成 **10万连接保持600秒**；随后活动阶段Worker获取JDBC连接超时，300秒任务及100次重连未完成，整轮未通过。首错时VM仍有约6.5GiB可用、swap为0；后续收尾存在容器OOM，不能等同于VM整体耗尽。详见[本轮报告](load-results/local-100k-linux-24g-4gw-20261024.md)。
 
 ## Gateway 就绪等待
 
@@ -38,23 +38,23 @@
 
 `agent.redis.required=true` 时，单次缓存读取异常仅延后当前读取，默认约 100–124ms 加抖动重试，不直接清零整个 Runtime 的通知健康。缓存原有并发上限和熔断仍生效；独立 PING、订阅状态及健康窗口继续控制真实故障时的准入与投递保护。读取异常不直接回退 SQL，缓存缺失时仍使用原有受限 SQL 补发。
 
-这些改动用于减少空读取和隔离瞬时错误。[修复后复测](local-100k-cache-isolation-20261024.md)完成 6 万 / 120 秒，最高在线采样 61993，随后在连接续租 SQL 超时后停止；10 万仍未通过，不代表底层延迟问题已消除。
+这些改动用于减少空读取和隔离瞬时错误。[修复后复测](load-results/local-100k-cache-isolation-20261024.md)完成 6 万 / 120 秒，最高在线采样 61993，随后在连接续租 SQL 超时后停止；10 万仍未通过，不代表底层延迟问题已消除。
 
 ## 2026-10-24 UTC 缓存隔离修复后复测（未通过）
 
-[1 万功能回归](local-10k-cache-isolation-20261024.md)通过：64 个任务、100 次常规重连，并验证 Redis 停机拒绝准入及恢复后的 64 会话 / 1651 条输出重放。[大规模复测](local-100k-cache-isolation-20261024.md)完成 60000 条连接保持 120 秒；向 8 万爬升时失败，最高实际采样 61993，未进入大规模任务或重连阶段。首发为租户策略锁上的连接续租 SQL 超时，本轮没有 XREAD 读取失败；精确阻塞事务链仍待排查，不能将其表述为已确认的硬件容量上限。所有数据库、快照、冻结构建和原始容器均保留。
+[1 万功能回归](load-results/local-10k-cache-isolation-20261024.md)通过：64 个任务、100 次常规重连，并验证 Redis 停机拒绝准入及恢复后的 64 会话 / 1651 条输出重放。[大规模复测](load-results/local-100k-cache-isolation-20261024.md)完成 60000 条连接保持 120 秒；向 8 万爬升时失败，最高实际采样 61993，未进入大规模任务或重连阶段。首发为租户策略锁上的连接续租 SQL 超时，本轮没有 XREAD 读取失败；精确阻塞事务链仍待排查，不能将其表述为已确认的硬件容量上限。所有数据库、快照、冻结构建和原始容器均保留。
 
 ## 2026-10-23 M4 Pro 本机 10 万连接尝试（未通过）
 
-[压测与现场保留报告](local-100k-results-20261023.md)：修正压测器的服务端探针回复行为后，按当前页面协议及默认 15 秒主动心跳重测，完成 60000 条连接保持 120 秒，最高实际采样 64703 时发生缓存超时与不可用保护；目标 100000 未通过，未进入该档位的任务与重连验收。此前不同部署与客户端路径最高采样 80000，但没有完成 8 万整档保持，且存在压测器协议缺口，不能把它当作稳定容量或绝对峰值。停机前后 MySQL 导出、Redis 快照、日志、线程、JFR 和停止后的原始容器及数据卷均保留。
+[压测与现场保留报告](load-results/local-100k-results-20261023.md)：修正压测器的服务端探针回复行为后，按当前页面协议及默认 15 秒主动心跳重测，完成 60000 条连接保持 120 秒，最高实际采样 64703 时发生缓存超时与不可用保护；目标 100000 未通过，未进入该档位的任务与重连验收。此前不同部署与客户端路径最高采样 80000，但没有完成 8 万整档保持，且存在压测器协议缺口，不能把它当作稳定容量或绝对峰值。停机前后 MySQL 导出、Redis 快照、日志、线程、JFR 和停止后的原始容器及数据卷均保留。
 
 ## 2026-10-23 M4 Pro 本机 5 万连接验证
 
-[修复与复测报告](local-50k-pool-fix.md)：50000 条认证连接保持 180 秒，随后 64 个 fake 任务、100 次同入口重连全部通过，意外关闭 / 协议错误 / JDBC 获取连接超时均为零。8 个 JVM 实际 nofile 为 65535。该结果是短时实测下界；此前 Worker 超时尚未得到完整因果解释，报告保留了失败记录与验证边界。
+[修复与复测报告](load-results/local-50k-pool-fix.md)：50000 条认证连接保持 180 秒，随后 64 个 fake 任务、100 次同入口重连全部通过，意外关闭 / 协议错误 / JDBC 获取连接超时均为零。8 个 JVM 实际 nofile 为 65535。该结果是短时实测下界；此前 Worker 超时尚未得到完整因果解释，报告保留了失败记录与验证边界。
 
 ## 2026-10-22 M4 Pro 本机 5 万连接尝试
 
-[本机尝试报告](local-50k-results-20261022.md)：未达到 5 万，最高采样 10351 条实际在线连接，继续爬升时发生 JDBC 连接池耗尽。历史 Mac mini M4 数据与本轮机器不同，不能混用。
+[本机尝试报告](load-results/local-50k-results-20261022.md)：未达到 5 万，最高采样 10351 条实际在线连接，继续爬升时发生 JDBC 连接池耗尽。历史 Mac mini M4 数据与本轮机器不同，不能混用。
 
 ## 2026-10-22 万连接三阶段重复批次验证
 
@@ -174,7 +174,7 @@ node scripts/load-connections.mjs
 | 连接池超时总数 | 0 | 0 |
 | JVM 堆采样峰值 | 976.62 MiB | 987.70 MiB |
 
-SELECT 速率较该早期中间实现下降约 89.9%。该对照不是工程改造前的基线，也不是受控 A/B；最终实现包含心跳快捷回复、批次完成后立即补充任务和每批一次数据库时间读取。构建 SHA-256、采样窗口、原始计数及延迟分布见 [capacity-results.json](capacity-results.json)。
+SELECT 速率较该早期中间实现下降约 89.9%。该对照不是工程改造前的基线，也不是受控 A/B；最终实现包含心跳快捷回复、批次完成后立即补充任务和每批一次数据库时间读取。构建 SHA-256、采样窗口、原始计数及延迟分布见 [capacity-results.json](load-results/capacity-results.json)。
 
 ## 采样口径与限制
 
@@ -268,7 +268,7 @@ python3 scripts/load-native-distributed.py --config /private/native-load.json \
 
 Redis 停机阶段缓存成功数为 0，数据库输出回源准入 1042 次；恢复阶段缓存成功 9960 次、投影尝试 5568 次，结束时活跃提示队列为空。后置 11ms 只是空队列检查，不是缓存恢复延迟。未从两秒采样给出严格恢复 SLA。
 
-证据目录 `native-capacity-f33ld3uu`，聚合数据保存在 [capacity-results.json](capacity-results.json) 的 `v24_distributed_fault_recovery_20261021`。fixture 清理确认进程退出、临时数据库删除与临时客户端凭据移除；本轮启动的外部 MySQL 也正常关闭。没有生产 TLS / 代理 / 跨主机、真实模型 / 音频 / IdP、热点争抢、撤权压力或长期稳定性结论。
+证据目录 `native-capacity-f33ld3uu`，聚合数据保存在 [capacity-results.json](load-results/capacity-results.json) 的 `v24_distributed_fault_recovery_20261021`。fixture 清理确认进程退出、临时数据库删除与临时客户端凭据移除；本轮启动的外部 MySQL 也正常关闭。没有生产 TLS / 代理 / 跨主机、真实模型 / 音频 / IdP、热点争抢、撤权压力或长期稳定性结论。
 
 ## 连接池等待的诊断采样
 

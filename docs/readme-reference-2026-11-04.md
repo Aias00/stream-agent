@@ -144,7 +144,7 @@ Agent 可在后台“执行处理器”中添加规则、编辑配置并调整�
 | 该规模的100次跨节点重连 | 未完成验收 |
 | 10万并发模型请求、长期生产稳定性 | 未验证 |
 
-[本轮报告](../docs/local-100k-linux-24g-4gw-20261024.md)、[Worker排查](../docs/local-worker-pool-investigation-20261024.md)记录了首次JDBC错误及后续收尾OOM，两者不能倒推为同一原因。此前5万/6万/8万轮次和跨OS TCP路径诊断继续保留，统一见[容量结论与历史记录](../docs/capacity.md)、[Linux压测汇总](../docs/local-linux-capacity-20261024.md)。原始现场与数据库备份保留在本机，不随源码提交。
+[本轮报告](../docs/load-results/local-100k-linux-24g-4gw-20261024.md)、[Worker排查](../docs/load-results/local-worker-pool-investigation-20261024.md)记录了首次JDBC错误及后续收尾OOM，两者不能倒推为同一原因。此前5万/6万/8万轮次和跨OS TCP路径诊断继续保留，统一见[容量结论与历史记录](../docs/capacity.md)、[Linux压测汇总](../docs/load-results/local-linux-capacity-20261024.md)。原始现场与数据库备份保留在本机，不随源码提交。
 
 从零开始隔离环境、分档负载、验收和数据保留见[本地压测手册](../docs/local-load-testing.md)。在线连接、活动Run、模型/工具并发分别计量；工具集群/租户/工具名并发默认32/4/8，扩容不会扩大共享额度，见[并发准入](../docs/tools-mcp-sandbox.md#跨-worker-并发准入)。
 

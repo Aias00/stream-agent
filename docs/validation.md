@@ -1599,7 +1599,7 @@ Maven 专项 **1 项通过，0 失败、0 错误、0 跳过**，耗时 8.521 秒
 
 原始证据：修复前 `current-capacity-lplg5stg`，最终 `native-capacity-jdep67ow`，新构建冒烟 `native-capacity-o8mfi_1p`，终止清理 `native-capacity-onoto8d_`。最终三个仓库 fixture 清理记录全部为 true；临时服务端口和测试 JVM 已核对退出，测试库与临时客户端凭据已清理。最终本机日志为 `redis-transport-verify.log`、`redis-transport-browser.log`、`redis-transport-capacity-final.log`。
 
-CI / 部署 YAML、JSON、脚本语法和差异空白检查通过；CI 已声明百连接原生检查，没有声称远端 CI 已执行。两轮为同机顺序观测，系统状态 / JIT 可能不同，不作受控 A/B 吞吐收益结论；没有 TLS、生产代理、跨主机、真实模型 / 语音 / IdP、热点租户争抢、撤权压力或长期 soak 验收。整体目标保持进行中。复现、逐阶段数据与限制见[容量验证](capacity.md)和 [capacity-results.json](capacity-results.json)。
+CI / 部署 YAML、JSON、脚本语法和差异空白检查通过；CI 已声明百连接原生检查，没有声称远端 CI 已执行。两轮为同机顺序观测，系统状态 / JIT 可能不同，不作受控 A/B 吞吐收益结论；没有 TLS、生产代理、跨主机、真实模型 / 语音 / IdP、热点租户争抢、撤权压力或长期 soak 验收。整体目标保持进行中。复现、逐阶段数据与限制见[容量验证](capacity.md)和 [capacity-results.json](load-results/capacity-results.json)。
 
 ## 2026-10-21 V23 活跃输出合并队列、历史修复份额与登记竞态（当前工作区）
 
@@ -1787,7 +1787,7 @@ Runtime 改为有界批量检查及续租，完成批次后立即补充下一批
 
 完整 Chromium **94 / 94 通过**，使用只读 JAR 快照；测试全局初始化记录 SHA-256，避免测试过程中重新打包改写运行中的 Java 类资源。最后数据库时钟优化后的认证、OIDC、账号隔离、音频及恢复专项 **24 / 24 通过**，使用与最终万连接试验相同的构建（SHA-256 见容量结果）。
 
-最终构建在本机单 all-role JVM、独立 MySQL / Redis、认证与受管组织、fake 模型环境中完成 **10,000 连接 / 200 租户 / 60 秒在线保持 / 64 个任务 / 100 次重连**，意外断连及协议错误均为 0。64 是任务总数，客户端并行度为 16。空闲阶段 SELECT 采样约 1,964/s，心跳 P95 19.11ms；复现参数、原始计数与试验边界见[连接容量验证](capacity.md)及[结果](capacity-results.json)。
+最终构建在本机单 all-role JVM、独立 MySQL / Redis、认证与受管组织、fake 模型环境中完成 **10,000 连接 / 200 租户 / 60 秒在线保持 / 64 个任务 / 100 次重连**，意外断连及协议错误均为 0。64 是任务总数，客户端并行度为 16。空闲阶段 SELECT 采样约 1,964/s，心跳 P95 19.11ms；复现参数、原始计数与试验边界见[连接容量验证](capacity.md)及[结果](load-results/capacity-results.json)。
 
 以上是本机短时工程验证；生产多副本、TLS / Ingress、长时间稳定性、重连风暴、故障恢复、真实模型 / 语音吞吐和具体企业 IdP 仍需验收。
 

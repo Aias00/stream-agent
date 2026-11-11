@@ -4,7 +4,7 @@
 
 ## 变更与环境
 
-[续租锁设计](connection-renewal-locking.md)：MySQL 续租使用共享租户锁，连接准入和策略更新仍使用排他锁；保留之前的空输出 XREAD 优化及读取异常延后重试。65 项相关测试通过（含真实 MySQL 与 H2）。
+[续租锁设计](../connection-renewal-locking.md)：MySQL 续租使用共享租户锁，连接准入和策略更新仍使用排他锁；保留之前的空输出 XREAD 优化及读取异常延后重试。65 项相关测试通过（含真实 MySQL 与 H2）。
 
 M4 Pro 14 核 / 48GiB；原生 4 Gateway / 2 Runtime / 2 Worker、4 个 Node 22 ws 客户端，显式源端口复用；独立 MySQL 8.0（6 CPU / 4GiB）和 Redis 7.4（2 CPU / 1GiB、AOF 关闭、required=true）。堆分别 1536MiB / 5GiB / 512MiB，JDBC 池分别 8 / 32 / 8。FD=65535，心跳 15 秒、pong 超时 45 秒、ready 超时 2 秒、Redis 超时 1 秒、SQL 超时 5 秒、租约 90 秒，均未放宽。
 

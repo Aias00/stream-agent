@@ -6,13 +6,13 @@
 
 ## Apple Silicon 本机构建
 
-本机验证发现 `protoc-gen-grpc-java:1.71.0:osx-aarch_64` 实际为 x86_64 可执行文件，无 Rosetta 的 ARM64 macOS 无法运行。可单独覆盖代码生成器版本，保持 gRPC 运行时依赖为 1.71.0：
+本机验证发现 `protoc-gen-grpc-java:1.71.0:osx-aarch_64` 实际为 x86_64 可执行文件，无 Rosetta 的 ARM64 macOS 无法运行。Maven 在 macOS ARM（OS family 为 `mac` 且 arch 为 `aarch64`）上自动将代码生成器版本设为 1.78.0，保持 gRPC 运行时依赖为 1.71.0，可直接构建：
 
 ```bash
-mvn -Dgrpc.codegen.version=1.78.0 verify
+mvn verify
 ```
 
-`grpc.codegen.version` 默认跟随 `grpc.version`，Linux CI 与既有部署的默认版本不变。跳过前端构建时追加 `-Dfrontend.skip=true`，该选项不会生成完整前端资源。
+其他平台的 `grpc.codegen.version` 默认跟随 `grpc.version`，Linux CI 与既有部署的默认版本不变。命令行显式传入 `-Dgrpc.codegen.version=...` 仍可覆盖自动配置。跳过前端构建时追加 `-Dfrontend.skip=true`，该选项不会生成完整前端资源。
 
 ## 1. 会话与连接
 

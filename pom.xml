@@ -8,6 +8,13 @@
     <connect.version>0.1.0</connect.version><gson.version>2.13.2</gson.version>
     <frontend.skip>false</frontend.skip><frontend.node.version>v22.23.3</frontend.node.version><frontend.npm.version>10.9.9</frontend.npm.version>
   </properties>
+  <profiles>
+    <profile>
+      <id>macos-arm-grpc-codegen</id>
+      <activation><os><family>mac</family><arch>aarch64</arch></os></activation>
+      <properties><grpc.codegen.version>1.78.0</grpc.codegen.version></properties>
+    </profile>
+  </profiles>
   <dependencies>
     <dependency><groupId>io.github.agentic-ai-java</groupId><artifactId>connect</artifactId><version>${connect.version}</version></dependency>
     <dependency><groupId>software.amazon.awssdk</groupId><artifactId>s3</artifactId><version>2.57.2</version><exclusions><exclusion><groupId>software.amazon.awssdk</groupId><artifactId>netty-nio-client</artifactId></exclusion><exclusion><groupId>software.amazon.awssdk</groupId><artifactId>apache-client</artifactId></exclusion></exclusions></dependency>

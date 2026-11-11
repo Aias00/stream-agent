@@ -29,7 +29,7 @@
 
 旧现场缺少客户端事件循环/发送缓冲时序及 Gateway 连续 JFR、收发阶段指标，无法判定心跳是在客户端没及时发出、跨 Docker VM 网络途中延迟，还是已到 Gateway 但读取/转发没有推进。故障后原生 socket 读写栈及客户端 1002 关闭码都不足以证明这些分支中的某一个。
 
-下一次使用已补的[链路观测](load-observability.md)，先保持相同拓扑与超时进行诊断复现，禁止同时调整实例数、客户端库或保护窗口。将客户端发送计数/积压、Gateway received/forwarded 和 Runtime 心跳处理按时间对齐；对聚合数据仍不能解释的情况，再增加少量连接的有界采样关联记录。
+下一次使用已补的[链路观测](../load-observability.md)，先保持相同拓扑与超时进行诊断复现，禁止同时调整实例数、客户端库或保护窗口。将客户端发送计数/积压、Gateway received/forwarded 和 Runtime 心跳处理按时间对齐；对聚合数据仍不能解释的情况，再增加少量连接的有界采样关联记录。
 
 本次派生分析保存在现场目录的 `pre-failure-reassessment.json`、`runtime-pre-failure-cpu-gc-analysis.json`、`runtime-pre-failure-socket-analysis.json`、`runtime-pre-failure-socket-read-analysis.json`；原始数据库、快照、JFR 和日志未删除。新增观测不能追溯补回旧轮次的数据。
 

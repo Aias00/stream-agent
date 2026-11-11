@@ -72,6 +72,6 @@ mvn -Dfrontend.skip=true \
   -Dtest=ConcurrentTaskIsolationHttpTest,ConcurrentTaskWebSocketIsolationHttpTest,ProcessorConcurrencyTest test
 ```
 
-本机 macOS ARM 工具链另加 `-Dgrpc.codegen.version=1.78.0`，并使用 Java 21。测试名称沿用 Surefire 默认发现规则，已自动纳入原 Maven 测试流程，无需单独开启压力测试开关。
+macOS ARM 工具链已由 Maven 自动设置 `grpc.codegen.version=1.78.0`，无需额外传参；命令行显式传入 `-Dgrpc.codegen.version=...` 仍可覆盖。构建及测试使用 Java 21。测试名称沿用 Surefire 默认发现规则，已自动纳入原 Maven 测试流程，无需单独开启压力测试开关。
 
 既有 `ApiWorkflowsTest` / `WorkflowHttpIntegrationTest` 覆盖并行分支绑定，`WorkflowCoordinationRaceTest` 覆盖完成、取消及派发竞争；它们与多任务隔离用例共同构成回归，不代表已经运行了所有执行模式、传输协议与故障的笛卡尔组合。MySQL 多实例、真实上游重试策略、Food 展示层及生产长时间混合负载仍须分别验收。

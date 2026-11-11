@@ -57,4 +57,4 @@ Redis 是可重建输出缓存与通知层，数据库保存事实。输出通�
 
 功能回归验证幂等、隔离、并发许可、背压、取消和恢复的正确性，不替代目标环境压力测试。后续容量验收应分别测连接保持、稳定任务到达率、排队时间、数据库池等待、模型/工具并发、慢订阅、故障恢复及长期资源趋势。
 
-原始容量证据见[容量汇总](capacity.md)、[十万连接报告](local-100k-linux-24g-4gw-20261024.md)和[Worker 排查](local-worker-pool-investigation-20261024.md)。
+原始容量证据见[容量汇总](capacity.md)、[十万连接报告](load-results/local-100k-linux-24g-4gw-20261024.md)和[Worker 排查](load-results/local-worker-pool-investigation-20261024.md)。

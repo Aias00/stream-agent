@@ -33,9 +33,9 @@ Redis 探针改为固定 1 秒周期，避免“上次探测完成后再等待 1
 
 历史结果独立保留：
 
-- [缓存隔离后的 61993 采样失败](local-100k-cache-isolation-20261024.md)。
-- [共享锁单独修改后的 54473 采样失败](local-100k-renewal-shared-lock-20261024.md)。
-- [整批 NOWAIT 重试后的 57694 采样失败](local-100k-renewal-nowait-20261024.md)。
+- [缓存隔离后的 61993 采样失败](load-results/local-100k-cache-isolation-20261024.md)。
+- [共享锁单独修改后的 54473 采样失败](load-results/local-100k-renewal-shared-lock-20261024.md)。
+- [整批 NOWAIT 重试后的 57694 采样失败](load-results/local-100k-renewal-nowait-20261024.md)。
 
 这些失败不能回写为通过，也不能视为机器绝对容量上限。当前部分续租修订需要单独压测验收。
 
