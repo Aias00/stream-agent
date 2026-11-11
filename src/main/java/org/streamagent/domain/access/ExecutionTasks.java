@@ -15,6 +15,7 @@ import java.util.*;
 @Component
 @ConditionalOnProperty(name={"agent.api.enabled","agent.api.executions-enabled"},havingValue="true")
 public class ExecutionTasks {
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.TokenBudgetPolicy tokenBudgetPolicy;
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
     public record Request(String capabilityId,String capabilityVersion,JsonNode input,JsonNode businessReference,
                           @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String capabilityBinding,
@@ -133,14 +134,14 @@ public class ExecutionTasks {
                 WorkflowPlan plan=published.mode()==ExecutionDefinitions.Mode.MULTI_AGENT?null:definitions.resolve(definition,request.input(),request.businessReference());
                 long tokens=plan==null?definition.leaf(published.multiAgent().planner()).agent().maxRunTokens():0;
                 if(plan!=null)for(var node:plan.nodes())if(node.humanInput()==null)tokens=Math.addExact(tokens,definition.leaf(new ExecutionDefinitions.CapabilityRef(node.capabilityId(),node.capabilityVersion())).agent().maxRunTokens());
-                if(tokens>limits.maxTokens())throw new ApiProblem(422,"EXECUTION_TOKEN_BUDGET_TOO_SMALL");
+                if((tokenBudgetPolicy==null || !tokenBudgetPolicy.observeOnlyClient(client.id())) && tokens>limits.maxTokens())throw new ApiProblem(422,"EXECUTION_TOKEN_BUDGET_TOO_SMALL");
                 var contextRefs=request.contextRefs().isEmpty()?List.<ContextResources.Ref>of():resources().freeze(caller,request.contextRefs());
                 String id=UUID.randomUUID().toString();long now=store.now();
                 long executionDeadline=now+1000L*limits.deadlineSeconds();
                 long deadline=executionDeadline+1000L*(limits.maxWaitSeconds()==null?0:limits.maxWaitSeconds());
                 String trace=observation==null?parent:observation.parent();if(!ExecutionTelemetry.validParent(trace))trace="";
                 db.update("INSERT INTO agent_api_workflow(workflow_id,client_id,key_id,idempotency_hash,request_hash,plan_json,business_reference_json,status,result_node,max_parallel,max_tokens,allocated_tokens,deadline,trace_parent,created_at,updated_at,execution_mode,execution_definition_json,execution_input_json,execution_deadline,waiting_since,business_tenant,business_subject) VALUES(?,?,?,?,?,?,?,'QUEUED',?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)",
-                    id,client.id(),caller.keyId(),idempotency,fingerprint,plan==null?"{}":access.encode(plan),access.encode(request.businessReference()),plan==null?"p1":plan.resultNode(),limits.maxParallel(),limits.maxTokens(),tokens,deadline,trace,now,now,published.mode().name(),access.encode(definition),access.encode(request.input()),limits.maxWaitSeconds()==null?0:executionDeadline,caller.businessTenant(),caller.businessSubject());
+                    id,client.id(),caller.keyId(),idempotency,fingerprint,plan==null?"{}":access.encode(plan),access.encode(request.businessReference()),plan==null?"p1":plan.resultNode(),limits.maxParallel(),tokenBudgetPolicy==null || !tokenBudgetPolicy.observeOnlyClient(client.id())?limits.maxTokens():Math.max(limits.maxTokens(),tokens),tokens,deadline,trace,now,now,published.mode().name(),access.encode(definition),access.encode(request.input()),limits.maxWaitSeconds()==null?0:executionDeadline,caller.businessTenant(),caller.businessSubject());
                 if(delegation!=null)db.update("UPDATE agent_api_workflow SET delegation_id=?,delegation_json=? WHERE workflow_id=?",delegation.id(),access.encode(delegation),id);
                 if(!contextRefs.isEmpty())resources().bindWorkflow(caller,id,contextRefs);
                 if(plan==null)dynamic.initializeLocked(id,definition,request.input());

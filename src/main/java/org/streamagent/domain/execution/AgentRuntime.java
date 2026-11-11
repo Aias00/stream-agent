@@ -41,6 +41,8 @@ public interface AgentRuntime {
     Conversation open(ExecutionContext context,List<Models.Message> messages);
     interface Conversation {
         Flux<Models.ChatChunk> next();
+        /** Prepare at most one forced-final correction on the owning Worker thread. */
+        default boolean recoverFinalAnswer(Throwable failure){return false;}
         /** Retry an unobserved transport attempt without advancing a reasoning round. */
         default Flux<Models.ChatChunk> retryNext(){return next();}
         boolean continueWith(String content,List<Models.ToolCall> calls);

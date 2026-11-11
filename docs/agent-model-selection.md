@@ -95,3 +95,38 @@ Provider 端点、协议与凭据仍由部署当前配置提供，不写入发�
 ## 验证
 
 使用两个本地模拟 Provider、相同模型名和不同端点／凭据，验证专用选择确实请求对应 Provider，清空后恢复默认 Provider。还覆盖 Provider 默认模型解析、秘密不进入元数据、未知请求字段拒绝、CSRF、Agent 新旧字段互斥、历史快照不漂移、三种执行模式、原生语音兼容，以及前端选择和清空。
+
+
+原生聊天的模型首包及流空闲期限分别使用 `AGENT_MODELS_CHAT_FIRST_SECONDS`、`AGENT_MODELS_CHAT_IDLE_SECONDS`，默认各 60 秒，可配置 1–600 秒；命名 Provider 继承这些部署设置。已有发布执行配置的 firstResponseSeconds / idleSeconds 优先，整体执行期限独立生效。
+
+
+## Published result formatting
+
+Deployment routes declare `structured-output`: `prompt` (default), `json_object`,
+or `json_schema`. The default route uses `AGENT_MODELS_STRUCTURED_OUTPUT`; named
+routes use `agent.models.routes.<id>.structured-output` independently. Native
+formatting currently requires direct `openai-chat` with provider-profile `none`.
+Unsupported protocol combinations fail configuration checks rather than silently
+claiming schema enforcement. Route declarations must reflect upstream support;
+HTTP rejection remains a configuration problem, not an automatic prompt fallback.
+
+The Worker carries the immutable published result schema in a scoped contract.
+CompatibleModels copies it into the request on the owning Worker, never from
+prompt parsing or a reactive callback. Only explicit final-answer calls and calls
+without available tools receive the format. Tool-planning turns, ordinary native
+chat and unrelated sessions retain their existing request shape. A normal tool
+turn may still end in a direct textual answer; local result validation and
+result-only repair remain necessary for that path.
+
+`json_object` constrains JSON syntax, not field types or review correctness.
+`json_schema` sends strict schema output only for a deliberately conservative
+subset: closed objects, all properties required, primitive types, arrays, enums,
+descriptions and titles. Contracts with composition, nullable unions, defaults or
+additional validation keywords currently require prompt/json_object mode; strict
+mode rejects these before sending rather than stripping rules. Local bounded
+schema validation and business review gates always remain authoritative.
+
+Repair feedback includes schema-owned field paths and finite failing keywords,
+not candidate values or unknown property names. Every correction still must
+preserve declared facts. Strict output does not prove evidence coverage, passing
+CI, correct findings, or permission to publish a GitHub review.

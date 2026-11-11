@@ -141,4 +141,14 @@ class ApiWorkflowsTest {
             assertEquals(0,f.count("agent_run"));assertEquals("QUEUED",f.status(id));
         }
     }
+    @Test void observationModeTracksAllocationWithoutRejectingSmallTokenBudget()throws Exception {
+        try(var f=new Fixture()) {
+            var policy=new org.streamagent.domain.security.TokenBudgetPolicy(f.base.db,"","","observe-only");
+            org.springframework.test.util.ReflectionTestUtils.setField(f.flows,"tokenBudgetPolicy",policy);
+            var plan=parallel();var small=new WorkflowPlan(plan.nodes(),plan.resultNode(),plan.maxParallel(),1,120,plan.businessReference());
+            String id=f.submit(small);f.flows.scan();assertEquals(2,f.count("agent_run"));
+            assertTrue(f.base.db.queryForObject("SELECT allocated_tokens FROM agent_api_workflow WHERE workflow_id=?",Long.class,id)>1);
+        }
+    }
+
 }

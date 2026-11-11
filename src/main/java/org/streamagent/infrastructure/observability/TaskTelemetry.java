@@ -17,6 +17,18 @@ public class TaskTelemetry {
     private static final ObjectMapper JSON=new ObjectMapper();
     private final JdbcTemplate db;
     private final ExecutionTelemetry telemetry;
+    @org.springframework.beans.factory.annotation.Value("${agent.observability.ai.content-mode:off}") private String contentMode="off";
+    @org.springframework.beans.factory.annotation.Value("${agent.observability.ai.max-content-characters:2000}") private int contentLimit=2000;
+    @org.springframework.beans.factory.annotation.Autowired private org.springframework.beans.factory.ObjectProvider<org.streamagent.domain.model.AiContentSanitizer> sanitizers;
+    private boolean content(ExecutionTelemetry.Scope span,String direction,String raw){
+        if(!"redacted".equals(contentMode))return false;
+        try{var sanitizer=sanitizers==null?null:sanitizers.getIfAvailable();String safe=sanitizer==null?null:sanitizer.sanitize(direction,raw);
+            if(safe==null){span.tag("ai.content."+direction+".omitted","sanitizer_declined");return false;}
+            int end=Math.min(safe.length(),contentLimit);if(end>0&&end<safe.length()&&Character.isHighSurrogate(safe.charAt(end-1)))end--;
+            span.tag("langfuse.observation."+direction,safe.substring(0,end));span.tag("langfuse.trace."+direction,safe.substring(0,end));span.tag("ai.content."+direction+".characters",String.valueOf(safe.length()));
+            if(end<safe.length())span.tag("ai.content."+direction+".truncated","true");span.tag("ai.content.mode","redacted");return true;
+        }catch(Exception ignored){span.tag("ai.content."+direction+".omitted","sanitizer_failed");return false;}
+    }
     public TaskTelemetry(JdbcTemplate db,ExecutionTelemetry telemetry){this.db=db;this.telemetry=telemetry;}
     public static Link emptyLink(String parent){return new Link(parent,Map.of(),0,0);}
     public String context(){try{return telemetry.context();}catch(RuntimeException failure){return "";}}
@@ -125,6 +137,10 @@ public class TaskTelemetry {
     /** Reference-only task envelope: never copies prompt, result body, or arbitrary business references. */
     public void input(ExecutionTelemetry.Scope span,Link link) {
         try {
+            if("redacted".equals(contentMode)&&link.attributes().containsKey("run.id")){
+                var inputs=db.queryForList("SELECT input_text FROM agent_run WHERE run_id=?",String.class,link.attributes().get("run.id"));
+                if(!inputs.isEmpty()&&content(span,"input",inputs.getFirst()))return;
+            }
             var envelope=new LinkedHashMap<String,String>();
             envelope.put("content_capture","reference_only");
             for(String key:List.of("api.task_id","run.id","conversation.id","conversation.turn_id","langfuse.observation.metadata.capability_id",
@@ -138,6 +154,10 @@ public class TaskTelemetry {
         try {
             var state=completionState(run,epoch);
             if(state==null)return;
+            if(state.epochMatches() && "redacted".equals(contentMode)){
+                var outputs=db.queryForList("SELECT output_text FROM agent_run WHERE run_id=? AND execution_epoch=?",String.class,run,epoch);
+                if(!outputs.isEmpty()&&!outputs.getFirst().isBlank()&&content(span,"output",outputs.getFirst()))return;
+            }
             String encoded=JSON.writeValueAsString(Map.of("run_id",run,"status",state.runStatus(),
                 "result_validation",state.resultValidation(),"epoch_matches",state.epochMatches(),
                 "content_capture","reference_only"));

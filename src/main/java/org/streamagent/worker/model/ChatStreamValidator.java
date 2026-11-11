@@ -12,20 +12,22 @@ final class ChatStreamValidator {
             .streamReadConstraints(com.fasterxml.jackson.core.StreamReadConstraints.builder().maxNestingDepth(32).build()).build())
             .readerFor(JsonNode.class).with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     final boolean toolsAllowed;
+    final int maxCalls;
     final SortedMap<Integer,CallParts> calls=new TreeMap<>();
     boolean done;
     String finishReason="";
     int textLength;
-    ChatStreamValidator(boolean toolsAllowed){this.toolsAllowed=toolsAllowed;}
+    ChatStreamValidator(boolean toolsAllowed){this(toolsAllowed,64);}
+    ChatStreamValidator(boolean toolsAllowed,int maxCalls){if(maxCalls<1 || maxCalls>256)throw new IllegalArgumentException("invalid tool proposal limit");this.toolsAllowed=toolsAllowed;this.maxCalls=maxCalls;}
     String accept(JsonNode choice) {
         if(choice.isMissingNode())return ""; // Usage-only SSE chunk.
         if(choice.path("index").asInt(0)!=0)throw new IllegalStateException("unexpected choice");
         var delta=choice.path("delta");String text=delta.path("content").asText("");
         var fragments=delta.path("tool_calls");
-        if(!finishReason.isEmpty() && (!text.isEmpty() || !fragments.isMissingNode() && !fragments.isNull()))throw new IllegalStateException("delta after turn completion");
+        if(!finishReason.isEmpty() && (!text.isEmpty() || !fragments.isMissingNode() && !fragments.isNull() && (!fragments.isArray() || !fragments.isEmpty())))throw new org.streamagent.domain.model.ModelProtocolViolation("DELTA_AFTER_COMPLETION");
         textLength+=text.length();if(textLength>65536)throw new IllegalStateException("oversized model turn");
-        if(!fragments.isMissingNode() && !fragments.isNull()) {
-            if(!toolsAllowed || !fragments.isArray() || fragments.size()>16)throw new IllegalStateException("invalid tool calls");
+        if(!fragments.isMissingNode() && !fragments.isNull() && !(fragments.isArray() && fragments.isEmpty())) {
+            if(!toolsAllowed || !fragments.isArray() || fragments.size()>maxCalls)throw new IllegalStateException("invalid tool calls");
             for(var fragment:fragments) {
                 var index=fragment.path("index");
                 int slot;
@@ -36,9 +38,14 @@ final class ChatStreamValidator {
                     else if(fragments.size()==1 && calls.size()==1 && calls.get(calls.firstKey()).sameMetadata(fragment))slot=calls.firstKey();
                     else throw new org.streamagent.domain.model.ModelProtocolViolation("AMBIGUOUS_TOOL_INDEX");
                 } else if(index.isIntegralNumber() && index.canConvertToInt())slot=index.intValue();
-                else if(index.isTextual() && index.textValue().matches("[0-9]|1[0-5]"))slot=Integer.parseInt(index.textValue());
+                else if(index.isTextual() && index.textValue().matches("0|[1-9][0-9]{0,9}")) {
+                    try{slot=Integer.parseInt(index.textValue());}catch(NumberFormatException invalid){throw new org.streamagent.domain.model.ModelProtocolViolation("TOOL_INDEX_OUT_OF_RANGE");}
+                }
                 else throw new org.streamagent.domain.model.ModelProtocolViolation("INVALID_TOOL_INDEX_TYPE");
-                if(slot<0 || slot>15)throw new org.streamagent.domain.model.ModelProtocolViolation("TOOL_INDEX_OUT_OF_RANGE");
+                if(slot<0)throw new org.streamagent.domain.model.ModelProtocolViolation("TOOL_INDEX_OUT_OF_RANGE");
+                // Some gateways retain sparse or cumulative indexes across turns.
+                // Bound distinct calls rather than the numerical wire identifier.
+                if(!calls.containsKey(slot) && calls.size()>=maxCalls)throw new IllegalStateException("too many tool calls");
                 var call=calls.computeIfAbsent(slot,ignored->new CallParts());
                 call.append(fragment);
             }
@@ -47,17 +54,20 @@ final class ChatStreamValidator {
         if(!reason.isEmpty()) {
             if(reason.equals("length"))throw new org.streamagent.domain.model.ModelFailure(org.streamagent.domain.model.ModelFailure.Kind.MODEL_OUTPUT_LIMIT);
             if(reason.equals("content_filter"))throw new org.streamagent.domain.model.ModelFailure(org.streamagent.domain.model.ModelFailure.Kind.MODEL_CONTENT_FILTERED);
-            if(!finishReason.isEmpty() || !Set.of("stop","tool_calls").contains(reason))throw new IllegalStateException("incomplete model turn");
+            if(!finishReason.isEmpty()) {
+                if(finishReason.equals(reason))return ""; // Identical terminal echo; no content or tool deltas.
+                throw new org.streamagent.domain.model.ModelProtocolViolation("CONFLICTING_FINISH_REASON");
+            }
+            if(!Set.of("stop","tool_calls").contains(reason))throw new org.streamagent.domain.model.ModelProtocolViolation("UNSUPPORTED_FINISH_REASON");
             finishReason=reason;
         }
         return text;
     }
     List<ToolCall> finish() {
-        if(!done && finishReason.isEmpty())throw new IllegalStateException("chat stream ended without completion");
-        if(finishReason.equals("tool_calls")!=!calls.isEmpty())throw new IllegalStateException("incomplete tool-call turn");
+        if(!done && finishReason.isEmpty())throw new org.streamagent.domain.model.ModelProtocolViolation("MISSING_TURN_COMPLETION");
+        if(finishReason.equals("tool_calls")!=!calls.isEmpty())throw new org.streamagent.domain.model.ModelProtocolViolation("INCOMPLETE_TOOL_TURN");
         var result=new ArrayList<ToolCall>();var ids=new HashSet<String>();
         for(var entry:calls.entrySet()) {
-            if(entry.getKey()!=result.size())throw new IllegalStateException("tool call index gap");
             var call=entry.getValue().build();
             if(!ids.add(call.id()))throw new IllegalStateException("duplicate tool-call id");
             result.add(call);

@@ -17,6 +17,9 @@ public interface Models {
     /** Text is incremental; tool calls are emitted only after a complete, validated turn. */
     record ChatChunk(String content,List<ToolCall> calls){}
     default Flux<ChatChunk> chat(List<Message> messages,List<ToolSpec> tools){return chat(messages).map(text->new ChatChunk(text,List.of()));}
+    default Flux<ChatChunk> finalAnswer(List<Message> messages,List<ToolSpec> tools){return chat(messages).map(text->new ChatChunk(text,List.of()));}
+    /** Side-effect-free request preflight; adapters with input ceilings override. */
+    default boolean inputFits(List<Message> messages,List<ToolSpec> tools){return true;}
     Flux<String> chat(List<Message> messages);
     Mono<String> transcribe(byte[] pcm16);
     /** PCM16 little-endian, mono, 24000 Hz. Empty in fake mode. */

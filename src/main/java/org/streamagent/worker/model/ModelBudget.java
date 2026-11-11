@@ -16,6 +16,7 @@ public class ModelBudget {
     public static class AuxiliarySkipped extends IllegalStateException {public AuxiliarySkipped(String message){super(message);}}
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.infrastructure.persistence.ModelUsageRetries usageRetries;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.TokenBudgetPolicy tokenBudgetPolicy;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.infrastructure.persistence.ModelRouteJournal routes;
     private static final ThreadLocal<Scope> CURRENT=new ThreadLocal<>();
     static DurableStore.Run currentRun(){var scope=CURRENT.get();return scope==null?null:scope.run;}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private io.micrometer.core.instrument.MeterRegistry meters;
@@ -60,6 +61,15 @@ public class ModelBudget {
         if(input<0 || output<0 || (long)input+output>Integer.MAX_VALUE)throw new IllegalArgumentException("invalid model token reservation");
         var scope=CURRENT.get();return scope==null?new Ticket(null):scope.reserve(input,output,kind,route,bucket,model);
     }
+    static Ticket route(Ticket ticket,ModelSettings selected) {
+        var scope=CURRENT.get();
+        if(scope!=null && scope.ownerRoutes()!=null && ticket.id!=null)try {
+            var policy=org.streamagent.domain.admin.AgentConfiguration.current();
+            scope.ownerRoutes().admitted(ticket.id,scope.run,policy==null?"":policy.id(),selected.getRouteId(),selected.getProvider(),selected.getChatModel(),selected.getProtocol());
+            ticket.routeRecorded=true;
+        }catch(RuntimeException failure){org.slf4j.LoggerFactory.getLogger(ModelBudget.class).warn("Model route admission evidence unavailable run_id={}",scope.run.id());}
+        return ticket;
+    }
     public static boolean enforcesTokenBudget() {
         var scope=CURRENT.get();return scope==null || !scope.observeOnly;
     }
@@ -80,6 +90,13 @@ public class ModelBudget {
     }
     public static final class Ticket {
         final String id;
+        private boolean routeRecorded,routeFlushed,routeCompleted,routeFailed;
+        private long routeFirst,routeEnd;
+        synchronized void routeText(String text){if(routeEnd==0 && routeFirst==0 && !text.isEmpty())routeFirst=System.currentTimeMillis();}
+        synchronized void routeCompleted(){if(routeEnd==0 && !routeFailed)routeCompleted=true;}
+        synchronized void routeFailed(){if(routeEnd==0)routeFailed=true;}
+        synchronized void routeEnded(){if(routeEnd==0)routeEnd=System.currentTimeMillis();}
+
         private volatile Usage reported;
         private final ModelUsageDetails usageDetails=new ModelUsageDetails();
         private Usage persisted;
@@ -116,6 +133,7 @@ public class ModelBudget {
         private synchronized void seal(){sealed=true;}
     }
     public final class Scope implements AutoCloseable {
+        private org.streamagent.infrastructure.persistence.ModelRouteJournal ownerRoutes(){return routes;}
         final DurableStore.Run run;
         final org.streamagent.domain.admin.AgentConfiguration.Scope policy;
         final org.streamagent.domain.security.SessionSecurity.PermissionScope permissions;
@@ -178,14 +196,22 @@ public class ModelBudget {
         }
         private void releaseTickets(boolean terminatedOnly) {
             RuntimeException failure=null;
-            for(var ticket:tickets)if(!terminatedOnly || ticket.isTerminated())try{ticket.release();}
+            for(var ticket:tickets)if(!terminatedOnly || ticket.isTerminated())try{ticket.release();flushRoute(ticket);}
                 catch(RuntimeException ex){if(failure==null)failure=ex;else failure.addSuppressed(ex);}
             if(failure!=null)throw failure;
+        }
+        private void flushRoute(Ticket ticket){
+            if(routes==null || !ticket.routeRecorded || ticket.routeFlushed)return;
+            String state;long first,end;
+            synchronized(ticket){if(!ticket.retired && !ticket.terminated)return;state=ticket.routeFailed?"FAILED":ticket.routeCompleted?"COMPLETED":"CANCELLED";first=ticket.routeFirst;end=ticket.routeEnd==0?store.now():ticket.routeEnd;}
+            try{routes.finished(ticket.id,state,first,end);ticket.routeFlushed=true;}
+            catch(RuntimeException failure){org.slf4j.LoggerFactory.getLogger(ModelBudget.class).warn("Model route completion evidence unavailable run_id={} call_id={}",run.id(),ticket.id);}
         }
         public void finish() {finished=true;for(var ticket:tickets)ticket.seal();releaseTurn();flush();}
         public void flush() {
             if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("usage flush requires committed standalone writes");
             for(var ticket:tickets) {
+                flushRoute(ticket);
                 var usage=ticket.reported;
                 if(usage!=null && !usage.equals(ticket.persisted)) {
                     db.update("UPDATE agent_model_usage SET actual_input_tokens=?,actual_output_tokens=?,cached_input_tokens=?,cache_write_input_tokens=?,cache_usage_status=? WHERE call_id=? AND run_id=?",usage.input(),usage.output(),usage.cachedInput(),usage.cacheWrite(),usage.cacheStatus(),ticket.id,run.id());

@@ -18,6 +18,9 @@ public class AgentTools {
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.context.Skills skills;
     private final Models models;
     private final ToolRegistry registry;
+    static void requireFinalAnswer(String text) {
+        if(java.util.regex.Pattern.compile("<tool_(?:calls?|sep|arg)[^>]*>").matcher(text).find())throw new FinalAnswerRecovery.UnexecutedToolMarkup();
+    }
     private final ToolEngine engine;
     private final ToolSettings settings;
     private final DurableStore store;
@@ -48,12 +51,14 @@ public class AgentTools {
         private final boolean agentTask;
         private int round,ordinal,rejectedBatches;
         private boolean finalizing;
+        private boolean readOnlyHistory;
         private final ReadOnlyProgress progress=new ReadOnlyProgress();
         Conversation(DurableStore.Run run,List<Models.Message> original,String traceParent,ExecutionCancellation cancelled,long generationDeadlineNanos) {
             this.run=run;this.traceParent=traceParent;this.cancelled=cancelled;
             agentTask=registry.agentTask(run.sessionId());
             available=registry.snapshot(run.sessionId());specs=available.values().stream().map(ToolRegistry.Definition::spec).toList();
             messages=new ArrayList<>(original);
+            readOnlyHistory=original.stream().noneMatch(m->"tool".equals(m.role()) || m.tool_calls()!=null && !m.tool_calls().isEmpty());
             var policy=org.streamagent.domain.admin.AgentConfiguration.current();
             maxCalls=policy==null?settings.maxCalls():Math.min(settings.maxCalls(),policy.maxToolCalls());
             maxContextCharacters=policy==null || policy.revision()==0?settings.maxContextCharacters():Math.min(settings.maxContextCharacters(),policy.contextMaxCharacters());
@@ -76,7 +81,14 @@ public class AgentTools {
                 requireWindow();
             }
             var firstTimeout=specs.isEmpty()||finalizing?null:remaining();
-            var stream=specs.isEmpty()||finalizing?models.chat(List.copyOf(messages)).map(text->new Models.ChatChunk(text,List.of())):models.chat(List.copyOf(messages),specs);
+            // A corrective final turn must not advertise tools again: some compatible
+            // providers ignore tool_choice=none and echo their private tool syntax.
+            // Keep verified tool receipts in history, but never execute proposals here.
+            var stream=finalizing?models.finalAnswer(List.copyOf(messages),finalCorrectionUsed?List.of():specs):specs.isEmpty()?models.chat(List.copyOf(messages)).map(text->new Models.ChatChunk(text,List.of())):models.chat(List.copyOf(messages),specs);
+            if(finalizing) {
+                final var initial=stream;
+                stream=FinalAnswerRecovery.checked(()->initial);
+            }
             var processors=org.streamagent.domain.execution.ExecutionProcessors.current();
             if(processors!=null)stream=processors.model(stream);
             if(firstTimeout!=null) {
@@ -91,6 +103,13 @@ public class AgentTools {
             return stream.doOnError(error->{if(cancelled.getAsBoolean())span.cancelled();else span.error("model_failed",error);})
                 .doFinally(signal->{if(signal==reactor.core.publisher.SignalType.CANCEL)span.cancelled();span.close();});
         }
+        private boolean finalCorrectionUsed;
+        @Override public boolean recoverFinalAnswer(Throwable failure){
+            if(!finalizing || finalCorrectionUsed || !FinalAnswerRecovery.isMarkupFailure(failure))return false;
+            checkActive();finalCorrectionUsed=true;
+            messages.add(new Models.Message("system","The final response contained an unexecuted tool proposal. No such proposal was executed. Tools remain disabled. Return only the final result in the required schema, based on previously verified evidence; preserve incomplete coverage and uncertainty. Do not emit tool markup or claim new actions."));
+            requireWindow();return true;
+        }
         private void finishTools() {
             finishTools("Tool iteration/call budget reached.");
         }
@@ -98,26 +117,30 @@ public class AgentTools {
             if(finalizing)return;finalizing=true;
             messages.add(new Models.Message("system",reason+" No further tool calls are permitted. Return the best final response using only verified progress so far, clearly state incomplete work and do not invent success. Preserve the required result schema; do not claim unperformed actions."));
         }
-        private void requireWindow(){if(agentTask && available.values().stream().noneMatch(ToolRegistry.Definition::writes))ToolConversationWindow.fit(messages,maxContextCharacters,store::json);else ContextBudget.requireConversation(store.json(messages),maxContextCharacters);}
+        private void requireWindow(){if(readOnlyHistory)ToolConversationWindow.fit(messages,maxContextCharacters,store::json,window->models.inputFits(window,specs));else {ContextBudget.requireConversation(store.json(messages),maxContextCharacters);if(!models.inputFits(messages,specs))throw new ContextBudget.Exceeded();}}
         public List<Models.Message> resultContext(){checkActive();requireWindow();return List.copyOf(messages);}
         public boolean continueWith(String content,List<Models.ToolCall> calls) {
             checkActive();if(calls.isEmpty())return false;
             if(!finalizing && System.nanoTime()>=deadline){finishTools();return true;}
             if(finalizing)throw new IllegalStateException("final answer attempted another tool call");
-            if(ordinal+calls.size()>maxCalls){finishTools();return true;}
-            if(specs.isEmpty() || ordinal+calls.size()>maxCalls)throw new IllegalStateException("tool call budget exceeded");
+            if(specs.isEmpty())throw new IllegalStateException("tool call budget exceeded");
             if(calls.size()>4){
                 telemetry.event("agent.tool.batch","rejected");
                 if(++rejectedBatches>=3 || calls.stream().mapToInt(c->c.function().arguments().length()).sum()>8000){finishTools("Tool proposal batches exceeded execution capacity. No tools from the rejected batch were executed; report verified progress and remaining uncertainty.");return true;}
-                messages.add(new Models.Message("assistant",content,calls,null));
-                for(var call:calls)messages.add(new Models.Message("tool","{\"ok\":false,\"error\":\"TOOL_BATCH_LIMIT\",\"max_calls_per_turn\":4,\"executed\":false,\"instruction\":\"Retry with one necessary tool call at a time.\"}",null,call.id()));
+                // No proposed call ran. One bounded receipt avoids copying a large
+                // rejected batch back into the context and exhausting its window.
+                var representative=calls.getFirst();
+                messages.add(new Models.Message("assistant",content,List.of(representative),null));
+                messages.add(new Models.Message("tool","{\"ok\":false,\"error\":\"TOOL_BATCH_LIMIT\",\"max_calls_per_turn\":4,\"proposed_calls\":"+calls.size()+",\"executed\":false,\"instruction\":\"The entire proposed batch was rejected. Retry with one necessary tool call at a time.\"}",null,representative.id()));
                 requireWindow();return true;
             }
+            if(ordinal+calls.size()>maxCalls){finishTools();return true;}
             rejectedBatches=0;
             if(agentTask && available.values().stream().noneMatch(ToolRegistry.Definition::writes) && progress.stalled(calls)){
                 finishTools("Repeated read-only requests are adding no new evidence. Consolidate verified findings now; state uncertainty if coverage or analysis is incomplete.");return true;
             }
             for(var call:calls)if(!identifiers.add(call.id()))throw new IllegalStateException("duplicate model tool-call id");
+            if(calls.stream().anyMatch(c->available.get(c.function().name())==null || available.get(c.function().name()).writes()))readOnlyHistory=false;
             messages.add(new Models.Message("assistant",content,calls,null));
             requireWindow();
             store.step(run,"TOOLS","RUNNING");

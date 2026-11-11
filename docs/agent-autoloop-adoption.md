@@ -16,7 +16,7 @@
 
 ## 只修结果，不重做业务
 
-默认关闭，通过 `AGENT_RESULT_REPAIR_CLIENTS` 明确允许应用，最多两次，默认一次。仅适用于已发布结构化任务的 Native runtime。其他应用与普通聊天不受影响。
+已发布结构化任务的 Native runtime 默认启用结果纠正，无需应用白名单，最多两次、默认两次，共用修复期限。普通聊天不受影响；旧 `AGENT_RESULT_REPAIR_CLIENTS` 配置已废弃并忽略。
 
 1. 原候选先按冻结的结果 Schema 严格校验，合法时直接完成。
 2. 非法时保存原文，先尝试规范单个 JSON 代码围栏、单引号、未引号字段名与尾逗号，再按 Schema 删除明确禁止的额外字段、为缺失必填字段补入显式发布的默认值。递归处理对象和数组，不做类型转换、不覆盖已有 null。结果必须通过原 Schema 和事实一致性检查；重复键和附加 JSON 值不被接受。简单 Schema 中缺失无默认值的必填事实直接标记 UNREPAIRABLE，不发起无效模型调用；组合 Schema 保守留给既有校验。
@@ -29,7 +29,7 @@
 配置：
 
 ```properties
-AGENT_RESULT_REPAIR_CLIENTS=repo-triage-development
+AGENT_RESULT_REPAIR_MAX_ATTEMPTS=2
 AGENT_RESULT_REPAIR_MAX_ATTEMPTS=1
 AGENT_RESULT_REPAIR_TIMEOUT_SECONDS=30
 ```

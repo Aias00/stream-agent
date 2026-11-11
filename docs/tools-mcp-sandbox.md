@@ -182,3 +182,215 @@ MCP 服务配置可用 `call_timeout_ms` 单独设置调用上限（100–600000
 对可能超过单次调用的分页采集，适配器应返回持久检查点和显式 `IN_PROGRESS`，仅在检查点增长时续接，不把未完成数据当作全量结果。Skill 不授予工具权限，部署允许列表、Agent 工具绑定、用户 scope 和 Agent ACL 仍须同时通过。
 
 长读取的 `_meta.stream-agent/remaining-ms` 由中台根据当前工具尝试的剩余期限生成，适配器须在该期限前返回；不能把服务端长超时当作突破 Run 期限的授权。贡献采集工具本机单独使用540000 ms，其他工具保留各自较短超时。
+
+
+### 模型提案容量与工具执行容量
+
+`AGENT_MODELS_MAX_TOOL_PROPOSALS` 控制单轮协议解析最多接收的工具提案数，默认 64、可配置 1–256。它不授予工具权限，也不扩大实际工具预算。工具索引按非负整数标识拼接，允许稀疏/累计值；数量按不同索引计数，参数仍需完整 JSON 校验。
+
+模型一次提出超过 4 个调用时，运行时先反馈一条紧凑的 `TOOL_BATCH_LIMIT`（带 proposed_calls），该批次不执行、不消耗已执行调用额度，也不将整批参数重新塞入上下文，再允许模型分批规划。拒绝次数、参数总量、整个 Run 工具预算与执行期限仍独立生效，避免解析层的低提案上限直接中断任务。
+
+
+原生对话与应用任务复用只读工具上下文窗口，按实际调用判定读写性质：未执行写入时可归档旧只读结果；发生写入或出现未知工具定义后保守保留。最新并行交换内可归档较早的只读正文，保留每个 call/result ID 配对、最新完整结果及原始指令。完整结果仍在持久台账中，归档标记提醒模型按需重读，不将缺失正文解释为没有贡献证据。
+
+### Read-only review recovery
+
+Read-only tool histories retain public assistant notes and compact page metadata when
+old observations leave the model window. `ENGINE_READ_PROGRESS` tracks contiguous
+coverage by immutable resource version **and path**; archived bodies are not a signal
+to restart the scan. Full observations remain in the tool ledger. Finalization keeps
+tool schemas but explicitly sends `tool_choice: none` on compatible routes. The
+validator still rejects tool calls or unexecuted provider tool markup in final text.
+This improves recovery; it does not guarantee a provider will finish every large review.
+
+WorkItem admission separates live `OPEN` records (with an unexpired deadline) from
+retained audit records. Defaults are 1024 live / 8192 retained per application and
+128 live / 1024 retained per business identity. Configure `AGENT_API_WORK_MAX_OPEN`,
+`AGENT_API_WORK_MAX_SCOPE_OPEN`, `AGENT_API_WORK_MAX_RETAINED`, and
+`AGENT_API_WORK_MAX_SCOPE_RETAINED`. Resume uses the same live admission check;
+idempotent replays do not consume another slot. Capacity pressure returns
+`WORK_CAPACITY_LIMITED`; retained storage pressure remains `WORK_STORAGE_LIMITED`.
+No history is deleted by this change.
+
+The PR adapter reconciles accepted single-task failures before new admission. This
+phase does not submit retries or publish GitHub reviews; normal processing retains
+those responsibilities. Scope storage/capacity pressure does not increase the
+scheduler's global failure backoff.
+
+
+### Corrective final generation
+
+A forced final answer containing unexecuted provider tool markup is rejected
+before delivery. One correction may run on the owning Worker within the existing
+Run deadline and authorization checks. The corrective request keeps verified tool
+receipts but omits tool definitions; proposed calls are never executed. A second
+invalid answer fails explicitly. This is a bounded recovery mechanism, not a
+guarantee that an upstream model will obey the final-answer contract. Historical
+failed Tasks remain unchanged and business retries retain their existing
+idempotency and write-effect reconciliation rules.
+
+
+### Model self-healing boundaries
+
+Native chat and v2 Agent tasks retry the current model turn only before any text
+or completed tool-call proposal has been exposed. HTTP 429, 5xx, request transport
+failures, first-response/idle timeouts and protocol failures use one shared finite
+classification. Authentication, rejected requests, content filtering, output
+limits, explicit cancellation and whole-generation deadlines do not retry here.
+Verified tool receipts remain in the conversation; an earlier tool is not rerun.
+
+`AGENT_WORKER_MODEL_TURN_RETRIES` defaults to 2 (0–3 additional attempts).
+`AGENT_WORKER_MODEL_RETRY_BASE_MS` defaults to 1000 and
+`AGENT_WORKER_MODEL_RETRY_MAX_WAIT_MS` to 10000 (maximum 60000). Exponential delay
+includes jitter. Standard `Retry-After` seconds and HTTP dates are respected;
+a requested wait beyond the configured bound or remaining generation deadline
+ends the inline attempt rather than retrying early. Cancellation and authorization
+are rechecked at intervals of at most 100 ms while waiting. Each real model
+request retains its own usage record, including failed/missing-usage calls;
+`agent.model.retry_wait` records attempt, safe error code and planned delay.
+
+Long recovery still uses the existing durable parent: Workflow batch retry policy
+or the business WorkItem recovery journal. These have their own attempt/deadline
+limits and write-effect reconciliation. Standalone chat does not acquire a new
+persistent retry scheduler, and an exhausted inline retry is not silently reported
+as success. Provider fallback requires a separately authorized routing policy;
+this change does not switch providers automatically. A durable parent currently
+uses its configured backoff, not the original HTTP Retry-After header.
+
+
+### Streaming completion compatibility
+
+Identical repeated `stop`/`tool_calls` finish markers without new text or tool
+deltas are accepted. Conflicting/unsupported markers, post-completion deltas,
+missing completion and incomplete tool turns remain protocol failures. Logs use
+finite `error.protocol_reason` codes, never arbitrary provider finish values or
+response bodies. These failures share the model recovery classification; inline
+retry still requires no text/call proposal exposed in the failed turn. Already
+streamed text is not silently restarted, and tools remain private until validation.
+
+
+### Structured result correction
+
+Published structured tasks can use up to two result-only correction attempts (configure
+`AGENT_RESULT_REPAIR_MAX_ATTEMPTS`, 0–2). Both share one
+`AGENT_RESULT_REPAIR_TIMEOUT_SECONDS` window and the execution deadline. A second
+format correction receives the finite previous failure code and the immutable
+original candidate, not the changed facts from the rejected answer. Existing fact
+preservation and schema checks remain mandatory. Result-only finalization from
+verified conversation context remains limited to one attempt. No tools, context
+rebuild, or business actions are replayed. Unique schema-valid repaired objects
+wrapped in prose/fences can be normalized before acceptance. Evidence parsing now
+uses the current 65536-byte JSON bound instead of the obsolete 16000-character
+bound; original and each rejected attempt remain in the durable repair journal.
+
+
+PR review v11 adds three synthetic, schema-validated output examples (PASS,
+NEEDS_CHANGES, INCONCLUSIVE). They demonstrate shape and verdict boundaries;
+example evidence, paths and commit IDs must never be reused as real findings.
+The implementation borrows the typed-contract plus output-example approach from
+[PR-Agent reviewer prompts](https://github.com/The-PR-Agent/pr-agent/blob/main/pr_agent/settings/pr_reviewer_prompts.toml)
+and its [parse/render separation](https://github.com/The-PR-Agent/pr-agent/blob/main/pr_agent/tools/pr_reviewer.py),
+without copying upstream prompt text or changing our JSON/business contracts.
+New publication snapshots use the examples; accepted historical tasks retain
+versions and retry identities. Provider JSON mode supplements prompts and local
+validation; it does not replace evidence checks or enable model-side GitHub writes.
+
+
+### Default automatic result correction
+
+Native published tasks with a result Schema receive correction automatically;
+applications no longer enroll in a client allowlist. `AGENT_RESULT_REPAIR_CLIENTS`
+is deprecated and ignored, including old deployment values. Plain chat without a
+published result contract remains unchanged. Global max-attempt/timeout defaults
+remain bounded; max-attempts=0 is an operational disable override. Correction never
+invents missing facts, relaxes Schema acceptance or replays tools/business actions.
+
+
+### Routed problem handoff
+
+Applications report bounded problems to `POST /api/v3/incidents`; GET the same
+collection or `/{id}` for scoped status, and POST `/{id}/retry` after correcting
+routing/permissions (bounded to three explicit retries). Authentication uses the
+existing API key and business tenant/subject; reporting needs tasks:create and
+reads need tasks:read. Event identities are immutable and deduplicated within the
+application/business scope. Different evidence under one event key is a conflict.
+Original source Task/CI references, Router decisions and handler Task IDs remain
+linked; source inputs never grant tool or resource permissions.
+
+The application TaskRouting engine evaluates versioned explicit rules and dispatches
+through existing v3 executions. Incidents reject a default conversational fallback.
+No match/ambiguous/revoked targets block durably. Admission errors use bounded
+durable backoff; handler failures do not create recursive incidents. Handler
+completion becomes AWAITING_VERIFICATION, not RESOLVED. GET status remains separate
+from the source task status. Route classifier and automatic repair are distinct:
+this release installs only a no-tools diagnosis Agent (`examples/incident-router`),
+which returns NEEDS_EVIDENCE when logs are unavailable. It cannot restart, deploy,
+edit code or post GitHub changes. Operators can route categories to other explicitly
+authorized execution definitions later.
+
+PR CI sources are observed only in the existing review/evidence and delivery
+paths; no independent GitHub polling job is added. A failed Actions run is checked
+against the current workflow attempt/head and deduplicated by repository/run/attempt.
+Only failed/timed_out/action_required/startup_failure runs qualify, not cancelled,
+skipped, queued or already successful reruns. Only bounded check metadata is copied;
+raw logs, prompts, secrets and hidden reasoning are not ingested. The adapter's
+`problem_handoffs` outbox survives platform outages, exposes its receipt in business
+status, retries with the same event identity, and never fails the original review
+because delivery is unavailable. A complete passing CI observation on the same head
+can POST `/{id}/recovered` with the original evidence reference; the platform records
+RECOVERY_OBSERVED_BY_SOURCE. This trusts the authenticated source adapter's factual
+observation; it is not an independent platform query of GitHub.
+
+The gateway also reconciles failed/invalid application Tasks from the last hour
+(excluding handler workflow leaves and superseded successful attempts) into scoped
+execution.failure incidents. It uses finite error codes and durable timing only.
+Adapter errors use service.failure and the same handoff. This does not claim to
+capture every native-chat error, OS crash, database outage or process failure;
+a stopped platform needs an external detector/source outbox. Unknown service
+errors can use the same API without adding business-specific platform routing.
+The 5-second maintenance scan advances durable records; it is not a CI collector.
+
+OpenAPI: `docs/api/incidents-openapi.json`. Initial Router publication migrates the
+schema to V82 and adds the repeatable incident table. Routing remains disabled by
+default until deployment enables `AGENT_ROUTING_ENABLED`; per-application grants
+and explicit policy bindings are required even when globally enabled.
+
+
+### Incident workbench and human handoff
+
+Management workbench `view=incidents` integrates discovery, source Task status,
+Router decision, handler output, every handler attempt and operator history in a
+single application-selected view. The administrator API is
+`/api/admin/console/integrations/clients/{client}/incidents` (list, `/{id}` detail,
+and POST `/{id}/actions`). It uses existing management authentication, origin and
+CSRF mutation checks; application keys alone confer no management access. Lists
+cover the latest 100 records and the UI states that bound explicitly.
+
+When automation cannot complete, BLOCKED is a human todo with a next-step hint.
+CLAIM assigns the current authenticated management actor; NOTE preserves progress
+and evidence references; RETRY resumes after corrected configuration/evidence,
+within existing retry and uncertain-write guards. A result declaring NEEDS_EVIDENCE
+becomes BLOCKED/HANDLER_NEEDS_EVIDENCE. Explicit retried handlers receive the latest
+human note/reference as untrusted evidence, not authorization. Original report and
+prior decision/Task IDs remain immutable in the handler-attempt ledger. Oversized
+supplements block explicitly instead of silently truncating evidence.
+
+RESOLVE requires a nonempty verification reference and explanation and records
+MANUAL_VERIFICATION. DISMISS records a reason for ending followup without claiming
+recovery. Neither can close an active handler. All manual actions use an optimistic
+revision and append actor, action, note, evidence and time. Missing privileges,
+revoked original credentials, active handlers and unknown write effects remain
+explicit blockers. Human closure is an operator attestation, not proof fetched
+independently by the platform. This UI does not send external notifications or
+create unapproved repair actions.
+
+
+### 问题自主推进
+
+问题诊断先由 Agent 决定下一步，经 Router 匹配显式授权的 `evidence.collect`、`repair.execute`、`recovery.verify` 能力。缺证据不直接变成人工待办；先请求补证据能力，收集完成后回到原诊断。每次处理任务、路由与前后关联保留在问题链路中。最多自动推进四次，重复相同请求停止；外部写入结果未知或已完成时先对账，不重复执行。
+
+人工仅作为授权缺口、用户独有信息、未知外部效果、能力不可用或自动推进耗尽的兜底。等待外部结果单独显示 WAITING_EXTERNAL；诊断完成不等于修复完成，恢复仍需来源验证。当前示例提供诊断与只读证据采集。采集 Agent 使用 `incident_evidence_read@1` 分页读取当前问题绑定的业务元数据，以及关联中台任务的状态、错误码和最近五次执行尝试。绑定由平台从实际执行链路解析，调用方不能指定其他任务、URL 或文件路径。超出任务输入信封的证据以同一业务作用域下的不可变上下文资源传递。部署需启用该工具并为采集 Agent 授权，发布工具任务能力与对应执行定义，再绑定显式路由。外部 CI 原始日志和自动修复执行器尚未接入；没有对应能力时会显示能力缺口。人工操作在问题处理页折叠展示。
+
+当启用的 Router 对诊断或恢复验证任务返回无匹配规则时，平台在原问题下保存候选 Agent 配置、输入输出契约及单 Agent 执行定义。管理员可在问题详情查看；同一问题和任务类型只保存一份。候选使用模板，不嵌入问题正文。草稿不会自动注册 Agent、授予工具权限或绑定路由；可通过现有管理流程预检和发布。缺少采集或修复工具时仍按能力缺口处理。
+
+可通过 `AGENT_INCIDENTS_DERIVED_AGENT_CLIENTS` 指定允许自动发布的应用 ID（逗号分隔，默认空）。启用后，在上述无匹配规则的场景，CI、执行和服务失败共用每个应用的一个无工具诊断 Agent；恢复验证按独立契约使用另一个处理器。所有任务均用原问题的应用身份经 Router 派发。后续同类问题优先走显式规则，无匹配时复用已发布版本。发布时仅为该应用增加该版本的调用授权；复用时仍检查授权，撤销授权不会被自动补回。诊断结果可推进到等待验证，不能直接标记恢复。

@@ -17,6 +17,21 @@ class ModelPipelineTurnsTest {
             public String mode(){return "test";}
         };
     }
+    @Test void emptySpeechDoesNotInventTtsWork() {
+        var stages=new java.util.ArrayList<String>();
+        var events=new ModelPipeline(model(false)).output(Flux.just("First sentence!", "Second sentence!"),
+            (step,state)->stages.add(step+":"+state)).collectList().block();
+        assertTrue(events.stream().noneMatch(e->!e.getAudio().isEmpty()));
+        assertTrue(stages.stream().noneMatch(s->s.startsWith("TTS:")));
+        assertTrue(stages.contains("LLM:COMPLETED"));
+    }
+    @Test void actualSpeechRecordsTtsWork() {
+        var stages=new java.util.ArrayList<String>();
+        new ModelPipeline(model(true)).output(Flux.just("Hello!"),
+            (step,state)->stages.add(step+":"+state)).blockLast();
+        assertEquals(1,stages.stream().filter(s->s.equals("TTS:RUNNING")).count());
+        assertEquals(1,stages.stream().filter(s->s.equals("TTS:COMPLETED")).count());
+    }
     @Test void audioSequenceAndPlaybackTimeContinueAcrossToolTurns() {
         var pipeline=new ModelPipeline(model(true));
         var first=pipeline.output(Flux.just("Checking."),(step,state)->{}).collectList().block();

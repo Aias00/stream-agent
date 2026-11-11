@@ -61,6 +61,22 @@ class BoundedJsonSchemaTest {
         assertThrows(IllegalArgumentException.class,()->schema.parse("{\"kind\":\"measured\",\"code\":\"invalid\",\"count\":2}",1000));
     }
 
+    @Test void violationFeedbackIncludesSchemaOwnedFieldsButNeverCandidateValues()throws Exception {
+        var schema=new BoundedJsonSchema(JSON.readTree("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"answer\":{\"type\":\"string\"}},\"required\":[\"answer\"]}"));
+        var errors=schema.violations("{\"answer\":42,\"private_user_input\":\"secret\"}",1000);
+        assertTrue(errors.containsKey("$.answer:type"));assertFalse(errors.toString().contains("secret"));assertFalse(errors.toString().contains("private_user_input"));
+    }
+    @Test void repeatedArrayErrorsCannotExpandRepairFeedbackWithoutBound()throws Exception {
+        var schema=new BoundedJsonSchema(JSON.readTree("{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}"));
+        var object=JSON.createObjectNode();var items=object.putArray("items");for(int i=0;i<100;i++)items.add(i);
+        var errors=schema.violations(object.toString(),65536);assertTrue(errors.size()<=33);assertEquals(100,errors.values().stream().mapToLong(Long::longValue).sum());
+    }
+    @Test void prReviewFewShotExamplesSatisfyThePublishedSchema()throws Exception {
+        var capability=JSON.readTree(Files.readString(Path.of("examples/repo-triage/capability-v11.json")));
+        var schema=new BoundedJsonSchema(capability.path("resultSchema"));
+        var examples=JSON.readTree(Files.readString(Path.of("examples/repo-triage/review-result-examples.json")));
+        assertEquals(3,examples.size());for(var example:examples)assertDoesNotThrow(()->schema.parse(example.path("result").toString(),65536));
+    }
     @Test void currentFoodSchemasStillCompileAndValidateTheirReferenceInput()throws Exception {
         var capability=JSON.readTree(Files.readString(Path.of("examples/api/food-recipe-capability-v2.json")));
         var input=new BoundedJsonSchema(capability.path("inputSchema"));

@@ -24,6 +24,7 @@ class CompatibleToolPlanningTest {
     @org.junit.jupiter.api.BeforeEach void authorizeAclFixture(){AgentAclTestSupport.grant(agentAcl,"default","","",aclToolSettings.allowed());}
 
     static final ObjectMapper JSON=new ObjectMapper();static final List<JsonNode> REQUESTS=new CopyOnWriteArrayList<>();
+    static final AtomicInteger exhaustedAttempts=new AtomicInteger(),waitAttempts=new AtomicInteger(),rateAttempts=new AtomicInteger(),afterToolAttempts=new AtomicInteger(),authAttempts=new AtomicInteger();
     static final AtomicInteger planningCancelled=new AtomicInteger();
     static volatile Sinks.Empty<Void> finishPlain=Sinks.empty();
     static final AtomicInteger fragmentStarted=new AtomicInteger();
@@ -46,8 +47,17 @@ class CompatibleToolPlanningTest {
         try {
             JsonNode value=JSON.readTree(body);REQUESTS.add(value);
             if(!value.path("stream").asBoolean())return response.status(400).send();
+            if(body.contains("recover-exhausted")){exhaustedAttempts.incrementAndGet();return response.status(429).send();}
+            if(body.contains("recover-wait")){waitAttempts.incrementAndGet();return response.status(429).header("Retry-After","5").send();}
+            if(body.contains("recover-rate")){
+                if(rateAttempts.incrementAndGet()==1)return response.status(429).header("Retry-After","1").send();
+            }
+            if(body.contains("recover-auth")){authAttempts.incrementAndGet();return response.status(401).send();}
+            boolean toolReceipt=false;for(var m:value.path("messages"))if(m.path("role").asText().equals("tool"))toolReceipt=true;
+            if(body.contains("recover-after-tool") && toolReceipt && afterToolAttempts.incrementAndGet()==1)return response.status(503).send();
             response.header("Content-Type","text/event-stream");
             Flux<String> answer=Flux.just(frame(Map.of("content","42"),null)).concatWith(ending("stop"));
+            if(value.has("response_format") || value.path("tool_choice").asText().equals("none"))return response.sendString(answer);
             if(body.contains("plain-hello"))return response.sendString(Flux.just(frame(Map.of("content","42"),null)).concatWith(finishPlain.asMono().thenMany(ending("stop"))));
             if(body.contains("delayed-plan"))return response.sendString(Mono.delay(Duration.ofSeconds(11)).thenMany(answer));
             if(body.contains("budget-timeout-plan"))return response.sendString(Flux.<String>never().doOnCancel(planningCancelled::incrementAndGet));
@@ -68,6 +78,70 @@ class CompatibleToolPlanningTest {
     @AfterAll static void stop(){SERVER.disposeNow();}
     @LocalServerPort int port;
     @Autowired ToolLedger ledger;
+    @Autowired org.streamagent.domain.model.Models models;
+    @Test void rateLimitRecoversWithinSameRun()throws Exception {
+        rateAttempts.set(0);
+        try(var peer=new WirePeer(port)){
+            peer.text("recover-rate");String run=peer.await("generation.started").path("run_id").asText();
+            peer.await("generation.completed");
+            assertEquals("COMPLETED",db.queryForObject("SELECT status FROM agent_run WHERE run_id=?",String.class,run));
+            assertTrue(rateAttempts.get()>=2);
+            assertEquals(1,ledger.calls(peer.credentials.path("session_id").asText(),run).size());
+            assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?",Integer.class,run),"include failed admission and successful model turns");
+        }
+    }
+    @Test void modelRetryAfterToolKeepsReceiptAndDoesNotExecuteToolTwice()throws Exception {
+        afterToolAttempts.set(0);
+        try(var peer=new WirePeer(port)){
+            peer.text("recover-after-tool");String run=peer.await("generation.started").path("run_id").asText();
+            peer.await("generation.completed");
+            assertEquals(2,afterToolAttempts.get());
+            assertEquals(1,ledger.calls(peer.credentials.path("session_id").asText(),run).size());
+        }
+    }
+    @Test void cancellationDuringBackoffPreventsAnotherRequest()throws Exception {
+        waitAttempts.set(0);
+        try(var peer=new WirePeer(port)){
+            peer.text("recover-wait");String run=peer.await("generation.started").path("run_id").asText();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5)).until(()->waitAttempts.get()==1);
+            peer.interrupt(run);peer.await("generation.cancelled");
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(2)).until(()->!db.queryForObject("SELECT status FROM agent_run WHERE run_id=?",String.class,run).equals("RUNNING"));
+            assertEquals(1,waitAttempts.get());assertTrue(ledger.calls(peer.credentials.path("session_id").asText(),run).isEmpty());
+        }
+    }
+    @Test void repeatedRateLimitStopsAtConfiguredAttemptLimit()throws Exception {
+        exhaustedAttempts.set(0);
+        try(var peer=new WirePeer(port)){
+            peer.text("recover-exhausted");String run=peer.await("generation.started").path("run_id").asText();
+            peer.await("generation.failed");assertEquals(3,exhaustedAttempts.get());
+            assertTrue(ledger.calls(peer.credentials.path("session_id").asText(),run).isEmpty());
+            assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?",Integer.class,run));
+        }
+    }
+    @Test void authorizationFailureIsNotRetried()throws Exception {
+        authAttempts.set(0);
+        try(var peer=new WirePeer(port)){
+            peer.text("recover-auth");String run=peer.await("generation.started").path("run_id").asText();
+            peer.await("generation.failed");assertEquals(1,authAttempts.get());
+            assertTrue(ledger.calls(peer.credentials.path("session_id").asText(),run).isEmpty());
+        }
+    }
+
+    @Test void resultContractReachesWireOnlyDuringFinalGeneration()throws Exception {
+        var settings=new org.streamagent.domain.model.ModelSettings();settings.setMode("compatible");settings.setChatModel("fixture");settings.setBaseUrl("http://127.0.0.1:"+SERVER.port()+"/v1");settings.setStructuredOutput("json_object");
+        var compatible=new org.streamagent.worker.model.CompatibleModels(settings,JSON);
+        try(var scope=org.streamagent.domain.model.ResultOutput.open(JSON.readTree("{\"type\":\"object\"}"))){
+            compatible.finalAnswer(List.of(new org.streamagent.domain.model.Models.Message("user","final-only")),List.of()).blockLast();
+            assertEquals("json_object",REQUESTS.getLast().path("response_format").path("type").asText());
+        }
+    }
+    @Test void forcedFinalAnswerExplicitlyDisablesTools(){
+        var tool=new org.streamagent.domain.model.Models.ToolSpec("function",new org.streamagent.domain.model.Models.FunctionSpec("math_calculate","calculate",JSON.createObjectNode().put("type","object")));
+        var chunks=models.finalAnswer(List.of(new org.streamagent.domain.model.Models.Message("user","final-only")),List.of(tool)).collectList().block(Duration.ofSeconds(10));
+        assertNotNull(chunks);assertEquals("42",chunks.stream().map(org.streamagent.domain.model.Models.ChatChunk::content).reduce("",String::concat));
+        assertTrue(REQUESTS.stream().anyMatch(r->r.path("tool_choice").asText().equals("none") && r.path("tools").size()==1));
+    }
+
     @Autowired org.springframework.jdbc.core.JdbcTemplate db;
     @Test void ordinaryChatWithAvailableToolsUsesOneStreamingRequest()throws Exception {
         REQUESTS.clear();finishPlain=Sinks.empty();

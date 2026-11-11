@@ -30,7 +30,8 @@ public final class ChatRequestBudget {
     public static Map<String,Object> body(ModelSettings settings,List<Models.Message> messages,List<Models.ToolSpec> tools) {
         var body=new LinkedHashMap<String,Object>();
         body.put("model",settings.getChatModel());body.put("stream",true);body.put("messages",messages);
-        body.put("max_completion_tokens",maxOutput(settings));
+        // Anthropic requires a protocol-level maximum. Other routes use provider defaults in observation mode.
+        if(ModelBudget.enforcesTokenBudget() || settings.getProtocol().equals("anthropic"))body.put("max_completion_tokens",maxOutput(settings));
         body.put("stream_options",Map.of("include_usage",true));
         if(!tools.isEmpty()){body.put("tools",tools);body.put("tool_choice","auto");body.put("parallel_tool_calls",false);}
         return body;

@@ -131,6 +131,8 @@ public class ModelObservations {
         public synchronized void completed(){if(!ended && !failed)completed=true;}
         public synchronized void end(reactor.core.publisher.SignalType signal) {
             if(ended)return;
+            // One provider request only: tool execution between requests is excluded.
+            tag("langfuse.observation.metadata.provider_request_duration_ms",Double.toString(Math.max(0,System.nanoTime()-startedNanos)/1_000_000.0));
             if(firstTextNanos>=0) {
                 long elapsed=Math.max(0,System.nanoTime()-firstTextNanos);
                 var outcome=failed || signal==reactor.core.publisher.SignalType.ON_ERROR?ExecutionTelemetry.ModelGenerationOutcome.ERROR:

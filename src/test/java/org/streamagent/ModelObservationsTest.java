@@ -96,6 +96,7 @@ class ModelObservationsTest {
         verifyNoInteractions(sanitizer);verify(span,never()).tag(eq("langfuse.observation.input"),anyString());verify(span,never()).tag(eq("langfuse.observation.output"),anyString());
         verify(span).tag("langfuse.observation.usage_details","{\"input\":12,\"output\":7}");
         verify(span,times(1)).tag(eq("langfuse.observation.completion_start_time"),anyString());verify(span,times(1)).close();
+        verify(span,times(1)).tag(eq("langfuse.observation.metadata.provider_request_duration_ms"),argThat(value->Double.parseDouble(value)>=0));
         verify(telemetry).detached(eq("agent.model.request"),eq(""),argThat(tags->tags.get("langfuse.observation.type").equals("generation") && tags.get("session.id").equals("session") && tags.get("execution.epoch").equals("3")));
     }
     @Test void redactedModeRequiresExplicitSanitizer() {

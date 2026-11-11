@@ -298,3 +298,37 @@ V67 的结果修复使用 `agent.result.repair` span，模型子调用带 `model
 `agent.run` 的 Trace/Observation 输入输出提供 `reference_only` 结构化信封：输入列出 task/run、能力版本和步骤，输出列出持久执行状态、结果校验状态及 epoch 是否匹配。它们不代表模型正文；原始任务结果仍从授权 Task API 获取。模型 generation 继续使用 `off/redacted` 正文策略；关闭时 metadata 显式记录 `content_omitted_reason=capture_disabled`，脱敏器拒绝时记录 `sanitizer_declined`。空正文不能被解释为模型没有生成内容。
 
 只影响升级后产生的观测，不回写历史 Trace。Repo triage 为新分片及新最终任务附加仓库与编号名称；已有冻结请求和历史发送意图保持原始指纹，防止升级后幂等冲突。
+
+
+### Built-in redacted input/output capture
+
+Opt in with `AGENT_AI_CONTENT_MODE=redacted`, `AGENT_AI_CONTENT_SANITIZER=builtin`
+and `AGENT_AI_MAX_CONTENT_CHARACTERS=16000`. Other deployments remain off by default.
+The built-in sanitizer removes common credential fields, bearer/provider token
+patterns, private-key blocks, email addresses and explicit reasoning fields/tags.
+It sanitizes nested JSON messages and JSON-encoded tool arguments before truncation.
+This is a baseline, not a guarantee that arbitrary business PII can be detected;
+use an application sanitizer for stricter policy (do not enable builtin alongside it).
+
+Task Agent observations now capture the Run input and final persisted output,
+subject to sanitization and the current execution epoch. Empty/incomplete outcomes
+retain the existing reference/status envelope. Per-request model generations capture
+sanitized message lists and responses through the existing ModelObservations path.
+`ai.content.*.truncated` and omission reasons distinguish incomplete capture. The
+model streaming collector still omits an output exceeding 16000 characters rather
+than redacting an unsafe partial secret. This trace-only bound does not limit answers.
+Task-level final output is sanitized in full (maximum sanitizer input 2 million
+characters), then bounded for export. Audio binaries and hidden provider reasoning
+are not collected. Previously captured traces are not backfilled.
+
+Input/output in Langfuse contains business content even after credential redaction;
+access and retention follow the configured Langfuse project policy. Enable only for
+operators permitted to inspect the corresponding tasks.
+
+### 区分执行链路与轮询噪声
+
+Langfuse 导出管线增加 `filter/langfuse_transport_noise`：仅针对 `service.name=stream-agent`，过滤成功且无异常的 GET／HEAD／OPTIONS HTTP span，以及账号对话设备的成功 ACK HTTP span。任务提交、业务写入、交付回执、错误请求及 `agent.*` 执行 span 保留。成功维护包装与无工作量恢复扫描继续由原有维护过滤器处理。
+
+过滤发生在 Langfuse 分支，Tempo 分支不变；HTTP 指标也不受影响。修改 Collector 配置后须重启／重载采集器，仅修改挂载文件不会改变正在运行的处理链。导出队列持久化保留。已进入 Langfuse 的历史记录不会被清除，查看生效效果应选择部署后的时间范围。
+
+可运行 `scripts/verify-langfuse-noise.py`，通过环境变量传入 `LANGFUSE_AUTH`，发送带 `test.synthetic=true` 的合成 OTLP span 检查过滤边界；不调用模型、不执行业务工具。检查范围包括成功轮询、维护扫描、ACK 被过滤，以及错误、其他服务、任务提交和 Agent span 保留。不要在命令行或日志打印凭据。

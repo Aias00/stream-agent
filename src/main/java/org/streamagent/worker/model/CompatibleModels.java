@@ -46,34 +46,44 @@ public final class CompatibleModels implements Models {
             ? new OpenAiChatProtocol(settings) : new ConnectChatProtocol(settings);
     }
     private record Request(Map<String,Object> body,ModelBudget.Ticket ticket){}
-    private Request request(List<Message> messages,List<ToolSpec> tools) {
+    private Request request(List<Message> messages,List<ToolSpec> tools,boolean finalAnswer) {
         if(capacity!=null && ModelBudget.currentRun()==null) {
             // Disabled workers still verify the shared switch before any unscoped request.
             capacity.checkConfiguration();
             if(capacity.enforced())throw new IllegalStateException("model_capacity_requires_run_scope");
         }
         var body=ChatRequestBudget.body(settings,messages,tools);
+        if(finalAnswer && !tools.isEmpty())body.put("tool_choice","none");
+        ResultRequestFormat.apply(body,settings,finalAnswer || tools.isEmpty());
         int estimated=ChatRequestBudget.estimate(mapper,body,messages.size(),tools.size());
         if(ModelBudget.enforcesTokenBudget() && estimated>ChatRequestBudget.maxInput(settings))throw new ModelBudget.Exceeded("model input token estimate exceeds budget");
-        return new Request(body,ModelBudget.reserve(estimated,(int)body.get("max_completion_tokens"),"chat",settings.getRouteId(),settings.getCapacityBucket(),settings.getChatModel()));
+        return new Request(body,ModelBudget.route(ModelBudget.reserve(estimated,ChatRequestBudget.maxOutput(settings),"chat",settings.getRouteId(),settings.getCapacityBucket(),settings.getChatModel()),settings));
+    }
+    @Override public boolean inputFits(List<Message> messages,List<ToolSpec> tools){
+        var body=ChatRequestBudget.body(settings,messages,tools);
+        return !ModelBudget.enforcesTokenBudget() || ChatRequestBudget.estimate(mapper,body,messages.size(),tools.size())<=ChatRequestBudget.maxInput(settings);
     }
     public String mode() { return "compatible"; }
     public Flux<String> chat(List<Message> messages) {
         return chat(messages,List.of()).map(ChatChunk::content);
     }
     @Override public Flux<ChatChunk> chat(List<Message> messages,List<ToolSpec> tools) {
+        return chat(messages,tools,false);
+    }
+    @Override public Flux<ChatChunk> finalAnswer(List<Message> messages,List<ToolSpec> tools){return chat(messages,tools,true);}
+    private Flux<ChatChunk> chat(List<Message> messages,List<ToolSpec> tools,boolean finalAnswer){
         // Reserve on the owning worker, before reactive I/O leaves its budget/security scope.
-        var request=request(messages,tools);
+        var request=request(messages,tools,finalAnswer);
         var captured=observations==null?null:observations.capture();
         var selection=org.streamagent.domain.model.ExecutionSelection.current();
-        int idle=selection==null || selection.profile()==null?15:selection.profile().idleSeconds();
-        int first=selection==null || selection.profile()==null?(tools.isEmpty()?15:60):selection.profile().firstResponseSeconds();
+        int idle=selection==null || selection.profile()==null?settings.getChatIdleSeconds():selection.profile().idleSeconds();
+        int first=selection==null || selection.profile()==null?settings.getChatFirstSeconds():selection.profile().firstResponseSeconds();
         return Flux.deferContextual(context -> {
             var remaining=request.ticket().start();
-            var generation=observations==null?null:observations.start(context.getOrDefault(ModelObservations.Context.class,captured),"chat",settings.getChatModel(),settings.getProvider(),messages,Map.of("max_completion_tokens",request.body().get("max_completion_tokens")));
+            var generation=observations==null?null:observations.start(context.getOrDefault(ModelObservations.Context.class,captured),"chat",settings.getChatModel(),settings.getProvider(),messages,(request.body().containsKey("max_completion_tokens")?Map.of("max_completion_tokens",request.body().get("max_completion_tokens")):Map.of("token_budget_mode","OBSERVE_ONLY")));
             Flux<ChatChunk> stream=Flux.defer(() -> {
                 var prepared = protocol.prepare(request.body(), mapper);
-                var turn = new ChatStreamValidator(!tools.isEmpty());
+                var turn = new ChatStreamValidator(!finalAnswer && !tools.isEmpty(),settings.getMaxToolProposals());
                 return transport.stream(prepared, first, idle,generation)
                     .concatMapIterable(frame -> {
                         try { return prepared.decoder().accept(frame); }
@@ -105,7 +115,7 @@ public final class CompatibleModels implements Models {
                     }).concatWith(Flux.defer(() -> {
                         turn.done = prepared.decoder().completed();
                         var calls = turn.finish();
-                        if (generation != null) generation.completed();
+                        request.ticket().routeCompleted(); if (generation != null) generation.completed();
                         if (generation != null && !calls.isEmpty()) generation.first();
                         return calls.isEmpty() ? Flux.empty() : Flux.just(new ChatChunk("", calls));
                     }));
@@ -114,9 +124,9 @@ public final class CompatibleModels implements Models {
             // timeout cancels the real source before switching to the typed deadline error.
             if(remaining!=null)stream=stream.timeout(Mono.defer(()->Mono.delay(request.ticket().remaining())),
                 ignored->Mono.defer(()->Mono.delay(request.ticket().remaining())),Flux.error(new ModelCapacity.Limited("model_capacity_call_expired")));
-            return stream.doOnComplete(()->{if(generation!=null)generation.completed();}).doOnError(error -> { if (generation != null) generation.error(error); })
+            return stream.doOnNext(chunk->request.ticket().routeText(chunk.content())).doOnComplete(()->{request.ticket().routeCompleted();if(generation!=null)generation.completed();}).doOnError(error -> { request.ticket().routeFailed(); if (generation != null) generation.error(error); })
                 .doFinally(signal -> { if (generation != null) generation.end(signal); })
-                .doFinally(signal->request.ticket().terminated())
+                .doFinally(signal->{request.ticket().routeEnded();request.ticket().terminated();})
                 .doOnSubscribe(request.ticket()::attached);
         });
     }

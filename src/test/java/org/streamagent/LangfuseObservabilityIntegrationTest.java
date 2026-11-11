@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.awaitility.Awaitility.await;
 
 @org.springframework.test.annotation.DirtiesContext(classMode=org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
-@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:langfuse-observations;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.models.mode=compatible","agent.models.chat-model=fixture-chat","agent.models.asr-model=fixture-asr","agent.models.tts-model=fixture-tts","agent.models.tts-enabled=true","agent.models.provider=fixture-provider","agent.tools.enabled=true","agent.tools.allowed=clock_now","agent.observability.ai.content-mode=redacted","agent.observability.ai.max-content-characters=256"})
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"agent.worker.model-turn-retries=0","agent.grpc.port=0","spring.datasource.url=jdbc:h2:mem:langfuse-observations;MODE=MySQL;DB_CLOSE_DELAY=-1","agent.models.mode=compatible","agent.models.chat-model=fixture-chat","agent.models.asr-model=fixture-asr","agent.models.tts-model=fixture-tts","agent.models.tts-enabled=true","agent.models.provider=fixture-provider","agent.tools.enabled=true","agent.tools.allowed=clock_now","agent.observability.ai.content-mode=redacted","agent.observability.ai.max-content-characters=256"})
 @Import(LangfuseObservabilityIntegrationTest.Configuration.class)
 class LangfuseObservabilityIntegrationTest {
     static com.sun.net.httpserver.HttpServer provider;
@@ -76,6 +76,10 @@ class LangfuseObservabilityIntegrationTest {
         try(var peer=new WirePeer(port)) {
             peer.audio(new byte[640]);String run=peer.await("generation.started").path("run_id").asText();peer.await("generation.completed");
             await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(()->assertEquals(3,collector.spans.stream().filter(span->span.getName().equals("agent.model.request") && run.equals(attribute(span,"run.id"))).count()));
+            await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(()->{
+                var root=collector.spans.stream().filter(span->run.equals(attribute(span,"run.id")) && "agent".equals(attribute(span,"langfuse.observation.type"))).findFirst().orElseThrow();
+                assertEquals("[REDACTED]",attribute(root,"langfuse.observation.output"));
+            });
             var generations=collector.spans.stream().filter(span->span.getName().equals("agent.model.request") && run.equals(attribute(span,"run.id"))).toList();
             assertEquals(Set.of("chat","transcription","speech"),new HashSet<>(generations.stream().map(span->attribute(span,"gen_ai.operation.name")).toList()));
             assertEquals(1,new HashSet<>(generations.stream().map(SpanData::getTraceId).toList()).size());

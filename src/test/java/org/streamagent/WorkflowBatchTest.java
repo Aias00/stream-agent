@@ -159,4 +159,16 @@ class WorkflowBatchTest {
         }
     }
 
+    @Test void observationModeAllowsRetryPastAllocatedTokenHint()throws Exception {
+        try(var f=new ApiWorkflowsTest.Fixture()) {
+            ContextResourcesTest.resources(f);enable(f.flows);
+            org.springframework.test.util.ReflectionTestUtils.setField(f.flows,"tokenBudgetPolicy",new org.streamagent.domain.security.TokenBudgetPolicy(f.base.db,"","","observe-only"));
+            var p=plan(1,2);var tiny=new WorkflowPlan(p.nodes(),p.resultNode(),p.maxParallel(),1,p.deadlineSeconds(),p.businessReference(),p.batch());
+            String id=f.submit(tiny);f.flows.scan();String first=f.child(id,"item-0");
+            f.base.db.update("UPDATE agent_run SET status='FAILED' WHERE run_id=?",f.run(first));f.base.db.update("UPDATE agent_api_task SET error_code='MODEL_GENERATION_TIMEOUT' WHERE task_id=?",first);
+            f.flows.scan();assertEquals("RUNNING",f.status(id));assertNull(f.child(id,"item-0"));
+            f.base.db.update("UPDATE agent_api_workflow_node SET next_attempt_at=0 WHERE workflow_id=?",id);f.flows.scan();assertNotEquals(first,f.child(id,"item-0"));
+        }
+    }
+
 }

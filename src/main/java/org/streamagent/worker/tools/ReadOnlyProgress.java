@@ -20,7 +20,7 @@ final class ReadOnlyProgress {
    var envelope=json.readTree(response);if(!envelope.path("ok").asBoolean())return;var n=envelope.path("value");
    int start=n.path("offset").asInt(-1),end=n.path("next_offset").asInt(-1),total=n.path("total_characters").asInt(-1);
    if(start<0 || end<start || end>total || n.path("text").asText().length()!=end-start)return;
-   String key=n.path("base_resource_id").asText()+":"+n.path("resource_id").asText()+":"+n.path("sha256").asText();if(!coverage.containsKey(key) && coverage.size()>=16)return;
+   String key=n.path("base_resource_id").asText()+":"+n.path("resource_id").asText()+":"+n.path("sha256").asText()+":"+n.path("path").asText();if(!coverage.containsKey(key) && coverage.size()>=16)return;
    var c=coverage.computeIfAbsent(key,k->new Coverage());c.total=total;c.id=n.path("resource_id").asText();c.base=n.path("base_resource_id").asText();c.sha=n.path("sha256").asText();c.path=n.path("path").asText();c.ranges.merge(start,end,Math::max);
    var rows=new ArrayList<Map<String,Object>>();for(var state:coverage.values()){
     int prefix=0;for(var range:state.ranges.entrySet()){if(range.getKey()>prefix)break;prefix=Math.max(prefix,range.getValue());}

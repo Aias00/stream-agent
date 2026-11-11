@@ -22,6 +22,40 @@ class StructuredResultRepairTest {
         public Mono<String> transcribe(byte[] bytes){throw new AssertionError("no ASR");}
         public Flux<byte[]> synthesize(String text){throw new AssertionError("no TTS");}
     }
+    @Test void changedFactsGetBoundedFeedbackWithoutReplacingOriginalOrCallingTools()throws Exception {
+        try(var f=new ApiPlatformTest.Fixture("h2")) {
+            f.client("alpha");var caller=f.access.authenticate(f.key("alpha").apiKey(),"tasks:create");String task=(String)f.tasks.submit(caller,"feedback",f.request()).get("id");
+            String id=f.base.db.queryForObject("SELECT run_id FROM agent_api_task WHERE task_id=?",String.class,task);var run=f.base.store.claim(id,"worker",60000);
+            var calls=new AtomicInteger();var model=mock(Models.class);
+            when(model.chat(anyList(),anyList())).thenAnswer(invocation->{
+                List<Models.Message> messages=invocation.getArgument(0);assertTrue(((List<?>)invocation.getArgument(1)).isEmpty());
+                var payload=ApiPlatformTest.JSON.readTree(messages.get(1).content());
+                assertEquals("{\"answer\":7}",payload.path("candidate").asText());
+                if(calls.incrementAndGet()==2)assertEquals("RESULT_REPAIR_FACTS_CHANGED",payload.path("previous_attempt_error").asText());
+                return Flux.just(new Models.ChatChunk("{\"answer\":\"changed\"}",List.of()));
+            });
+            var budget=mock(ModelBudget.Scope.class);when(budget.turn()).thenReturn(mock(ModelBudget.Scope.Turn.class));
+            var repair=new StructuredResultRepair(f.base.db,f.base.store,model,ApiPlatformTest.JSON,mock(ExecutionTelemetry.class),"alpha",2,30);
+            var context=new ExecutionContext(run.id(),run.sessionId(),run.epoch(),"",new ExecutionCancellation(),System.nanoTime()+30_000_000_000L,()->assertTrue(f.base.store.active(run)));
+            assertEquals("{\"answer\":7}",repair.repair(run,context,f.access.published(run.sessionId()),"{\"answer\":7}",budget));
+            assertEquals(2,calls.get());assertEquals(2,f.base.db.queryForObject("SELECT COUNT(*) FROM agent_result_repair WHERE error_code='RESULT_REPAIR_FACTS_CHANGED'",Integer.class));
+            assertEquals("{\"answer\":7}",f.base.db.queryForObject("SELECT candidate_text FROM agent_result_original",String.class));
+        }
+    }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"","other"})
+    void publishedResultsRepairWithoutApplicationEnrollment(String legacyClients)throws Exception {
+        try(var f=new ApiPlatformTest.Fixture("h2")) {
+            f.client("alpha");var caller=f.access.authenticate(f.key("alpha").apiKey(),"tasks:create");String task=(String)f.tasks.submit(caller,"automatic",f.request()).get("id");
+            String id=f.base.db.queryForObject("SELECT run_id FROM agent_api_task WHERE task_id=?",String.class,task);var run=f.base.store.claim(id,"worker",60000);var model=new Model();
+            var repair=new StructuredResultRepair(f.base.db,f.base.store,model,ApiPlatformTest.JSON,mock(ExecutionTelemetry.class),legacyClients,2,30);
+            var context=new ExecutionContext(run.id(),run.sessionId(),run.epoch(),"",new ExecutionCancellation(),System.nanoTime()+30_000_000_000L,()->assertTrue(f.base.store.active(run)));
+            assertEquals("{\"answer\":\"ok\"}",repair.repair(run,context,f.access.published(run.sessionId()),"```json\n{answer:'ok',}\n```",null));
+            assertEquals(0,model.calls.get());assertEquals("VALIDATED",f.base.db.queryForObject("SELECT status FROM agent_result_repair",String.class));
+            assertEquals("ordinary text",repair.repair(run,context,null,"ordinary text",null));
+            assertEquals(1,f.base.db.queryForObject("SELECT COUNT(*) FROM agent_result_repair",Integer.class));
+        }
+    }
     @Test void wrappedValidObjectNormalizesWithoutModelAndRetainsOriginal()throws Exception {
         try(var f=new ApiPlatformTest.Fixture("h2")) {
             f.client("alpha");var caller=f.access.authenticate(f.key("alpha").apiKey(),"tasks:create");String task=(String)f.tasks.submit(caller,"wrapped",f.request()).get("id");
@@ -46,6 +80,24 @@ class StructuredResultRepairTest {
             var repair=new StructuredResultRepair(f.base.db,f.base.store,model,ApiPlatformTest.JSON,mock(ExecutionTelemetry.class),"alpha",1,30);
             var context=new ExecutionContext(run.id(),run.sessionId(),run.epoch(),"",new ExecutionCancellation(),System.nanoTime()+30_000_000_000L,()->assertTrue(f.base.store.active(run)));
             var history=List.of(new Models.Message("system","verified evidence"));String original="Plain final assessment";
+            assertEquals("{\"answer\":\"ok\"}",repair.repair(run,context,f.access.published(run.sessionId()),original,budget,history));
+            assertEquals("FINALIZE",f.base.db.queryForObject("SELECT mode FROM agent_result_repair",String.class));
+            assertEquals(original,repair.repair(run,context,f.access.published(run.sessionId()),original,budget,history));verify(model,times(1)).chat(anyList(),anyList());
+        }
+    }
+    @Test void proseWithCodeBracesCanFinalizeFromVerifiedContext()throws Exception {
+        try(var f=new ApiPlatformTest.Fixture("h2")) {
+            f.client("alpha");var caller=f.access.authenticate(f.key("alpha").apiKey(),"tasks:create");String task=(String)f.tasks.submit(caller,"finalize",f.request()).get("id");
+            String id=f.base.db.queryForObject("SELECT run_id FROM agent_api_task WHERE task_id=?",String.class,task);var run=f.base.store.claim(id,"worker",60000);
+            var model=mock(Models.class);when(model.chat(anyList(),anyList())).thenAnswer(invocation->{
+                List<Models.Message> messages=invocation.getArgument(0);List<Models.ToolSpec> tools=invocation.getArgument(1);
+                assertTrue(tools.isEmpty());assertEquals("verified evidence",messages.getFirst().content());assertTrue(messages.getLast().content().contains("Preserve uncertainty"));
+                return Flux.just(new Models.ChatChunk("{\"answer\":\"ok\"}",List.of()));
+            });
+            var budget=mock(ModelBudget.Scope.class);when(budget.turn()).thenReturn(mock(ModelBudget.Scope.Turn.class));
+            var repair=new StructuredResultRepair(f.base.db,f.base.store,model,ApiPlatformTest.JSON,mock(ExecutionTelemetry.class),"alpha",1,30);
+            var context=new ExecutionContext(run.id(),run.sessionId(),run.epoch(),"",new ExecutionCancellation(),System.nanoTime()+30_000_000_000L,()->assertTrue(f.base.store.active(run)));
+            var history=List.of(new Models.Message("system","verified evidence"));String original="Reviewed code: `if (ready) { return; }`. No blocking defect verified.";
             assertEquals("{\"answer\":\"ok\"}",repair.repair(run,context,f.access.published(run.sessionId()),original,budget,history));
             assertEquals("FINALIZE",f.base.db.queryForObject("SELECT mode FROM agent_result_repair",String.class));
             assertEquals(original,repair.repair(run,context,f.access.published(run.sessionId()),original,budget,history));verify(model,times(1)).chat(anyList(),anyList());
@@ -121,7 +173,7 @@ class StructuredResultRepairTest {
             String id=f.base.db.queryForObject("SELECT run_id FROM agent_api_task WHERE task_id=?",String.class,task);var run=f.base.store.claim(id,"worker",60000);var model=new Model();
             var budget=mock(ModelBudget.Scope.class);when(budget.turn()).thenReturn(mock(ModelBudget.Scope.Turn.class));
             var cancellation=new ExecutionCancellation();var context=new ExecutionContext(run.id(),run.sessionId(),run.epoch(),"",cancellation,System.nanoTime()+30_000_000_000L,()->{});
-            var disabled=new StructuredResultRepair(f.base.db,f.base.store,model,ApiPlatformTest.JSON,mock(ExecutionTelemetry.class),"other",1,30);
+            var disabled=new StructuredResultRepair(f.base.db,f.base.store,model,ApiPlatformTest.JSON,mock(ExecutionTelemetry.class),"other",0,30);
             assertEquals("{}",disabled.repair(run,context,f.access.published(run.sessionId()),"{}",budget));assertEquals(0,model.calls.get());
             var repair=new StructuredResultRepair(f.base.db,f.base.store,model,ApiPlatformTest.JSON,mock(ExecutionTelemetry.class),"alpha",1,30);
             assertEquals("{}",repair.repair(run,context,f.access.published(run.sessionId()),"{}",budget));assertEquals("INVALID",f.base.db.queryForObject("SELECT status FROM agent_result_repair",String.class));assertEquals(0,model.calls.get(),"Missing facts must not start a futile model call");

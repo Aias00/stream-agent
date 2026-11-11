@@ -16,6 +16,7 @@ import java.util.*;
 @Component
 @ConditionalOnProperty(name="agent.api.enabled",havingValue="true")
 public class ExecutionDefinitions {
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.TokenBudgetPolicy tokenBudgetPolicy;
     private static final ObjectMapper JSON=new ObjectMapper();
     private static final ObjectMapper STRICT=JSON.copy().disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
         .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES,DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
@@ -292,7 +293,7 @@ public class ExecutionDefinitions {
             // Dynamic dispatch reserves each child before creation. At least the first planning step must fit.
             required=planner.agent().maxRunTokens();
         }
-        if(required>p.limits().maxTokens())throw new ApiProblem(422,"EXECUTION_TOKEN_BUDGET_TOO_SMALL");
+        if((tokenBudgetPolicy==null || !tokenBudgetPolicy.observeAll()) && required>p.limits().maxTokens())throw new ApiProblem(422,"EXECUTION_TOKEN_BUDGET_TOO_SMALL");
     }
     private static Set<CapabilityRef> references(Publication p,CompiledWorkflow compiled) {
         var refs=new TreeSet<CapabilityRef>(Comparator.comparing(CapabilityRef::key));

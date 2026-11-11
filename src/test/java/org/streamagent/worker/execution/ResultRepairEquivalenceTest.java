@@ -6,6 +6,13 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ResultRepairEquivalenceTest {
     private final ObjectMapper json=new ObjectMapper();
+    @Test void longEvidenceWithinCurrentTransportBoundIsReadableAndPreserved()throws Exception {
+        String text="e".repeat(20000);var original=read("{\"evidence\":\""+text+"\"}");
+        var schema=read("{\"type\":\"object\",\"properties\":{\"evidence\":{\"type\":\"string\"}}}");
+        assertEquals(original,ResultRepairEquivalence.read(original.toString()));
+        assertEquals(original,ResultRepairEquivalence.project(original,schema));
+        assertNull(ResultRepairEquivalence.read("{\"evidence\":\""+"中".repeat(23000)+"\"}"));
+    }
     @Test void uniqueOuterObjectAllowsProseAndFencesButNeverSelectsBetweenAlternatives() {
         assertEquals(read("{\"answer\":{\"text\":\"brace } inside\"}}"),ResultRepairEquivalence.uniqueObject("Summary\n```json\n{\"answer\":{\"text\":\"brace } inside\"}}\n```"));
         assertNull(ResultRepairEquivalence.uniqueObject("{\"answer\":\"a\"} then {\"answer\":\"b\"}"));
@@ -28,7 +35,7 @@ class ResultRepairEquivalenceTest {
         assertFalse(ResultRepairEquivalence.missingFacts(original,schema));
     }
     @Test void repeatedDefaultsCannotExpandBeyondTheBound()throws Exception {
-        var schema=json.readTree("{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"fact\"],\"properties\":{\"fact\":{\"default\":\""+"x".repeat(8000)+"\"}}}}}}");
+        var schema=json.readTree("{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"fact\"],\"properties\":{\"fact\":{\"default\":\""+"x".repeat(24000)+"\"}}}}}}");
         assertNull(ResultRepairEquivalence.project(json.readTree("{\"items\":[{},{},{}]}"),schema));
     }
     @Test void stringLimitsUseCodePointsAndNeverRequireChangingAllowedUnknownFields()throws Exception {

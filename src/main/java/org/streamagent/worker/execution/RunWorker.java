@@ -465,7 +465,8 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                 if(work.cancelled || closed || !store.active(run))throw new CancellationException("execution fenced");
                 if(agentAcl!=null)agentAcl.requireAllReads(run.id());
             });
-            try(var processorScope=processors==null?null:processors.open(executionContext,processorPlan)) {
+            try(var resultContract=org.streamagent.domain.model.ResultOutput.open(published==null?null:published.capability().resultSchema());
+                var processorScope=processors==null?null:processors.open(executionContext,processorPlan)) {
                 executionContext.checkActive();
                 String preparedText=text;
                 var messages=prepareContext(work,preparedText,execution.parent());
@@ -529,10 +530,28 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                             if(event.getType().equals("text.delta"))telemetry.event("worker.text_fragment","persisted");
                         }
                     }catch(RuntimeException failure) {
+                        if(!emitted.get() && calls.get()==null && conversation.recoverFinalAnswer(failure)) {
+                            executionContext.checkActive();generationRemaining(generationDeadline);
+                            telemetry.event("agent.model.turn.retry","final_answer_correction");
+                            turnRetry++;continue;
+                        }
                         if(runtime instanceof NativeAgentRuntime && (published==null || published.protocolVersion()==2) && !emitted.get() && calls.get()==null && turnRetry<modelTurnRetries && retryableModelTurn(failure)) {
                             executionContext.checkActive();generationRemaining(generationDeadline);
+                            long delay=org.streamagent.domain.model.ModelRecovery.delayMillis(failure,turnRetry,modelRetryBaseMs,modelRetryMaxWaitMs,
+                                java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(generationRemaining(generationDeadline)),java.util.concurrent.ThreadLocalRandom.current().nextDouble());
+                            if(delay<0)throw failure;
                             telemetry.event("agent.model.turn.retry","transient_upstream");
-                            Thread.sleep(250L*(1L<<turnRetry++));
+                            turnRetry++;
+                            try(var waiting=telemetry.detached("agent.model.retry_wait",work.traceParent,Map.of("run.id",run.id(),"retry.attempt",String.valueOf(turnRetry),"retry.delay_ms",String.valueOf(delay),"error.model_code",org.streamagent.domain.model.ModelFailure.find(failure).code()))) {
+                                try {
+                                    long until=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(delay);
+                                    while(System.nanoTime()<until){
+                                        executionContext.checkActive();generationRemaining(generationDeadline);
+                                        Thread.sleep(Math.max(1,Math.min(100,java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(until-System.nanoTime()))));
+                                    }
+                                }catch(java.util.concurrent.CancellationException | InterruptedException stopped){waiting.cancelled();throw stopped;}
+                                catch(RuntimeException stopped){waiting.error("retry_wait_stopped",stopped);throw stopped;}
+                            }
                             executionContext.checkActive();continue;
                         }
                         throw failure;
@@ -571,12 +590,14 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
         finally{observationClose(observation);}
     }
     @org.springframework.beans.factory.annotation.Value("${agent.worker.model-turn-retries:2}") private int modelTurnRetries=2;
-    @jakarta.annotation.PostConstruct void validateModelTurnRetries(){if(modelTurnRetries<0 || modelTurnRetries>3)throw new IllegalArgumentException("invalid model turn retry count");}
+    @org.springframework.beans.factory.annotation.Value("${agent.worker.model-retry-base-ms:1000}") private long modelRetryBaseMs=1000;
+    @org.springframework.beans.factory.annotation.Value("${agent.worker.model-retry-max-wait-ms:10000}") private long modelRetryMaxWaitMs=10000;
+    @jakarta.annotation.PostConstruct void validateModelTurnRetries(){
+        if(modelTurnRetries<0 || modelTurnRetries>3 || modelRetryBaseMs<1 || modelRetryMaxWaitMs<modelRetryBaseMs || modelRetryMaxWaitMs>60000)
+            throw new IllegalArgumentException("invalid model turn retry policy");
+    }
     private static boolean retryableModelTurn(Throwable error) {
-        var failure=org.streamagent.domain.model.ModelFailure.find(error);
-        return failure!=null && error.getSuppressed().length==0 && java.util.Set.of(
-            "MODEL_UPSTREAM_ERROR","MODEL_UPSTREAM_UNAVAILABLE",
-            "MODEL_FIRST_RESPONSE_TIMEOUT","MODEL_IDLE_TIMEOUT").contains(failure.code());
+        return org.streamagent.domain.model.ModelRecovery.retryable(error);
     }
     private static long generationRemaining(long deadline) {
         long remaining=deadline-System.nanoTime();

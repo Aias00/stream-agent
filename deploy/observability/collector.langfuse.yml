@@ -21,8 +21,16 @@ processors:
     error_mode: ignore
     traces:
       span:
-        - 'resource.attributes["service.name"] == "stream-agent" and IsMatch(name, "^task (run-worker[.](poll|recover)|output-log[.]project|api-task-expiry[.]expire|api-event-notifications[.]subscribe-redis|worker-notifications[.]subscribe-redis|redis-output-notifications[.]probe|sandbox-reconciler[.]tick|work-wakeup-maintenance[.]scan|conversations[.]expire|conversation-inputs[.]expire|conversation-reminders[.]sweep|user-memories[.]prune|client-observation-maintenance[.]cleanup)$") and attributes["outcome"] == "SUCCESS" and attributes["exception"] == "none" and status.code != STATUS_CODE_ERROR and attributes["api.task_id"] == nil'
+        - 'resource.attributes["service.name"] == "stream-agent" and IsMatch(name, "^task (run-worker[.](poll|recover)|output-log[.]project|api-task-expiry[.]expire|api-event-notifications[.]subscribe-redis|worker-notifications[.]subscribe-redis|redis-output-notifications[.]probe|sandbox-reconciler[.]tick|work-wakeup-maintenance[.]scan|conversations[.]expire|conversation-inputs[.]expire|conversation-reminders[.]sweep|user-memories[.]prune|client-observation-maintenance[.]cleanup|router-advisor[.]cleanup|workflow-coordinator[.]wake|workflow-notifications[.]reconnect|task-metrics[.]collect|context-history-maintenance[.]cleanup|context-resource-maintenance[.]cleanup|api-event-maintenance[.]cleanup|memory-service[.]prune-expired|output-log[.]cleanup|user-logins[.]cleanup)$") and attributes["outcome"] == "SUCCESS" and attributes["exception"] == "none" and status.code != STATUS_CODE_ERROR and attributes["api.task_id"] == nil'
         - 'resource.attributes["service.name"] == "stream-agent" and name == "worker.recovery.scan" and attributes["outcome"] == "success" and attributes["recovery.processed"] == "0" and attributes["capacity_wait.expired"] == "0" and status.code != STATUS_CODE_ERROR and attributes["api.task_id"] == nil and attributes["run.id"] == nil and attributes["session.id"] == nil'
+  # Langfuse is the Agent execution view, not the HTTP polling/access-log view.
+  # This processor is intentionally absent from the Tempo pipeline.
+  filter/langfuse_transport_noise:
+    error_mode: ignore
+    traces:
+      span:
+        - 'resource.attributes["service.name"] == "stream-agent" and IsMatch(name, "^http (get|head|options) ") and attributes["outcome"] == "SUCCESS" and attributes["exception"] == "none" and status.code != STATUS_CODE_ERROR'
+        - 'resource.attributes["service.name"] == "stream-agent" and IsMatch(name, "^http post /api/account/conversations/[^ ]+/channels/[^ ]+/devices/[^ ]+/ack$") and attributes["outcome"] == "SUCCESS" and attributes["exception"] == "none" and status.code != STATUS_CODE_ERROR'
   batch:
     timeout: 1s
     send_batch_size: 256
@@ -72,5 +80,5 @@ service:
       exporters: [otlp/tempo]
     traces/langfuse:
       receivers: [otlp]
-      processors: [memory_limiter, filter/langfuse_maintenance, batch]
+      processors: [memory_limiter, filter/langfuse_maintenance, filter/langfuse_transport_noise, batch]
       exporters: [otlphttp/langfuse]

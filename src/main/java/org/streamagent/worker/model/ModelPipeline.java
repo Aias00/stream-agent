@@ -59,15 +59,16 @@ public final class ModelPipeline {
                 int[] chunk = {0};
                 // Reframe arbitrary HTTP chunks to bounded, sample-aligned PCM blocks.
                 var framer = new PcmFramer();
-                progress.accept("TTS", "RUNNING");
+                boolean[] produced = {false};
                 return models.synthesize(text).publishOn(reactor.core.scheduler.Schedulers.boundedElastic(), 1).concatMap(bytes -> Flux.fromIterable(framer.accept(bytes)), 1)
                     .concatWith(Flux.defer(() -> framer.hasRemainder() ? Flux.error(new IllegalStateException("unaligned PCM response")) : Flux.empty()))
                     .map(bytes -> {
+                        if (!produced[0]) { produced[0] = true; progress.accept("TTS", "RUNNING"); }
                         long pts = total[0] * 1000 / 48000; total[0] += bytes.length;
                         if (total[0] > maxAudioBytes) throw new IllegalStateException("speech exceeds audio limit");
                         return ServerEvent.newBuilder().setType("audio.chunk").setAudio(ByteString.copyFrom(bytes))
                             .setSegmentSeq(segment).setChunkSeq(chunk[0]++).setPtsMs(pts).build();
-                    }).doOnComplete(() -> progress.accept("TTS", "COMPLETED"));
+                    }).doOnComplete(() -> { if (produced[0]) progress.accept("TTS", "COMPLETED"); });
             });
         }
         static final class PcmFramer {

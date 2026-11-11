@@ -28,6 +28,7 @@ public final class NativeAgentRuntime implements AgentRuntime {
         return new Conversation() {
             @Override public reactor.core.publisher.Flux<Models.ChatChunk> next(){context.checkActive();return delegate.next();}
             @Override public reactor.core.publisher.Flux<Models.ChatChunk> retryNext(){context.checkActive();return delegate.retryNext();}
+            @Override public boolean recoverFinalAnswer(Throwable failure){context.checkActive();return delegate.recoverFinalAnswer(failure);}
             @Override public boolean continueWith(String content,List<Models.ToolCall> calls) {
                 context.checkActive();boolean more=delegate.continueWith(content,calls);context.checkActive();return more;
             }

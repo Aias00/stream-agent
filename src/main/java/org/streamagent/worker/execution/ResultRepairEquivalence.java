@@ -9,7 +9,7 @@ final class ResultRepairEquivalence {
     /** Apply only changes already permitted by the published contract; never coerce values. */
     static JsonNode project(JsonNode value,JsonNode schema) {
         if(value==null)return null;
-        int remaining=16000-value.toString().length();if(remaining<0)return null;
+        int remaining=65536-value.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;if(remaining<0)return null;
         try{return project(value,schema,new int[]{remaining});}catch(IllegalArgumentException limited){return null;}
     }
     private static JsonNode project(JsonNode value,JsonNode schema,int[] remaining) {
@@ -71,7 +71,7 @@ final class ResultRepairEquivalence {
     private static final ObjectReader READER=new ObjectMapper(JsonFactory.builder()
         .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
         .enable(JsonReadFeature.ALLOW_TRAILING_COMMA,JsonReadFeature.ALLOW_SINGLE_QUOTES,JsonReadFeature.ALLOW_UNQUOTED_FIELD_NAMES)
-        .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(32).maxStringLength(16000).build()).build())
+        .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(32).maxStringLength(65536).build()).build())
         .readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     /** Only one complete outer object is eligible; nested objects are never independent candidates. */
     static JsonNode uniqueObject(String text) {
@@ -95,7 +95,7 @@ final class ResultRepairEquivalence {
         return found;
     }
     static JsonNode read(String candidate) {
-        try{if(candidate==null || candidate.length()>16000)return null;JsonNode value=READER.readValue(candidate);return value!=null&&value.isObject()?value:null;}
+        try{if(candidate==null || candidate.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>65536)return null;JsonNode value=READER.readValue(candidate);return value!=null&&value.isObject()?value:null;}
         catch(Exception invalid){return null;}
     }
     static boolean preserves(JsonNode before,JsonNode after,JsonNode schema) {

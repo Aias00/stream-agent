@@ -17,11 +17,13 @@ public final class BoundedJsonSchema {
         .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(24).maxStringLength(65536).build()).build())
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final JsonSchema schema;
+    private final JsonNode definition;
     public BoundedJsonSchema(JsonNode definition) {
         if(definition==null || !definition.isObject() || !definition.path("type").asText().equals("object") || definition.toString().length()>16000)throw new IllegalArgumentException("bounded object schema required");
         if(!definition.findValues("$ref").isEmpty() || !definition.findValues("$dynamicRef").isEmpty() || !definition.findValues("$recursiveRef").isEmpty())throw new IllegalArgumentException("schema references unsupported");
         if(definition.has("$schema") && !definition.path("$schema").asText().equals(DIALECT))throw new IllegalArgumentException("unsupported schema dialect");
         depth(definition,0);
+        this.definition=definition.deepCopy();
         try {
             if(!META_SCHEMA.validate(definition).isEmpty())throw new IllegalArgumentException("invalid JSON schema");
             schema=FACTORY.getSchema(definition,configuration());
@@ -38,6 +40,33 @@ public final class BoundedJsonSchema {
     public JsonNode parse(String text,int maxBytes) {
         var value=parseObject(text,maxBytes);
         if(!schema.validate(value).isEmpty())throw new IllegalArgumentException("schema mismatch");return value;
+    }
+    /** Finite keyword counts only: never export provider values or untrusted JSON property names. */
+    public java.util.Map<String,Long> violations(String text,int maxBytes){
+        final JsonNode value;
+        try{value=parseObject(text,maxBytes);}catch(IllegalArgumentException invalid){return java.util.Map.of("invalid_json",1L);}
+        var counts=new java.util.TreeMap<String,Long>();
+        var allowed=java.util.Set.of("type","required","additionalProperties","enum","minLength","maxLength","minItems","maxItems","minimum","maximum","pattern","anyOf","oneOf","allOf");
+        for(var error:schema.validate(value)){
+            String keyword=allowed.contains(error.getType())?error.getType():"other";
+            String key=safePath(error.getInstanceLocation())+":"+keyword;
+            if(!counts.containsKey(key) && counts.size()>=32)key="$:additional_violations";
+            counts.merge(key,1L,Long::sum);
+        }
+        return java.util.Map.copyOf(counts);
+    }
+    private String safePath(com.networknt.schema.JsonNodePath location){
+        var current=definition;var path=new StringBuilder("$");
+        for(int i=0;i<location.getNameCount() && i<24;i++){
+            Object element=location.getElement(i);
+            if(element instanceof Number number && current.path("type").asText().equals("array")){
+                path.append("[").append(number.intValue()).append("]");current=current.path("items");
+            }else if(element instanceof String name && name.matches("[A-Za-z_][A-Za-z0-9_]{0,63}") && current.path("properties").has(name)){
+                path.append('.').append(name);current=current.path("properties").get(name);
+            }else break;
+            if(path.length()>256)return "$";
+        }
+        return path.toString();
     }
     /** Bound untrusted input before canonicalization, independently of capability availability. */
     public static JsonNode parseObject(String text,int maxBytes) {

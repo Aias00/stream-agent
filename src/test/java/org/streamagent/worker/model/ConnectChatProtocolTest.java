@@ -347,4 +347,13 @@ class ConnectChatProtocolTest {
             default -> throw new IllegalArgumentException(protocol);
         };
     }
+    @Test void observationRequestsDoNotRegainOptionalOutputCapsDuringConversion() {
+        for(String protocol:List.of("openai-responses","gemini")) {
+            var request=new java.util.LinkedHashMap<>(REQUEST);request.remove("max_completion_tokens");request.remove("max_tokens");
+            var body=new ConnectChatProtocol(settings(protocol)).prepare(request,JSON).body();
+            assertFalse(body.has("max_output_tokens"));assertFalse(body.has("max_tokens"));
+            assertFalse(body.path("generationConfig").has("maxOutputTokens"));
+        }
+    }
+
 }

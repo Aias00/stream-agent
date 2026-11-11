@@ -40,6 +40,15 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AgentRuntimeConfigurationTest {
+    @Test void omittedAndBlankNamesUseTheAgentIdWhileExplicitNamesRemainReadable()throws Exception {
+        for(String name:Arrays.asList(null,"","   ")){
+            var configuration=new Configuration("helper",0,name,"",true,16000,10,4,16000,2048,64000,List.of(),8,2,0);
+            assertEquals("helper",configuration.name());
+        }
+        var json=JSON.createObjectNode().put("id","helper").put("revision",0).put("systemPrompt","").put("enabled",true).put("contextMaxCharacters",16000).put("historyTurns",10).put("ragTopK",4).put("maxInputTokens",16000).put("maxOutputTokens",2048).put("maxRunTokens",64000).put("maxToolCalls",8).put("maxToolRetries",2).put("updatedAt",0);json.putArray("allowedTools");
+        assertEquals("helper",JSON.treeToValue(json,Configuration.class).name());json.put("name","  Friendly name  ");assertEquals("Friendly name",JSON.treeToValue(json,Configuration.class).name());
+        json.put("name","x".repeat(101));assertThrows(Exception.class,()->JSON.treeToValue(json,Configuration.class));
+    }
     static final class ClosingMeters extends SimpleMeterRegistry implements AutoCloseable {}
     private static final ObjectMapper JSON=new ObjectMapper();
     static final class ToolUpstream implements AutoCloseable {

@@ -16,6 +16,7 @@ import java.util.*;
 @Component
 @ConditionalOnExpression("${agent.api.enabled:false} && (${agent.api.workflows-enabled:false} || ${agent.api.executions-enabled:false})")
 public class ApiWorkflows {
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.TokenBudgetPolicy tokenBudgetPolicy;
     private static final Set<String> ACTIVE=Set.of("QUEUED","RUNNING");
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(ApiWorkflows.class);
     @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.AgentAcl agentAcl;
@@ -28,6 +29,7 @@ public class ApiWorkflows {
     @org.springframework.beans.factory.annotation.Value("${agent.api.batch-workflows-enabled:false}") private boolean batchesEnabled;
     @org.springframework.beans.factory.annotation.Value("${agent.api.workflow-max-parallel-retries:1}") private int maxParallelRetries=1;
     @jakarta.annotation.PostConstruct void validateRetryCapacity(){if(maxParallelRetries<1 || maxParallelRetries>4)throw new IllegalArgumentException("invalid workflow retry concurrency");}
+    boolean tokenBudgetEnforced(String client){return tokenBudgetPolicy==null || !tokenBudgetPolicy.observeOnlyClient(client);}
     static boolean isBatch(Map<String,Object> row){return Boolean.TRUE.equals(row.get("batch_mode")) || row.get("batch_mode") instanceof Number n && n.intValue()==1;}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private WorkflowNotifications notifications;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private TaskTelemetry telemetry;
@@ -78,11 +80,11 @@ public class ApiWorkflows {
                     // Inputs depending on validated upstream results are checked once resolved.
                     if(node.bindings().isEmpty())validateInput(definition,node.input());
                 }
-                if(tokens>plan.maxTokens())throw new ApiProblem(422,"WORKFLOW_TOKEN_BUDGET_TOO_SMALL");
+                if((tokenBudgetPolicy==null || !tokenBudgetPolicy.observeOnlyClient(client.id())) && tokens>plan.maxTokens())throw new ApiProblem(422,"WORKFLOW_TOKEN_BUDGET_TOO_SMALL");
                 String id=UUID.randomUUID().toString();long now=store.now(),deadline=now+1000L*plan.deadlineSeconds();
                 String persisted=observation==null?parent:observation.parent();if(!ExecutionTelemetry.validParent(persisted))persisted="";
                 db.update("INSERT INTO agent_api_workflow(workflow_id,client_id,key_id,idempotency_hash,request_hash,plan_json,business_reference_json,status,result_node,max_parallel,max_tokens,allocated_tokens,deadline,trace_parent,created_at,updated_at,business_tenant,business_subject) VALUES(?,?,?,?,?,?,?,'QUEUED',?,?,?,?,?,?,?,?,?,?)",
-                    id,client.id(),caller.keyId(),idempotency,fingerprint,access.encode(plan),access.encode(plan.businessReference()),plan.resultNode(),plan.maxParallel(),plan.maxTokens(),tokens,deadline,persisted,now,now,caller.businessTenant(),caller.businessSubject());
+                    id,client.id(),caller.keyId(),idempotency,fingerprint,access.encode(plan),access.encode(plan.businessReference()),plan.resultNode(),plan.maxParallel(),tokenBudgetEnforced(client.id())?plan.maxTokens():Math.max(plan.maxTokens(),tokens),tokens,deadline,persisted,now,now,caller.businessTenant(),caller.businessSubject());
                 int ordinal=0;for(var node:plan.nodes()) {
                     var definition=definitions.get(node.id());
                     db.update("INSERT INTO agent_api_workflow_node(workflow_id,node_id,ordinal,plan_json,definition_json,max_tokens) VALUES(?,?,?,?,?,?)",id,node.id(),ordinal++,access.encode(node),access.encode(definition),definition.agent().maxRunTokens());
@@ -299,7 +301,7 @@ public class ApiWorkflows {
                 db.update("UPDATE agent_api_workflow_node SET status=?,result_json=?,finished_at=?,error_code=?,skip_reason=NULL WHERE workflow_id=? AND node_id=?",status,result,finished,child.get("error_code"),id,node.get("node_id"));changed=true;
                 db.update("UPDATE agent_api_workflow_node_attempt SET status=?,error_code=?,finished_at=? WHERE task_id=?",status,child.get("error_code"),finished,node.get("task_id"));
             }
-            if(WorkflowNodeRecovery.schedule(db,parent,node,child,policy,store.now(),executionDeadline(parent)))changed=true;
+            if(WorkflowNodeRecovery.schedule(db,parent,node,child,policy,store.now(),executionDeadline(parent),tokenBudgetEnforced((String)parent.get("client_id"))))changed=true;
         }
         return changed;
     }

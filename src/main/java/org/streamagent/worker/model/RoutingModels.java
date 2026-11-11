@@ -15,6 +15,8 @@ public final class RoutingModels implements Models {
         return execution!=null && execution.model()!=null || fallback.replaySafeBeforeModelAdmission();
     }
     private Models selected(){var execution=ExecutionSelection.current();return execution==null || execution.model()==null?fallback:new CompatibleModels(settings.forBinding(execution.model()),json,observations,capacity);}
+    @Override public boolean inputFits(List<Message> messages,List<ToolSpec> tools){return selected().inputFits(messages,tools);}
+    public Flux<ChatChunk> finalAnswer(List<Message> messages,List<ToolSpec> tools){return selected().finalAnswer(messages,tools);}
     public Flux<String> chat(List<Message> messages){return selected().chat(messages);}
     public Flux<ChatChunk> chat(List<Message> messages,List<ToolSpec> tools){return selected().chat(messages,tools);}
     public Mono<String> transcribe(byte[] pcm){return fallback.transcribe(pcm);}

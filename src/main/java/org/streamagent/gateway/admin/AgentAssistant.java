@@ -33,6 +33,7 @@ public class AgentAssistant {
     }
     @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.admin.AgentToolManagement toolManagement;
     public record Draft(AgentConfiguration.Configuration configuration,String summary) {}
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.TokenBudgetPolicy tokenBudgetPolicy;
     private final ModelSettings models;
     private final ObjectMapper json;
     private final boolean enabled;
@@ -53,8 +54,10 @@ public class AgentAssistant {
                 String input=json.writeValueAsString(Map.of("requirements",request.requirements(),"configuration",editable,"creation",request.creation(),"availableTools",available,"deploymentLimits",limits));
                 var builder=WebClient.builder().baseUrl(models.getBaseUrl().replaceAll("/+$","")).codecs(c->c.defaultCodecs().maxInMemorySize(65536));
                 if(!models.getApiKey().isBlank())builder.defaultHeaders(h->h.setBearerAuth(models.getApiKey()));
+                var body=new LinkedHashMap<String,Object>();body.put("model",models.getChatModel());body.put("stream",false);body.put("messages",List.of(Map.of("role","system","content",instruction),Map.of("role","user","content",input)));
+                if(tokenBudgetPolicy==null || !tokenBudgetPolicy.observeAll())body.put("max_completion_tokens",2048);
                 return builder.build().post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON)
-                    .bodyValue(Map.of("model",models.getChatModel(),"stream",false,"max_completion_tokens",2048,"messages",List.of(Map.of("role","system","content",instruction),Map.of("role","user","content",input))))
+                    .bodyValue(body)
                     .retrieve().onStatus(HttpStatusCode::isError,r->r.releaseBody().thenReturn(new ResponseStatusException(HttpStatus.BAD_GATEWAY,"AI 配置生成失败")))
                     .bodyToMono(JsonNode.class).switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.BAD_GATEWAY,"AI 配置返回为空")))
                     .timeout(Duration.ofSeconds(35)).map(response->parseForm(current,response.path("choices").path(0).path("message").path("content").asText(),request.creation(),available,limits))

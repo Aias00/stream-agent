@@ -10,8 +10,15 @@ public final class ModelFailure extends IllegalStateException {
         MODEL_FIRST_RESPONSE_TIMEOUT, MODEL_IDLE_TIMEOUT, MODEL_GENERATION_TIMEOUT }
     private final Kind kind;
     private final int httpStatus;
+    private final long retryAfterMillis;
     public ModelFailure(Kind kind) { this(kind,0); }
-    private ModelFailure(Kind kind,int status) { super(Objects.requireNonNull(kind).name());this.kind=kind;this.httpStatus=status; }
+    private ModelFailure(Kind kind,int status) { this(kind,status,0); }
+    private ModelFailure(Kind kind,int status,long retryAfterMillis) { super(Objects.requireNonNull(kind).name());this.kind=kind;this.httpStatus=status;this.retryAfterMillis=retryAfterMillis; }
+    public long retryAfterMillis(){return retryAfterMillis;}
+    public static ModelFailure http(int status,String retryAfter,java.time.Instant now) {
+        var failure=http(status);
+        return new ModelFailure(failure.kind,failure.httpStatus,ModelRecovery.retryAfter(retryAfter,now));
+    }
     public String code(){return kind.name();}
     public int httpStatus(){return httpStatus;}
     public static ModelFailure http(int status) {
@@ -30,6 +37,7 @@ public final class ModelFailure extends IllegalStateException {
         var seen=Collections.newSetFromMap(new IdentityHashMap<Throwable,Boolean>());
         for(int i=0;failure!=null && i<32 && seen.add(failure);i++,failure=failure.getCause()) {
             if(failure instanceof ModelFailure model)return model;
+            if(failure instanceof org.springframework.web.reactive.function.client.WebClientRequestException)return new ModelFailure(Kind.MODEL_UPSTREAM_UNAVAILABLE);
             if(failure instanceof ModelProtocolViolation)return new ModelFailure(Kind.MODEL_UPSTREAM_ERROR);
             if(failure instanceof ModelStreamTimeout timeout)return new ModelFailure(timeout.kind());
         }

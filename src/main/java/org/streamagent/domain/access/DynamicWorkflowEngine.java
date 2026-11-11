@@ -14,6 +14,7 @@ import java.util.*;
 @Component
 @ConditionalOnProperty(name="agent.api.enabled",havingValue="true")
 public final class DynamicWorkflowEngine {
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private org.streamagent.domain.security.TokenBudgetPolicy tokenBudgetPolicy;
     private final JdbcTemplate db;private final ApiAccess access;private final ApiTasks tasks;private final DurableStore store;private final ObjectMapper json;
     @Value("${agent.api.multi-agent-enabled:false}") private boolean enabled;
     public DynamicWorkflowEngine(JdbcTemplate db,ApiAccess access,ApiTasks tasks,DurableStore store,ObjectMapper json){this.db=db;this.access=access;this.tasks=tasks;this.store=store;this.json=json;}
@@ -114,7 +115,7 @@ public final class DynamicWorkflowEngine {
             additional=Math.addExact(additional,leaf.agent().maxRunTokens());selected.add(new Selected(member,leaf,input));
         }
         long allocated=Math.addExact(number(workflow,"allocated_tokens"),additional);
-        if(allocated>limits.maxTokens() || allocated>number(workflow,"max_tokens"))throw rejected("MULTI_AGENT_TOKEN_LIMIT");
+        if(host.tokenBudgetEnforced(client.id()) && (allocated>limits.maxTokens() || allocated>number(workflow,"max_tokens")))throw rejected("MULTI_AGENT_TOKEN_LIMIT");
         String id=(String)workflow.get("workflow_id");int ordinal=nodes.stream().mapToInt(value->((Number)value.get("ordinal")).intValue()).max().orElse(-1)+1;
         var batch=new ArrayList<String>();int index=0;
         for(var selection:selected) {
@@ -125,7 +126,8 @@ public final class DynamicWorkflowEngine {
         // Reserve a real next-planner node now, so successful delegates can never
         // consume the last available budget or step slot needed to interpret them.
         insert(id,next,ordinal,planner,"PLANNER",state.round()+1,json.createObjectNode());
-        db.update("UPDATE agent_api_workflow SET allocated_tokens=? WHERE workflow_id=?",allocated,id);
+        long ceiling=host.tokenBudgetEnforced(client.id())?number(workflow,"max_tokens"):Math.max(number(workflow,"max_tokens"),allocated);
+        db.update("UPDATE agent_api_workflow SET allocated_tokens=?,max_tokens=? WHERE workflow_id=?",allocated,ceiling,id);
         saveState(id,new State("DELEGATES",state.round(),state.planner(),batch,next));
         var created=host.nodes(id);dispatchBatch(id,batch.stream().map(key->node(created,key)).toList(),client,limits.maxParallel());touch(id);
     }
@@ -152,7 +154,7 @@ public final class DynamicWorkflowEngine {
         var publication=definition.publication();var policy=publication.multiAgent();var limits=publication.limits();
         var envelope=json.createObjectNode();envelope.set("input",input.deepCopy());envelope.set("result_schema",publication.resultSchema());var members=envelope.putArray("members");var observations=envelope.putArray("observations");
         envelope.put("round",round);envelope.put("max_rounds",policy.maxRounds());envelope.put("remaining_steps",limits.maxSteps()-count);
-        envelope.put("remaining_tokens",limits.maxTokens()-allocated);envelope.put("max_parallel",limits.maxParallel());
+        envelope.put("remaining_tokens",tokenBudgetPolicy!=null && tokenBudgetPolicy.observeAll()?10000000:Math.max(0,limits.maxTokens()-allocated));envelope.put("max_parallel",limits.maxParallel());
         DynamicProtocol.requireContextBudget(envelope);
         for(var member:policy.members()) {
             var leaf=definition.leaf(member.capability());var description=members.addObject();description.put("name",member.name());description.put("description",member.description());

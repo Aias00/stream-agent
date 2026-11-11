@@ -356,3 +356,32 @@ python3 scripts/volume-access-observer.test.py
 默认 `AgentDeliveryBacklog` 已替换为 `AgentOutputOutboxBacklog`：依据 `max(agent_outbox_pending) > 10000` 持续 5 分钟告警，检查真正尚未发布的持久 outbox。可选 ACK 造成的历史未确认水位保留在仪表盘，不再自动触发基础设施积压告警。强制业务 ACK 的应用应依据自己配置的 consumer、处理时限与持久 ACK 水位制定规则。
 
 模型响应三个阶段、Collector 持久导出队列和告警部署见 [Langfuse 文档](langfuse.md#导出持久队列与本地告警)。
+
+
+### Langfuse maintenance-noise filtering
+
+Successful Spring scheduled wrappers for workflow coordination, subscription checks,
+metric collection and cleanup are filtered only on the Langfuse export branch.
+`workflow-coordinator.wake` is a 250 ms fallback check; the one-second
+`workflow-notifications.reconnect` method returns immediately when already subscribed.
+A trace bearing these names is not proof of an actual network reconnect.
+The filter requires SUCCESS, no exception and non-error status. Error wrappers and
+`agent.*` execution/model/tool spans remain. Existing application metrics and the
+separate Tempo branch are unaffected. Historical Langfuse rows are retained; use a
+recent time window to check the change. Run `python3 deploy/observability/verify_maintenance_filter.py`
+against an isolated Collector debug sink to verify successful checks are dropped
+while errors and real Agent spans survive.
+
+### 2026-11-09 审阅故障定位
+
+离线候选审计确认4条 Schema 失败记录均为文字结果，没有结构化对象；代码片段含 `{}` 触发旧 FINALIZE 门槛的误判。3条执行失败日志定位到强制最终回答的工具标记拒绝。修复保留拒绝规则，只添加一次禁用工具的收尾纠正，并继续校验冻结 Schema，不将不合法输出当成功。此次未通过提高模型输出上限掩盖问题。
+
+源码超时与残留锁是另一条链路：外层调度超时、独立 Git 子进程及 shallow.lock 生命周期必须一起处理。`SOURCE_CACHE_BUSY` 是等待，不是模型／工具执行失败。历史记录和发布回执均保留，修复后只恢复指定的受阻只读审阅任务。
+
+### 收尾纠正的执行作用域（2026-11-09）
+
+#8342 恢复尝试的输入估算超限来自收尾纠正在响应回调线程直接创建第二个模型请求。Worker 的线程局部模型选择、预算观察模式和计量作用域没有随回调继承，导致观察模式之外的检查被错误启用。现改为只在回调内验证并报告未执行工具标记，由 Worker 捕获后调用运行时的 `recoverFinalAnswer`，再在原作用域内发起一次纠正。外部执行器默认不声明该恢复能力。纠正期间仍检查取消、期限与执行 fence。
+
+`Models.inputFits` 为无请求、无预留副作用的输入预检。兼容适配器与路由模型使用与真实请求一致的序列化请求体和有效输入限制；工具循环窗口同时检查字符量与该预检，覆盖工具 Schema、UTF-8 和协议开销。只读归档继续保留原指令、最近观察、公开证据笔记和工具调用配对；完整观察仍在工具台账。原有观察模式不会被预检改为强制计额。
+
+真实恢复验证：#8342 后继 Task `56d21da2-96c2-4dc8-b6c8-1584f637f792` 完成，约229秒、45次模型调用，`resource_diff_coverage.complete=true`，覆盖121,597字符，结构化结果校验成功。业务结论 PASS，自动交付产生 APPROVE 回执 `https://github.com/apache/shenyu/pull/8342#pullrequestreview-5833395804`。该次用量完整，为681,420 tokens。该成功样本验证当前链路可完成，不代表所有任务或供应商均已稳定。

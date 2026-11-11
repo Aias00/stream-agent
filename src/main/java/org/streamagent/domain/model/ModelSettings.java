@@ -6,8 +6,22 @@ import org.springframework.stereotype.Component;
 @Component
 @ConfigurationProperties(prefix = "agent.models")
 public class ModelSettings {
+    private int chatFirstSeconds=60,chatIdleSeconds=60;
+    public int getChatFirstSeconds(){return chatFirstSeconds;}
+    public int getChatIdleSeconds(){return chatIdleSeconds;}
+    public void setChatFirstSeconds(int value){if(value<1 || value>600)throw new IllegalArgumentException("invalid chat first timeout");chatFirstSeconds=value;}
+    public void setChatIdleSeconds(int value){if(value<1 || value>600)throw new IllegalArgumentException("invalid chat idle timeout");chatIdleSeconds=value;}
+
+    private int maxToolProposals=64;
+    public int getMaxToolProposals(){return maxToolProposals;}
+    public void setMaxToolProposals(int value){if(value<1 || value>256)throw new IllegalArgumentException("invalid tool proposal limit");maxToolProposals=value;}
+
     /** Named routes are provisioned by operators; management APIs never accept endpoints or secrets. */
     public static class Route {
+        private String structuredOutput="prompt";
+        public String getStructuredOutput(){return structuredOutput;}
+        public void setStructuredOutput(String value){validateStructuredOutput(value);structuredOutput=value;}
+
         private String model="";
         /** Default inference model for bindings that select only this Provider. */
         public String getModel(){return model;}public void setModel(String value){model=value;}
@@ -32,15 +46,15 @@ public class ModelSettings {
     }
     public Provider requireProvider(String id){return providers().stream().filter(value->value.id().equals(id) && value.enabled()).findFirst().orElseThrow(()->new IllegalArgumentException("provider is not configured or enabled"));}
     public ModelSettings forBinding(ExecutionSelection.ModelBinding binding){
-        var result=new ModelSettings();result.setMode("compatible");result.setChatModel(binding.model());result.routeId=binding.route();
+        var result=new ModelSettings();result.maxToolProposals=maxToolProposals;result.chatFirstSeconds=chatFirstSeconds;result.chatIdleSeconds=chatIdleSeconds;result.setMode("compatible");result.setChatModel(binding.model());result.routeId=binding.route();
         if(binding.route().equals("default")){
             if(!"compatible".equals(mode))throw new IllegalStateException("model route unavailable");
             result.setBaseUrl(baseUrl);result.setApiKey(apiKey);result.setProvider(provider);
-            result.setProtocol(protocol);result.setProviderProfile(providerProfile);result.setCapacityBucket(capacityBucket);
+            result.setStructuredOutput(structuredOutput);result.setProtocol(protocol);result.setProviderProfile(providerProfile);result.setCapacityBucket(capacityBucket);
         }else{
             var route=routes.get(binding.route());if(route==null || !route.isEnabled() || route.getBaseUrl()==null || route.getBaseUrl().isBlank())throw new IllegalStateException("model route unavailable");
             result.setBaseUrl(route.getBaseUrl());result.setApiKey(route.getApiKey());result.setProvider(route.getProvider());
-            result.setProtocol(route.getProtocol());result.setProviderProfile(route.getProviderProfile());result.setCapacityBucket(route.getCapacityBucket());
+            result.setStructuredOutput(route.getStructuredOutput());result.setProtocol(route.getProtocol());result.setProviderProfile(route.getProviderProfile());result.setCapacityBucket(route.getCapacityBucket());
         }
         result.setMaxInputTokens(maxInputTokens);result.setMaxOutputTokens(maxOutputTokens);result.setMaxRunTokens(maxRunTokens);result.setMaxSseEventBytes(maxSseEventBytes);
         result.setMaxStreamBytes(maxStreamBytes);result.setMaxStreamEvents(maxStreamEvents);
@@ -48,6 +62,13 @@ public class ModelSettings {
         // this pure check is also used before a Worker consumes the task's lease/epoch.
         result.validateBudgets();validateEndpoint(result.getBaseUrl());
         return result;
+    }
+    private String structuredOutput="prompt";
+    public String getStructuredOutput(){return structuredOutput;}
+    public void setStructuredOutput(String value){validateStructuredOutput(value);structuredOutput=value;}
+    private static void validateStructuredOutput(String value){if(!java.util.Set.of("prompt","json_object","json_schema").contains(value))throw new IllegalArgumentException("invalid structured output mode");}
+    private static void validateStructuredOutputProtocol(String mode,String protocol,String profile){
+        if(!"prompt".equals(mode) && (!"openai-chat".equals(protocol) || !"none".equals(profile)))throw new IllegalArgumentException("structured output requires a declared direct openai-chat route");
     }
     private String mode = "fake", baseUrl = "https://api.openai.com/v1", apiKey = "";
     private String chatModel = "", asrModel = "", ttsModel = "", voice = "alloy";
@@ -68,7 +89,7 @@ public class ModelSettings {
         if(maxSseEventBytes<16384 || maxSseEventBytes>1048576)throw new IllegalArgumentException("agent.models.max-sse-event-bytes must be between 16384 and 1048576");
         if(maxStreamBytes<16384 || maxStreamBytes>67108864)throw new IllegalArgumentException("agent.models.max-stream-bytes must be between 16384 and 67108864");
         if(maxStreamEvents<16 || maxStreamEvents>65536)throw new IllegalArgumentException("agent.models.max-stream-events must be between 16 and 65536");
-        validateProtocol(protocol,providerProfile);
+        validateProtocol(protocol,providerProfile);validateStructuredOutputProtocol(structuredOutput,protocol,providerProfile);
     }
     private static void validateProtocol(String protocol,String profile){
         if(protocol==null || !java.util.Set.of("openai-chat","openai-responses","anthropic","gemini").contains(protocol))throw new IllegalArgumentException("unsupported model protocol");
@@ -86,7 +107,7 @@ public class ModelSettings {
         if(routes==null || routes.size()>32)throw new IllegalArgumentException("invalid model routes");
         routes.forEach((id,route)->{if(id==null || !id.matches("[A-Za-z0-9_-]{1,64}") || id.equals("default") || route==null)throw new IllegalArgumentException("invalid model route");
             if(route.getModel()!=null && !route.getModel().isBlank() && !route.getModel().matches("[A-Za-z0-9][A-Za-z0-9_./:@+\\-]{0,199}"))throw new IllegalArgumentException("invalid provider default model");
-            validateProtocol(route.getProtocol(),route.getProviderProfile());
+            validateProtocol(route.getProtocol(),route.getProviderProfile());validateStructuredOutputProtocol(route.getStructuredOutput(),route.getProtocol(),route.getProviderProfile());
             validateCapacityBucket(route.getCapacityBucket());
             if(route.getBaseUrl()!=null && !route.getBaseUrl().isBlank())validateEndpoint(route.getBaseUrl());});
     }
