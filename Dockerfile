@@ -4,6 +4,8 @@ WORKDIR /build
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --include=dev
 COPY frontend ./frontend
+COPY examples/repo-triage/ui ./examples/repo-triage/ui
+COPY src/main/resources/task-lifecycle.json ./src/main/resources/task-lifecycle.json
 COPY src/main/resources/static ./src/main/resources/static
 COPY scripts/collect-web-licenses.mjs ./scripts/collect-web-licenses.mjs
 RUN npm run build:web
