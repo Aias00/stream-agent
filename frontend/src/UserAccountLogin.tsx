@@ -131,7 +131,7 @@ export function UserAccountLogin({ controller, snapshot, visible, cancellable, c
       {!snapshot.account && allowSwitch && expected(snapshot.account) && !change && <UiButton type="button" className="text-action" disabled={busy} onClick={()=>{try{sessionStorage.removeItem("stream-agent-login-expected");sessionStorage.setItem("stream-agent-login-manual","1");}catch{}setAllowSwitch(false);setError("");}}>使用其他账户登录</UiButton>}
       {snapshot.config.user_login?.externalJwt && !change && <UiButton type="button" className="text-action" disabled={busy} onClick={()=>{setManual(!manual);setError("");}}>{manual?"使用账号密码":"使用外部身份凭据"}</UiButton>}
       {change && <UiButton type="button" className="text-action" disabled={busy} onClick={()=>{setChange(false);setError("");}}>返回登录</UiButton>}
-      {cancellable && <UiButton type="button" id="cancel-identity" className="text-action" onClick={()=>controller.cancelLogin().catch(()=>{})}>{creating?"取消新建":"取消认证"}</UiButton>}
+      {cancellable && <UiButton type="button" id="cancel-identity" className="text-action" onMouseDown={(event) => event.preventDefault()} onClick={()=>controller.cancelLogin().catch(()=>{})}>{creating?"取消新建":"取消认证"}</UiButton>}
     </div>
   </form>;
 }

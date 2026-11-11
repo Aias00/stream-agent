@@ -791,7 +791,7 @@ export class DurableClient {
   canDiscardRejected(){return this.canResolveRejected() && this.state.pending.slice(1).every(command=>command.delivery==='never_sent');}
   async retryPending({refreshIdentity=false}={}) {
     if(this.transitioning)throw new Error('正在切换对话，请稍候');
-    if(this.historyEnabled && !this.channelMode && this.connectionBlocked)return this.continueConversation();
+    if(this.historyEnabled && !this.channelMode && this.connectionBlocked && !this.state.pending.length)return this.continueConversation();
     if(this.inflight)throw new Error('命令正在等待确认，请稍后重试');
     await this.change(s=>{s.rejection=null;return s;});this.halted=false;this.onState(this.state);
     if(refreshIdentity || !this.ready)await this.connect({refreshIdentity});else this.flush();

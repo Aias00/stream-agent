@@ -392,7 +392,7 @@ export class ChatController {
   renameConversation(id, title) { return this._operation(() => this._client.renameConversation(id,title)); }
 
   connect(options = {}) {
-    if(this._client.historyEnabled && !this._client.channelMode && this._client.connectionBlocked)return this._changeConversation(() => this._client.continueConversation());
+    if(this._client.historyEnabled && !this._client.channelMode && this._client.connectionBlocked && !this._client.state?.pending.length)return this._changeConversation(() => this._client.continueConversation());
     return this._operation(() => this._client.connect(options));
   }
   retryPending(options = {}) { return this._operation(() => this._client.retryPending(options)); }

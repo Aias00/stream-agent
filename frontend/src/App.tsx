@@ -297,6 +297,8 @@ function AssistantMessage() {
           {retryable.has(run.status) && (
             <UiButton
               className="text-action retry-action"
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() =>
                 controller.retryRun(run.id).catch(ignoreReportedError)
               }
@@ -619,7 +621,7 @@ function Login({ visible, cancellable, creating, accountGate = false, onRestorin
           <UiButton type="submit" intent="primary" className="primary-button">
             {accountGate ? "登录" : "连接"} <ArrowRight size={14} />
           </UiButton>
-          {cancellable && <UiButton type="button" id="cancel-identity" className="text-action" onClick={() => controller.cancelLogin().catch(ignoreReportedError)}>{creating ? "取消新建" : "取消认证"}</UiButton>}
+          {cancellable && <UiButton type="button" id="cancel-identity" className="text-action" onMouseDown={(event) => event.preventDefault()} onClick={() => controller.cancelLogin().catch(ignoreReportedError)}>{creating ? "取消新建" : "取消认证"}</UiButton>}
         </div>
       </div>
     </form>
@@ -686,6 +688,8 @@ function RejectedCommand({ snapshot }: { snapshot: ChatSnapshot }) {
         </UiButton>
         <UiButton
           id="refresh-identity"
+          type="button"
+          onMouseDown={(event) => event.preventDefault()}
           hidden={!(snapshot.authRequired && rejection?.kind === "permission" && rejection?.code !== "agent_disabled")}
           onClick={() =>
             controller

@@ -51,6 +51,10 @@ test('reauthentication preserves the pending command and rejects switching users
     if(needsRefresh && !acceptRefresh)return route.fulfill({status:401,contentType:'application/json',body:'{}'});
     const response=await route.fetch();if(response.ok())needsRefresh=false;await route.fulfill({response});
   });
+  await page.route('**/api/account/conversations/*/history',async route=>{
+    if(needsRefresh && !acceptRefresh)return route.fulfill({status:401,contentType:'application/json',body:'{}'});
+    await route.continue();
+  });
   await page.goto(origin);await page.locator('#identity-token').fill(token());await page.locator('#identity-login button[type="submit"]').click();
   await expect(page.locator('#status')).toContainText('已连接');
   await page.locator('#text').fill('queued before reauthentication');await page.locator('#send').click();
