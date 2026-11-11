@@ -10,11 +10,18 @@ import org.streamagent.worker.tools.SandboxBackend;
 @Component("sandbox")
 public class SandboxHealth implements HealthIndicator {
     private final ObjectProvider<SandboxBackend> backends;
-    public SandboxHealth(ObjectProvider<SandboxBackend> backends){this.backends=backends;}
-    @Override public Health health() {
-        SandboxBackend backend=backends.getIfAvailable();
-        if(backend==null || !backend.enabled())return Health.up().build();
-        var state=backend.snapshot();
-        return (state.ready()?Health.up():Health.down()).withDetail("reason",state.reason()).build();
+
+    public SandboxHealth(ObjectProvider<SandboxBackend> backends) {
+        this.backends = backends;
+    }
+
+    @Override
+    public Health health() {
+        SandboxBackend backend = backends.getIfAvailable();
+        if (backend == null || !backend.enabled()) return Health.up().build();
+        var state = backend.snapshot();
+        return (state.ready() ? Health.up() : Health.down())
+                .withDetail("reason", state.reason())
+                .build();
     }
 }
