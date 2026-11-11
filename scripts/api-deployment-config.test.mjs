@@ -42,6 +42,13 @@ const contextRetention={
   AGENT_API_CONTEXT_CLEANUP_DRY_RUN:['agent.api.context.cleanup-dry-run','true','false'],
   AGENT_API_CONTEXT_CLEANUP_BATCH:['agent.api.context.cleanup-batch','32','16'],
   AGENT_API_CONTEXT_CLEANUP_DELAY_MS:['agent.api.context.cleanup-delay-ms','60000','15000'],
+  AGENT_API_CONTEXT_STORAGE_CLIENT_BODIES:['agent.api.context.storage.client-bodies','256','128'],
+  AGENT_API_CONTEXT_STORAGE_CLIENT_BYTES:['agent.api.context.storage.client-bytes','16777216','8388608'],
+  AGENT_API_CONTEXT_STORAGE_SCOPE_BODIES:['agent.api.context.storage.scope-bodies','64','32'],
+  AGENT_API_CONTEXT_STORAGE_SCOPE_BYTES:['agent.api.context.storage.scope-bytes','4194304','2097152'],
+  AGENT_API_CONTEXT_HISTORY_CLIENTS:['agent.api.context.history-clients','','example-app'],
+  AGENT_API_CONTEXT_HISTORY_RETENTION_MS:['agent.api.context.history-retention-ms','2592000000','604800000'],
+  AGENT_API_CONTEXT_HISTORY_CLEANUP_BATCH:['agent.api.context.history-cleanup-batch','32','16'],
 };
 const budgets={
   ...modelCapacity,
