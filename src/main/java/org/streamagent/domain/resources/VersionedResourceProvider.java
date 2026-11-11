@@ -5,12 +5,22 @@ import java.util.List;
 
 /** Read-only versioned file collections. Provider implementations never grant task authority. */
 public interface VersionedResourceProvider {
-    record Entry(String path,String objectId,long bytes) {}
-    record Search(String text,boolean truncated) {}
+    record Entry(String path, String objectId, long bytes) {}
+
+    record Search(String text, boolean truncated) {}
+
     String kind();
-    void validateVersion(Path location,String version,Runnable guard);
-    List<Entry> entries(Path location,String version,Runnable guard);
-    String read(Path location,String version,String path,Runnable guard);
-    default String diff(Path location,String base,String head,String path,Runnable guard){throw new UnsupportedOperationException("resource provider does not support version comparison");}
-    Search search(Path location,String version,String query,Runnable guard);
+
+    void validateVersion(Path location, String version, Runnable guard);
+
+    List<Entry> entries(Path location, String version, Runnable guard);
+
+    String read(Path location, String version, String path, Runnable guard);
+
+    default String diff(Path location, String base, String head, String path, Runnable guard) {
+        throw new UnsupportedOperationException(
+                "resource provider does not support version comparison");
+    }
+
+    Search search(Path location, String version, String query, Runnable guard);
 }
