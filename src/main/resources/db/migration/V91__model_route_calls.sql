@@ -1,5 +1,5 @@
 CREATE TABLE IF NOT EXISTS agent_model_route_call (
- call_id VARCHAR(36) PRIMARY KEY REFERENCES agent_model_usage(call_id) ON DELETE CASCADE,
+ call_id VARCHAR(36) PRIMARY KEY,
  run_id VARCHAR(36) NOT NULL,
  session_id VARCHAR(36) NOT NULL,
  execution_epoch BIGINT NOT NULL,
@@ -11,5 +11,6 @@ CREATE TABLE IF NOT EXISTS agent_model_route_call (
  admitted_at BIGINT NOT NULL,
  first_text_at BIGINT NOT NULL DEFAULT 0,
  finished_at BIGINT NOT NULL DEFAULT 0,
- state VARCHAR(24) NOT NULL
+ state VARCHAR(24) NOT NULL,
+ FOREIGN KEY(call_id) REFERENCES agent_model_usage(call_id) ON DELETE CASCADE
 );

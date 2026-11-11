@@ -2,10 +2,37 @@ package org.streamagent;
 
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
-import java.util.Properties;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.util.*;
+import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FeatureMigrationTest {
+ static Stream<String> databases(){return DurableStoreTest.databases();}
+ @ParameterizedTest @MethodSource("databases") void featureForeignKeysExistWithExpectedCascadeRules(String backend)throws Exception {
+  try(var f=new DurableStoreTest.Fixture(backend);var db=f.db.getDataSource().getConnection()) {
+   foreignKey(db,"agent_account_work","work_id","agent_work_item","work_id",false);
+   foreignKey(db,"agent_account_work","session_id","agent_session","session_id",false);
+   foreignKey(db,"agent_account_work_run","run_id","agent_run","run_id",false);
+   foreignKey(db,"agent_account_work_run","work_id","agent_work_item","work_id",false);
+   foreignKey(db,"agent_application_onboarding","client_id","agent_api_client","client_id",true);
+   foreignKey(db,"agent_chat_routing_session","session_id","agent_session","session_id",true);
+   foreignKey(db,"agent_chat_preflight","run_id","agent_run","run_id",true);
+   foreignKey(db,"agent_model_route_call","call_id","agent_model_usage","call_id",true);
+  }
+ }
+ private static void foreignKey(Connection db,String table,String column,String target,String targetColumn,boolean cascade)throws Exception {
+  var metadata=db.getMetaData();String lookup=metadata.storesUpperCaseIdentifiers()?table.toUpperCase(Locale.ROOT):table;
+  try(var keys=metadata.getImportedKeys(db.getCatalog(),db.getSchema(),lookup)) {
+   while(keys.next())if(column.equalsIgnoreCase(keys.getString("FKCOLUMN_NAME")) && target.equalsIgnoreCase(keys.getString("PKTABLE_NAME")) && targetColumn.equalsIgnoreCase(keys.getString("PKCOLUMN_NAME"))) {
+    assertEquals(cascade,keys.getShort("DELETE_RULE")==DatabaseMetaData.importedKeyCascade,table+"."+column+" cascade");return;
+   }
+  }
+  fail("Missing foreign key: "+table+"."+column+" -> "+target+"."+targetColumn);
+ }
  @Test void replacingAppliedRepeatablesPreservesReceiptsAndBackfillsOnlyMissingAttempts()throws Exception {
   try(var f=new TaskRoutingTest.Fixture()) {
    var incidents=RoutedIncidentsTest.service(f);
