@@ -14,7 +14,7 @@ import java.security.*;
 @Component
 @ConditionalOnProperty(name="agent.api.enabled",havingValue="true")
 public class ApiAccess {
-    public static final Set<String> SCOPES=Set.of("tools:execute","tasks:create","tasks:read","tasks:cancel","tasks:respond","capabilities:read","delegations:create","delegations:read","delegations:revoke","context:write","context:read","work:read","work:write","work:execute","work:report","conversations:create","conversations:read","conversations:write");
+    public static final Set<String> SCOPES=Set.of("schedules:execute","tools:execute","tasks:create","tasks:read","tasks:cancel","tasks:respond","capabilities:read","delegations:create","delegations:read","delegations:revoke","context:write","context:read","work:read","work:write","work:execute","work:report","conversations:create","conversations:read","conversations:write");
     private static final Set<String> RUN_SCOPES=Set.of("runs:read","runs:execute","runs:cancel");
     private static final String RESULT_CONSTRAINTS="Enum/const values must match exactly; never substitute synonyms or other business dimensions. Before responding, check required, additionalProperties, and numeric, string and array bounds. ";
     public record Client(String id,String name,String environment,boolean enabled,long revision,Set<String> grants,Set<String> scopes,

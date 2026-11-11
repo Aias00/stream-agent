@@ -72,6 +72,8 @@ public class ConsoleController {
         return read(request,()->Map.of("authenticationEnabled",identities.enabled(),"userAuthenticationEnabled",identities.enabled(),"userLoginEnabled",logins.enabled(),"oidcConfigured",logins.oidcConfigured(),"organizationRequired",organizations.requiresManaged(),"provider",agents.providerOverview(),"deploymentTools",Map.of("enabled",tools.enabled(),"allowWrites",tools.allowWrites(),"allowed",tools.allowed()),"counts",directory.overviewCounts(),"permissions",permissions()));
     }
     @GetMapping("/tools") public Mono<Map<String,Object>> toolCatalog(ServerHttpRequest request){return read(request,()->Map.of("items",toolManagement.catalog()));}
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.admin.AgentPresets agentPresets;
+    @GetMapping("/agent-presets") public Mono<Map<String,Object>> agentPresets(ServerHttpRequest request){return read(request,agentPresets::catalog);}
     @GetMapping("/agents") public Mono<Map<String,Object>> agents(ServerHttpRequest request){return read(request,()->Map.of("items",toolManagement.list()));}
     @org.springframework.beans.factory.annotation.Autowired private AgentAssistant assistant;
     @GetMapping("/agents/limits") public Mono<Map<String,Integer>> agentLimits(ServerHttpRequest request){return read(request,agents::limits);}
@@ -86,7 +88,7 @@ public class ConsoleController {
     @GetMapping("/agents/{id}") public Mono<com.fasterxml.jackson.databind.node.ObjectNode> agent(ServerHttpRequest request,@PathVariable String id){return read(request,()->toolManagement.get(id));}
     @PostMapping("/agents") @ResponseStatus(HttpStatus.CREATED) public Mono<com.fasterxml.jackson.databind.node.ObjectNode> createAgent(ServerHttpRequest request,@RequestBody com.fasterxml.jackson.databind.JsonNode configuration){return write(request,false,actor->toolManagement.view(agents.create(toolManagement.configuration(configuration),actor)));}
     @PutMapping("/agents/{id}") public Mono<com.fasterxml.jackson.databind.node.ObjectNode> updateAgent(ServerHttpRequest request,@PathVariable String id,@RequestBody com.fasterxml.jackson.databind.JsonNode body){return write(request,false,actor->{var configuration=toolManagement.configuration(body);if(!id.equals(configuration.id()))throw new IllegalArgumentException("agent id is immutable");return toolManagement.view(agents.update(configuration,actor));});}
-    @GetMapping("/tenants") public Mono<Map<String,Object>> tenants(ServerHttpRequest request,@RequestParam(defaultValue="50")int limit,@RequestParam(defaultValue="0")int offset){return read(request,()->directory.tenants(limit,offset));}
+    @GetMapping("/tenants") public Mono<Map<String,Object>> tenants(ServerHttpRequest request,@RequestParam(defaultValue="50")int limit,@RequestParam(defaultValue="0")int offset,@RequestParam(defaultValue="all")String scope){if(!Set.of("all","interactive").contains(scope))throw new IllegalArgumentException("invalid tenant scope");return read(request,()->directory.tenants(limit,offset,scope.equals("interactive")));}
     @GetMapping("/tenants/{tenant}/users") public Mono<Map<String,Object>> users(ServerHttpRequest request,@PathVariable String tenant,@RequestParam(defaultValue="50")int limit,@RequestParam(defaultValue="0")int offset){return read(request,()->directory.users(tenant,limit,offset));}
     @GetMapping("/tenants/{tenant}/users/{user}/permissions") public Mono<UserAccessPolicy.Policy> permissions(ServerHttpRequest request,@PathVariable String tenant,@PathVariable String user){return read(request,()->users.get(tenant,user));}
     @PutMapping("/tenants/{tenant}/users/{user}/permissions") public Mono<UserAccessPolicy.Policy> updatePermissions(ServerHttpRequest request,@PathVariable String tenant,@PathVariable String user,@RequestBody Permissions policy) {
@@ -97,6 +99,10 @@ public class ConsoleController {
     }
     @PutMapping("/tenants/{tenant}/blocked") public Mono<Map<String,Boolean>> blockTenant(ServerHttpRequest request,@PathVariable String tenant,@RequestBody Block block) {
         return write(request,true,actor->{if(block.blocked()==null)throw new IllegalArgumentException("blocked required");governance.block(tenant,"",block.blocked(),actor);return Map.of("blocked",block.blocked());});
+    }
+    @org.springframework.beans.factory.annotation.Autowired private org.streamagent.domain.security.TokenBudgetPolicy tokenBudgets;
+    @GetMapping("/tenants/{tenant}/token-usage") public Mono<Map<String,Object>> tokenUsage(ServerHttpRequest request,@PathVariable String tenant) {
+        return read(request,()->{TenantGovernance.validateId(tenant);return Map.of("tenant_id",tenant,"observe_only",tokenBudgets.observeOnlyTenant(tenant),"counter_type","cumulative_reserved_tokens","usage",db.queryForList("SELECT period_key,reserved_tokens FROM agent_tenant_usage WHERE tenant_id=? ORDER BY period_key DESC LIMIT 64",tenant));});
     }
     @GetMapping("/tenants/{tenant}/quota") public Mono<TenantGovernance.Policy> quota(ServerHttpRequest request,@PathVariable String tenant) {
         return read(request,()->{TenantGovernance.validateId(tenant);var policies=db.query("SELECT max_active_runs,daily_tokens,monthly_tokens FROM agent_tenant_policy WHERE tenant_id=?",(r,i)->new TenantGovernance.Policy(r.getInt(1),r.getLong(2),r.getLong(3)),tenant);return policies.isEmpty()?governance.defaults():policies.getFirst();});
