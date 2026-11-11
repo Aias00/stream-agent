@@ -13,3 +13,8 @@ test-results
 **/.env.*
 !**/.env.example
 **/*.pem
+**/adapter-env.json
+**/*.sqlite
+**/*.sqlite.*
+**/web-login*.json
+**/__pycache__
