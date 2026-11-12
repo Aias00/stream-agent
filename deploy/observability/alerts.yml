@@ -1,3 +1,5 @@
+# notify is independent of severity: human requires operator action; record stays in Prometheus.
+# Alertmanager drops every alert unless notify="human", including unlabeled alerts.
 groups:
   - name: repo-triage
     rules:
@@ -6,182 +8,182 @@ groups:
       - alert: RepoTriageQuarantineGrowing
         expr: increase(repo_triage_quarantined[1h]) > 0
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Repo-triage active quarantines are growing"}
       - alert: RepoTriageQuarantineStale
         expr: repo_triage_quarantined_oldest_seconds > 3600 and repo_triage_quarantined > 0
         for: 10m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: human}
         annotations: {summary: "Repo-triage has active quarantined work older than one hour"}
       - alert: RepoTriageDispatchGateStuck
         expr: repo_triage_dispatch_paused == 1 and repo_triage_inflight == 0
         for: 15m
-        labels: {severity: critical}
+        labels: {severity: critical, notify: human}
         annotations: {summary: "Repo-triage dispatch gate is paused with no live tasks"}
       - alert: RepoTriageReservationLeak
         expr: repo_triage_reservations_null_oldest_seconds > 1800
         for: 10m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Repo-triage has an unresolved reservation older than 30 minutes"}
       - alert: RepoTriageReportDependencyBlocked
         expr: repo_triage_report_dependency_blocked > 0
         for: 10m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: human}
         annotations: {summary: "Repo-triage report dependencies require operator attention"}
       - alert: RepoTriageBacklogStalled
         # Age includes only PENDING work without WAITING_INPUT diagnostics or
         # permanent quarantine (event_processing.retry_at IS NULL).
         expr: repo_triage_oldest_pending_seconds > 7200 and on() repo_triage_dispatch_paused == 0
         for: 30m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Repo-triage pending backlog is stalled while dispatch is allowed"}
       - alert: RepoTriageMetricsDown
         expr: up{job="repo-triage"} == 0 or repo_triage_metrics_stale == 1
         for: 10m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Repo-triage metrics are unavailable or stale"}
   - name: stream-agent
     rules:
       - alert: AgentScimServiceFailures
         expr: sum by (job, instance) (rate(agent_scim_http_responses_total{outcome=~"busy|unavailable"}[5m])) > 0 or sum by (job, instance) (rate(agent_scim_mutation_admission_total{outcome="unavailable"}[5m])) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
       - alert: AgentIdentityVerificationFallback
         expr: sum by (job, instance) (rate(agent_operations_total{operation="runtime.identity_check",outcome="deferred"}[5m])) > 1
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Runtime identity classification is persistently falling back to HTTP verification"}
       - alert: AgentOidcBackchannelLogoutFailures
         expr: sum by (job, instance) (rate(agent_operations_total{operation="agent.oidc.backchannel.logout",outcome=~"unavailable|busy"}[5m])) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "OIDC backchannel logout cannot process requests on this instance"}
       - alert: AgentToolPermitReleaseFailures
         expr: sum by (job, instance) (rate(agent_operations_total{operation="agent.tool.release",outcome="error"}[5m])) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Tool permit releases are failing on this worker"}
       - alert: AgentLoginHashCapacityRejected
         expr: sum by (job, instance) (rate(agent_login_hash_rejections_total[5m])) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Password hashing capacity is rejecting requests on this instance"}
       - alert: AgentLoginCleanupFailures
         expr: sum by (job, instance, table) (rate(agent_login_cleanup_failures_total[5m])) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Login cleanup is failing for this worker and table"}
       - alert: AgentLoginCleanupStale
         expr: time() - agent_login_cleanup_last_success > 180 and on (job, instance) agent_login_cleanup_enabled == 1
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Login cleanup has not succeeded recently for this worker and table"}
       - alert: AgentConnectionReleaseFallback
         expr: sum by (job, instance) (rate(agent_operations_total{operation="runtime.connection_release",outcome=~"error|deferred"}[5m])) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Connection lease releases are falling back to expiry"}
       - alert: AgentConnectionReleaseBacklog
         expr: agent_runtime_release_pending > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Connection lease release queue has not emptied for two minutes"}
       - alert: AgentDatabaseUnavailableResponses
         expr: sum(rate(agent_database_unavailable_responses_total[5m])) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: human}
         annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable"}
       - alert: AgentDatabasePoolWaiting
         expr: hikaricp_connections_pending > 0
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Database connection requests have remained queued for five minutes"}
       - alert: AgentScrapeUnavailable
         expr: up{job=~"stream-agent|stream-agent-pods"} == 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: human}
         annotations: {summary: "Agent metrics scrape unavailable"}
       - alert: AgentTaskFailures
         expr: sum(rate(agent_operations_total{operation="agent.run",outcome="error"}[5m])) > 0.05
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Agent execution errors exceed 3 per minute"}
       - alert: AgentAggregateStale
         expr: time() - agent_tasks_aggregate_timestamp > 30
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Durable task metric snapshot is stale"}
       - alert: AgentScheduleRunBlocked
         expr: max by (client_id) (agent_schedule_blocked_runs) > 0
         for: 5m
-        labels: {severity: critical}
+        labels: {severity: critical, notify: human}
         annotations:
           summary: 'Application {{ $labels.client_id }} has blocked schedule runs'
           description: 'Inspect UNKNOWN or expired RUNNING leases for client {{ $labels.client_id }} in the admin console Periodic tasks page; verify business receipts and that the executor has stopped before schedule reconcile. See docs/admin-console.md#周期任务.'
       - alert: AgentScheduleExecutorOffline
         expr: max by (client_id) (agent_schedule_executor_last_seen_seconds) > 600 and on (client_id) max by (client_id) (agent_schedule_enabled) > 0
         for: 5m
-        labels: {severity: critical}
+        labels: {severity: critical, notify: human}
         annotations:
           summary: 'Application {{ $labels.client_id }} schedule executor is offline'
           description: 'No schedule control-plane authentication for more than ten minutes with enabled schedules; inspect executor connectivity. See docs/admin-console.md#周期任务.'
       - alert: AgentScheduleUnreconciled
         expr: max by (client_id) (agent_schedule_unreconciled_runs) > 0
         for: 30m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: human}
         annotations:
           summary: 'Application {{ $labels.client_id }} has unreconciled schedule results'
           description: 'Inspect UNKNOWN runs including ADVANCE history; verify external effects and reconcile or submit a late receipt. See docs/admin-console.md#周期任务.'
       - alert: AgentScheduleOverdue
         expr: max by (client_id) (agent_schedule_overdue_intervals) > 3
         for: 10m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: human}
         annotations:
           summary: 'Application {{ $labels.client_id }} schedules are more than three intervals overdue'
           description: 'Inspect enabled schedules without an active run for client {{ $labels.client_id }}; check executor polling and capacity in the admin console. See docs/admin-console.md#周期任务.'
       - alert: AgentOutputOutboxBacklog
         expr: max(agent_outbox_pending) > 10000 and on() max(agent_outbox_relay_enabled) == 1
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: human}
         annotations: {summary: "Unpublished durable outbox exceeds 10000 events"}
       - alert: AgentModelFirstTextSlow
         expr: histogram_quantile(0.95, sum by (job, instance, le) (rate(agent_model_response_latency_seconds_bucket{stage="first_text"}[5m]))) > 20 and on (job, instance) sum by (job, instance) (increase(agent_model_response_latency_seconds_count{stage="first_text"}[5m])) >= 5
         for: 3m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Provider first-text P95 exceeds 20 seconds; inspect response headers and first-frame timings"}
       - alert: AgentModelUsageMissing
         expr: sum by (job, instance) (increase(agent_model_usage_missing_total[15m])) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Provider calls are missing actual token usage; known consumption is incomplete"}
       - alert: OtelCollectorScrapeUnavailable
         expr: up{job="otel-collector"} == 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Collector metrics scrape unavailable"}
       - alert: OtelCollectorQueueHigh
         expr: otelcol_exporter_queue_size / otelcol_exporter_queue_capacity > 0.7
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Collector persistent export queue is above 70 percent capacity"}
       - alert: OtelCollectorQueueRejected
         expr: sum by (job, instance, exporter) (increase(otelcol_exporter_enqueue_failed_spans[5m])) > 0
         for: 1m
-        labels: {severity: critical}
+        labels: {severity: critical, notify: record}
         annotations: {summary: "Collector could not enqueue spans; trace loss is possible"}
       - alert: OtelCollectorExportStalled
         expr: otelcol_exporter_queue_size > 0 and on (job, instance, exporter) (rate(otelcol_exporter_sent_spans[5m]) or on (job, instance, exporter) 0 * otelcol_exporter_queue_size) == 0
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Collector has queued spans but no successful exports for five minutes"}
       - alert: AgentWorkWakeupFailures
         expr: sum by (job, instance) (increase(agent_work_wakeup_total{outcome="failed"}[5m])) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Persistent work wakeups are failing; inspect database and worker health"}
       - alert: AgentResultRepairFailed
         expr: sum by (job, instance) (increase(agent_operations_total{operation="agent.result.repair.attempt",outcome=~"failed|invalid|unrepairable"}[5m])) > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: warning, notify: record}
         annotations: {summary: "Result-only repairs were rejected or failed; original candidates remain preserved"}

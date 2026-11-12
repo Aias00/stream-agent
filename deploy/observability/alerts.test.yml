@@ -1,7 +1,60 @@
 rule_files:
   - alerts.yml
 evaluation_interval: 1m
+# Every rule has a firing assertion with an explicit notify label; CI runs these
+# with promtool, so removing/changing a rule's policy fails its expectation.
 tests:
+  - name: execution errors are recorded without claiming every task can be replayed
+    interval: 1m
+    input_series:
+      - series: 'agent_operations_total{operation="agent.run",outcome="error"}'
+        values: '0+6x12'
+      - series: 'agent_operations_total{operation="agent.run",outcome="success"}'
+        values: '0+100x12'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentTaskFailures
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: AgentTaskFailures
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: record}
+            exp_annotations: {summary: "Agent execution errors exceed 3 per minute"}
+  - name: incomplete provider usage is a record signal
+    interval: 1m
+    input_series:
+      - series: 'agent_model_usage_missing_total{job="stream-agent",instance="worker-a"}'
+        values: '0+1x8'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentModelUsageMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: record, job: stream-agent, instance: worker-a}
+            exp_annotations: {summary: "Provider calls are missing actual token usage; known consumption is incomplete"}
+  - name: collector scrape loss is recorded independently of platform availability
+    interval: 1m
+    input_series:
+      - series: 'up{job="otel-collector",instance="collector-a"}'
+        values: '0+0x4'
+      - series: 'up{job="unrelated-service",instance="other"}'
+        values: '0+0x4'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: OtelCollectorScrapeUnavailable
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: record, job: otel-collector, instance: collector-a}
+            exp_annotations: {summary: "Collector metrics scrape unavailable"}
+  - name: rejected trace spans remain critical but do not send mail
+    interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_enqueue_failed_spans{job="otel-collector",instance="collector-a",exporter="otlphttp/langfuse"}'
+        values: '0+1x8'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: OtelCollectorQueueRejected
+        exp_alerts:
+          - exp_labels: {severity: critical, notify: record, job: otel-collector, instance: collector-a, exporter: otlphttp/langfuse}
+            exp_annotations: {summary: "Collector could not enqueue spans; trace loss is possible"}
   - name: repo triage quarantine growth holds five minutes and expires after the hour window
     interval: 1m
     input_series:
@@ -16,7 +69,7 @@ tests:
       - eval_time: 6m
         alertname: RepoTriageQuarantineGrowing
         exp_alerts:
-          - exp_labels: {severity: warning, job: repo-triage, instance: growing}
+          - exp_labels: {notify: record, severity: warning, job: repo-triage, instance: growing}
             exp_annotations: {summary: "Repo-triage active quarantines are growing"}
       - eval_time: 61m
         alertname: RepoTriageQuarantineGrowing
@@ -43,7 +96,7 @@ tests:
       - eval_time: 11m
         alertname: RepoTriageQuarantineStale
         exp_alerts:
-          - exp_labels: {severity: warning, job: repo-triage, instance: stale}
+          - exp_labels: {notify: human, severity: warning, job: repo-triage, instance: stale}
             exp_annotations: {summary: "Repo-triage has active quarantined work older than one hour"}
       - eval_time: 12m
         alertname: RepoTriageQuarantineStale
@@ -99,7 +152,7 @@ tests:
       - eval_time: 15m
         alertname: RepoTriageDispatchGateStuck
         exp_alerts:
-          - exp_labels: {severity: critical, job: repo-triage, instance: idle}
+          - exp_labels: {notify: human, severity: critical, job: repo-triage, instance: idle}
             exp_annotations: {summary: "Repo-triage dispatch gate is paused with no live tasks"}
       - eval_time: 16m
         alertname: RepoTriageDispatchGateStuck
@@ -118,7 +171,7 @@ tests:
       - eval_time: 10m
         alertname: RepoTriageReservationLeak
         exp_alerts:
-          - exp_labels: {severity: warning, job: repo-triage, instance: leaked}
+          - exp_labels: {notify: record, severity: warning, job: repo-triage, instance: leaked}
             exp_annotations: {summary: "Repo-triage has an unresolved reservation older than 30 minutes"}
       - eval_time: 11m
         alertname: RepoTriageReservationLeak
@@ -137,7 +190,7 @@ tests:
       - eval_time: 10m
         alertname: RepoTriageReportDependencyBlocked
         exp_alerts:
-          - exp_labels: {severity: warning, job: repo-triage, instance: blocked}
+          - exp_labels: {notify: human, severity: warning, job: repo-triage, instance: blocked}
             exp_annotations: {summary: "Repo-triage report dependencies require operator attention"}
       - eval_time: 11m
         alertname: RepoTriageReportDependencyBlocked
@@ -161,7 +214,7 @@ tests:
       - eval_time: 36m
         alertname: RepoTriageBacklogStalled
         exp_alerts:
-          - exp_labels: {severity: warning, job: repo-triage, instance: backlog}
+          - exp_labels: {notify: record, severity: warning, job: repo-triage, instance: backlog}
             exp_annotations: {summary: "Repo-triage pending backlog is stalled while dispatch is allowed"}
       - eval_time: 37m
         alertname: RepoTriageBacklogStalled
@@ -213,11 +266,11 @@ tests:
       - eval_time: 10m
         alertname: RepoTriageMetricsDown
         exp_alerts:
-          - exp_labels: {severity: warning, job: repo-triage, instance: down}
+          - exp_labels: {notify: record, severity: warning, job: repo-triage, instance: down}
             exp_annotations: {summary: "Repo-triage metrics are unavailable or stale"}
-          - exp_labels: {severity: warning, job: repo-triage, instance: stale}
+          - exp_labels: {notify: record, severity: warning, job: repo-triage, instance: stale}
             exp_annotations: {summary: "Repo-triage metrics are unavailable or stale"}
-          - exp_labels: {severity: warning, job: repo-triage, instance: both}
+          - exp_labels: {notify: record, severity: warning, job: repo-triage, instance: both}
             exp_annotations: {summary: "Repo-triage metrics are unavailable or stale"}
       - eval_time: 11m
         alertname: RepoTriageMetricsDown
@@ -265,7 +318,7 @@ tests:
       - eval_time: 3m
         alertname: AgentLoginCleanupFailures
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a, table: tokens}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a, table: tokens}
             exp_annotations: {summary: "Login cleanup is failing for this worker and table"}
   - name: login cleanup staleness ignores disabled workers and clears on recovery
     interval: 1m
@@ -288,7 +341,7 @@ tests:
       - eval_time: 6m
         alertname: AgentLoginCleanupStale
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a, table: tokens}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a, table: tokens}
             exp_annotations: {summary: "Login cleanup has not succeeded recently for this worker and table"}
       - eval_time: 8m
         alertname: AgentLoginCleanupStale
@@ -307,7 +360,7 @@ tests:
       - eval_time: 3m
         alertname: AgentDatabaseUnavailableResponses
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {notify: human, severity: warning}
             exp_annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable"}
       - eval_time: 11m
         alertname: AgentDatabaseUnavailableResponses
@@ -330,7 +383,7 @@ tests:
       - eval_time: 4m
         alertname: AgentDatabaseUnavailableResponses
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {notify: human, severity: warning}
             exp_annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable"}
   - name: a single increment can fire within the rolling window then clears
     interval: 1m
@@ -341,7 +394,7 @@ tests:
       - eval_time: 3m
         alertname: AgentDatabaseUnavailableResponses
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {notify: human, severity: warning}
             exp_annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable"}
       - eval_time: 8m
         alertname: AgentDatabaseUnavailableResponses
@@ -359,9 +412,9 @@ tests:
       - eval_time: 3m
         alertname: AgentScrapeUnavailable
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent-pods, instance: runtime-a, namespace: stream-agent, pod: runtime-a}
+          - exp_labels: {notify: human, severity: warning, job: stream-agent-pods, instance: runtime-a, namespace: stream-agent, pod: runtime-a}
             exp_annotations: {summary: "Agent metrics scrape unavailable"}
-          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-a}
+          - exp_labels: {notify: human, severity: warning, job: stream-agent, instance: gateway-a}
             exp_annotations: {summary: "Agent metrics scrape unavailable"}
   - name: a healthy replica must not mask another replica's stale aggregate
     interval: 1m
@@ -374,7 +427,7 @@ tests:
       - eval_time: 3m
         alertname: AgentAggregateStale
         exp_alerts:
-          - exp_labels: {severity: warning, instance: stalled}
+          - exp_labels: {notify: record, severity: warning, instance: stalled}
             exp_annotations: {summary: "Durable task metric snapshot is stale"}
   - name: replicas reporting the same shared backlog are not summed
     interval: 1m
@@ -403,7 +456,7 @@ tests:
       - eval_time: 6m
         alertname: AgentOutputOutboxBacklog
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {notify: human, severity: warning}
             exp_annotations: {summary: "Unpublished durable outbox exceeds 10000 events"}
   - name: release errors and deferred work alert separately by instance and recover
     interval: 1m
@@ -419,9 +472,9 @@ tests:
       - eval_time: 3m
         alertname: AgentConnectionReleaseFallback
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent-pods, instance: runtime-a}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent-pods, instance: runtime-a}
             exp_annotations: {summary: "Connection lease releases are falling back to expiry"}
-          - exp_labels: {severity: warning, job: stream-agent-pods, instance: runtime-b}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent-pods, instance: runtime-b}
             exp_annotations: {summary: "Connection lease releases are falling back to expiry"}
       - eval_time: 11m
         alertname: AgentConnectionReleaseFallback
@@ -451,7 +504,7 @@ tests:
       - eval_time: 2m
         alertname: AgentConnectionReleaseBacklog
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent-pods, instance: runtime-a}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent-pods, instance: runtime-a}
             exp_annotations: {summary: "Connection lease release queue has not emptied for two minutes"}
       - eval_time: 4m
         alertname: AgentConnectionReleaseBacklog
@@ -480,7 +533,7 @@ tests:
       - eval_time: 3m
         alertname: AgentLoginHashCapacityRejected
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-a}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-a}
             exp_annotations: {summary: "Password hashing capacity is rejecting requests on this instance"}
       - eval_time: 11m
         alertname: AgentLoginHashCapacityRejected
@@ -502,7 +555,7 @@ tests:
       - eval_time: 3m
         alertname: AgentToolPermitReleaseFailures
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a}
             exp_annotations: {summary: "Tool permit releases are failing on this worker"}
       - eval_time: 11m
         alertname: AgentToolPermitReleaseFailures
@@ -524,7 +577,7 @@ tests:
       - eval_time: 3m
         alertname: AgentOidcBackchannelLogoutFailures
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-a}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-a}
             exp_annotations: {summary: "OIDC backchannel logout cannot process requests on this instance"}
       - eval_time: 11m
         alertname: AgentOidcBackchannelLogoutFailures
@@ -545,7 +598,7 @@ tests:
       - eval_time: 3m
         alertname: AgentOidcBackchannelLogoutFailures
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-c}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-c}
             exp_annotations: {summary: "OIDC backchannel logout cannot process requests on this instance"}
 
   - name: SCIM service failures retain instance scope and ignore client rejections
@@ -572,7 +625,7 @@ tests:
       - eval_time: 3m
         alertname: AgentScimServiceFailures
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-a}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-a}
             exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
       - eval_time: 11m
         alertname: AgentScimServiceFailures
@@ -594,9 +647,9 @@ tests:
       - eval_time: 3m
         alertname: AgentScimServiceFailures
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-a}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-a}
             exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
-          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-c}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-c}
             exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
       - eval_time: 11m
         alertname: AgentScimServiceFailures
@@ -610,7 +663,7 @@ tests:
       - eval_time: 4m
         alertname: AgentScimServiceFailures
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: gateway-a}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-a}
             exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
   - name: sustained identity classification fallback waits five minutes and clears on recovery
     interval: 1m
@@ -628,7 +681,7 @@ tests:
       - eval_time: 8m
         alertname: AgentIdentityVerificationFallback
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: runtime-a}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: runtime-a}
             exp_annotations: {summary: "Runtime identity classification is persistently falling back to HTTP verification"}
       - eval_time: 14m
         alertname: AgentIdentityVerificationFallback
@@ -661,7 +714,7 @@ tests:
       - eval_time: 5m
         alertname: AgentDatabasePoolWaiting
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a, pool: HikariPool-1}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a, pool: HikariPool-1}
             exp_annotations: {summary: "Database connection requests have remained queued for five minutes"}
       - eval_time: 7m
         alertname: AgentDatabasePoolWaiting
@@ -698,7 +751,7 @@ tests:
       - eval_time: 6m
         alertname: OtelCollectorQueueHigh
         exp_alerts:
-          - exp_labels: {severity: warning, job: otel-collector, instance: collector-a, exporter: otlphttp/langfuse, alertname: OtelCollectorQueueHigh}
+          - exp_labels: {notify: record, severity: warning, job: otel-collector, instance: collector-a, exporter: otlphttp/langfuse, alertname: OtelCollectorQueueHigh}
             exp_annotations: {summary: "Collector persistent export queue is above 70 percent capacity"}
       - eval_time: 8m
         alertname: OtelCollectorQueueHigh
@@ -712,7 +765,7 @@ tests:
       - eval_time: 6m
         alertname: OtelCollectorExportStalled
         exp_alerts:
-          - exp_labels: {severity: warning, job: otel-collector, instance: collector-a, exporter: otlphttp/langfuse}
+          - exp_labels: {notify: record, severity: warning, job: otel-collector, instance: collector-a, exporter: otlphttp/langfuse}
             exp_annotations: {summary: "Collector has queued spans but no successful exports for five minutes"}
   - name: slow provider alert needs samples and clears on fast responses
     interval: 1m
@@ -729,7 +782,7 @@ tests:
       - eval_time: 5m
         alertname: AgentModelFirstTextSlow
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a}
             exp_annotations: {summary: "Provider first-text P95 exceeds 20 seconds; inspect response headers and first-frame timings"}
       - eval_time: 16m
         alertname: AgentModelFirstTextSlow
@@ -756,7 +809,7 @@ tests:
       - eval_time: 3m
         alertname: AgentWorkWakeupFailures
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a}
             exp_annotations: {summary: "Persistent work wakeups are failing; inspect database and worker health"}
   - name: repair outcome counters stay distinct from generic span completion
     interval: 1m
@@ -771,7 +824,7 @@ tests:
       - eval_time: 3m
         alertname: AgentResultRepairFailed
         exp_alerts:
-          - exp_labels: {severity: warning, job: stream-agent, instance: worker-a}
+          - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a}
             exp_annotations: {summary: "Result-only repairs were rejected or failed; original candidates remain preserved"}
 
   - name: retained outbox does not alert with relay disabled
@@ -799,7 +852,7 @@ tests:
       - eval_time: 7m
         alertname: AgentOutputOutboxBacklog
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {notify: human, severity: warning}
             exp_annotations: {summary: "Unpublished durable outbox exceeds 10000 events"}
       - eval_time: 9m
         alertname: AgentOutputOutboxBacklog
@@ -820,7 +873,7 @@ tests:
       - eval_time: 5m
         alertname: AgentScheduleRunBlocked
         exp_alerts:
-          - exp_labels: {severity: critical, client_id: alpha}
+          - exp_labels: {notify: human, severity: critical, client_id: alpha}
             exp_annotations:
               summary: 'Application alpha has blocked schedule runs'
               description: 'Inspect UNKNOWN or expired RUNNING leases for client alpha in the admin console Periodic tasks page; verify business receipts and that the executor has stopped before schedule reconcile. See docs/admin-console.md#周期任务.'
@@ -843,7 +896,7 @@ tests:
       - eval_time: 10m
         alertname: AgentScheduleOverdue
         exp_alerts:
-          - exp_labels: {severity: warning, client_id: alpha}
+          - exp_labels: {notify: human, severity: warning, client_id: alpha}
             exp_annotations:
               summary: 'Application alpha schedules are more than three intervals overdue'
               description: 'Inspect enabled schedules without an active run for client alpha; check executor polling and capacity in the admin console. See docs/admin-console.md#周期任务.'
@@ -890,7 +943,7 @@ tests:
       - eval_time: 6m
         alertname: AgentScheduleExecutorOffline
         exp_alerts:
-          - exp_labels: {client_id: alpha, severity: critical}
+          - exp_labels: {notify: human, client_id: alpha, severity: critical}
             exp_annotations:
               summary: 'Application alpha schedule executor is offline'
               description: 'No schedule control-plane authentication for more than ten minutes with enabled schedules; inspect executor connectivity. See docs/admin-console.md#周期任务.'
@@ -913,7 +966,7 @@ tests:
       - eval_time: 30m
         alertname: AgentScheduleUnreconciled
         exp_alerts:
-          - exp_labels: {client_id: advance, severity: warning}
+          - exp_labels: {notify: human, client_id: advance, severity: warning}
             exp_annotations:
               summary: 'Application advance has unreconciled schedule results'
               description: 'Inspect UNKNOWN runs including ADVANCE history; verify external effects and reconcile or submit a late receipt. See docs/admin-console.md#周期任务.'

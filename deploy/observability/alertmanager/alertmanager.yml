@@ -13,15 +13,16 @@ templates:
   - /ABSOLUTE/PATH/stream-agent/alertmanager/notifications.tmpl
 
 route:
-  receiver: email-ops
+  # Only an explicit request for human action sends mail; unlabeled alerts drop.
+  receiver: drop
   group_by: [alertname, client_id]
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h
   routes:
     - matchers:
-        - alertname=~"AgentModelFirstTextSlow|AgentModelUsageMissing"
-      receiver: drop
+        - notify="human"
+      receiver: email-ops
       continue: false
 
 receivers:

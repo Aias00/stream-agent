@@ -410,6 +410,71 @@ repo-triage 的独立指标监听器通过 `web.py --metrics-host 0.0.0.0 --metr
 
 邮件链路：Prometheus → 本机 Alertmanager（127.0.0.1:9093）→ SMTP → 运维邮箱。模板位于 `deploy/observability/alertmanager/`；部署前替换 `/ABSOLUTE/PATH/stream-agent`、收发地址和 SMTP 主机配置。163 SMTP 示例使用 465 隐式 TLS，要求支持 `smtp_force_implicit_tls` 的 Alertmanager（本机 v0.35.0）。SMTP 授权码仅存放在 `smtp_auth_password_file` 指定的独立 0600 文件，禁止写入 YAML、Git 或命令行。
 
-`AgentModelFirstTextSlow` 和 `AgentModelUsageMissing` 保留 Prometheus 告警规则并在 Prometheus 中可见，但在 Alertmanager 中路由至无通知集成的 `drop` 接收器，不发送邮件。
+### 邮件只用于必须由人处理的问题
+
+每条告警规则必须显式设置 `notify: human` 或 `notify: record`，与 `severity` 正交。`human` 用于服务不可用、没有自动恢复路径的持久业务阻塞、业务数据风险或明确要求操作员处理的情况；自动重试 / 自愈、质量 / 延迟信号和纯观测链路问题使用 `record`。critical 也可以只记录，warning 也可以发邮件。
+
+Alertmanager 根路由为无通知集成的 `drop`，唯一邮件子路由匹配 `notify="human"` 并投递 `email-ops`，保留 `send_resolved: true`。`record`、缺失标签和其他值均走 `drop`；不再维护按 alertname 排除的名单。规则继续在 Prometheus 求值、保留 pending / firing 状态并展示，`drop` 只表示不通知。新增规则必须同时提交分类理由和带显式 `notify` 的 firing 回归用例，不能依靠 severity 决定通知。
+
+以下为全部 34 条规则的分类，依据现有表达式及源码的恢复边界；本次只增加标签，不改变阈值、for 或 severity。
+
+| 规则 | notify | 理由 |
+|---|---|---|
+| RepoTriageQuarantineGrowing | record | 隔离数量增长是趋势信号；持续未解除的活跃隔离由 Stale 单独要求人工处理。 |
+| RepoTriageQuarantineStale | human | 活跃事件无 retry_at 且入队年龄超过一小时，需人工修复原因或处置事件。 |
+| RepoTriageDispatchGateStuck | human | 派发门持续关闭且没有在途任务，业务无法推进，需检查并恢复门控。 |
+| RepoTriageReservationLeak | record | 每轮处理重建 Admission 时清理可判定的无效预留，并以持久回执 / 幂等重放恢复未知提交。 |
+| RepoTriageReportDependencyBlocked | human | 报告依赖等待耗尽后保存 REPORT_DEPENDENCY_BLOCKED 且 retry_at=NULL，明确要求操作员处理。 |
+| RepoTriageBacklogStalled | record | 可处理 PENDING 的队龄是延迟信号，仍包含有 retry_at 的退避，不证明自动派发已停止。 |
+| RepoTriageMetricsDown | record | 独立指标入口或只读快照失败属于观测链路，不能据此断定独立 scheduler 停止。 |
+| AgentScimServiceFailures | record | busy / unavailable 是请求或准入失败信号，503 提示重试，规则不证明用户被持续锁出或账号数据丢失。 |
+| AgentIdentityVerificationFallback | record | 身份分类名额不足已有普通关闭与 HTTP 复核路径，fencing 继续生效。 |
+| AgentOidcBackchannelLogoutFailures | record | 退出失败整体回滚，通知方可在有效期重发；速率信号不证明账号锁出或数据丢失。 |
+| AgentToolPermitReleaseFailures | record | 同 token 可重试释放，普通许可可在到期后回收；错误计数不等于持久业务阻塞。 |
+| AgentLoginHashCapacityRejected | record | 哈希并发名额在请求结束后自动释放，503 不撤销或锁定账号。 |
+| AgentLoginCleanupFailures | record | 每分钟继续清理，单表失败不阻止其他表；到期身份仍按 expires_at 拒绝。 |
+| AgentLoginCleanupStale | record | 清理仍按分钟重试，过期清理水位不等于用户无法登录或凭据仍有效。 |
+| AgentConnectionReleaseFallback | record | 连接归还失败 / deferred 已有租约到期兜底。 |
+| AgentConnectionReleaseBacklog | record | 归还队列自动推进，持续非空不证明同一连接永久卡住。 |
+| AgentDatabaseUnavailableResponses | human | 数据库连接不可用已造成真实 HTTP 请求被拒，需恢复业务存储可用性。 |
+| AgentDatabasePoolWaiting | record | 持续有人等待连接是容量 / 延迟信号，不证明数据库不可用或业务请求失败。 |
+| AgentScrapeUnavailable | human | 平台服务实例入口持续不可达，按服务不可用要求人工检查。 |
+| AgentTaskFailures | record | 执行错误率包含可重试 / 已恢复的失败，不识别当前未恢复的持久业务阻塞。 |
+| AgentAggregateStale | record | 任务指标快照陈旧，采集按周期重试；不证明持久任务本身停止推进。 |
+| AgentScheduleRunBlocked | human | UNKNOWN / 过期 RUNNING 阻塞 BLOCK 调度，须核对执行器与业务回执后 reconcile。 |
+| AgentScheduleExecutorOffline | human | 有启用调度但执行器超过十分钟未认证，需恢复执行器连接。 |
+| AgentScheduleUnreconciled | human | UNKNOWN 历史长期未对账，须核对外部副作用并提交回执或 reconcile。 |
+| AgentScheduleOverdue | human | 启用且无 active_run 的调度超过三个周期仍未领取，需恢复周期任务执行。 |
+| AgentOutputOutboxBacklog | human | relay 已启用却积压超过一万条未发布持久事件，需恢复业务输出发布。 |
+| AgentModelFirstTextSlow | record | 模型首文本 P95 是质量 / 延迟信号，不要求人工恢复任务。 |
+| AgentModelUsageMissing | record | 缺少供应商实际 usage 是计量完整性信号，不表示业务结果丢失。 |
+| OtelCollectorScrapeUnavailable | record | Collector 指标采集不可用，仅影响观测链路。 |
+| OtelCollectorQueueHigh | record | 追踪导出有持久队列和自动重试，水位属于观测信号。 |
+| OtelCollectorQueueRejected | record | 可能丢失的是 trace spans，现有 Collector 不承载业务持久任务 / outbox 数据。 |
+| OtelCollectorExportStalled | record | 追踪导出由持久队列无限期重试，未成功导出属于观测链路。 |
+| AgentWorkWakeupFailures | record | 失败事务不消耗 SCHEDULED 预约，Worker 每秒重新扫描，数据库故障后可自动恢复。 |
+| AgentResultRepairFailed | record | 格式 / Schema 纠正失败保留原候选，是任务结果质量信号，不证明平台持久工作受阻。 |
+
+与 Kiro 初稿的调整及关键核对依据：
+
+- `AgentAggregateStale` 从 human 改为 record：表达式只读取 `agent_tasks_aggregate_timestamp`；[TaskMetrics.collect](../src/main/java/org/streamagent/infrastructure/observability/TaskMetrics.java) 每 5 秒重新采集，失败后释放采集租约并设置下次时间。这是可重试的指标快照，不是业务任务租约或执行进展。
+- `RepoTriageMetricsDown` 从 human 改为 record：[gate_metrics.Snapshot.render](../examples/repo-triage/gate_metrics.py) 每次抓取重试只读快照，失败保留上次值并置 stale；[web.metrics_listener](../examples/repo-triage/web.py) 是独立指标 socket，[scheduler](../examples/repo-triage/scheduler.py) 独立运行。现有表达式无法区分单独的观测故障与业务停机。
+- `AgentWorkWakeupFailures` 采用 record：[WorkWakeups.sweep](../src/main/java/org/streamagent/domain/access/WorkWakeups.java) 捕获单条异常后保留可扫描预约，[WorkWakeupMaintenance.scan](../src/main/java/org/streamagent/worker/execution/WorkWakeupMaintenance.java) 默认每秒重试；永久因果深度 / 次数限制计入 blocked，不是本规则匹配的 failed。
+- `RepoTriageBacklogStalled` 采用 record：[oldest_pending_seconds](../examples/repo-triage/backpressure.py) 排除了 WAITING_INPUT 和永久隔离，但保留有 retry_at 的自动退避；表达式只检查最老入队时间和门开启，不测最近成功进度。不能据此把正常排队或退避当作需要人工解锁。
+- `RepoTriageQuarantineGrowing` 保持 record，但修正“隔离都已自动重试”的解释：[triage.Processor.process](../examples/repo-triage/triage.py) 对临时失败退避重试，[source_content.defer](../examples/repo-triage/source_content.py) 最多重试 12 次；gauge 实际统计 retry_at=NULL 的活跃隔离。增长本身不代表长期阻塞，持续隔离仍由 human 的 Stale 兜底，不宣称永久隔离会自动重试。
+- `RepoTriageReservationLeak` 保持 record：[Admission.__init__](../examples/repo-triage/dispatch_admission.py) 不仅启动时执行，每轮 process 都重建并 reconcile。它只清理可证明安全的记录；未知 POST 继续占位，依靠原幂等键重放，不会盲目删除。
+- `AgentTaskFailures` 保持 record，但不声称所有任务都会恢复：[RunWorker](../src/main/java/org/streamagent/worker/execution/RunWorker.java) 有有界模型重试，[repo-triage recovery](../examples/repo-triage/recovery.py) 对只读审阅退避重试；[平台恢复门禁](task-recovery.md) 会阻止重放已有输出或外部副作用的 Run。错误速率不能区分这些情形，也不能证明仍需人处理。
+- SCIM / OIDC / 登录容量 / 清理 / 连接 / 工具释放均按实际恢复边界使用 record，分别见[账号同步](scim-provisioning.md)、[后台退出](oidc-backchannel-logout.md)、[连接治理](connection-governance.md)和[工具许可](tools-mcp-sandbox.md)。外部请求是否重发由调用方决定；不把“允许重试”表述成服务端保证重放。沙箱未确认 CLEANED 的许可也不会只因到期释放，本错误计数无法证明该类阻塞。
+- 所有 Otel 规则均为 record：[Collector 配置](../deploy/observability/collector.yml)及[Langfuse 分支](../deploy/observability/collector.langfuse.yml)只导出 traces，使用持久发送队列与 `retry_on_failure.max_elapsed_time: 0s`。QueueRejected 保持 critical，但仅提示观测数据可能损失，不把 spans 等同业务数据。
+
+CI 的 `Validate observability configuration` 执行 `promtool check config` 和 `promtool test rules alerts.test.yml`；全部规则都有携带固定 `notify` 的 firing 断言，标签缺失或误改会失败。本地也可运行：
+
+```sh
+promtool test rules deploy/observability/alerts.test.yml
+amtool check-config deploy/observability/alertmanager/alertmanager.yml
+amtool config routes test --config.file=deploy/observability/alertmanager/alertmanager.yml --verify.receivers=email-ops alertname=AgentScheduleRunBlocked notify=human
+amtool config routes test --config.file=deploy/observability/alertmanager/alertmanager.yml --verify.receivers=drop alertname=AgentResultRepairFailed notify=record
+amtool config routes test --config.file=deploy/observability/alertmanager/alertmanager.yml --verify.receivers=drop alertname=SyntheticUnlabeled
+```
 
 轮换时安全地替换该密码文件，保留属主与 0600 权限，然后运行 `launchctl kickstart -k gui/$(id -u)/org.streamagent.alertmanager`。检查 Alertmanager 就绪与通知成功计数，并通过短时 synthetic-test 告警验证 SMTP 接受；不要在生产创建真实阻塞任务。launchd plist 是需替换绝对路径的安装模板，生产通知日志也应限制访问。
