@@ -2,6 +2,159 @@ rule_files:
   - alerts.yml
 evaluation_interval: 1m
 tests:
+  - name: repo triage gate stuck waits fifteen minutes and ignores active tasks or an open gate
+    interval: 1m
+    input_series:
+      - series: 'repo_triage_dispatch_paused{job="repo-triage",instance="idle"}'
+        values: '1+0x15 0+0x2'
+      - series: 'repo_triage_inflight{job="repo-triage",instance="idle"}'
+        values: '0+0x18'
+      - series: 'repo_triage_dispatch_paused{job="repo-triage",instance="busy"}'
+        values: '1+0x18'
+      - series: 'repo_triage_inflight{job="repo-triage",instance="busy"}'
+        values: '1+0x18'
+      - series: 'repo_triage_dispatch_paused{job="repo-triage",instance="open"}'
+        values: '0+0x18'
+      - series: 'repo_triage_inflight{job="repo-triage",instance="open"}'
+        values: '0+0x18'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: RepoTriageDispatchGateStuck
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: RepoTriageDispatchGateStuck
+        exp_alerts:
+          - exp_labels: {severity: critical, job: repo-triage, instance: idle}
+            exp_annotations: {summary: "Repo-triage dispatch gate is paused with no live tasks"}
+      - eval_time: 16m
+        alertname: RepoTriageDispatchGateStuck
+        exp_alerts: []
+  - name: repo triage reservation age uses strict threshold and clears on reconciliation
+    interval: 1m
+    input_series:
+      - series: 'repo_triage_reservations_null_oldest_seconds{job="repo-triage",instance="leaked"}'
+        values: '1801+0x10 0+0x2'
+      - series: 'repo_triage_reservations_null_oldest_seconds{job="repo-triage",instance="boundary"}'
+        values: '1800+0x13'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RepoTriageReservationLeak
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RepoTriageReservationLeak
+        exp_alerts:
+          - exp_labels: {severity: warning, job: repo-triage, instance: leaked}
+            exp_annotations: {summary: "Repo-triage has an unresolved reservation older than 30 minutes"}
+      - eval_time: 11m
+        alertname: RepoTriageReservationLeak
+        exp_alerts: []
+  - name: repo triage report dependency waits ten minutes and clears after repair
+    interval: 1m
+    input_series:
+      - series: 'repo_triage_report_dependency_blocked{job="repo-triage",instance="blocked"}'
+        values: '1+0x10 0+0x2'
+      - series: 'repo_triage_report_dependency_blocked{job="repo-triage",instance="healthy"}'
+        values: '0+0x13'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RepoTriageReportDependencyBlocked
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RepoTriageReportDependencyBlocked
+        exp_alerts:
+          - exp_labels: {severity: warning, job: repo-triage, instance: blocked}
+            exp_annotations: {summary: "Repo-triage report dependencies require operator attention"}
+      - eval_time: 11m
+        alertname: RepoTriageReportDependencyBlocked
+        exp_alerts: []
+  - name: repo triage stalled backlog holds thirty minutes only after dispatch resumes
+    interval: 1m
+    input_series:
+      - series: 'repo_triage_oldest_pending_seconds{job="repo-triage",instance="backlog"}'
+        values: '7201+0x36 0+0x2'
+      - series: 'repo_triage_oldest_pending_seconds{job="repo-triage",instance="boundary"}'
+        values: '7200+0x39'
+      - series: 'repo_triage_dispatch_paused{job="repo-triage",instance="backlog"}'
+        values: '1+0x5 0+0x33'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RepoTriageBacklogStalled
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: RepoTriageBacklogStalled
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: RepoTriageBacklogStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: repo-triage, instance: backlog}
+            exp_annotations: {summary: "Repo-triage pending backlog is stalled while dispatch is allowed"}
+      - eval_time: 37m
+        alertname: RepoTriageBacklogStalled
+        exp_alerts: []
+  - name: repo triage metrics down covers scrape failure stale snapshots and overlapping failures
+    interval: 1m
+    input_series:
+      - series: 'up{job="repo-triage",instance="down"}'
+        values: '0+0x10 1+0x2'
+      - series: 'up{job="repo-triage",instance="stale"}'
+        values: '1+0x13'
+      - series: 'repo_triage_metrics_stale{job="repo-triage",instance="stale"}'
+        values: '1+0x10 0+0x2'
+      - series: 'up{job="repo-triage",instance="both"}'
+        values: '0+0x10 1+0x2'
+      - series: 'repo_triage_metrics_stale{job="repo-triage",instance="both"}'
+        values: '1+0x10 0+0x2'
+      - series: 'up{job="repo-triage",instance="healthy"}'
+        values: '1+0x13'
+      - series: 'repo_triage_metrics_stale{job="repo-triage",instance="healthy"}'
+        values: '0+0x13'
+      - series: 'up{job="stream-agent",instance="unrelated"}'
+        values: '0+0x13'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RepoTriageMetricsDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RepoTriageMetricsDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: repo-triage, instance: down}
+            exp_annotations: {summary: "Repo-triage metrics are unavailable or stale"}
+          - exp_labels: {severity: warning, job: repo-triage, instance: stale}
+            exp_annotations: {summary: "Repo-triage metrics are unavailable or stale"}
+          - exp_labels: {severity: warning, job: repo-triage, instance: both}
+            exp_annotations: {summary: "Repo-triage metrics are unavailable or stale"}
+      - eval_time: 11m
+        alertname: RepoTriageMetricsDown
+        exp_alerts: []
+  - name: repo triage brief failures reset hold periods and absent metrics do not alert
+    interval: 1m
+    input_series:
+      - series: 'repo_triage_dispatch_paused{job="repo-triage",instance="interrupted"}'
+        values: '1+0x8 0 1+0x8'
+      - series: 'repo_triage_inflight{job="repo-triage",instance="interrupted"}'
+        values: '0+0x19'
+      - series: 'repo_triage_reservations_null_oldest_seconds{job="repo-triage",instance="interrupted"}'
+        values: '2000+0x8 0 2000+0x8'
+      - series: 'repo_triage_report_dependency_blocked{job="repo-triage",instance="interrupted"}'
+        values: '1+0x8 0 1+0x8'
+      - series: 'repo_triage_metrics_stale{job="repo-triage",instance="interrupted"}'
+        values: '1+0x8 0 1+0x8'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: RepoTriageDispatchGateStuck
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: RepoTriageReservationLeak
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: RepoTriageReportDependencyBlocked
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: RepoTriageMetricsDown
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: RepoTriageBacklogStalled
+        exp_alerts: []
   - name: login cleanup failures retain worker and table scope
     interval: 1m
     input_series:

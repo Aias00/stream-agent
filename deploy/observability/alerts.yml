@@ -1,4 +1,31 @@
 groups:
+  - name: repo-triage
+    rules:
+      - alert: RepoTriageDispatchGateStuck
+        expr: repo_triage_dispatch_paused == 1 and repo_triage_inflight == 0
+        for: 15m
+        labels: {severity: critical}
+        annotations: {summary: "Repo-triage dispatch gate is paused with no live tasks"}
+      - alert: RepoTriageReservationLeak
+        expr: repo_triage_reservations_null_oldest_seconds > 1800
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "Repo-triage has an unresolved reservation older than 30 minutes"}
+      - alert: RepoTriageReportDependencyBlocked
+        expr: repo_triage_report_dependency_blocked > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "Repo-triage report dependencies require operator attention"}
+      - alert: RepoTriageBacklogStalled
+        expr: repo_triage_oldest_pending_seconds > 7200 and on() repo_triage_dispatch_paused == 0
+        for: 30m
+        labels: {severity: warning}
+        annotations: {summary: "Repo-triage pending backlog is stalled while dispatch is allowed"}
+      - alert: RepoTriageMetricsDown
+        expr: up{job="repo-triage"} == 0 or repo_triage_metrics_stale == 1
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "Repo-triage metrics are unavailable or stale"}
   - name: stream-agent
     rules:
       - alert: AgentScimServiceFailures

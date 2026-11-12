@@ -10,6 +10,12 @@ def number(name,default,low,high):
     if not raw.isascii() or not raw.isdigit() or not low<=int(raw)<=high:raise ValueError('Invalid '+name)
     return int(raw)
 
+def read_state(db):
+    """Read durable gate flags without initializing or advancing hysteresis."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_backpressure'").fetchone():return {}
+    row=db.execute('SELECT document FROM review_backpressure WHERE id=1').fetchone()
+    return json.loads(row[0]) if row else {}
+
 class Control:
     def __init__(self,store,clock=time.time):
         self.store=store;self.db=store.db;self.clock=clock
@@ -26,7 +32,7 @@ class Control:
         from _sdk import PressureGate,PressurePolicy
         policy=PressurePolicy(self.queue_high,self.queue_low,self.high,self.low,self.retry_limit,number('REPO_TRIAGE_CAPACITY_COOLDOWN_SECONDS',30,1,300))
         self.pressure=PressureGate(self.state,self.save,policy,clock)
-    def state(self):return json.loads(self.db.execute('SELECT document FROM review_backpressure WHERE id=1').fetchone()[0])
+    def state(self):return read_state(self.db)
     def save(self,state):
         state['updated_at']=self.clock()
         with self.db:self.db.execute('UPDATE review_backpressure SET document=? WHERE id=1',(json.dumps(state,sort_keys=True),))

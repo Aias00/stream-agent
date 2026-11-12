@@ -9,6 +9,21 @@ import integration
 
 TERMINAL=('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED','MERGED','RECOVERY_BLOCKED')
 AMBIGUOUS={'REMOTE_TRANSPORT_FAILED','REMOTE_INVALID_JSON','REMOTE_RESPONSE_LIMIT','PROCESSING_FAILED','REQUEST_REJECTED'}
+LIVE_EVENT_PREDICATE="state IN ('DISPATCHING','RUNNING','RECOVERING') AND input_id IS NOT NULL"
+LIVE_NODE_PREDICATE="n.state='RUNNING' AND n.task_id IS NOT NULL"
+
+
+def null_reservations(db,now):
+    """Durable unresolved intents, including ambiguous POSTs; never reconcile here."""
+    count,oldest=db.execute('SELECT COUNT(*),MIN(reserved_at) FROM review_dispatch_intents WHERE task_id IS NULL').fetchone()
+    return count,max(0,int(now-oldest)) if oldest is not None else 0
+
+
+def local_inflight(db,has_nodes):
+    """Count distinct accepted reservation tasks still live in the local projection."""
+    live='SELECT task_id FROM events WHERE '+LIVE_EVENT_PREDICATE+' AND task_id IS NOT NULL'
+    if has_nodes:live+=' UNION SELECT n.task_id FROM review_nodes n JOIN events e ON n.event_id=e.id WHERE '+LIVE_NODE_PREDICATE
+    return db.execute('SELECT COUNT(DISTINCT d.task_id) FROM review_dispatch_intents d JOIN ('+live+') live ON live.task_id=d.task_id').fetchone()[0]
 
 
 def release(store,event_id,key=None):
@@ -58,11 +73,11 @@ class Admission:
         logging.getLogger(__name__).info('Reconciled %d terminal/quarantined NULL dispatch reservations',removed)
         db=self.store.db
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='review_nodes' AND type='table'").fetchone():
-            for n in db.execute("SELECT e.event_key,n.* FROM review_nodes n JOIN events e ON n.event_id=e.id WHERE n.state='RUNNING' AND n.task_id IS NOT NULL"):
+            for n in db.execute('SELECT e.event_key,n.* FROM review_nodes n JOIN events e ON n.event_id=e.id WHERE '+LIVE_NODE_PREDICATE):
                 key=n['event_key']+'.review.'+n['node']+'.task.'+str(n['retry'])
                 if n['retry']>0:self.retry_keys.add(key)
                 self.remember(key,n['task_id'])
-        for e in db.execute("SELECT * FROM events WHERE state IN ('DISPATCHING','RUNNING','RECOVERING') AND input_id IS NOT NULL"):
+        for e in db.execute('SELECT * FROM events WHERE '+LIVE_EVENT_PREDICATE):
             key=self.final_key(e,e['input_id'])
             if e['task_id']:
                 if backpressure.is_retry(self.store,e['id']):self.retry_keys.add(key)
@@ -88,8 +103,8 @@ class Admission:
         null=sum(v is None for v in self.reservations.values())
         retries=sum(k in self.retry_keys and (v is None or v in self.live) for k,v in self.reservations.items())
         self.control.allow(len(self.live)+null,retries)
-        oldest=self.store.db.execute('SELECT MIN(reserved_at) FROM review_dispatch_intents WHERE task_id IS NULL').fetchone()[0]
-        return {'reservations_null':null,'dispatch_paused':self.control.state().get('dispatch_paused',False),'reservations_null_oldest_age_seconds':max(0,int(time.time()-oldest)) if oldest is not None else 0,'reservations_reconciled':self.reconciled_null}
+        _,oldest_age=null_reservations(self.store.db,time.time())
+        return {'reservations_null':null,'dispatch_paused':self.control.state().get('dispatch_paused',False),'reservations_null_oldest_age_seconds':oldest_age,'reservations_reconciled':self.reconciled_null}
 
     @staticmethod
     def final_key(row,input_id):return row['event_key']+'.final.'+input_id

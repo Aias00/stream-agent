@@ -27,6 +27,51 @@ services:
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
+  web:
+    build:
+      context: ../../..
+      dockerfile: examples/repo-triage/deploy/Dockerfile
+    image: stream-agent-repo-executor:local
+    user: "${REPO_TRIAGE_UID:-10001}:${REPO_TRIAGE_GID:-10001}"
+    restart: unless-stopped
+    networks: [business]
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    entrypoint: [python3, /app/web.py]
+    command:
+      - --host
+      - 0.0.0.0
+      - --port
+      - "18082"
+      - --db
+      - /data/inbox.sqlite
+      - --env-file
+      - /run/secrets/adapter-env.json
+      - --auth-file
+      - /data/web-login.json
+      - --origin
+      - ${REPO_TRIAGE_WEB_ORIGIN:?Set REPO_TRIAGE_WEB_ORIGIN to the trusted review page origin}
+      - --publish-reviews
+      - --metrics-host
+      - 0.0.0.0
+      - --metrics-port
+      - "18083"
+    ports:
+      - "127.0.0.1:18082:18082"
+      - "127.0.0.1:18083:18083"
+    volumes:
+      - ${REPO_TRIAGE_DATA_DIR:?Set REPO_TRIAGE_DATA_DIR to the persistent business data directory}:/data
+    secrets:
+      - source: adapter_environment
+        target: adapter-env.json
+        mode: 0444
+    mem_limit: 256m
+    cpus: 1
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
 secrets:
   adapter_environment:
     file: ${REPO_TRIAGE_ENV_FILE:?Set REPO_TRIAGE_ENV_FILE to the private adapter-env.json path}

@@ -347,6 +347,13 @@ class Store:
               CREATE TABLE IF NOT EXISTS operations(op_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
                 path TEXT NOT NULL, body TEXT NOT NULL, receipt TEXT);
             ''')
+            # Old databases did not record intake time. Start their age at this
+            # migration rather than substituting GitHub's modification time.
+            with self.db:
+                if 'enqueued_at' not in {r[1] for r in self.db.execute('PRAGMA table_info(events)')}:
+                    self.db.execute('BEGIN')
+                    self.db.execute('ALTER TABLE events ADD COLUMN enqueued_at REAL')
+                    self.db.execute('UPDATE events SET enqueued_at=?',(time.time(),))
         except Exception:
             os.close(self.lock)
             raise
@@ -418,8 +425,8 @@ class Store:
             if self.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] >= self.max_events:
                 raise AdapterError("LOCAL_EVENT_STORAGE_LIMITED")
             self.db.execute("INSERT OR IGNORE INTO items VALUES(?,?,?,?,NULL)", (repo, number, kind, str(uuid.uuid4())))
-            self.db.execute("INSERT INTO events(event_key,repo,number,digest,payload,input_id,source) VALUES(?,?,?,?,?,?,?)",
-                            (event_key or str(uuid.uuid4()), repo, number, digest(snapshot), encoded(snapshot), input_id, source))
+            self.db.execute("INSERT INTO events(event_key,repo,number,digest,payload,input_id,source,enqueued_at) VALUES(?,?,?,?,?,?,?,?)",
+                            (event_key or str(uuid.uuid4()), repo, number, digest(snapshot), encoded(snapshot), input_id, source, time.time()))
         return True
 
     def coalesce_pending(self):

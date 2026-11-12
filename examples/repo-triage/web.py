@@ -21,6 +21,7 @@ import triage
 import integration
 import reviews
 import watch
+import gate_metrics
 
 PREFIX = '/reviews'
 COOKIE = 'repo_triage_session'
@@ -283,6 +284,8 @@ def handler(application):
 
         def route(self):
             path = urllib.parse.urlsplit(self.path).path
+            if path in ('/metrics', PREFIX+'/metrics'):
+                raise Problem(404, 'NOT_FOUND')
             if self.command == 'GET' and path in (PREFIX, PREFIX+'/'):
                 return self.reply(200, (app.assets/'index.html').read_bytes(), 'text/html; charset=utf-8')
             if self.command == 'GET' and path in (PREFIX+'/assets/app.js', PREFIX+'/assets/analytics.js', PREFIX+'/assets/answer.js', PREFIX+'/assets/style.css'):
@@ -400,9 +403,9 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 32
 
-    def __init__(self, address, application):
+    def __init__(self, address, application, handler_factory=handler):
         self.slots = threading.BoundedSemaphore(32)
-        super().__init__(address, handler(application))
+        super().__init__(address, handler_factory(application))
 
     def handle_error(self, request, client_address):
         pass  # Never emit arbitrary upstream/credential-bearing exception text.
@@ -424,6 +427,25 @@ class Server(ThreadingHTTPServer):
             self.slots.release()
 
 
+class MetricsServer(Server):
+    def __init__(self,address,snapshot):
+        super().__init__(address,snapshot,handler_factory=gate_metrics.handler)
+
+
+@contextlib.contextmanager
+def metrics_listener(database,host=None,port=18083):
+    if host is None:
+        yield
+        return
+    with MetricsServer((host,port),gate_metrics.Snapshot(database)) as server:
+        thread=threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        try:yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', default='data/repo-triage/inbox.sqlite')
@@ -432,11 +454,13 @@ def main():
     parser.add_argument('--origin', required=True)
     parser.add_argument('--port', type=int, default=18082)
     parser.add_argument('--host', choices=('127.0.0.1','0.0.0.0'), default='127.0.0.1')
+    parser.add_argument('--metrics-host', choices=('127.0.0.1','0.0.0.0'), help='Enable a separate metrics-only listener on this address (disabled by default)')
+    parser.add_argument('--metrics-port', type=int, default=18083)
     parser.add_argument('--publish-reviews', action='store_true', help='Display automatic submission mode; must match the scheduler publication setting')
     args = parser.parse_args()
     triage.load_environment(args.env_file)
     app = Application(args.db, args.auth_file, triage.api_from_env(), args.origin, auto_publish=args.publish_reviews)
-    with Server((args.host, args.port), app) as server:
+    with Server((args.host, args.port), app) as server, metrics_listener(args.db,args.metrics_host,args.metrics_port):
         print('Repository review console listening', flush=True)
         server.serve_forever()
 

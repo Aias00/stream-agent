@@ -33,12 +33,23 @@ python3 examples/repo-triage/web.py \
   --db data/repo-triage/inbox.sqlite \
   --env-file data/repo-triage/adapter-env.json \
   --auth-file data/repo-triage/web-login.json \
-  --origin https://agent.aias.eu.org --port 18082 --publish-reviews
+  --origin https://agent.aias.eu.org --port 18082 --publish-reviews \
+  --metrics-host 127.0.0.1 --metrics-port 18083
 ```
 
 本机 LaunchAgent 为 `org.streamagent.repo-triage-web`；Linux 模板为 [repo-triage-web.service](deploy/repo-triage-web.service)。私有凭证、Cookie、任意异常正文和模型正文不写请求日志。保留 `web-login.sessions.sqlite` 才能跨进程重启保留登录会话；更换访问密钥并重启业务服务后，凭证指纹变化会自动撤销旧业务会话。
 
 列表和详情通过 SQLite 只读快照读取，不占用调度器的 fcntl 排他锁；用量缓存写入和 Review 发布复用既有非阻塞锁。业务服务最多32个处理线程，其中最多8个上游 SSE 订阅，每轮流有时间预算；资源限制不等同于生产容量验收。它只读取该适配器收集范围，不代表完整仓库历史。
+
+可选业务指标监听器默认关闭；显式设置 `--metrics-host` 后，在独立端口（`--metrics-port` 默认 18083）仅提供 `GET /metrics` 的 Prometheus 文本。18082 审阅端口不提供指标。指标端口不使用登录 Cookie，只应通过回环或私有网络抓取；容器模板用 `--metrics-host 0.0.0.0 --metrics-port 18083`，宿主只映射 `127.0.0.1:18083:18083`。
+
+每次抓取只读同一个 `inbox.sqlite`，不调用中台、不推进门控；SQLite 锁等待上限 100ms，查询有 250ms 执行预算。读取失败时保留上次完整快照与成功时间，并设置 `repo_triage_metrics_stale=1`；首次成功前各值与时间为 0、stale 为 1。指标全部为 gauge，仅 `repo_triage_events` 使用固定 `state` 标签：PENDING、DISPATCHING、RUNNING、RECOVERING、RECOVERY_BLOCKED、WAITING、FAILED、DONE，以及汇总其他状态的 `other`，没有仓库或编号标签。
+
+指标包括 `repo_triage_dispatch_paused`、`repo_triage_reservations_null`、`repo_triage_reservations_null_oldest_seconds`、`repo_triage_inflight`、`repo_triage_events{state}`、`repo_triage_report_dependency_blocked`、`repo_triage_quarantined`、`repo_triage_oldest_pending_seconds`、`repo_triage_intake_paused`、`repo_triage_metrics_scrape_timestamp_seconds` 和 `repo_triage_metrics_stale`。inflight 仅统计非空 reservation 对应、在本地活动事件或 RUNNING 审阅节点中仍存活的去重 Task；包含 RECOVERY_BLOCKED 事件的运行中兄弟节点。它是本地投影，不远程轮询 Task。quarantined 统计 `event_processing.retry_at IS NULL`，dependency blocked 统计其 `REPORT_DEPENDENCY_BLOCKED` 代码。pending 年龄仅针对 PENDING 状态。
+
+执行器正常打开 Store 时迁移 `enqueued_at`，新事件记录入队时间；历史事件缺少原始时间，年龄从首次迁移时刻开始，可能低估已有积压。仅启动新版 web 而执行器未迁移旧表时，指标报告 stale；抓取不会写入或迁移数据库。门控和 reservation 表尚未初始化时按未暂停 / 零 reservation 处理。
+
+原生宿主 Prometheus 示例见 [prometheus-host.yml](../../deploy/observability/prometheus-host.yml)，作业 `repo-triage` 抓取 `127.0.0.1:18083`；容器 Prometheus 的回环地址属于其自身，应先安排可达的私有网络。规则见 [alerts.yml](../../deploy/observability/alerts.yml)：门控暂停且无活动任务持续 15 分钟触发 critical；空 reservation 年龄超过 30 分钟持续 10 分钟、报告依赖阻塞持续 10 分钟、未暂停时 PENDING 年龄超过 2 小时持续 30 分钟、指标不可达或 stale 持续 10 分钟分别触发 warning。
 
 测试：`python3 -m unittest discover -s examples/repo-triage -p 'test_*.py'` 与 `node --test examples/repo-triage/test_web_browser.mjs`（浏览器测试需要根工程 Node 开发依赖）。测试使用本地模拟中台，不发布真实 GitHub 内容。
 

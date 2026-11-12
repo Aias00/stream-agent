@@ -14,6 +14,7 @@
     export REPO_TRIAGE_ARGS_FILE=/etc/repo-triage/scheduler-args.json
     export REPO_TRIAGE_UID=10001
     export REPO_TRIAGE_GID=10001
+    export REPO_TRIAGE_WEB_ORIGIN=https://reviews.example.com
     docker compose build
     docker compose run --rm --no-deps executor --check
     docker compose up -d
@@ -38,7 +39,20 @@ GitHub 令牌显式放在私有环境配置中，不依赖 gh auth 的宿主凭�
 
 ## 审阅页面容器
 
-同一镜像也包含 web.py 和静态资源。页面与执行器必须使用同一个 Linux 文件系统中的数据卷。可覆盖入口为 python3 /app/web.py，指定 --host 0.0.0.0、队列路径、私有环境文件、登录配置和可信页面 Origin；对外仅发布所需端口并保留登录校验。不要让原生宿主进程与虚拟机中的容器跨文件系统共同写同一个 SQLite 文件。
+Compose 的 `web` 服务使用同一镜像中的 web.py 和静态资源，读取执行器相同 `/data/inbox.sqlite`。先按[业务页面说明](../README.md#审阅业务页面)在数据目录准备私有 `web-login.json`，并设置 `REPO_TRIAGE_WEB_ORIGIN`。页面与执行器必须使用同一个 Linux 文件系统中的数据卷。审阅页面只映射 `127.0.0.1:18082:18082`，通过可信 HTTPS 反向代理发布；页面保留登录校验。模板启用 `--publish-reviews`，执行器的发布设置应保持一致。不要让原生宿主进程与虚拟机中的容器跨文件系统共同写同一个 SQLite 文件。
+
+`web` 另带 `--metrics-host 0.0.0.0 --metrics-port 18083`，只映射 `127.0.0.1:18083:18083`。该独立 socket 仅提供无 Cookie、无请求正文的 `GET /metrics`，其他方法和路径返回 404；18082 不提供指标。省略 `--metrics-host` 即关闭指标监听。抓取逐次只读 SQLite，锁定或读取失败会返回最后成功快照以及 `repo_triage_metrics_stale=1`，成功时间不会前移。
+
+原生宿主 Prometheus 的 [prometheus-host.yml](../../../deploy/observability/prometheus-host.yml) 已包含：
+
+```yaml
+- job_name: repo-triage
+  metrics_path: /metrics
+  static_configs:
+    - targets: [127.0.0.1:18083]
+```
+
+该目标用于宿主上的 Prometheus；容器中的 `127.0.0.1` 属于容器自身，需要另行配置可达的私有网络。相邻中台可观测性模板中的 [alerts.yml](../../../deploy/observability/alerts.yml) 包含门控卡死、空 reservation 泄漏、报告依赖阻塞、积压停滞和抓取不可用五条业务规则。指标含义与历史入队年龄的迁移限制见[业务 README](../README.md#审阅业务页面)。这些文件仅为部署模板，修改不会应用到运行环境。
 
 ## 运维边界
 
