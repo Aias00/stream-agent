@@ -15,7 +15,7 @@
 - 单 Maven 工程、单 JAR，以 `all/gateway/runtime/worker` 运行，角色可独立部署。包边界已有静态检查，尚不是独立 SDK 或动态插件发行体系。
 - Gateway 同时提供原生会话控制和应用 `/api/v1`。应用接入已有客户端/Key 管理、scope、精确能力版本授权、幂等任务提交、查询、取消、SSE / WebSocket 订阅、Schema 校验结果和 `business_reference`。应用任务在 `/api/v{1,2,3}/tasks/{id}/events/ws` 提供 Header API Key 鉴权的只读订阅，原生 `/ws` 使用独立 Session 协议。`ApiTasks` 是既有持久执行引擎的应用入口，不是另一套执行引擎。
 - 部署角色 `runtime` 负责原生连接会话的顺序、绑定 epoch、续租、ACK 和重放；Worker 领取 SQL 中的持久 Run。SQL 数据库保存权威状态与事务边界，支持本地 H2 和 MySQL；Redis 保存可重建输出投影和通知，不承担执行授权或业务事实。
-- 已有多 Agent 配置、模型绑定目录与执行配置目录。应用能力发布会冻结 Agent、可选 `processors` plan、输入/结果 Schema、模型绑定和执行配置；部署方维护路由端点及凭据。AgentRuntime 包装 native 模型/工具循环，使用 `ExecutionContext` 接收执行身份、取消、期限与复核回调；其他引擎、checkpoint 与交互恢复未实现。
+- 已有多 Agent 配置、模型绑定目录与执行配置目录。应用能力发布会冻结 Agent、可选 `processors` plan、输入/结果 Schema、模型绑定和执行配置；部署方维护路由端点及凭据。AgentRuntime 包装 native 模型/工具循环，使用 `ExecutionContext` 接收执行身份、取消、期限与复核回调；其他引擎、checkpoint 与交互恢复未实现。外部执行引擎协议与 pi 接入的设计草案见[执行引擎与 pi 接入方案](execution-engines-pi.md)。
 - 独立默认关闭的[有界工作流](workflows.md)可组合已发布 v1/v2 能力：固定图、依赖与结果绑定、父预算/期限、持久子任务派发和取消传播。原始固定图接口不允许模型改图；v3 的 MULTI_AGENT 另行开放固定成员白名单内的有界动态委派。两者可引用受控 Sandbox，仍不提供人工等待、普通外部业务写入或定时执行。
 - 原生执行具备上下文、模型与工具循环、文字和可选 TTS，已有 `Models`、`Retriever`、`ToolRegistry`、MCP、工具账本与预算。应用 v1 仍只开放零历史、无工具结构化生成。v2 冻结 serviceScoped 只读工具契约，另允许显式授权的 `sandbox_execute`：固定 digest 镜像、无外部网络/主机写入权限、受预算及清理约束。应用 RAG、Memory、通用 Skill、任意 MCP 与普通外部写工具仍未开放；processor 不能扩大这些权限。
 
