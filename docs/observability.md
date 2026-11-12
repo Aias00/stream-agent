@@ -388,6 +388,10 @@ while errors and real Agent spans survive.
 
 ## 周期任务健康与邮件告警
 
+repo-triage 的独立指标监听器通过 `web.py --metrics-host 0.0.0.0 --metrics-port 18083` 启用；容器端口仅发布为 `127.0.0.1:18083:18083`，Prometheus 以 `repo-triage` job 每 15 秒抓取 `/metrics`。18082 的 review UI 与公共代理路径不提供指标。
+
+`repo_triage_events{state="RECOVERY_BLOCKED"}` 与 `repo_triage_events{state="SUPERSEDED"}` 可核对历史恢复阻塞被有效后继结果替代的数量；状态标签采用固定集合，不包含仓库、任务或用户信息。dispatch gate、NULL reservation、report dependency、可处理 PENDING 年龄和快照新鲜度由 `RepoTriage*` 告警覆盖，阈值与等待时间见 `deploy/observability/alerts.yml`。
+
 每 5 秒（`agent.metrics.refresh-ms`）只读采集一次调度快照，查询超时 3 秒。按应用索引扫描调度表，以主键关联 active_run，并按 `(client_id,status)` 索引统计 UNKNOWN 记录。仅有调度的应用导出以下 Prometheus gauge：
 
 | 指标 | 定义 |

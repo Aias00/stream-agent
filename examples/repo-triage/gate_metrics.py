@@ -10,7 +10,7 @@ import backpressure
 import dispatch_admission
 
 
-STATES=('PENDING','DISPATCHING','RUNNING','RECOVERING','RECOVERY_BLOCKED','WAITING','FAILED','DONE')
+STATES=('PENDING','DISPATCHING','RUNNING','RECOVERING','RECOVERY_BLOCKED','WAITING','FAILED','DONE','SUPERSEDED')
 GAUGES={
     'dispatch_paused':'Whether the durable dispatch gate is paused.',
     'reservations_null':'Dispatch reservations without a known task.',

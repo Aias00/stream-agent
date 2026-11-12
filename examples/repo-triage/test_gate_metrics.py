@@ -39,7 +39,7 @@ class MetricsTest(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory()
         self.database=Path(self.temp.name)/'inbox.sqlite'
         self.store=triage.Store(self.database)
-        for number,state in enumerate((*gate_metrics.STATES,'PENDING','SUPERSEDED','MERGED','UNRECOGNIZED'),1):
+        for number,state in enumerate((*(state for state in gate_metrics.STATES if state!='SUPERSEDED'),'PENDING','SUPERSEDED','MERGED','UNRECOGNIZED'),1):
             with patch('triage.time.time',return_value=NOW-3000-number):
                 self.store.enqueue({'repository':'private/project','kind':'PR','number':number,'state':'open','title':'fixture'})
             self.store.update(number,state=state)
@@ -76,7 +76,7 @@ class MetricsTest(unittest.TestCase):
             'repo_triage_metrics_scrape_timestamp_seconds':NOW,'repo_triage_metrics_stale':0,
         }
         expected.update({'repo_triage_events{state="'+state+'"}':2 if state=='PENDING' else 1 for state in gate_metrics.STATES})
-        expected['repo_triage_events{state="other"}']=3
+        expected['repo_triage_events{state="other"}']=2
         before=self.database.read_bytes()
         body=self.snapshot.render()
         self.assertEqual(expected,samples(body))
