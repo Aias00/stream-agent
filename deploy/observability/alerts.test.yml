@@ -19,7 +19,7 @@ tests:
         alertname: AgentTaskFailures
         exp_alerts:
           - exp_labels: {severity: warning, notify: record}
-            exp_annotations: {summary: "Agent execution errors exceed 3 per minute"}
+            exp_annotations: {summary: "Agent execution errors exceed 3 per minute", summary_zh: '执行错误率升高，系统按恢复门禁处理可重试任务并保留失败证据。'}
   - name: incomplete provider usage is a record signal
     interval: 1m
     input_series:
@@ -30,7 +30,7 @@ tests:
         alertname: AgentModelUsageMissing
         exp_alerts:
           - exp_labels: {severity: warning, notify: record, job: stream-agent, instance: worker-a}
-            exp_annotations: {summary: "Provider calls are missing actual token usage; known consumption is incomplete"}
+            exp_annotations: {summary: "Provider calls are missing actual token usage; known consumption is incomplete", summary_zh: '模型返回的用量信息缺失，系统保留已知用量并记录缺口。'}
   - name: collector scrape loss is recorded independently of platform availability
     interval: 1m
     input_series:
@@ -43,7 +43,7 @@ tests:
         alertname: OtelCollectorScrapeUnavailable
         exp_alerts:
           - exp_labels: {severity: warning, notify: record, job: otel-collector, instance: collector-a}
-            exp_annotations: {summary: "Collector metrics scrape unavailable"}
+            exp_annotations: {summary: "Collector metrics scrape unavailable", summary_zh: '观测采集器指标不可用，系统在后续抓取时重试。'}
   - name: rejected trace spans remain critical but do not send mail
     interval: 1m
     input_series:
@@ -54,7 +54,7 @@ tests:
         alertname: OtelCollectorQueueRejected
         exp_alerts:
           - exp_labels: {severity: critical, notify: record, job: otel-collector, instance: collector-a, exporter: otlphttp/langfuse}
-            exp_annotations: {summary: "Collector could not enqueue spans; trace loss is possible"}
+            exp_annotations: {summary: "Collector could not enqueue spans; trace loss is possible", summary_zh: '观测队列拒绝新增追踪数据，系统记录可能的数据缺失。'}
   - name: repo triage quarantine growth holds five minutes and expires after the hour window
     interval: 1m
     input_series:
@@ -70,7 +70,7 @@ tests:
         alertname: RepoTriageQuarantineGrowing
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: repo-triage, instance: growing}
-            exp_annotations: {summary: "Repo-triage active quarantines are growing"}
+            exp_annotations: {summary: "Repo-triage active quarantines are growing", summary_zh: '活跃隔离数量增加，系统记录趋势并由持续隔离告警提醒人工。'}
       - eval_time: 61m
         alertname: RepoTriageQuarantineGrowing
         exp_alerts: []
@@ -97,7 +97,7 @@ tests:
         alertname: RepoTriageQuarantineStale
         exp_alerts:
           - exp_labels: {notify: human, severity: warning, job: repo-triage, instance: stale}
-            exp_annotations: {summary: "Repo-triage has active quarantined work older than one hour"}
+            exp_annotations: {summary: "Repo-triage has active quarantined work older than one hour", summary_zh: '活跃隔离已超过一小时，需要人工排查处置。'}
       - eval_time: 12m
         alertname: RepoTriageQuarantineStale
         exp_alerts: []
@@ -153,7 +153,7 @@ tests:
         alertname: RepoTriageDispatchGateStuck
         exp_alerts:
           - exp_labels: {notify: human, severity: critical, job: repo-triage, instance: idle}
-            exp_annotations: {summary: "Repo-triage dispatch gate is paused with no live tasks"}
+            exp_annotations: {summary: "Repo-triage dispatch gate is paused with no live tasks", summary_zh: '派发门持续暂停且没有在途任务，需要人工恢复。'}
       - eval_time: 16m
         alertname: RepoTriageDispatchGateStuck
         exp_alerts: []
@@ -172,7 +172,7 @@ tests:
         alertname: RepoTriageReservationLeak
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: repo-triage, instance: leaked}
-            exp_annotations: {summary: "Repo-triage has an unresolved reservation older than 30 minutes"}
+            exp_annotations: {summary: "Repo-triage has an unresolved reservation older than 30 minutes", summary_zh: '预留超过三十分钟未解除，系统会核对回执并清理可确认的无效预留。'}
       - eval_time: 11m
         alertname: RepoTriageReservationLeak
         exp_alerts: []
@@ -191,7 +191,7 @@ tests:
         alertname: RepoTriageReportDependencyBlocked
         exp_alerts:
           - exp_labels: {notify: human, severity: warning, job: repo-triage, instance: blocked}
-            exp_annotations: {summary: "Repo-triage report dependencies require operator attention"}
+            exp_annotations: {summary: "Repo-triage report dependencies require operator attention", summary_zh: '报告依赖持续受阻，需要人工检查依赖。'}
       - eval_time: 11m
         alertname: RepoTriageReportDependencyBlocked
         exp_alerts: []
@@ -215,7 +215,7 @@ tests:
         alertname: RepoTriageBacklogStalled
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: repo-triage, instance: backlog}
-            exp_annotations: {summary: "Repo-triage pending backlog is stalled while dispatch is allowed"}
+            exp_annotations: {summary: "Repo-triage pending backlog is stalled while dispatch is allowed", summary_zh: '可派发任务等待过久，系统继续按排队与退避策略处理。'}
       - eval_time: 37m
         alertname: RepoTriageBacklogStalled
         exp_alerts: []
@@ -267,11 +267,11 @@ tests:
         alertname: RepoTriageMetricsDown
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: repo-triage, instance: down}
-            exp_annotations: {summary: "Repo-triage metrics are unavailable or stale"}
+            exp_annotations: {summary: "Repo-triage metrics are unavailable or stale", summary_zh: '审阅指标不可用或过期，系统在后续抓取时重试。'}
           - exp_labels: {notify: record, severity: warning, job: repo-triage, instance: stale}
-            exp_annotations: {summary: "Repo-triage metrics are unavailable or stale"}
+            exp_annotations: {summary: "Repo-triage metrics are unavailable or stale", summary_zh: '审阅指标不可用或过期，系统在后续抓取时重试。'}
           - exp_labels: {notify: record, severity: warning, job: repo-triage, instance: both}
-            exp_annotations: {summary: "Repo-triage metrics are unavailable or stale"}
+            exp_annotations: {summary: "Repo-triage metrics are unavailable or stale", summary_zh: '审阅指标不可用或过期，系统在后续抓取时重试。'}
       - eval_time: 11m
         alertname: RepoTriageMetricsDown
         exp_alerts: []
@@ -319,7 +319,7 @@ tests:
         alertname: AgentLoginCleanupFailures
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a, table: tokens}
-            exp_annotations: {summary: "Login cleanup is failing for this worker and table"}
+            exp_annotations: {summary: "Login cleanup is failing for this worker and table", summary_zh: '登录记录清理失败，系统会在后续维护中重试。'}
   - name: login cleanup staleness ignores disabled workers and clears on recovery
     interval: 1m
     input_series:
@@ -342,7 +342,7 @@ tests:
         alertname: AgentLoginCleanupStale
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a, table: tokens}
-            exp_annotations: {summary: "Login cleanup has not succeeded recently for this worker and table"}
+            exp_annotations: {summary: "Login cleanup has not succeeded recently for this worker and table", summary_zh: '登录记录近期未成功清理，系统继续定期维护。'}
       - eval_time: 8m
         alertname: AgentLoginCleanupStale
         exp_alerts: []
@@ -361,7 +361,7 @@ tests:
         alertname: AgentDatabaseUnavailableResponses
         exp_alerts:
           - exp_labels: {notify: human, severity: warning}
-            exp_annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable"}
+            exp_annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable", summary_zh: '数据库连接不可用导致请求被拒绝，需要人工检查数据库。'}
       - eval_time: 11m
         alertname: AgentDatabaseUnavailableResponses
         exp_alerts: []
@@ -384,7 +384,7 @@ tests:
         alertname: AgentDatabaseUnavailableResponses
         exp_alerts:
           - exp_labels: {notify: human, severity: warning}
-            exp_annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable"}
+            exp_annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable", summary_zh: '数据库连接不可用导致请求被拒绝，需要人工检查数据库。'}
   - name: a single increment can fire within the rolling window then clears
     interval: 1m
     input_series:
@@ -395,7 +395,7 @@ tests:
         alertname: AgentDatabaseUnavailableResponses
         exp_alerts:
           - exp_labels: {notify: human, severity: warning}
-            exp_annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable"}
+            exp_annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable", summary_zh: '数据库连接不可用导致请求被拒绝，需要人工检查数据库。'}
       - eval_time: 8m
         alertname: AgentDatabaseUnavailableResponses
         exp_alerts: []
@@ -413,9 +413,9 @@ tests:
         alertname: AgentScrapeUnavailable
         exp_alerts:
           - exp_labels: {notify: human, severity: warning, job: stream-agent-pods, instance: runtime-a, namespace: stream-agent, pod: runtime-a}
-            exp_annotations: {summary: "Agent metrics scrape unavailable"}
+            exp_annotations: {summary: "Agent metrics scrape unavailable", summary_zh: '平台指标抓取不可用，需要人工检查服务与网络。'}
           - exp_labels: {notify: human, severity: warning, job: stream-agent, instance: gateway-a}
-            exp_annotations: {summary: "Agent metrics scrape unavailable"}
+            exp_annotations: {summary: "Agent metrics scrape unavailable", summary_zh: '平台指标抓取不可用，需要人工检查服务与网络。'}
   - name: a healthy replica must not mask another replica's stale aggregate
     interval: 1m
     input_series:
@@ -428,7 +428,7 @@ tests:
         alertname: AgentAggregateStale
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, instance: stalled}
-            exp_annotations: {summary: "Durable task metric snapshot is stale"}
+            exp_annotations: {summary: "Durable task metric snapshot is stale", summary_zh: '任务指标快照过期，系统会重新采集。'}
   - name: replicas reporting the same shared backlog are not summed
     interval: 1m
     input_series:
@@ -457,7 +457,7 @@ tests:
         alertname: AgentOutputOutboxBacklog
         exp_alerts:
           - exp_labels: {notify: human, severity: warning}
-            exp_annotations: {summary: "Unpublished durable outbox exceeds 10000 events"}
+            exp_annotations: {summary: "Unpublished durable outbox exceeds 10000 events", summary_zh: '待发布事件积压超过阈值，需要人工检查发布链路。'}
   - name: release errors and deferred work alert separately by instance and recover
     interval: 1m
     input_series:
@@ -473,9 +473,9 @@ tests:
         alertname: AgentConnectionReleaseFallback
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent-pods, instance: runtime-a}
-            exp_annotations: {summary: "Connection lease releases are falling back to expiry"}
+            exp_annotations: {summary: "Connection lease releases are falling back to expiry", summary_zh: '连接租约释放降级，系统等待租约到期回收。'}
           - exp_labels: {notify: record, severity: warning, job: stream-agent-pods, instance: runtime-b}
-            exp_annotations: {summary: "Connection lease releases are falling back to expiry"}
+            exp_annotations: {summary: "Connection lease releases are falling back to expiry", summary_zh: '连接租约释放降级，系统等待租约到期回收。'}
       - eval_time: 11m
         alertname: AgentConnectionReleaseFallback
         exp_alerts: []
@@ -505,7 +505,7 @@ tests:
         alertname: AgentConnectionReleaseBacklog
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent-pods, instance: runtime-a}
-            exp_annotations: {summary: "Connection lease release queue has not emptied for two minutes"}
+            exp_annotations: {summary: "Connection lease release queue has not emptied for two minutes", summary_zh: '连接释放队列持续积压，系统继续重试或等待租约到期。'}
       - eval_time: 4m
         alertname: AgentConnectionReleaseBacklog
         exp_alerts: []
@@ -534,7 +534,7 @@ tests:
         alertname: AgentLoginHashCapacityRejected
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-a}
-            exp_annotations: {summary: "Password hashing capacity is rejecting requests on this instance"}
+            exp_annotations: {summary: "Password hashing capacity is rejecting requests on this instance", summary_zh: '密码校验容量已满，系统拒绝超额请求并允许稍后重试。'}
       - eval_time: 11m
         alertname: AgentLoginHashCapacityRejected
         exp_alerts: []
@@ -556,7 +556,7 @@ tests:
         alertname: AgentToolPermitReleaseFailures
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a}
-            exp_annotations: {summary: "Tool permit releases are failing on this worker"}
+            exp_annotations: {summary: "Tool permit releases are failing on this worker", summary_zh: '工具许可释放失败，系统记录异常并按许可回收规则处理。'}
       - eval_time: 11m
         alertname: AgentToolPermitReleaseFailures
         exp_alerts: []
@@ -578,7 +578,7 @@ tests:
         alertname: AgentOidcBackchannelLogoutFailures
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-a}
-            exp_annotations: {summary: "OIDC backchannel logout cannot process requests on this instance"}
+            exp_annotations: {summary: "OIDC backchannel logout cannot process requests on this instance", summary_zh: '单点退出请求暂时失败，系统回滚并允许通知方重试。'}
       - eval_time: 11m
         alertname: AgentOidcBackchannelLogoutFailures
         exp_alerts: []
@@ -599,7 +599,7 @@ tests:
         alertname: AgentOidcBackchannelLogoutFailures
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-c}
-            exp_annotations: {summary: "OIDC backchannel logout cannot process requests on this instance"}
+            exp_annotations: {summary: "OIDC backchannel logout cannot process requests on this instance", summary_zh: '单点退出请求暂时失败，系统回滚并允许通知方重试。'}
 
   - name: SCIM service failures retain instance scope and ignore client rejections
     interval: 1m
@@ -626,7 +626,7 @@ tests:
         alertname: AgentScimServiceFailures
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-a}
-            exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
+            exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance", summary_zh: '账号同步请求暂时失败，系统允许调用方重试并记录信号。'}
       - eval_time: 11m
         alertname: AgentScimServiceFailures
         exp_alerts: []
@@ -648,9 +648,9 @@ tests:
         alertname: AgentScimServiceFailures
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-a}
-            exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
+            exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance", summary_zh: '账号同步请求暂时失败，系统允许调用方重试并记录信号。'}
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-c}
-            exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
+            exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance", summary_zh: '账号同步请求暂时失败，系统允许调用方重试并记录信号。'}
       - eval_time: 11m
         alertname: AgentScimServiceFailures
         exp_alerts: []
@@ -664,7 +664,7 @@ tests:
         alertname: AgentScimServiceFailures
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: gateway-a}
-            exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
+            exp_annotations: {summary: "SCIM requests or shared write admission are failing on this instance", summary_zh: '账号同步请求暂时失败，系统允许调用方重试并记录信号。'}
   - name: sustained identity classification fallback waits five minutes and clears on recovery
     interval: 1m
     input_series:
@@ -682,7 +682,7 @@ tests:
         alertname: AgentIdentityVerificationFallback
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: runtime-a}
-            exp_annotations: {summary: "Runtime identity classification is persistently falling back to HTTP verification"}
+            exp_annotations: {summary: "Runtime identity classification is persistently falling back to HTTP verification", summary_zh: '运行身份检查持续降级，系统改用 HTTP 复核。'}
       - eval_time: 14m
         alertname: AgentIdentityVerificationFallback
         exp_alerts: []
@@ -715,7 +715,7 @@ tests:
         alertname: AgentDatabasePoolWaiting
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a, pool: HikariPool-1}
-            exp_annotations: {summary: "Database connection requests have remained queued for five minutes"}
+            exp_annotations: {summary: "Database connection requests have remained queued for five minutes", summary_zh: '数据库连接持续排队，系统按容量限制等待可用连接。'}
       - eval_time: 7m
         alertname: AgentDatabasePoolWaiting
         exp_alerts: []
@@ -752,7 +752,7 @@ tests:
         alertname: OtelCollectorQueueHigh
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: otel-collector, instance: collector-a, exporter: otlphttp/langfuse, alertname: OtelCollectorQueueHigh}
-            exp_annotations: {summary: "Collector persistent export queue is above 70 percent capacity"}
+            exp_annotations: {summary: "Collector persistent export queue is above 70 percent capacity", summary_zh: '观测导出队列使用率偏高，系统继续按队列策略发送。'}
       - eval_time: 8m
         alertname: OtelCollectorQueueHigh
         exp_alerts: []
@@ -766,7 +766,7 @@ tests:
         alertname: OtelCollectorExportStalled
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: otel-collector, instance: collector-a, exporter: otlphttp/langfuse}
-            exp_annotations: {summary: "Collector has queued spans but no successful exports for five minutes"}
+            exp_annotations: {summary: "Collector has queued spans but no successful exports for five minutes", summary_zh: '观测数据导出停滞，系统保留队列并继续重试。'}
   - name: slow provider alert needs samples and clears on fast responses
     interval: 1m
     input_series:
@@ -783,7 +783,7 @@ tests:
         alertname: AgentModelFirstTextSlow
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a}
-            exp_annotations: {summary: "Provider first-text P95 exceeds 20 seconds; inspect response headers and first-frame timings"}
+            exp_annotations: {summary: "Provider first-text P95 exceeds 20 seconds; inspect response headers and first-frame timings", summary_zh: '模型首段文本响应较慢，系统记录延迟供后续分析。'}
       - eval_time: 16m
         alertname: AgentModelFirstTextSlow
         exp_alerts: []
@@ -810,7 +810,7 @@ tests:
         alertname: AgentWorkWakeupFailures
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a}
-            exp_annotations: {summary: "Persistent work wakeups are failing; inspect database and worker health"}
+            exp_annotations: {summary: "Persistent work wakeups are failing; inspect database and worker health", summary_zh: '持久工作唤醒失败，系统保留预约并继续扫描重试。'}
   - name: repair outcome counters stay distinct from generic span completion
     interval: 1m
     input_series:
@@ -825,7 +825,7 @@ tests:
         alertname: AgentResultRepairFailed
         exp_alerts:
           - exp_labels: {notify: record, severity: warning, job: stream-agent, instance: worker-a}
-            exp_annotations: {summary: "Result-only repairs were rejected or failed; original candidates remain preserved"}
+            exp_annotations: {summary: "Result-only repairs were rejected or failed; original candidates remain preserved", summary_zh: '结果修复失败或被拒绝，系统保留原始候选供后续检查。'}
 
   - name: retained outbox does not alert with relay disabled
     interval: 1m
@@ -853,7 +853,7 @@ tests:
         alertname: AgentOutputOutboxBacklog
         exp_alerts:
           - exp_labels: {notify: human, severity: warning}
-            exp_annotations: {summary: "Unpublished durable outbox exceeds 10000 events"}
+            exp_annotations: {summary: "Unpublished durable outbox exceeds 10000 events", summary_zh: '待发布事件积压超过阈值，需要人工检查发布链路。'}
       - eval_time: 9m
         alertname: AgentOutputOutboxBacklog
         exp_alerts: []
@@ -875,6 +875,7 @@ tests:
         exp_alerts:
           - exp_labels: {notify: human, severity: critical, client_id: alpha}
             exp_annotations:
+              summary_zh: '周期任务运行受阻，需要人工核对回执与执行器状态。'
               summary: 'Application alpha has blocked schedule runs'
               description: 'Inspect UNKNOWN or expired RUNNING leases for client alpha in the admin console Periodic tasks page; verify business receipts and that the executor has stopped before schedule reconcile. See docs/admin-console.md#周期任务.'
       - eval_time: 7m
@@ -898,6 +899,7 @@ tests:
         exp_alerts:
           - exp_labels: {notify: human, severity: warning, client_id: alpha}
             exp_annotations:
+              summary_zh: '周期任务已迟到多个周期，需要人工检查执行器与容量。'
               summary: 'Application alpha schedules are more than three intervals overdue'
               description: 'Inspect enabled schedules without an active run for client alpha; check executor polling and capacity in the admin console. See docs/admin-console.md#周期任务.'
       - eval_time: 12m
@@ -945,6 +947,7 @@ tests:
         exp_alerts:
           - exp_labels: {notify: human, client_id: alpha, severity: critical}
             exp_annotations:
+              summary_zh: '周期任务执行器离线，需要人工检查连接。'
               summary: 'Application alpha schedule executor is offline'
               description: 'No schedule control-plane authentication for more than ten minutes with enabled schedules; inspect executor connectivity. See docs/admin-console.md#周期任务.'
       - eval_time: 7m
@@ -968,6 +971,7 @@ tests:
         exp_alerts:
           - exp_labels: {notify: human, client_id: advance, severity: warning}
             exp_annotations:
+              summary_zh: '周期任务结果长期未对账，需要人工核对外部效果。'
               summary: 'Application advance has unreconciled schedule results'
               description: 'Inspect UNKNOWN runs including ADVANCE history; verify external effects and reconcile or submit a late receipt. See docs/admin-console.md#周期任务.'
       - eval_time: 31m

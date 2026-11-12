@@ -424,7 +424,7 @@ class ApplicationScheduleRecoveryTest {
                     f.db.queryForList(
                             "SELECT run_id,status,created_at,finished_at,lease_hash FROM"
                                     + " agent_application_schedule_run ORDER BY run_id");
-            var upgrade = Flyway.configure().dataSource(f.db.getDataSource()).load();
+            var upgrade = Flyway.configure().dataSource(f.db.getDataSource()).target("99").load();
             assertEquals(1, upgrade.migrate().migrationsExecuted);
             upgrade.validate();
             assertEquals(0, upgrade.migrate().migrationsExecuted);

@@ -13,19 +13,29 @@ templates:
   - /ABSOLUTE/PATH/stream-agent/alertmanager/notifications.tmpl
 
 route:
-  # Only an explicit request for human action sends mail; unlabeled alerts drop.
+  # Record all alerts first, then retain the existing human-only mail policy.
   receiver: drop
   group_by: [alertname, client_id]
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h
   routes:
+    - receiver: platform-record
+      continue: true
     - matchers:
         - notify="human"
       receiver: email-ops
       continue: false
 
 receivers:
+  - name: platform-record
+    webhook_configs:
+      - url: http://127.0.0.1:18080/internal/alerts/alertmanager
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /ABSOLUTE/PATH/stream-agent/alertmanager/platform_webhook_token
   - name: drop
   - name: email-ops
     email_configs:

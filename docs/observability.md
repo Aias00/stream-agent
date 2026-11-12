@@ -414,9 +414,9 @@ repo-triage 的独立指标监听器通过 `web.py --metrics-host 0.0.0.0 --metr
 
 每条告警规则必须显式设置 `notify: human` 或 `notify: record`，与 `severity` 正交。`human` 用于服务不可用、没有自动恢复路径的持久业务阻塞、业务数据风险或明确要求操作员处理的情况；自动重试 / 自愈、质量 / 延迟信号和纯观测链路问题使用 `record`。critical 也可以只记录，warning 也可以发邮件。
 
-Alertmanager 根路由为无通知集成的 `drop`，唯一邮件子路由匹配 `notify="human"` 并投递 `email-ops`，保留 `send_resolved: true`。`record`、缺失标签和其他值均走 `drop`；不再维护按 alertname 排除的名单。规则继续在 Prometheus 求值、保留 pending / firing 状态并展示，`drop` 只表示不通知。新增规则必须同时提交分类理由和带显式 `notify` 的 firing 回归用例，不能依靠 severity 决定通知。
+Alertmanager 根路由为无通知集成的 `drop`，唯一邮件子路由匹配 `notify="human"` 并投递 `email-ops`，保留 `send_resolved: true`。`platform-record` 无条件子路由排在邮件路由之前，设置 `continue: true`，将所有告警（含 `record`、缺失标签）收录到平台；后续路由仍只为 `human` 发邮件，其他告警不发邮件。不再维护按 alertname 排除的名单。规则继续在 Prometheus 求值、保留 pending / firing 状态并展示，`drop` 只表示不通知。新增规则必须同时提交分类理由和带显式 `notify` 的 firing 回归用例，不能依靠 severity 决定通知。
 
-以下为全部 34 条规则的分类，依据现有表达式及源码的恢复边界；本次只增加标签，不改变阈值、for 或 severity。
+以下为全部 34 条规则的分类，依据现有表达式及源码的恢复边界；分类不改变阈值、for 或 severity；每条规则的 `summary_zh` 描述真实处理边界。
 
 | 规则 | notify | 理由 |
 |---|---|---|
@@ -472,9 +472,36 @@ CI 的 `Validate observability configuration` 执行 `promtool check config` 和
 ```sh
 promtool test rules deploy/observability/alerts.test.yml
 amtool check-config deploy/observability/alertmanager/alertmanager.yml
-amtool config routes test --config.file=deploy/observability/alertmanager/alertmanager.yml --verify.receivers=email-ops alertname=AgentScheduleRunBlocked notify=human
-amtool config routes test --config.file=deploy/observability/alertmanager/alertmanager.yml --verify.receivers=drop alertname=AgentResultRepairFailed notify=record
-amtool config routes test --config.file=deploy/observability/alertmanager/alertmanager.yml --verify.receivers=drop alertname=SyntheticUnlabeled
+amtool config routes test --config.file=deploy/observability/alertmanager/alertmanager.yml --verify.receivers=platform-record,email-ops alertname=AgentScheduleRunBlocked notify=human
+amtool config routes test --config.file=deploy/observability/alertmanager/alertmanager.yml --verify.receivers=platform-record alertname=AgentResultRepairFailed notify=record
+amtool config routes test --config.file=deploy/observability/alertmanager/alertmanager.yml --verify.receivers=platform-record alertname=SyntheticUnlabeled
 ```
 
 轮换时安全地替换该密码文件，保留属主与 0600 权限，然后运行 `launchctl kickstart -k gui/$(id -u)/org.streamagent.alertmanager`。检查 Alertmanager 就绪与通知成功计数，并通过短时 synthetic-test 告警验证 SMTP 接受；不要在生产创建真实阻塞任务。launchd plist 是需替换绝对路径的安装模板，生产通知日志也应限制访问。
+
+### 告警与自愈记录
+
+管理台导航中的“告警与自愈记录”展示全部已收录周期，顶部显示当前进行中告警，下方按首次收录时间倒序分页。可筛选需要处理 / 自动处理 / 全部、进行中 / 已恢复、规则名称和开始时间。`notify=record` 显示“自动处理”，其中包含自动重试、降级和仅观测信号；具体自动处理边界见每条规则的中文说明，不保证所有任务都会重放。恢复仅表示监控条件消退。中文说明来自 `summary_zh`，为空时回退到原有 `summary`。
+
+平台默认关闭 webhook（空 `agent.alerts.webhook-token-file`，返回 404）。以下为部署准备步骤示例，路径应替换为受控的配置目录；不要把实际令牌写入 YAML、Git 或命令行参数：
+
+```sh
+install -d -m 700 /ABSOLUTE/PATH/stream-agent/alertmanager
+(umask 077; openssl rand -hex 32 > /ABSOLUTE/PATH/stream-agent/alertmanager/platform_webhook_token)
+chmod 600 /ABSOLUTE/PATH/stream-agent/alertmanager/platform_webhook_token
+```
+
+配置 gateway 的 `agent.alerts.webhook-token-file` 为上述绝对路径（环境变量 `AGENT_ALERTS_WEBHOOK_TOKEN_FILE`），并替换 Alertmanager 模板 `platform-record.webhook_configs[].http_config.authorization.credentials_file` 的路径。两端进程需可读同一令牌；可使用受控组权限传递文件，禁止开放给其他用户。接收地址为 `POST /internal/alerts/alertmanager`，示例 gateway 端口 18080。先准备平台配置，再启用 Alertmanager 记录路由。关闭接收端但保留路由时，Alertmanager 会重试失败的 webhook；邮件投递由独立 receiver 继续处理。
+
+令牌至少 32 字节、文件最多 4096 字节，允许尾部换行。每次请求重读文件，轮换时原子替换两端文件即可；比较双方 SHA-256 后使用常量时间比较。默认只接受实际 TCP 对端为 IPv4 / IPv6 loopback 的请求，不信任转发地址头。远程 Alertmanager 必须显式配置 `agent.alerts.allow-non-loopback=true`，同时以网络访问控制和 TLS 保护链路；不要配置会用转发头改写本端实际对端地址的代理转换器。
+
+接收器严格解析 Alertmanager v4 JSON，拒绝重复键、尾随 JSON、错误类型或时间及非法状态；忽略未知字段。默认最大请求 256 KiB、100 条告警，可通过 `agent.alerts.max-body-bytes`（1024–262144）和 `agent.alerts.max-alerts`（1–100）调低。Alertmanager 的 `max_alerts` 保持默认 0（不截断）；不要配置截断，否则被省略的告警不能入库。若一组超过平台限制，调整 `group_by` 分组，避免超限组持续重试。仅存储标签 `alertname, severity, notify, client_id, job, instance, job_key, state`，标签值最多 512 字符（alertname 256），过滤后 labels_json 最多 8192 字符；摘要 / 中文摘要各最多 1024 字符、描述 4096 字符，注解超长截断。未知标签和注解不会落库。缺失 notify 存为 none，不发邮件。
+
+V100 `agent_alert_event` 采用每周期一行，唯一键 `(fingerprint, starts_at)`（时间精度为毫秒）。重复投递不新增记录；resolved 更新原 firing 行的状态和 ends_at，id 与首次 received_at 保持不变；resolved 先到也能记录，之后迟到的 firing 不会重新打开。未恢复前忽略 firing 的预测 endsAt。新 starts_at 创建新周期；不额外保存投递流水。该路由记录 Alertmanager 实际发出的通知；受 group_wait、静默、抑制影响，未投递的短暂告警无法由 webhook 回补。
+
+worker 使用现有 `@Scheduled` 维护机制，每 60 秒最多删除 256 条首次收录已超过 30 天的记录（包括仍在进行的周期）。可设置 `agent.alerts.retention-days`（1–365）、`agent.alerts.cleanup-batch-size`（1–1000）、`agent.alerts.cleanup-delay-ms`。以 received_at 判断保留期，恢复和重复通知不延长保留；过期记录后续再次投递可重新收录。
+
+只读管理 API 沿用管理会话 cookie 鉴权并返回 `Cache-Control: no-store`：
+
+- `GET /api/admin/console/alerts?notify=all&status=all&alertname=&since=&limit=50&cursor=`：notify 为 human / record / all，status 为 firing / resolved / all；since 为 RFC3339 开始时间下界，limit 为 1–100。返回 `{items,nextCursor}`，游标按 `(received_at DESC,id DESC)` 稳定分页；变更筛选后应清空游标。
+- `GET /api/admin/console/alerts/summary`：按 alertname 返回最近 24 小时 / 7 天发生周期数及当前 firing 数；发生数量按 starts_at 计算，不按重复投递计数。只读取保留的记录，不返回即时指标或执行数据。

@@ -1,5 +1,5 @@
-# notify is independent of severity: human requires operator action; record stays in Prometheus.
-# Alertmanager drops every alert unless notify="human", including unlabeled alerts.
+# notify is independent of severity: every alert is recorded by the platform; only human sends mail.
+# summary_zh explains the signal and its actual automatic or human handling boundary.
 groups:
   - name: repo-triage
     rules:
@@ -9,116 +9,117 @@ groups:
         expr: increase(repo_triage_quarantined[1h]) > 0
         for: 5m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Repo-triage active quarantines are growing"}
+        annotations: {summary: "Repo-triage active quarantines are growing", summary_zh: '活跃隔离数量增加，系统记录趋势并由持续隔离告警提醒人工。'}
       - alert: RepoTriageQuarantineStale
         expr: repo_triage_quarantined_oldest_seconds > 3600 and repo_triage_quarantined > 0
         for: 10m
         labels: {severity: warning, notify: human}
-        annotations: {summary: "Repo-triage has active quarantined work older than one hour"}
+        annotations: {summary: "Repo-triage has active quarantined work older than one hour", summary_zh: '活跃隔离已超过一小时，需要人工排查处置。'}
       - alert: RepoTriageDispatchGateStuck
         expr: repo_triage_dispatch_paused == 1 and repo_triage_inflight == 0
         for: 15m
         labels: {severity: critical, notify: human}
-        annotations: {summary: "Repo-triage dispatch gate is paused with no live tasks"}
+        annotations: {summary: "Repo-triage dispatch gate is paused with no live tasks", summary_zh: '派发门持续暂停且没有在途任务，需要人工恢复。'}
       - alert: RepoTriageReservationLeak
         expr: repo_triage_reservations_null_oldest_seconds > 1800
         for: 10m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Repo-triage has an unresolved reservation older than 30 minutes"}
+        annotations: {summary: "Repo-triage has an unresolved reservation older than 30 minutes", summary_zh: '预留超过三十分钟未解除，系统会核对回执并清理可确认的无效预留。'}
       - alert: RepoTriageReportDependencyBlocked
         expr: repo_triage_report_dependency_blocked > 0
         for: 10m
         labels: {severity: warning, notify: human}
-        annotations: {summary: "Repo-triage report dependencies require operator attention"}
+        annotations: {summary: "Repo-triage report dependencies require operator attention", summary_zh: '报告依赖持续受阻，需要人工检查依赖。'}
       - alert: RepoTriageBacklogStalled
         # Age includes only PENDING work without WAITING_INPUT diagnostics or
         # permanent quarantine (event_processing.retry_at IS NULL).
         expr: repo_triage_oldest_pending_seconds > 7200 and on() repo_triage_dispatch_paused == 0
         for: 30m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Repo-triage pending backlog is stalled while dispatch is allowed"}
+        annotations: {summary: "Repo-triage pending backlog is stalled while dispatch is allowed", summary_zh: '可派发任务等待过久，系统继续按排队与退避策略处理。'}
       - alert: RepoTriageMetricsDown
         expr: up{job="repo-triage"} == 0 or repo_triage_metrics_stale == 1
         for: 10m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Repo-triage metrics are unavailable or stale"}
+        annotations: {summary: "Repo-triage metrics are unavailable or stale", summary_zh: '审阅指标不可用或过期，系统在后续抓取时重试。'}
   - name: stream-agent
     rules:
       - alert: AgentScimServiceFailures
         expr: sum by (job, instance) (rate(agent_scim_http_responses_total{outcome=~"busy|unavailable"}[5m])) > 0 or sum by (job, instance) (rate(agent_scim_mutation_admission_total{outcome="unavailable"}[5m])) > 0
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "SCIM requests or shared write admission are failing on this instance"}
+        annotations: {summary: "SCIM requests or shared write admission are failing on this instance", summary_zh: '账号同步请求暂时失败，系统允许调用方重试并记录信号。'}
       - alert: AgentIdentityVerificationFallback
         expr: sum by (job, instance) (rate(agent_operations_total{operation="runtime.identity_check",outcome="deferred"}[5m])) > 1
         for: 5m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Runtime identity classification is persistently falling back to HTTP verification"}
+        annotations: {summary: "Runtime identity classification is persistently falling back to HTTP verification", summary_zh: '运行身份检查持续降级，系统改用 HTTP 复核。'}
       - alert: AgentOidcBackchannelLogoutFailures
         expr: sum by (job, instance) (rate(agent_operations_total{operation="agent.oidc.backchannel.logout",outcome=~"unavailable|busy"}[5m])) > 0
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "OIDC backchannel logout cannot process requests on this instance"}
+        annotations: {summary: "OIDC backchannel logout cannot process requests on this instance", summary_zh: '单点退出请求暂时失败，系统回滚并允许通知方重试。'}
       - alert: AgentToolPermitReleaseFailures
         expr: sum by (job, instance) (rate(agent_operations_total{operation="agent.tool.release",outcome="error"}[5m])) > 0
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Tool permit releases are failing on this worker"}
+        annotations: {summary: "Tool permit releases are failing on this worker", summary_zh: '工具许可释放失败，系统记录异常并按许可回收规则处理。'}
       - alert: AgentLoginHashCapacityRejected
         expr: sum by (job, instance) (rate(agent_login_hash_rejections_total[5m])) > 0
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Password hashing capacity is rejecting requests on this instance"}
+        annotations: {summary: "Password hashing capacity is rejecting requests on this instance", summary_zh: '密码校验容量已满，系统拒绝超额请求并允许稍后重试。'}
       - alert: AgentLoginCleanupFailures
         expr: sum by (job, instance, table) (rate(agent_login_cleanup_failures_total[5m])) > 0
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Login cleanup is failing for this worker and table"}
+        annotations: {summary: "Login cleanup is failing for this worker and table", summary_zh: '登录记录清理失败，系统会在后续维护中重试。'}
       - alert: AgentLoginCleanupStale
         expr: time() - agent_login_cleanup_last_success > 180 and on (job, instance) agent_login_cleanup_enabled == 1
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Login cleanup has not succeeded recently for this worker and table"}
+        annotations: {summary: "Login cleanup has not succeeded recently for this worker and table", summary_zh: '登录记录近期未成功清理，系统继续定期维护。'}
       - alert: AgentConnectionReleaseFallback
         expr: sum by (job, instance) (rate(agent_operations_total{operation="runtime.connection_release",outcome=~"error|deferred"}[5m])) > 0
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Connection lease releases are falling back to expiry"}
+        annotations: {summary: "Connection lease releases are falling back to expiry", summary_zh: '连接租约释放降级，系统等待租约到期回收。'}
       - alert: AgentConnectionReleaseBacklog
         expr: agent_runtime_release_pending > 0
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Connection lease release queue has not emptied for two minutes"}
+        annotations: {summary: "Connection lease release queue has not emptied for two minutes", summary_zh: '连接释放队列持续积压，系统继续重试或等待租约到期。'}
       - alert: AgentDatabaseUnavailableResponses
         expr: sum(rate(agent_database_unavailable_responses_total[5m])) > 0
         for: 2m
         labels: {severity: warning, notify: human}
-        annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable"}
+        annotations: {summary: "Agent is rejecting HTTP requests because database connections are unavailable", summary_zh: '数据库连接不可用导致请求被拒绝，需要人工检查数据库。'}
       - alert: AgentDatabasePoolWaiting
         expr: hikaricp_connections_pending > 0
         for: 5m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Database connection requests have remained queued for five minutes"}
+        annotations: {summary: "Database connection requests have remained queued for five minutes", summary_zh: '数据库连接持续排队，系统按容量限制等待可用连接。'}
       - alert: AgentScrapeUnavailable
         expr: up{job=~"stream-agent|stream-agent-pods"} == 0
         for: 2m
         labels: {severity: warning, notify: human}
-        annotations: {summary: "Agent metrics scrape unavailable"}
+        annotations: {summary: "Agent metrics scrape unavailable", summary_zh: '平台指标抓取不可用，需要人工检查服务与网络。'}
       - alert: AgentTaskFailures
         expr: sum(rate(agent_operations_total{operation="agent.run",outcome="error"}[5m])) > 0.05
         for: 5m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Agent execution errors exceed 3 per minute"}
+        annotations: {summary: "Agent execution errors exceed 3 per minute", summary_zh: '执行错误率升高，系统按恢复门禁处理可重试任务并保留失败证据。'}
       - alert: AgentAggregateStale
         expr: time() - agent_tasks_aggregate_timestamp > 30
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Durable task metric snapshot is stale"}
+        annotations: {summary: "Durable task metric snapshot is stale", summary_zh: '任务指标快照过期，系统会重新采集。'}
       - alert: AgentScheduleRunBlocked
         expr: max by (client_id) (agent_schedule_blocked_runs) > 0
         for: 5m
         labels: {severity: critical, notify: human}
         annotations:
+          summary_zh: '周期任务运行受阻，需要人工核对回执与执行器状态。'
           summary: 'Application {{ $labels.client_id }} has blocked schedule runs'
           description: 'Inspect UNKNOWN or expired RUNNING leases for client {{ $labels.client_id }} in the admin console Periodic tasks page; verify business receipts and that the executor has stopped before schedule reconcile. See docs/admin-console.md#周期任务.'
       - alert: AgentScheduleExecutorOffline
@@ -126,6 +127,7 @@ groups:
         for: 5m
         labels: {severity: critical, notify: human}
         annotations:
+          summary_zh: '周期任务执行器离线，需要人工检查连接。'
           summary: 'Application {{ $labels.client_id }} schedule executor is offline'
           description: 'No schedule control-plane authentication for more than ten minutes with enabled schedules; inspect executor connectivity. See docs/admin-console.md#周期任务.'
       - alert: AgentScheduleUnreconciled
@@ -133,6 +135,7 @@ groups:
         for: 30m
         labels: {severity: warning, notify: human}
         annotations:
+          summary_zh: '周期任务结果长期未对账，需要人工核对外部效果。'
           summary: 'Application {{ $labels.client_id }} has unreconciled schedule results'
           description: 'Inspect UNKNOWN runs including ADVANCE history; verify external effects and reconcile or submit a late receipt. See docs/admin-console.md#周期任务.'
       - alert: AgentScheduleOverdue
@@ -140,50 +143,51 @@ groups:
         for: 10m
         labels: {severity: warning, notify: human}
         annotations:
+          summary_zh: '周期任务已迟到多个周期，需要人工检查执行器与容量。'
           summary: 'Application {{ $labels.client_id }} schedules are more than three intervals overdue'
           description: 'Inspect enabled schedules without an active run for client {{ $labels.client_id }}; check executor polling and capacity in the admin console. See docs/admin-console.md#周期任务.'
       - alert: AgentOutputOutboxBacklog
         expr: max(agent_outbox_pending) > 10000 and on() max(agent_outbox_relay_enabled) == 1
         for: 5m
         labels: {severity: warning, notify: human}
-        annotations: {summary: "Unpublished durable outbox exceeds 10000 events"}
+        annotations: {summary: "Unpublished durable outbox exceeds 10000 events", summary_zh: '待发布事件积压超过阈值，需要人工检查发布链路。'}
       - alert: AgentModelFirstTextSlow
         expr: histogram_quantile(0.95, sum by (job, instance, le) (rate(agent_model_response_latency_seconds_bucket{stage="first_text"}[5m]))) > 20 and on (job, instance) sum by (job, instance) (increase(agent_model_response_latency_seconds_count{stage="first_text"}[5m])) >= 5
         for: 3m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Provider first-text P95 exceeds 20 seconds; inspect response headers and first-frame timings"}
+        annotations: {summary: "Provider first-text P95 exceeds 20 seconds; inspect response headers and first-frame timings", summary_zh: '模型首段文本响应较慢，系统记录延迟供后续分析。'}
       - alert: AgentModelUsageMissing
         expr: sum by (job, instance) (increase(agent_model_usage_missing_total[15m])) > 0
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Provider calls are missing actual token usage; known consumption is incomplete"}
+        annotations: {summary: "Provider calls are missing actual token usage; known consumption is incomplete", summary_zh: '模型返回的用量信息缺失，系统保留已知用量并记录缺口。'}
       - alert: OtelCollectorScrapeUnavailable
         expr: up{job="otel-collector"} == 0
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Collector metrics scrape unavailable"}
+        annotations: {summary: "Collector metrics scrape unavailable", summary_zh: '观测采集器指标不可用，系统在后续抓取时重试。'}
       - alert: OtelCollectorQueueHigh
         expr: otelcol_exporter_queue_size / otelcol_exporter_queue_capacity > 0.7
         for: 5m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Collector persistent export queue is above 70 percent capacity"}
+        annotations: {summary: "Collector persistent export queue is above 70 percent capacity", summary_zh: '观测导出队列使用率偏高，系统继续按队列策略发送。'}
       - alert: OtelCollectorQueueRejected
         expr: sum by (job, instance, exporter) (increase(otelcol_exporter_enqueue_failed_spans[5m])) > 0
         for: 1m
         labels: {severity: critical, notify: record}
-        annotations: {summary: "Collector could not enqueue spans; trace loss is possible"}
+        annotations: {summary: "Collector could not enqueue spans; trace loss is possible", summary_zh: '观测队列拒绝新增追踪数据，系统记录可能的数据缺失。'}
       - alert: OtelCollectorExportStalled
         expr: otelcol_exporter_queue_size > 0 and on (job, instance, exporter) (rate(otelcol_exporter_sent_spans[5m]) or on (job, instance, exporter) 0 * otelcol_exporter_queue_size) == 0
         for: 5m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Collector has queued spans but no successful exports for five minutes"}
+        annotations: {summary: "Collector has queued spans but no successful exports for five minutes", summary_zh: '观测数据导出停滞，系统保留队列并继续重试。'}
       - alert: AgentWorkWakeupFailures
         expr: sum by (job, instance) (increase(agent_work_wakeup_total{outcome="failed"}[5m])) > 0
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Persistent work wakeups are failing; inspect database and worker health"}
+        annotations: {summary: "Persistent work wakeups are failing; inspect database and worker health", summary_zh: '持久工作唤醒失败，系统保留预约并继续扫描重试。'}
       - alert: AgentResultRepairFailed
         expr: sum by (job, instance) (increase(agent_operations_total{operation="agent.result.repair.attempt",outcome=~"failed|invalid|unrepairable"}[5m])) > 0
         for: 2m
         labels: {severity: warning, notify: record}
-        annotations: {summary: "Result-only repairs were rejected or failed; original candidates remain preserved"}
+        annotations: {summary: "Result-only repairs were rejected or failed; original candidates remain preserved", summary_zh: '结果修复失败或被拒绝，系统保留原始候选供后续检查。'}

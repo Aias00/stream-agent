@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  Activity,
   ArrowLeft,
   ArrowRight,
   Bot,
@@ -61,13 +62,15 @@ import { AgentToolsEditor } from "./AgentToolsEditor";
 import { useResource } from "./admin-resource";
 import { OrganizationAdmin } from "./OrganizationAdmin";
 import { AccountAdmin } from "./AccountAdmin";
+import { AlertRecords } from "./AlertRecords";
 import { WorkBench } from "./WorkBench";
 import { IntegrationsAdmin } from "./IntegrationsAdmin";
 import { ProcessorPlanEditor } from "./ProcessorPlanEditor";
 import { onlyDisablesAgent, processorAvailable, processorKey } from "./processor-plan";
 
-type Tab = "workbench" | "integrations" | "agent" | "organization" | "accounts" | "users" | "quota" | "audit";
+type Tab = "alerts" | "workbench" | "integrations" | "agent" | "organization" | "accounts" | "users" | "quota" | "audit";
 const navigation = [
+  {id:"alerts" as const,label:"告警与自愈记录",subtitle:"人工关注与自动处理留痕",icon:Activity},
   {id:"workbench" as const,label:"工作台",subtitle:"事项、执行与人工待办",icon:Bot},
   {id:"integrations" as const,label:"应用接入",subtitle:"API Key 与能力授权",icon:KeyRound},
   { id: "organization" as const, label: "组织与角色", subtitle: "成员与角色授权", icon: ShieldCheck },
@@ -1711,7 +1714,7 @@ function Dashboard({
           ) : (
             overview.data && (
               <>
-                <div className="admin-overview" aria-label="工作区概况" hidden={tab==="workbench"}>
+                <div className="admin-overview" aria-label="工作区概况" hidden={tab==="workbench" || tab==="alerts"}>
                   {[
                     {
                       label: "租户",
@@ -1751,6 +1754,8 @@ function Dashboard({
                 <div key={tab}>
                   {tab === "workbench" ? (
                     <WorkBench api={api} roles={<AgentSettings api={api} overview={overview.data}/>}/>
+                  ) : tab === "alerts" ? (
+                    <AlertRecords api={api}/>
                   ) : tab === "integrations" ? (
                     <IntegrationsAdmin api={api}/>
                   ) : tab === "agent" ? (
