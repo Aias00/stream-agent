@@ -9,6 +9,7 @@ import org.streamagent.worker.model.ModelPipeline;
 import reactor.core.publisher.*;
 
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 class ModelPipelineTurnsTest {
     private Models model(boolean audio) {
@@ -33,7 +34,7 @@ class ModelPipelineTurnsTest {
 
     @Test
     void emptySpeechDoesNotInventTtsWork() {
-        var stages = new java.util.ArrayList<String>();
+        var stages = new CopyOnWriteArrayList<String>();
         var events =
                 new ModelPipeline(model(false))
                         .output(
@@ -48,7 +49,8 @@ class ModelPipelineTurnsTest {
 
     @Test
     void actualSpeechRecordsTtsWork() {
-        var stages = new java.util.ArrayList<String>();
+        // LLM and TTS progress callbacks can arrive on different scheduler threads.
+        var stages = new CopyOnWriteArrayList<String>();
         new ModelPipeline(model(true))
                 .output(Flux.just("Hello!"), (step, state) -> stages.add(step + ":" + state))
                 .blockLast();
