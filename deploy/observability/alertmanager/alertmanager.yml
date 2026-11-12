@@ -26,6 +26,7 @@ route:
         - notify="human"
       receiver: email-ops
       continue: false
+    - receiver: drop
 
 receivers:
   - name: platform-record
