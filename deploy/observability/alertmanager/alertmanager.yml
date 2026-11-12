@@ -18,8 +18,14 @@ route:
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h
+  routes:
+    - matchers:
+        - alertname=~"AgentModelFirstTextSlow|AgentModelUsageMissing"
+      receiver: drop
+      continue: false
 
 receivers:
+  - name: drop
   - name: email-ops
     email_configs:
       - to: ops@example.com

@@ -410,4 +410,6 @@ repo-triage 的独立指标监听器通过 `web.py --metrics-host 0.0.0.0 --metr
 
 邮件链路：Prometheus → 本机 Alertmanager（127.0.0.1:9093）→ SMTP → 运维邮箱。模板位于 `deploy/observability/alertmanager/`；部署前替换 `/ABSOLUTE/PATH/stream-agent`、收发地址和 SMTP 主机配置。163 SMTP 示例使用 465 隐式 TLS，要求支持 `smtp_force_implicit_tls` 的 Alertmanager（本机 v0.35.0）。SMTP 授权码仅存放在 `smtp_auth_password_file` 指定的独立 0600 文件，禁止写入 YAML、Git 或命令行。
 
+`AgentModelFirstTextSlow` 和 `AgentModelUsageMissing` 保留 Prometheus 告警规则并在 Prometheus 中可见，但在 Alertmanager 中路由至无通知集成的 `drop` 接收器，不发送邮件。
+
 轮换时安全地替换该密码文件，保留属主与 0600 权限，然后运行 `launchctl kickstart -k gui/$(id -u)/org.streamagent.alertmanager`。检查 Alertmanager 就绪与通知成功计数，并通过短时 synthetic-test 告警验证 SMTP 接受；不要在生产创建真实阻塞任务。launchd plist 是需替换绝对路径的安装模板，生产通知日志也应限制访问。
