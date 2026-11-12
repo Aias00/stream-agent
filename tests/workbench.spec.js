@@ -22,7 +22,7 @@ async function route(page){await page.route('**/fixture/**',async r=>{
  else if(path.endsWith('/executions/task'))value={execution:{task_id:'task',status:'FAILED',run_status:'COMPLETED',error:'RESULT_SCHEMA_INVALID',result_status:'INVALID',timing:{server_total_ms:2000,server_elapsed_ms:2000,latest_claim_queue_ms:10},usage:{known_total_tokens:123,missing_usage_calls:1,model_calls:2,complete:false},steps:[]},result_available:false,result_omitted:false};
  else value=detail(path.split('/').at(-1),path.endsWith('/first')?'Review PR 1':'Review PR 2');
  await r.fulfill({json:value});
- });await page.goto(origin+'/.workbench-test.html');await page.getByRole('button',{name:'执行监控',exact:true}).click();}
+ });await page.goto(origin+'/.workbench-test.html');await page.getByRole('tab',{name:'执行监控',exact:true}).click();}
 test('workbench shows loaded counts, attention, execution evidence and scope reset',async({page})=>{
  await route(page);await expect(page.getByText('Standalone capability')).toBeVisible();await expect(page.getByText('统计与筛选仅覆盖已加载的 2 条事项',{exact:false})).toBeVisible();
  await page.getByLabel('筛选工作项').selectOption('ATTENTION');await expect(page.locator('.wb-multica-title')).toHaveCount(1);
@@ -48,5 +48,5 @@ test('reused Multica table supports keyboard column resize and preserves upstrea
 });
 
 test('single workbench exposes existing role settings and restores bookmarked view',async({page})=>{
- await route(page);await page.getByRole('button',{name:'角色设定',exact:true}).click();await expect(page.getByText('Existing Agent configuration')).toBeVisible();await expect(page).toHaveURL(/view=roles/);await page.reload();await expect(page.getByText('Existing Agent configuration')).toBeVisible();await expect(page.getByRole('link',{name:'发起对话任务',exact:true})).toHaveAttribute('href','/');await expect(page.getByRole('link',{name:'邮箱与发送设置',exact:true})).toHaveAttribute('href','/settings/mail');await page.getByRole('button',{name:'执行监控',exact:true}).click();await expect(page.getByLabel('工作台应用')).toBeVisible();
+ await route(page);await page.getByRole('tab',{name:'角色设定',exact:true}).click();await expect(page.getByText('Existing Agent configuration')).toBeVisible();await expect(page).toHaveURL(/view=roles/);await page.reload();await expect(page.getByText('Existing Agent configuration')).toBeVisible();await expect(page.getByRole('link',{name:'发起对话任务',exact:true})).toHaveAttribute('href','/');await expect(page.getByRole('link',{name:'邮箱与发送设置',exact:true})).toHaveAttribute('href','/settings/mail');await page.getByRole('tab',{name:'执行监控',exact:true}).click();await expect(page.getByLabel('工作台应用')).toBeVisible();
 });

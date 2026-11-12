@@ -274,7 +274,7 @@ test("the real admin page logs in and edits an independently stored agent", asyn
   await page.goto(anonymous.origin + "/admin/");
   await page.locator("#admin-login-key").fill(adminKey);
   await page.locator("#admin-login-submit").click();
-  await page.getByRole("button",{name:"角色设定",exact:true}).click();
+  await page.getByRole('tab',{name:"角色设定",exact:true}).click();
   await expect(page.locator("#admin-agent-save")).toBeVisible();
   await page.locator("[data-admin-agent-id=beta]").click();
   await expect(page.locator("input[name=name]")).toHaveValue("Beta 支持助手");

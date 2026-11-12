@@ -1,4 +1,4 @@
-import {UiButton,UiTextarea} from "./ui";
+import {UiSelect,UiButton,UiTextarea} from "./ui";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {AdminApiError,adminError,type AdminApi} from "./admin-api";
 import {TrialLiveProgress} from "./ExecutionProgress";
@@ -91,7 +91,7 @@ export function ExecutionPlayground({api,client}:{api:AdminApi;client:Client}){
   return <section className="admin-card"><h2>后台试运行 · {client.name}</h2>
     <p className="admin-footnote">试运行会真实调用模型和已授权工具，计入应用请求、任务与 Token 配额。点击“提交试运行”后才执行；无需输入原始 API Key，也不会自动签发凭证。切换应用、凭证或能力不会取消已受理任务，可通过近期试运行找回。</p>
     {!client.enabled&&<p role="status">当前应用已停用。</p>}
-    <label className="admin-field"><span>试运行凭证 Key ID</span><select aria-label="试运行凭证 Key ID" value={selected} disabled={!client.enabled||keys.busy} onChange={e=>{setSelected(e.target.value);if(selected)setNotice("已切换凭证。之前的请求可能已运行，请在该应用的近期试运行中核对。");}}><option value="">请选择现有有效凭证</option>{keys.data?.items.filter(valid).map(value=><option key={value.id} value={value.id}>{value.id}</option>)}</select></label>
+    <label className="admin-field"><span>试运行凭证 Key ID</span><UiSelect aria-label="试运行凭证 Key ID" value={selected} disabled={!client.enabled||keys.busy} onChange={e=>{setSelected(e.target.value);if(selected)setNotice("已切换凭证。之前的请求可能已运行，请在该应用的近期试运行中核对。");}}><option value="">请选择现有有效凭证</option>{keys.data?.items.filter(valid).map(value=><option key={value.id} value={value.id}>{value.id}</option>)}</UiSelect></label>
     <div className="admin-row-actions"><UiButton className="admin-button secondary" disabled={keys.busy} onClick={keys.reload}>刷新试运行凭证</UiButton>{keys.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={keys.busy} onClick={()=>void keys.loadMore()}>加载更多试运行凭证</UiButton>}</div>
     {keys.error!=null&&<p role="alert">{trialError(keys.error)}</p>}{notice&&<p role="status">{notice}</p>}
     {selected&&!key&&!keys.busy&&<p role="status">所选凭证已不可用，请重新选择。</p>}
@@ -147,7 +147,7 @@ function TrialSession({api,client,credential}:{api:AdminApi;client:Client;creden
   const selected=capability?`${capability.id}@${capability.version}`:"";
   return <>
     {!canCreate&&<p role="status">提交试运行需要应用与凭证同时具有 capabilities:read、tasks:create、tasks:read。查询需要 tasks:read，取消另需 tasks:cancel。</p>}
-    <label className="admin-field"><span>试运行能力版本</span><select aria-label="试运行能力版本" value={selected} disabled={!canDiscover||capabilities.busy} onChange={e=>choose(capabilities.data?.items.find(value=>`${value.id}@${value.version}`===e.target.value)||null)}><option value="">请选择已授权能力</option>{capabilities.data?.items.map(value=><option key={`${value.id}@${value.version}`} value={`${value.id}@${value.version}`}>{value.id}@{value.version} · {value.mode}</option>)}</select></label>
+    <label className="admin-field"><span>试运行能力版本</span><UiSelect aria-label="试运行能力版本" value={selected} disabled={!canDiscover||capabilities.busy} onChange={e=>choose(capabilities.data?.items.find(value=>`${value.id}@${value.version}`===e.target.value)||null)}><option value="">请选择已授权能力</option>{capabilities.data?.items.map(value=><option key={`${value.id}@${value.version}`} value={`${value.id}@${value.version}`}>{value.id}@{value.version} · {value.mode}</option>)}</UiSelect></label>
     <div className="admin-row-actions"><UiButton className="admin-button secondary" disabled={!canDiscover||capabilities.busy} onClick={()=>{choose(null);capabilities.reload();}}>刷新可试运行能力</UiButton>{capabilities.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={capabilities.busy} onClick={()=>void capabilities.more()}>加载更多可试运行能力</UiButton>}</div>
     {capabilities.error!=null&&<p role="alert">{trialError(capabilities.error)}</p>}
     {capability&&<><p>执行模式：{capability.mode}</p><details><summary>试运行输入 Schema</summary><pre>{format(capability.inputSchema)}</pre></details><details><summary>试运行结果 Schema</summary><pre>{format(capability.resultSchema)}</pre></details></>}

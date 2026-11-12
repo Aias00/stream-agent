@@ -1,4 +1,4 @@
-import {UiButton,UiInput,UiTextarea} from "./ui";
+import {UiSelect,UiButton,UiInput,UiTextarea} from "./ui";
 import { useId, useState } from "react";
 import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2 } from "lucide-react";
 import type { ExecutionProcessor, ProcessorBinding, ProcessorPlan } from "./admin-api";
@@ -98,9 +98,9 @@ export function ProcessorPlanEditor({ value, catalog, loading, catalogError, dis
     </ol>
     {!bindings.length && <p className="admin-muted">尚未配置执行处理器，继续使用现有执行流程。</p>}
     <div className="admin-processor-add">
-      <label className="admin-field"><span id={`${instance}-add`} className="admin-field-label">添加已部署处理器</span><select value={selected} aria-labelledby={`${instance}-add`} disabled={disabled || loading || catalogError || bindings.length >= 16} onChange={event => setSelected(event.target.value)}>
+      <label className="admin-field"><span id={`${instance}-add`} className="admin-field-label">添加已部署处理器</span><UiSelect value={selected} aria-labelledby={`${instance}-add`} disabled={disabled || loading || catalogError || bindings.length >= 16} onChange={event => setSelected(event.target.value)}>
         <option value="">选择处理器与版本</option>{available.map(item => <option key={processorKey(item)} value={processorKey(item)}>{processorKinds[item.kind]} · {processorKey(item)}</option>)}
-      </select></label>
+      </UiSelect></label>
       <UiButton type="button" className="admin-button secondary" disabled={disabled || !selected || loading || catalogError || bindings.length >= 16} onClick={add}><Plus size={16} />添加处理器</UiButton>
       {!catalogError && <UiButton type="button" className="admin-button secondary" disabled={disabled || loading} onClick={reload}><RefreshCw size={14} />刷新目录</UiButton>}
     </div>

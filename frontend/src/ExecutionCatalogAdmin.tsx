@@ -1,4 +1,4 @@
-import {UiButton,UiInput} from "./ui";
+import {UiSelect,UiButton,UiInput} from "./ui";
 import { useRef, useState, type FormEvent } from "react";
 import { adminError, type AdminApi } from "./admin-api";
 import { useResource } from "./admin-resource";
@@ -43,7 +43,7 @@ export function ExecutionCatalogAdmin({api}:{api:AdminApi}) {
     <form onSubmit={e=>void save(e,"model-bindings")}><fieldset className="admin-field-grid" disabled={bindingBusy}>
       <label className="admin-field"><span>绑定 ID</span><UiInput required maxLength={64} pattern="[A-Za-z0-9_-]+" readOnly={binding.revision>0} value={binding.id} onChange={e=>setBinding({...binding,id:e.target.value})}/></label>
       <label className="admin-field"><span>名称</span><UiInput required maxLength={100} value={binding.name} onChange={e=>setBinding({...binding,name:e.target.value})}/></label>
-      <label className="admin-field"><span>Provider（部署接入）</span><select value={binding.route} onChange={e=>setBinding({...binding,route:e.target.value})}>{routeUnavailable&&<option value={binding.route} disabled>{binding.route}（不可用）</option>}{routeIds.map(id=><option key={id}>{id}</option>)}</select></label>
+      <label className="admin-field"><span>Provider（部署接入）</span><UiSelect value={binding.route} onChange={e=>setBinding({...binding,route:e.target.value})}>{routeUnavailable&&<option value={binding.route} disabled>{binding.route}（不可用）</option>}{routeIds.map(id=><option key={id}>{id}</option>)}</UiSelect></label>
       <label className="admin-field"><span>模型名称或路由分组</span><UiInput required maxLength={200} value={binding.model} onChange={e=>setBinding({...binding,model:e.target.value})}/></label>
       <label className="admin-field"><span>允许执行</span><UiInput type="checkbox" checked={binding.enabled} onChange={e=>setBinding({...binding,enabled:e.target.checked})}/></label>
     </fieldset>{bindingError&&<p role="alert">{bindingError}</p>}{routeUnavailable&&<p className="admin-footnote">当前 Provider 不可用，请选择可用 Provider后启用，或关闭“允许执行”以停用绑定。</p>}<UiButton className="admin-button" disabled={bindingBusy||bindingRouteBlocked}>保存 Provider 绑定</UiButton></form>

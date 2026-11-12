@@ -1,4 +1,4 @@
-import {UiButton,UiInput,UiTextarea} from "./ui";
+import {UiSelect,UiButton,UiInput,UiTextarea} from "./ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AdminApiError, adminError, type AdminApi } from "./admin-api";
 import { useCatalog } from "./admin-catalog";
@@ -67,7 +67,7 @@ function DefinitionEditor({api,initial,available,done}:{api:AdminApi;initial:Pub
   return <form onSubmit={publish}><h3>{initial?`复制 ${initial.id}@${initial.version}`:"发布统一执行版本"}</h3><fieldset className="admin-field-grid" disabled={busy||!available}>
     <label className="admin-field"><span>统一能力 ID</span><UiInput required maxLength={100} value={id} onChange={e=>setId(e.target.value)}/></label>
     <label className="admin-field"><span>统一能力版本</span><UiInput required maxLength={32} value={version} onChange={e=>setVersion(e.target.value)}/></label>
-    <label className="admin-field"><span>执行模式</span><select aria-label="执行模式" value={mode} onChange={e=>changeMode(e.target.value as Mode)}><option value="SINGLE_AGENT">单 Agent</option><option value="WORKFLOW">预配置工作流</option><option value="MULTI_AGENT">动态协作</option></select></label>
+    <label className="admin-field"><span>执行模式</span><UiSelect aria-label="执行模式" value={mode} onChange={e=>changeMode(e.target.value as Mode)}><option value="SINGLE_AGENT">单 Agent</option><option value="WORKFLOW">预配置工作流</option><option value="MULTI_AGENT">动态协作</option></UiSelect></label>
     <label className="admin-field"><span>统一输入 JSON Schema</span><UiTextarea aria-label="统一输入 JSON Schema" rows={8} required maxLength={16000} value={input} onChange={e=>setInput(e.target.value)}/></label>
     <label className="admin-field"><span>统一结果 JSON Schema</span><UiTextarea aria-label="统一结果 JSON Schema" rows={8} required maxLength={16000} value={result} onChange={e=>setResult(e.target.value)}/></label>
     <label className="admin-field"><span>执行限制 JSON</span><UiTextarea aria-label="执行限制 JSON" rows={6} required maxLength={2000} value={limits} onChange={e=>setLimits(e.target.value)}/></label>

@@ -14,6 +14,6 @@ test('work console loads lazily, paginates and resets private details when appli
  });}}],server:{host:'127.0.0.1',port:0},appType:'custom'});let browser;
  try{await server.listen();browser=await chromium.launch();const page=await browser.newPage();await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/fixture.html`);assert.equal(await page.evaluate(()=>window.calls.length),0);
  await page.getByRole('button',{name:'查看持续工作',exact:true}).click();await page.getByRole('button',{name:/Private goal/}).click();await expect(page.getByText('Confirm version?',{exact:true})).toBeVisible();await expect(page.getByRole('heading',{name:'预约与事件等待',exact:true})).toBeVisible();await expect(page.getByText(/Wait for CI.*SCHEDULED/)).toBeVisible();await page.getByRole('button',{name:'加载更多事项'}).click();await expect(page.getByRole('button',{name:/Second goal/})).toBeVisible();
- await page.getByRole('button',{name:'Switch application'}).click();await expect(page.getByText('没有符合条件的工作项。')).toBeVisible();await expect(page.getByText('Confirm version?',{exact:true})).toHaveCount(0);assert.equal(await page.evaluate(()=>window.calls.some(c=>c.method!=='GET')),false);
+ await page.getByRole('button',{name:'Switch application'}).click();await expect(page.getByText('当前应用暂无工作项。')).toBeVisible();await expect(page.getByText('Confirm version?',{exact:true})).toHaveCount(0);assert.equal(await page.evaluate(()=>window.calls.some(c=>c.method!=='GET')),false);
  }finally{await browser?.close();await server.close();}
 });

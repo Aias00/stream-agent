@@ -16,14 +16,14 @@ test('platform session connects business without a second password and preserves
  if(path.endsWith('/answer'))return r.fulfill({json:{state:'ANSWERED'}});
  return r.fulfill({json:item});});
  await page.goto(origin+'/.review-workspace-test.html');await expect(page.getByLabel('审阅业务密码')).toHaveCount(0);
- await page.getByLabel('录入 PR 或 Issue 地址').fill('https://github.com/apache/shenyu/pull/12');await page.getByRole('button',{name:'采集并加入队列'}).click();await expect(page.getByText('Which behavior?')).toBeVisible();await page.getByLabel('审阅事项人工回答').fill('Keep old behavior');await page.getByRole('button',{name:'提交回答并续办'}).click();await expect(page.getByRole('status')).toContainText('回答已保存');
+ await page.getByLabel('录入 PR 或 Issue 地址').fill('https://github.com/apache/shenyu/pull/12');await page.getByRole('button',{name:'采集并加入队列'}).click();await expect(page.getByText('Which behavior?')).toBeVisible();await page.getByLabel('审阅事项人工回答').fill('Keep old behavior');await page.getByRole('button',{name:'提交回答并续办'}).click();await expect(page.locator('.wb-notice[role=status]')).toContainText('回答已保存');
  expect(writes.map(w=>w.path.split('/').at(-1))).toEqual(['intake','answer']);expect(writes[1].body.attention_id).toBe('attention');expect(writes[1].body.key).toBeTruthy();
 });
 test('failed reply retries the identical operation and does not start another task',async({page})=>{
  const keys=[];let attempts=0;await page.route('**/business-apps/repo-triage/api/**',async r=>{const path=new URL(r.request().url()).pathname;
  if(path.endsWith('/session'))return r.fulfill({json:{csrf:'proof'}});if(path.endsWith('/items'))return r.fulfill({json:{items:[item],automatic_reviews:false}});
  if(path.endsWith('/answer')){keys.push(r.request().postDataJSON().key);return ++attempts===1?r.fulfill({status:503,json:{code:'OPERATOR_CHECK_REQUIRED'}}):r.fulfill({json:{state:'ANSWERED'}});}return r.fulfill({json:item});});
- await page.goto(origin+'/.review-workspace-test.html');await page.getByRole('button',{name:/apache\/shenyu #12/}).click();await page.getByLabel('审阅事项人工回答').fill('Confirmed');await page.getByRole('button',{name:'提交回答并续办'}).click();await expect(page.getByRole('alert')).toBeVisible();await page.getByRole('button',{name:'提交回答并续办'}).click();await expect(page.getByRole('status')).toContainText('回答已保存');expect(keys[0]).toBe(keys[1]);
+ await page.goto(origin+'/.review-workspace-test.html');await page.getByRole('button',{name:/apache\/shenyu #12/}).click();await page.getByLabel('审阅事项人工回答').fill('Confirmed');await page.getByRole('button',{name:'提交回答并续办'}).click();await expect(page.getByRole('alert')).toBeVisible();await page.getByRole('button',{name:'提交回答并续办'}).click();await expect(page.locator('.wb-notice[role=status]')).toContainText('回答已保存');expect(keys[0]).toBe(keys[1]);
 });
 
 test('task composer queues supplemental requirements and confirms scoped cancellation',async({page})=>{

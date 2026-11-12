@@ -1,4 +1,4 @@
-import {UiButton,UiInput,UiTextarea} from "./ui";
+import {UiSelect,UiButton,UiInput,UiTextarea} from "./ui";
 import { useState, type FormEvent } from "react";
 import { adminError, tenantPath, type AdminApi, type AgentConfiguration, type OrganizationRole } from "./admin-api";
 import { useResource } from "./admin-resource";
@@ -24,7 +24,7 @@ export function SharedKnowledgeAdmin({ api, tenant, enabled, delegated=false }: 
     {delegated && <p className="admin-footnote">此处仅列出允许 Agent 全部位于委派范围内的知识库。知识管理授权允许维护这些库的内容与读者，不会授予普通聊天检索权限。</p>}
     {!enabled && <p>启用认证、组织和成员校验后，才可维护共享知识库。</p>}
     {error ? <p role="alert">{adminError(error)}</p> : libraries.busy || roles.busy || agents.busy ? <p role="status">正在加载共享知识库…</p> : <>
-      <div className="admin-row-actions"><label>选择知识库 <select aria-label="选择知识库" value={selected} disabled={busy} onChange={e=>setSelected(e.target.value)}><option value="">新建知识库</option>{libraries.data?.items.map(l=><option key={l.id} value={l.id}>{l.name} · {l.id}</option>)}</select></label></div>
+      <div className="admin-row-actions"><label>选择知识库 <UiSelect aria-label="选择知识库" value={selected} disabled={busy} onChange={e=>setSelected(e.target.value)}><option value="">新建知识库</option>{libraries.data?.items.map(l=><option key={l.id} value={l.id}>{l.name} · {l.id}</option>)}</UiSelect></label></div>
       <LibraryEditor key={`${tenant}:${selected}`} api={api} path={path} initial={libraries.data?.items.find(l=>l.id===selected)||empty} roles={roles.data?.items||[]} agents={agents.data?.items||[]} enabled={enabled} onBusy={setBusy} onSaved={id=>{setSelected(id);libraries.reload();}} />
     </>}
     <UiButton type="button" className="admin-button secondary" disabled={busy} onClick={()=>{libraries.reload();roles.reload();agents.reload();}}>重新加载知识库</UiButton>

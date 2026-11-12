@@ -1,6 +1,6 @@
+import {UiSelect,UiStatusBadge,ChatButton as UiButton,UiInput,UiTextarea,UiLink} from "./ui";
 import {PersonalTasks} from "./PersonalTasks";
 import {ConversationPage,ConversationWelcome} from "./ConversationPage";
-import {ChatButton as UiButton,UiInput,UiTextarea,UiLink} from "./ui";
 import { GmailDraft } from "./GmailDraft";
 import {
   createContext,
@@ -87,7 +87,7 @@ function useController() {
 
 function Badge({ status }: { status: string }) {
   return (
-    <span className={`run-badge status-${status.toLowerCase()}`}>
+    <UiStatusBadge status={status} className={`run-badge status-${status.toLowerCase()}`}>
       {status === "COMPLETED" ? (
         <Check size={12} />
       ) : active({ id: "", status }) ? (
@@ -96,7 +96,7 @@ function Badge({ status }: { status: string }) {
         <span className="badge-dot" />
       )}
       {labels[status] || "等待更新"}
-    </span>
+    </UiStatusBadge>
   );
 }
 
@@ -422,10 +422,10 @@ function Sidebar({
         <nav className="sidebar-product-links" aria-label="工作空间功能">{snapshot.historyEnabled&&<PersonalTasks controller={controller}/>}<UiLink href="/admin/?view=business"><Activity size={17}/>工作台</UiLink><UiLink href="/settings/mail"><Mail size={17}/>邮箱与发送</UiLink></nav><details className="agent-picker"><summary>Agent · {snapshot.agents.find(agent=>agent.id===newAgent)?.name||"自动选择"}</summary>
           <label htmlFor="new-conversation-agent">新对话使用的 Agent</label>
           <div>
-            <select id="new-conversation-agent" value={newAgent} disabled={busy} onChange={event => setNewAgent(event.target.value)}>
+            <UiSelect id="new-conversation-agent" value={newAgent} disabled={busy} onChange={event => setNewAgent(event.target.value)}>
               <option value="">自动选择</option>
               {snapshot.agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-            </select>
+            </UiSelect>
             <UiButton type="button" className="icon-button" aria-label="刷新 Agent 列表" disabled={busy} onClick={() => controller.refreshAgents().catch(ignoreReportedError)}><RotateCcw size={14} /></UiButton>
           </div>
           <span>当前：{snapshot.agents.find(agent => agent.id === snapshot.agentId)?.name || snapshot.agentId}</span>

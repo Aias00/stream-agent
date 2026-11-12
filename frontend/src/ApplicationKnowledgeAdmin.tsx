@@ -1,4 +1,4 @@
-import {UiButton,UiInput,UiTextarea} from "./ui";
+import {UiSelect,UiButton,UiInput,UiTextarea} from "./ui";
 import {useRef,useState,type FormEvent} from "react";
 import {adminError,type AdminApi} from "./admin-api";
 import {useResource} from "./admin-resource";
@@ -33,7 +33,7 @@ export function ApplicationKnowledgeAdmin({api,clientId}:{api:AdminApi;clientId:
  <form onSubmit={saveLibrary}><div className="admin-field-grid">
  <label className="admin-field">知识库 ID<UiInput required pattern="[a-z][a-z0-9_-]*" maxLength={64} readOnly={draft.revision>0} value={draft.id} onChange={e=>setDraft({...draft,id:e.target.value})}/></label>
  <label className="admin-field">知识库名称<UiInput required maxLength={200} value={draft.name} onChange={e=>setDraft({...draft,name:e.target.value})}/></label>
- <label className="admin-field">资料范围<select disabled={draft.revision>0} value={draft.scope} onChange={e=>setDraft({...draft,scope:e.target.value})}><option value="APPLICATION">应用共享</option><option value="TENANT">业务租户</option><option value="SUBJECT">用户私有</option></select></label>
+ <label className="admin-field">资料范围<UiSelect disabled={draft.revision>0} value={draft.scope} onChange={e=>setDraft({...draft,scope:e.target.value})}><option value="APPLICATION">应用共享</option><option value="TENANT">业务租户</option><option value="SUBJECT">用户私有</option></UiSelect></label>
  <label className="admin-field">允许的 Agent ID（逗号分隔）<UiInput required value={agents} onChange={e=>setAgents(e.target.value)}/></label>
  <label className="admin-field">启用知识库<UiInput type="checkbox" checked={draft.enabled} onChange={e=>setDraft({...draft,enabled:e.target.checked})}/></label></div>
  <p className="admin-muted">当前编辑版本：{draft.revision}。停用或收紧 Agent 授权会取消依赖的活动叶子任务。</p><UiButton className="admin-button">保存知识库</UiButton></form>

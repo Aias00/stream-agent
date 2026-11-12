@@ -1,4 +1,4 @@
-import {UiButton} from "./ui";
+import {UiSelect,UiButton} from "./ui";
 import {useEffect,useRef,useState} from "react";
 import {gmailRequest,gmailSession,errors} from "./gmail-api";
 import "./mail-settings.css";
@@ -35,7 +35,7 @@ export default function MailSettings(){
  <p>授权绑定当前中台账号。Google 凭据加密保存在服务端，不提供给 Agent。</p></section>
  {connected&&<section><h2>发件地址</h2><p>代发地址请先在 Gmail 设置 → 账号和导入 → 用这个地址发送邮件 中添加并验证。</p>{needsAuth&&<p>当前授权仅支持主邮箱。点击上方“授权读取代发地址”后，可读取已验证地址。</p>}
  <ul>{senders.map(s=><li key={s.email}><strong>{s.email}</strong> · {s.primary?"主邮箱":"已验证代发地址"}{s.defaultSender?" · Gmail 默认":""}</li>)}</ul>
- <label>中台默认发件地址<select aria-label="默认发件地址" value={selected} disabled={busy||loading||!pref} onChange={e=>setSelected(e.target.value)}><option value="">使用 Google 主邮箱</option>{invalidDefault&&<option value={selected}>{selected}（已不可用）</option>}{senders.filter(s=>!s.primary).map(s=><option key={s.email} value={s.email}>{s.email}</option>)}</select></label>
+ <label>中台默认发件地址<UiSelect aria-label="默认发件地址" value={selected} disabled={busy||loading||!pref} onChange={e=>setSelected(e.target.value)}><option value="">使用 Google 主邮箱</option>{invalidDefault&&<option value={selected}>{selected}（已不可用）</option>}{senders.filter(s=>!s.primary).map(s=><option key={s.email} value={s.email}>{s.email}</option>)}</UiSelect></label>
  {pref?.stale&&<p>Google 绑定已变化，请重新确认默认发件地址。</p>}{invalidDefault&&<p role="alert">原默认地址已不可用，请选择有效地址后保存。</p>}<UiButton disabled={busy||loading||!pref||invalidDefault} intent="primary" onClick={()=>void act("save")}>保存默认发件地址</UiButton><p>此默认值用于新准备的邮件，每封邮件仍可单独更换；已确认的内容不会被修改。</p></section>}
  <section><h2>最近发送记录</h2><p>最近 30 条操作。成功回执表示 Gmail 已接受发送，不代表收件人已收到。</p>{history.length?<div className="mail-history"><table><thead><tr><th>时间</th><th>状态</th><th>操作／回执</th></tr></thead><tbody>{history.map(item=><tr key={item.operationId}><td>{new Date(item.createdAt).toLocaleString()}</td><td>{labels[item.status]||item.status}</td><td><code>{item.operationId}</code>{item.messageId&&<div>Message ID：{item.messageId}</div>}</td></tr>)}</tbody></table></div>:<p>暂无发送记录。</p>}<p>结果未知时请先核对 Gmail 已发送邮件，不要重新创建发送操作。</p><a href="https://mail.google.com/mail/#sent" target="_blank" rel="noopener noreferrer">打开 Gmail 已发送邮件 ↗</a></section>
  </>}

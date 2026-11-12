@@ -370,7 +370,7 @@
   font-weight: 500;
   color:var(--gray-12);
 }
-.admin-field input,
+.admin-field input:not([type="checkbox"]):not([type="radio"]):not(.rt-TextFieldInput),
 .admin-field textarea {
   width: 100%;
   border: 1px solid var(--gray-6);
@@ -381,7 +381,7 @@
   min-height: 41px;
   transition: border-color 0.15s;
 }
-.admin-field input:hover,
+.admin-field input:not([type="checkbox"]):not([type="radio"]):not(.rt-TextFieldInput):hover,
 .admin-field textarea:hover {
   border-color:var(--gray-6);
 }
@@ -1435,7 +1435,7 @@
   .admin-field-label {
     font-size: 11px;
   }
-  .admin-field input,
+  .admin-field input:not([type="checkbox"]):not([type="radio"]):not(.rt-TextFieldInput),
   .admin-field textarea {
     font-size: 12px;
     padding: 10px;

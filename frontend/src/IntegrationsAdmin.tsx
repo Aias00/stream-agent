@@ -1,5 +1,5 @@
+import {UiSelect,UiButton,UiInput,UiTextarea} from "./ui";
 import {ApplicationOnboarding} from "./ApplicationOnboarding";
-import {UiButton,UiInput,UiTextarea} from "./ui";
 import { TaskRoutingAdmin } from "./TaskRoutingAdmin";
 import { WorkItemsAdmin } from "./WorkItemsAdmin";
 import { ApplicationKnowledgeAdmin } from "./ApplicationKnowledgeAdmin";
@@ -61,7 +61,7 @@ function ClientEditor({api,initial,done}:{api:AdminApi;initial:Client|null;done:
   return <form onSubmit={save}><fieldset className="admin-field-grid" disabled={busy}>
     <label className="admin-field"><span>应用 ID</span><UiInput required maxLength={64} pattern="[a-zA-Z0-9_-]+" readOnly={!!initial} value={draft.id} onChange={e=>change("id",e.target.value)}/></label>
     <label className="admin-field"><span>名称</span><UiInput required maxLength={100} value={draft.name} onChange={e=>change("name",e.target.value)}/></label>
-    <label className="admin-field"><span>环境</span><select disabled={!!initial} value={draft.environment} onChange={e=>change("environment",e.target.value)}><option value="development">开发</option><option value="test">测试</option><option value="production">生产</option></select></label>
+    <label className="admin-field"><span>环境</span><UiSelect disabled={!!initial} value={draft.environment} onChange={e=>change("environment",e.target.value)}><option value="development">开发</option><option value="test">测试</option><option value="production">生产</option></UiSelect></label>
     <label className="admin-field"><span>能力授权（id@version，逗号分隔）</span><UiInput value={grants} onChange={e=>setGrants(e.target.value)}/></label>
     <label className="admin-field"><span>API scope（逗号分隔）</span><UiInput required value={scopes} onChange={e=>setScopes(e.target.value)}/></label>
     <ContextScopeOptions value={scopes} onChange={setScopes}/>

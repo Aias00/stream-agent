@@ -355,7 +355,7 @@ async function login(page) {
   await page.goto(origin + "/admin/");
   await page.locator("#admin-login-key").fill("fixture-bootstrap-key");
   await page.locator("#admin-login-submit").click();
-  await page.getByRole("button",{name:"角色设定",exact:true}).click();
+  await page.getByRole('tab',{name:"角色设定",exact:true}).click();
   await expect(page.locator("#admin-agent-save")).toBeVisible();
   await page.locator(".admin-settings-nav>summary").click();
 }
@@ -379,7 +379,7 @@ test("management login clears the bootstrap key, keeps it out of browser storage
   await page.locator("#admin-login-key").fill("fixture-bootstrap-key");
   await page.locator("#admin-login-submit").click();
   await expect(page.locator("#admin-login-key")).toHaveValue("");
-  await page.getByRole("button",{name:"角色设定",exact:true}).click();
+  await page.getByRole('tab',{name:"角色设定",exact:true}).click();
   await expect(page.locator("#admin-agent-save")).toBeVisible();
   const storage = await page.evaluate(() =>
     JSON.stringify({

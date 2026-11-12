@@ -1,4 +1,4 @@
-import {UiButton,UiInput} from "./ui";
+import {UiSelect,UiButton,UiInput} from "./ui";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { adminError, tenantPath, type AdminApi, type AgentConfiguration, type MemberPage, type Organization, type OrganizationMember, type OrganizationRole, type Overview } from "./admin-api";
 import { useResource } from "./admin-resource";
@@ -78,7 +78,7 @@ function RoleCatalog({ api, tenant, overview }: { api: AdminApi; tenant: string;
   const role = resource.data?.items.find(item => item.id === selected) || empty;
   return <Panel title="组织角色">
     <div className="admin-row-actions">
-      <label>选择角色 <select aria-label="选择角色" disabled={saving} value={selected} onChange={e => { setSelected(e.target.value);setNotice(false); }}><option value="">新建角色</option>{resource.data?.items.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select></label>
+      <label>选择角色 <UiSelect aria-label="选择角色" disabled={saving} value={selected} onChange={e => { setSelected(e.target.value);setNotice(false); }}><option value="">新建角色</option>{resource.data?.items.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</UiSelect></label>
       <UiButton type="button" className="admin-button secondary" disabled={saving} onClick={resource.reload}>重新加载角色</UiButton>
     </div>
     <RoleEditor key={selected || "new"} api={api} tenant={tenant} initial={role} agents={agents.data?.items || []} overview={overview} onEdited={() => setNotice(false)} onSaving={setSaving} onSaved={saved => { resource.setData({ items: [...(resource.data?.items || []).filter(item => item.id !== saved.id), saved].sort((a,b) => a.id.localeCompare(b.id)) });setSelected(saved.id);setNotice(true); }} />

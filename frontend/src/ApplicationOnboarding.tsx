@@ -1,5 +1,5 @@
+import {UiSelect,UiButton,UiInput,UiTextarea} from "./ui";
 import {useEffect,useRef,useState} from "react";
-import {UiButton,UiInput,UiTextarea} from "./ui";
 import {adminError,AdminApiError,type AdminApi} from "./admin-api";
 import {useCatalog} from "./admin-catalog";
 import {useResource} from "./admin-resource";
@@ -29,8 +29,8 @@ export function ApplicationOnboarding({api,onCreated}:{api:AdminApi;onCreated:()
  {!created&&<form onSubmit={e=>{e.preventDefault();void execute(false);}}><fieldset className="admin-field-grid" disabled={busy||uncertain}>
  <label className="admin-field">业务应用 ID<UiInput required pattern="[a-z][a-z0-9_-]{0,63}" maxLength={64} value={id} onChange={e=>edit(()=>setId(e.target.value))}/></label>
  <label className="admin-field">业务名称<UiInput required maxLength={100} value={name} onChange={e=>edit(()=>setName(e.target.value))}/></label>
- <label className="admin-field">接入环境<select value={environment} onChange={e=>edit(()=>setEnvironment(e.target.value))}><option value="development">开发</option><option value="test">测试</option><option value="production">生产</option></select></label>
- <label className="admin-field">复用执行能力<select required value={target} onChange={e=>edit(()=>setTarget(e.target.value))}><option value="">选择已发布版本</option>{catalog.data?.items.filter(e=>e.enabled).map(e=>{const p=e.definition.publication;return <option key={`${p.id}@${p.version}`} value={`${p.id}@${p.version}`}>{p.id}@{p.version} · {p.mode}</option>;})}</select></label>
+ <label className="admin-field">接入环境<UiSelect value={environment} onChange={e=>edit(()=>setEnvironment(e.target.value))}><option value="development">开发</option><option value="test">测试</option><option value="production">生产</option></UiSelect></label>
+ <label className="admin-field">复用执行能力<UiSelect required value={target} onChange={e=>edit(()=>setTarget(e.target.value))}><option value="">选择已发布版本</option>{catalog.data?.items.filter(e=>e.enabled).map(e=>{const p=e.definition.publication;return <option key={`${p.id}@${p.version}`} value={`${p.id}@${p.version}`}>{p.id}@{p.version} · {p.mode}</option>;})}</UiSelect></label>
  </fieldset>{catalog.error!=null&&<p role="alert">{adminError(catalog.error)}</p>}{catalog.data?.nextCursor&&<UiButton type="button" disabled={catalog.busy||busy} onClick={()=>void catalog.loadMore()}>加载更多执行能力</UiButton>}{catalog.data?.items.length===0&&<p>尚无已发布执行能力。请在下方“统一执行能力”中发布版本，再刷新目录。</p>}
  <UiButton type="button" disabled={busy||uncertain||catalog.busy} onClick={catalog.reload}>刷新能力目录</UiButton>
  {selected&&<details><summary>查看所选能力的输入契约</summary><pre>{JSON.stringify(selected.inputSchema,null,2)}</pre></details>}

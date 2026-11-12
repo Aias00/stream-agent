@@ -1,4 +1,4 @@
-import {UiButton,UiInput} from "./ui";
+import {UiSelect,UiButton,UiInput} from "./ui";
 import {useState} from "react";
 import {adminError,type AdminApi} from "./admin-api";
 import {useCatalog} from "./admin-catalog";
@@ -34,11 +34,11 @@ function PublishedRetrievalSelector({api,value,onChange,prefix}:{api:AdminApi;va
  const current=clients.data?.items.find(item=>item.id===value.clientId&&item.enabled);
  const entries=current&&!profiles.busy&&!profiles.error?profiles.data?.items.filter(entry=>entry.enabled&&entry.profile.clientId===current.id)||[]:[];
  return <div>
- <label className="admin-field">{prefix}选择应用<select aria-label={`${prefix}选择应用`} value={current?.id||""} onChange={e=>onChange({clientId:e.target.value,id:"",revision:1})}><option value="">请选择应用</option>{clients.data?.items.filter(item=>item.enabled).map(item=><option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select></label>
+ <label className="admin-field">{prefix}选择应用<UiSelect aria-label={`${prefix}选择应用`} value={current?.id||""} onChange={e=>onChange({clientId:e.target.value,id:"",revision:1})}><option value="">请选择应用</option>{clients.data?.items.filter(item=>item.enabled).map(item=><option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</UiSelect></label>
  {clients.error!=null&&<p role="alert">{adminError(clients.error)}</p>}
  <UiButton type="button" className="admin-button secondary" disabled={clients.busy} onClick={clients.reload}>刷新应用目录</UiButton>
  {clients.data?.nextCursor&&<UiButton type="button" className="admin-button secondary" disabled={clients.busy} onClick={()=>void clients.loadMore()}>加载更多检索应用</UiButton>}
- {value.clientId&&<><label className="admin-field">{prefix}选择策略版本<select aria-label={`${prefix}选择策略版本`} disabled={!current||profiles.busy||profiles.error!=null} value={entries.some(e=>e.profile.id===value.id&&e.profile.revision===value.revision)?`${value.id}@${value.revision}`:""} onChange={e=>{const item=entries.find(item=>`${item.profile.id}@${item.profile.revision}`===e.target.value);onChange(item?{clientId:item.profile.clientId,id:item.profile.id,revision:item.profile.revision}:{clientId:value.clientId,id:"",revision:1});}}><option value="">请选择已启用策略</option>{entries.map(entry=><option key={`${entry.profile.id}@${entry.profile.revision}`} value={`${entry.profile.id}@${entry.profile.revision}`}>{entry.profile.id}@{entry.profile.revision} · {entry.profile.libraries.join(", ")} · Top {entry.profile.topK}</option>)}</select></label>
+ {value.clientId&&<><label className="admin-field">{prefix}选择策略版本<UiSelect aria-label={`${prefix}选择策略版本`} disabled={!current||profiles.busy||profiles.error!=null} value={entries.some(e=>e.profile.id===value.id&&e.profile.revision===value.revision)?`${value.id}@${value.revision}`:""} onChange={e=>{const item=entries.find(item=>`${item.profile.id}@${item.profile.revision}`===e.target.value);onChange(item?{clientId:item.profile.clientId,id:item.profile.id,revision:item.profile.revision}:{clientId:value.clientId,id:"",revision:1});}}><option value="">请选择已启用策略</option>{entries.map(entry=><option key={`${entry.profile.id}@${entry.profile.revision}`} value={`${entry.profile.id}@${entry.profile.revision}`}>{entry.profile.id}@{entry.profile.revision} · {entry.profile.libraries.join(", ")} · Top {entry.profile.topK}</option>)}</UiSelect></label>
  {profiles.error!=null&&<p role="alert">{adminError(profiles.error)}</p>}
  {!profiles.busy&&current&&!profiles.error&&entries.length===0&&<p role="status">该应用暂无已启用检索策略，请先在应用知识管理中发布。</p>}
  <UiButton type="button" className="admin-button secondary" disabled={profiles.busy} onClick={profiles.reload}>刷新策略版本</UiButton></>}
