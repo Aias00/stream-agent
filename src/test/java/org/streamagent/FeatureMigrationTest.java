@@ -119,10 +119,13 @@ class FeatureMigrationTest {
                             "UPDATE \"flyway_schema_history\" SET"
                                 + " \"version\"=NULL,\"script\"=CONCAT('R__',SUBSTRING(\"script\",6))"
                                 + " WHERE CAST(\"version\" AS INT) BETWEEN 83 AND 97"));
-            assertEquals(
-                    1,
+            // This regression reconstructs the pre-V98 history. Later fixture migrations must
+            // neither make V83-V98 out of order nor be replayed against their installed schema.
+            assertTrue(
                     f.base.db.update(
-                            "DELETE FROM \"flyway_schema_history\" WHERE \"version\"='98'"));
+                                    "DELETE FROM \"flyway_schema_history\" WHERE"
+                                            + " CAST(\"version\" AS INT) >= 98")
+                            >= 1);
             var properties = new Properties();
             try (var input = getClass().getResourceAsStream("/application.properties")) {
                 properties.load(input);
@@ -133,6 +136,7 @@ class FeatureMigrationTest {
             var upgrade =
                     Flyway.configure()
                             .dataSource(f.base.db.getDataSource())
+                            .target("98")
                             .ignoreMigrationPatterns(
                                     properties
                                             .getProperty("spring.flyway.ignore-migration-patterns")

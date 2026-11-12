@@ -266,7 +266,11 @@ class RepoTriageHttpTest {
                                     "accept-" + number)
                             .path("status")
                             .asText());
-        assertEquals(0, python("process").size());
+        var idle = python("process");
+        assertEquals(1, idle.size(), idle.toString());
+        assertEquals("DISPATCH_STATUS", idle.get(0).path("state").asText());
+        assertEquals(0, idle.get(0).path("counts").path("reservations_null").asInt());
+        assertFalse(idle.get(0).path("counts").path("dispatch_paused").asBoolean());
         assertEquals(baseline + 4, CALLS.get());
         assertEquals(
                 2,
