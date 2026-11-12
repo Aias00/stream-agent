@@ -72,6 +72,53 @@ def remember(processor,row):
             processor.store.db.execute('INSERT INTO event_execution_attempts VALUES(?,?,?,?,?)',(row['id'],prior+1,row['task_id'],row['input_id'],row['attempt_id']))
 
 
+def failed_report_key(store,row):
+    key=row['event_key']+'.close-failed-attempt'
+    saved=store.db.execute('SELECT body FROM operations WHERE op_key=?',(key,)).fetchone()
+    legacy=store.db.execute('SELECT body FROM operations WHERE op_key=?',(row['event_key']+'.report',)).fetchone()
+    if not saved and legacy:
+        body=json.loads(legacy['body'])
+        if body.get('kind')=='FAILED' and body.get('attempt_id')==row['attempt_id']:return row['event_key']+'.report'
+    # Explicit operator recovery can create a successor after this event was settled.
+    if saved and json.loads(saved['body'])['attempt_id']!=row['attempt_id']:return row['attempt_id']+'.close-failed-attempt'
+    return key
+
+
+def settle_failed(processor,row,task):
+    """Close only the current terminal attempt, preserving the exact report intent on replay."""
+    if not row['task_id'] or not row['attempt_id'] or not row['input_id']:return False
+    if task['status'] not in ('COMPLETED','FAILED','EXPIRED','CANCELLED'):return False
+    path=triage.ROOT+'/'+row['work_id'];store=processor.store
+    view=processor.api.request('GET',path)
+    if view['status']!='OPEN' or view['stage']=='EXPIRED' or view.get('deadline',float('inf'))<=time.time()*1000:return False
+    latest=(view.get('executions') or [{}])[-1]
+    if any(latest.get(k)!=row[k] for k in ('attempt_id','input_id','task_id')):return False
+    source=next((i for i in view.get('inputs',[]) if i['input_id']==row['input_id']),None)
+    if source is None or source.get('task_id')!=row['task_id']:return False
+    key=failed_report_key(store,row)
+    saved=store.db.execute('SELECT * FROM operations WHERE op_key=?',(key,)).fetchone()
+    finals=[r for r in view.get('reports',[]) if r['attempt_id']==row['attempt_id'] and r['kind']!='PROGRESS']
+    if finals:
+        final=finals[-1]
+        if len(finals)!=1 or source['state']!='PROCESSED' or not final.get('report_id'):raise triage.AdapterError('REPORT_SETTLEMENT_MISMATCH')
+        body=json.loads(saved['body']) if saved else {'expected_revision':view['revision'],'attempt_id':row['attempt_id'],'kind':final['kind'],'summary':final['summary']}
+        if any(body[k]!=final[k] for k in ('attempt_id','kind','summary')):raise triage.AdapterError('REPORT_SETTLEMENT_MISMATCH')
+        receipt={'report_id':final['report_id'],'kind':final['kind'],'attention_id':final['report_id'] if final['kind']=='WAITING_INPUT' else ''}
+        if saved and (saved['path']!=path+'/reports' or saved['receipt'] and json.loads(saved['receipt']).get('report_id')!=final['report_id']):raise triage.AdapterError('REPORT_SETTLEMENT_MISMATCH')
+        with store.db:
+            store.db.execute('INSERT INTO operations VALUES(?,?,?,?,?) ON CONFLICT(op_key) DO UPDATE SET receipt=excluded.receipt',(key,triage.digest({k:v for k,v in body.items() if k!='expected_revision'}),path+'/reports',triage.encoded(body),triage.encoded(receipt)))
+            store.db.execute('UPDATE events SET report_body=? WHERE id=?',(triage.encoded(body),row['id']))
+        return True
+    if source['state']!='DISPATCHED':return False
+    body=json.loads(saved['body']) if saved else {'expected_revision':view['revision'],'attempt_id':row['attempt_id'],'kind':'FAILED','summary':'Technical execution ended without a deliverable result. Preserve failure evidence; later repository events may proceed.'}
+    if body['attempt_id']!=row['attempt_id'] or body['kind']!='FAILED':raise triage.AdapterError('REPORT_SETTLEMENT_MISMATCH')
+    with store.db:
+        store.db.execute('UPDATE events SET report_body=? WHERE id=?',(triage.encoded(body),row['id']))
+        store.db.execute('INSERT OR IGNORE INTO operations VALUES(?,?,?,?,NULL)',(key,triage.digest({k:v for k,v in body.items() if k!='expected_revision'}),path+'/reports',triage.encoded(body)))
+    processor.mutation(key,path+'/reports',body)
+    return True
+
+
 def root(processor,row,task,allow_retry=True):
     """Return a recovery outcome for terminal technical failure; never manufacture a business result."""
     import integration
@@ -99,6 +146,9 @@ def root(processor,row,task,allow_retry=True):
         return {'item':f"{row['repo']}#{row['number']}",'state':'RECOVERING','work_id':row['work_id'],'retry_at':None}
     state='RECOVERY_BLOCKED' if status=='BLOCKED' else 'RECOVERING'
     if not allow_retry:store.update(row['id'],state=state)
+    if status=='BLOCKED':
+        store.update(row['id'],state=state)
+        settle_failed(processor,row,task)
     publish(processor,row,status,saved['error_code'],retry_at,attempt)
     store.update(row['id'],state=state)
     return {'item':f"{row['repo']}#{row['number']}",'state':state,'error_code':saved['error_code'],'retry_at':retry_at or None,'work_id':row['work_id']}

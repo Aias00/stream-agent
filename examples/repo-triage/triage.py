@@ -33,6 +33,7 @@ import integration
 PARTITIONED_REVIEW_VERSIONS=frozenset(v for v,p in integration.document(integration.DEFAULT)[1]["profiles"].items() if p["partitioned"])
 MAX_EVENTS = 100000
 MAX_ITEMS = 10000
+REPORT_DEPENDENCY_LIMIT = 20
 STORAGE_KEYS = {"REPO_TRIAGE_MAX_ITEMS", "REPO_TRIAGE_MAX_EVENTS", "REPO_TRIAGE_SOURCE_FETCH_SECONDS"}
 
 
@@ -341,6 +342,7 @@ class Store:
                 FOREIGN KEY(repo,number) REFERENCES items(repo,number));
               CREATE TABLE IF NOT EXISTS event_diagnostics(event_id INTEGER PRIMARY KEY,code TEXT NOT NULL,checked_at REAL NOT NULL);
               CREATE TABLE IF NOT EXISTS event_processing(event_id INTEGER PRIMARY KEY REFERENCES events(id),attempts INTEGER NOT NULL,retry_at REAL,code TEXT NOT NULL);
+              CREATE TABLE IF NOT EXISTS event_report_dependencies(event_id INTEGER PRIMARY KEY REFERENCES events(id),waits INTEGER NOT NULL);
               CREATE TABLE IF NOT EXISTS task_usage(task_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS operations(op_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
                 path TEXT NOT NULL, body TEXT NOT NULL, receipt TEXT);
@@ -599,9 +601,10 @@ class Processor:
                 self.store.db.execute("INSERT INTO operations VALUES(?,?,?,?,NULL)", (key, fingerprint, path, encoded(body)))
         try:
             receipt = self.api.request("POST", path, body, key)
-        except RemoteError as error:
+        except (RemoteError,AdapterError) as error:
             import backpressure
             backpressure.Control(self.store).rejected(error,key)
+            if path=='/api/v1/tasks':error.dispatch_key=key
             if error.code == "WORK_REVISION_CONFLICT":
                 # Known rejection: no receipt was committed. Preserve intent/key, refresh only CAS.
                 work_path = path.split("/recovery")[0].split("/inputs")[0].split("/reports")[0].split("/attention")[0].split("/transitions")[0].split("/wakeups")[0]
@@ -612,6 +615,37 @@ class Processor:
         with self.store.db:
             self.store.db.execute("UPDATE operations SET receipt=? WHERE op_key=?", (encoded(receipt), key))
         return receipt
+
+    def report_dependency_ready(self,row):
+        import recovery
+        view=self.api.request('GET',ROOT+'/'+row['work_id'])
+        if view['status']!='OPEN' or view['stage']=='EXPIRED':return False
+        latest=(view.get('executions') or [{}])[-1]
+        input_id=latest.get('input_id')
+        if not input_id or input_id==row['input_id']:return False
+        source=next((i for i in view.get('inputs',[]) if i['input_id']==input_id),{})
+        if source.get('state')=='PROCESSED':return True
+        if source.get('state')!='DISPATCHED':return False
+        prior=self.store.db.execute('SELECT e.*,i.work_id FROM events e JOIN items i USING(repo,number) WHERE i.work_id=? AND e.input_id=? AND e.attempt_id=? AND e.task_id=?',(row['work_id'],latest.get('input_id'),latest.get('attempt_id'),latest.get('task_id'))).fetchone()
+        if prior:
+            task=self.api.request('GET',integration.task_path(self.store,prior['task_id']))
+            technical=self.store.db.execute("SELECT 1 FROM event_recovery WHERE event_id=? AND task_id=? AND status='BLOCKED'",(prior['id'],prior['task_id'])).fetchone()
+            if task['status'] in ('FAILED','EXPIRED','CANCELLED') or task['status']=='COMPLETED' and technical:recovery.root(self,prior,task,allow_retry=False)
+        view=self.api.request('GET',ROOT+'/'+row['work_id'])
+        return view['status']=='OPEN' and view['stage']!='EXPIRED' and any(i['input_id']==input_id and i['state']=='PROCESSED' for i in view.get('inputs',[]))
+
+    def wait_for_report(self,row,delayed,dispatch_key=None):
+        import dispatch_admission
+        attempts=delayed['attempts'] if delayed else 0
+        with self.store.db:
+            self.store.db.execute('INSERT INTO event_report_dependencies VALUES(?,1) ON CONFLICT(event_id) DO UPDATE SET waits=waits+1',(row['id'],))
+            waits=self.store.db.execute('SELECT waits FROM event_report_dependencies WHERE event_id=?',(row['id'],)).fetchone()[0]
+            code='REPORT_DEPENDENCY_BLOCKED' if waits>=REPORT_DEPENDENCY_LIMIT else 'WORK_REPORT_REQUIRED'
+            self.store.db.execute('INSERT OR REPLACE INTO event_processing VALUES(?,?,?,?)',(row['id'],attempts,None if code=='REPORT_DEPENDENCY_BLOCKED' else time.time()+30,code))
+            dispatch_admission.release(self.store,row['id'],dispatch_key or (dispatch_admission.Admission.final_key(row,row['input_id']) if row['input_id'] else None))
+            dispatch_admission.release(self.store,row['id'])
+        self.store.diagnose(row['id'],code)
+        return {'item':f"{row['repo']}#{row['number']}",'event_id':row['id'],'state':'OPERATOR_REQUIRED' if code=='REPORT_DEPENDENCY_BLOCKED' else 'WAITING_REPORT','error_code':code,'isolated':True}
 
     def process(self):
         import problem_handoff
@@ -636,23 +670,35 @@ class Processor:
             review_history.cleanup(self.store,merged_pairs=merged_pairs,forgotten_resources=forgotten)
         if self.coalesce:self.store.coalesce_pending()
         self.admission=None
-        if partitioned:
-            import dispatch_admission
-            outcomes.extend(dispatch_admission.reconcile_blocked(self))
-            self.admission=dispatch_admission.Admission(self)
+        import dispatch_admission
+        outcomes.extend(dispatch_admission.reconcile_blocked(self))
+        self.admission=dispatch_admission.Admission(self)
         # At most one event per item per invocation, so a hot PR cannot starve all other items.
         rows = self.store.db.execute("SELECT i.*, e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number WHERE e.id=(SELECT x.id FROM events x WHERE x.repo=i.repo AND x.number=i.number AND x.state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED','MERGED','RECOVERY_BLOCKED') ORDER BY (x.input_id IS NULL),x.id LIMIT 1) ORDER BY e.id").fetchall()
         if self.admission is not None:rows=self.admission.ordered(rows)
         for row in rows:
             if operator_actions.pending(self.store,row["id"]):continue
             delayed=self.store.db.execute('SELECT * FROM event_processing WHERE event_id=?',(row['id'],)).fetchone()
+            if delayed and delayed['code']=='WORK_REPORT_REQUIRED':
+                try:ready=self.report_dependency_ready(row)
+                except (RuntimeError,ValueError):ready=False
+                if ready:
+                    with self.store.db:
+                        self.store.db.execute('DELETE FROM event_processing WHERE event_id=?',(row['id'],))
+                        self.store.db.execute('DELETE FROM event_report_dependencies WHERE event_id=?',(row['id'],))
+                    delayed=dict(delayed)|{'retry_at':0}
+                else:
+                    if delayed['retry_at'] is None or delayed['retry_at']<=time.time():outcomes.append(self.wait_for_report(row,delayed))
+                    continue
             if delayed and (delayed['retry_at'] is None or delayed['retry_at']>time.time()):continue
             try:
                 outcome = self.one(row)
                 with self.store.db:
                     self.store.db.execute('DELETE FROM event_processing WHERE event_id=?',(row['id'],))
+                    self.store.db.execute('DELETE FROM event_report_dependencies WHERE event_id=?',(row['id'],))
                     if outcome['state']=='OPERATOR_REQUIRED':
                         self.store.db.execute('INSERT INTO event_processing VALUES(?,?,?,?)',(row['id'],1,None,'WORK_NOT_OPEN'))
+                        dispatch_admission.release(self.store,row['id'])
                         outcome=outcome|{'isolated':True,'event_id':row['id']}
                 self.store.diagnose(row["id"], "WAITING_INPUT" if outcome["state"] in ("WAITING_INPUT", "WAITING") else "TASK_FAILED" if outcome["state"] == "FAILED" else "OK")
                 outcomes.append(outcome)
@@ -661,12 +707,19 @@ class Processor:
                 import backpressure
                 backpressure.Control(self.store).rejected(error)
                 code = error.code if isinstance(error, (RemoteError, AdapterError)) else "INVALID_LOCAL_STATE" if isinstance(error, ValueError) else "PROCESSING_FAILED"
+                if isinstance(error,RemoteError) and error.status==409 and code=='WORK_REPORT_REQUIRED' and getattr(error,'dispatch_key',None):
+                    row=self.store.db.execute('SELECT i.*,e.* FROM items i JOIN events e USING(repo,number) WHERE e.id=?',(row['id'],)).fetchone()
+                    outcomes.append(self.wait_for_report(row,delayed,error.dispatch_key))
+                    try:self.report_dependency_ready(row)
+                    except (RuntimeError,ValueError):pass
+                    continue
                 if code in ('REVIEW_PLATFORM_WORKFLOW_FAILED','REVIEW_PLATFORM_WORKFLOW_CANCELLED','REVIEW_PLATFORM_WORKFLOW_EXPIRED'):
                     outcomes.append({'event_id':row['id'],'state':'FAILED','error_code':code,'isolated':True});continue
                 if code=='REVIEW_NO_DIFF':
                     with self.store.db:
                         self.store.db.execute("UPDATE events SET state='DONE' WHERE id=?",(row['id'],))
                         self.store.db.execute('DELETE FROM event_processing WHERE event_id=?',(row['id'],))
+                        dispatch_admission.release(self.store,row['id'])
                     self.store.diagnose(row['id'],code)
                     outcomes.append({'item':f"{row['repo']}#{row['number']}",'state':'SKIPPED','reason':code})
                     continue
@@ -680,10 +733,15 @@ class Processor:
                 attempts=(delayed['attempts'] if delayed else 0)+1
                 permanent=permanent or attempts>=8
                 retry_after=error.retry_after if isinstance(error,RemoteError) else None
-                if not shared:
-                    due=None if permanent else time.time()+max(min(1800,30*2**min(attempts-1,6)),retry_after or 0)
-                    with self.store.db:
+                due=None if permanent else time.time()+max(min(1800,30*2**min(attempts-1,6)),retry_after or 0)
+                with self.store.db:
+                    if not shared:
                         self.store.db.execute('INSERT OR REPLACE INTO event_processing VALUES(?,?,?,?)',(row['id'],attempts,due,code))
+                    dispatch_key=getattr(error,'dispatch_key',None)
+                    rejected=dispatch_key if isinstance(error,RemoteError) and 400<=error.status<500 and error.status!=408 else None
+                    if rejected:dispatch_admission.release(self.store,row['id'],rejected)
+                    elif dispatch_key and self.admission is not None:self.store.db.execute('UPDATE review_dispatch_intents SET ambiguous=1 WHERE op_key=?',(dispatch_key,))
+                    elif permanent and code not in dispatch_admission.AMBIGUOUS:dispatch_admission.release(self.store,row['id'])
                 problem_handoff.observe_error(self,row,code)
                 self.store.diagnose(row["id"], code)
                 outcomes.append({"error_code": code, "item": f"{row['repo']}#{row['number']}", "state": "OPERATOR_REQUIRED" if permanent else "RETRY_REQUIRED", "error": str(error), "retry_after": retry_after,'isolated':not shared,'event_id':row['id']})
@@ -790,9 +848,10 @@ class Processor:
             self.store.update(row["id"], state="DISPATCHING")
             if admission is not None:admission.reserve(admission_key,retry=__import__('backpressure').is_retry(self.store,row['id']))
             try:dispatched = self.api.request("POST", path + f"/inputs/{input_id}/execute", {"expected_revision": view["revision"], "task": task})
-            except RemoteError as error:
+            except (RemoteError,AdapterError) as error:
                 import backpressure
                 backpressure.Control(self.store).rejected(error,admission_key if admission is not None else None)
+                error.dispatch_key=row['event_key']+'.final.'+input_id
                 raise
             task_id, attempt = dispatched["task"]["id"], dispatched["attempt_id"]
             integration.remember_protocol(self.store,task_id,int(dispatched["task"].get("protocol_version",1)))
@@ -802,7 +861,8 @@ class Processor:
         task = self.api.request("GET", integration.task_path(self.store,task_id))
         if task["status"] in ("QUEUED", "RUNNING"):
             return {"item": item, "state": "RUNNING", "task_id": task_id, "work_id": work_id}
-        if not row['report_body'] and task['status'] in ('FAILED','EXPIRED'):
+        closing=self.store.db.execute('SELECT 1 FROM operations WHERE op_key=?',(__import__('recovery').failed_report_key(self.store,row),)).fetchone()
+        if ((not row['report_body'] or closing) and task['status'] in ('FAILED','EXPIRED','CANCELLED')) or (closing and task['status']=='COMPLETED'):
             import recovery
             return recovery.root(self,row,task)
         report_body = json.loads(row["report_body"]) if row["report_body"] else None
@@ -1138,6 +1198,7 @@ def main():
         elif args.command == 'resume-processing':
             with store.db:
                 count=store.db.execute('DELETE FROM event_processing WHERE event_id=?',(args.event_id,)).rowcount
+                store.db.execute('DELETE FROM event_report_dependencies WHERE event_id=?',(args.event_id,))
             print(encoded({'event_id':args.event_id,'state':'RESUMED' if count else 'UNCHANGED'}))
         elif args.command == "status":
             api = api_from_env() if args.refresh_usage else None
@@ -1186,7 +1247,12 @@ def main():
                 result = followups.maintain(processor, GitHub(reviews.github_from_env(), ignored_reviews=ignored_review_ids(store)), args.delay_seconds)
             else:
                 result = processor.process() if args.command == "process" else processor.operator(args.repo, args.number, args.command, args.text, args.key)
-            print(encoded(result))
+            printed=result
+            if args.command=='process':
+                admission=getattr(processor,'admission',None)
+                counts=admission.counts() if admission is not None else {'reservations_null':0,'dispatch_paused':False,'reservations_null_oldest_age_seconds':0}
+                printed=result+[{'state':'DISPATCH_STATUS','counts':counts}]
+            print(encoded(printed))
             if isinstance(result, list) and any(x["state"] in ("RETRY_REQUIRED", "OPERATOR_REQUIRED") for x in result):
                 return 2
     return 0

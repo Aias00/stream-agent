@@ -1,8 +1,27 @@
 """Bound accepted review tasks across repositories before their absolute deadline starts."""
 import json
 import os
+import logging
+import time
 import triage
 import integration
+
+
+TERMINAL=('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED','MERGED','RECOVERY_BLOCKED')
+AMBIGUOUS={'REMOTE_TRANSPORT_FAILED','REMOTE_INVALID_JSON','REMOTE_RESPONSE_LIMIT','PROCESSING_FAILED','REQUEST_REJECTED'}
+
+
+def release(store,event_id,key=None):
+    """Caller owns the transaction that records rejection/quarantine; never commits here."""
+    db=store.db
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='review_dispatch_intents'").fetchone():return
+    event=db.execute('SELECT event_key FROM events WHERE id=?',(event_id,)).fetchone()
+    if not event:return
+    prefix=event['event_key']+'.'
+    keys=[r[0] for r in db.execute('SELECT op_key FROM review_dispatch_intents d WHERE task_id IS NULL AND (ambiguous=0 OR op_key=?) AND substr(op_key,1,?)=? AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.op_key=d.op_key AND o.receipt IS NOT NULL)',(key,len(prefix),prefix)) if key is None or r[0]==key]
+    for op in keys:
+        db.execute('INSERT OR IGNORE INTO review_dispatch_rejections VALUES(?)',(op,))
+        db.execute('DELETE FROM review_dispatch_intents WHERE op_key=? AND task_id IS NULL',(op,))
 
 
 class Admission:
@@ -24,6 +43,19 @@ class Admission:
             self.store.db.execute('CREATE TABLE IF NOT EXISTS review_dispatch_intents(op_key TEXT PRIMARY KEY,task_id TEXT)')
             if 'is_retry' not in {r[1] for r in self.store.db.execute('PRAGMA table_info(review_dispatch_intents)')}:
                 self.store.db.execute('ALTER TABLE review_dispatch_intents ADD COLUMN is_retry INTEGER NOT NULL DEFAULT 0')
+            if 'reserved_at' not in {r[1] for r in self.store.db.execute('PRAGMA table_info(review_dispatch_intents)')}:
+                self.store.db.execute('ALTER TABLE review_dispatch_intents ADD COLUMN reserved_at REAL')
+            if 'ambiguous' not in {r[1] for r in self.store.db.execute('PRAGMA table_info(review_dispatch_intents)')}:
+                self.store.db.execute('ALTER TABLE review_dispatch_intents ADD COLUMN ambiguous INTEGER NOT NULL DEFAULT 0')
+            self.store.db.execute('UPDATE review_dispatch_intents SET reserved_at=? WHERE reserved_at IS NULL',(time.time(),))
+            self.store.db.execute('CREATE TABLE IF NOT EXISTS review_dispatch_rejections(op_key TEXT PRIMARY KEY)')
+            before=self.store.db.execute('SELECT COUNT(*) FROM review_dispatch_intents WHERE task_id IS NULL').fetchone()[0]
+            for event in self.store.db.execute("SELECT e.id,e.state,p.code,p.retry_at FROM events e LEFT JOIN event_processing p ON p.event_id=e.id").fetchall():
+                if event['state'] in TERMINAL or event['code'] and event['retry_at'] is None:
+                    if event['code'] not in AMBIGUOUS:release(self.store,event['id'])
+            removed=before-self.store.db.execute('SELECT COUNT(*) FROM review_dispatch_intents WHERE task_id IS NULL').fetchone()[0]
+        self.reconciled_null=removed
+        logging.getLogger(__name__).info('Reconciled %d terminal/quarantined NULL dispatch reservations',removed)
         db=self.store.db
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='review_nodes' AND type='table'").fetchone():
             for n in db.execute("SELECT e.event_key,n.* FROM review_nodes n JOIN events e ON n.event_id=e.id WHERE n.state='RUNNING' AND n.task_id IS NOT NULL"):
@@ -42,8 +74,22 @@ class Admission:
                 self.remember(intent['op_key'],json.loads(receipt['receipt'])['id'])
             else:self.reservations.setdefault(intent['op_key'],None)
         # A lost POST response is an occupied slot until idempotent replay resolves it.
-        for op in db.execute("SELECT op_key FROM operations WHERE path='/api/v1/tasks' AND receipt IS NULL"):
+        for op in db.execute("SELECT op_key FROM operations WHERE path='/api/v1/tasks' AND receipt IS NULL AND op_key NOT IN (SELECT op_key FROM review_dispatch_rejections)"):
             self.reservations.setdefault(op['op_key'],None)
+            with db:db.execute('INSERT OR IGNORE INTO review_dispatch_intents(op_key,task_id,reserved_at,ambiguous) VALUES(?,NULL,?,1)',(op['op_key'],time.time()))
+
+    def released(self):
+        for key in list(self.reservations):
+            if self.reservations[key] is None and self.store.db.execute('SELECT 1 FROM review_dispatch_rejections WHERE op_key=?',(key,)).fetchone():
+                del self.reservations[key];self.retry_keys.discard(key)
+
+    def counts(self):
+        self.released()
+        null=sum(v is None for v in self.reservations.values())
+        retries=sum(k in self.retry_keys and (v is None or v in self.live) for k,v in self.reservations.items())
+        self.control.allow(len(self.live)+null,retries)
+        oldest=self.store.db.execute('SELECT MIN(reserved_at) FROM review_dispatch_intents WHERE task_id IS NULL').fetchone()[0]
+        return {'reservations_null':null,'dispatch_paused':self.control.state().get('dispatch_paused',False),'reservations_null_oldest_age_seconds':max(0,int(time.time()-oldest)) if oldest is not None else 0,'reservations_reconciled':self.reconciled_null}
 
     @staticmethod
     def final_key(row,input_id):return row['event_key']+'.final.'+input_id
@@ -59,6 +105,7 @@ class Admission:
             self.reservations[key]=task_id;self.live.add(task_id)
 
     def available(self,key,retry=False):
+        self.released()
         # Accepted receipts and original unknown intents are reconciliation,
         # not fresh admission, even after the task has already completed.
         saved=self.store.db.execute('SELECT task_id FROM review_dispatch_intents WHERE op_key=?',(key,)).fetchone()
@@ -84,14 +131,17 @@ class Admission:
         self.reservations[key]=task_id;self.live.add(task_id)
         self.control.accepted(key)
         with self.store.db:
-            self.store.db.execute('INSERT OR REPLACE INTO review_dispatch_intents(op_key,task_id,is_retry) VALUES(?,?,?)',(key,task_id,int(key in self.retry_keys)))
+            self.store.db.execute('INSERT OR REPLACE INTO review_dispatch_intents(op_key,task_id,is_retry,reserved_at) VALUES(?,?,?,?)',(key,task_id,int(key in self.retry_keys),time.time()))
+            self.store.db.execute('DELETE FROM review_dispatch_rejections WHERE op_key=?',(key,))
             self.store.db.execute('INSERT OR REPLACE INTO review_dispatch_cursor VALUES(1,?)',(event_id,))
 
     def reserve(self,key,retry=False):
         self.reservations.setdefault(key,None)
         if retry:self.retry_keys.add(key)
         if self.platform is not None:self.platform.reserve()
-        with self.store.db:self.store.db.execute('INSERT INTO review_dispatch_intents(op_key,task_id,is_retry) VALUES(?,NULL,?) ON CONFLICT(op_key) DO UPDATE SET is_retry=MAX(is_retry,excluded.is_retry)',(key,int(retry)))
+        with self.store.db:
+            self.store.db.execute('DELETE FROM review_dispatch_rejections WHERE op_key=?',(key,))
+            self.store.db.execute('INSERT INTO review_dispatch_intents(op_key,task_id,is_retry,reserved_at) VALUES(?,NULL,?,?) ON CONFLICT(op_key) DO UPDATE SET is_retry=MAX(is_retry,excluded.is_retry)',(key,int(retry),time.time()))
 
     def ordered(self,rows):
         saved=self.store.db.execute('SELECT event_id FROM review_dispatch_cursor WHERE id=1').fetchone()
@@ -105,41 +155,32 @@ def reconcile_blocked(processor):
     import batched_review,recovery
     db=processor.store.db
     outcomes=[]
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='review_plans' AND type='table'").fetchone():return outcomes
-    rows=db.execute("SELECT e.*,i.work_id,p.document FROM events e JOIN items i USING(repo,number) JOIN review_plans p ON p.event_id=e.id WHERE e.state='RECOVERY_BLOCKED'").fetchall()
+    recovery.initialize(processor.store)
+    plans=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='review_plans' AND type='table'").fetchone())
+    rows=db.execute("SELECT e.*,i.work_id FROM events e JOIN items i USING(repo,number) WHERE e.state='RECOVERY_BLOCKED'").fetchall()
     for row in rows:
         if not row['work_id']:continue
         blocked=db.execute('SELECT code FROM event_processing WHERE event_id=? AND retry_at IS NULL',(row['id'],)).fetchone()
-        if blocked and blocked['code']!='TASK_NOT_FOUND':continue
         try:
             view=processor.api.request('GET',triage.ROOT+'/'+row['work_id'])
             newer=db.execute('SELECT 1 FROM events WHERE repo=? AND number=? AND id>? LIMIT 1',(row['repo'],row['number'],row['id'])).fetchone()
             resume=not newer and view['status']=='OPEN' and view['stage']!='EXPIRED'
-            nodes=batched_review.reconcile(processor,row,json.loads(row['document']),allow_retry=resume)
+            plan=db.execute('SELECT document FROM review_plans WHERE event_id=?',(row['id'],)).fetchone() if plans else None
+            nodes=batched_review.reconcile(processor,row,json.loads(plan['document']),allow_retry=resume) if plan and (not blocked or blocked['code']=='TASK_NOT_FOUND') else []
             if row['task_id']:
                 task=processor.api.request('GET',integration.task_path(processor.store,row['task_id']))
+                technical=db.execute("SELECT 1 FROM event_recovery WHERE event_id=? AND task_id=? AND status='BLOCKED'",(row['id'],row['task_id'])).fetchone()
                 if blocked and blocked['code']=='TASK_NOT_FOUND':
                     with db:db.execute('DELETE FROM event_processing WHERE event_id=?',(row['id'],))
-                if view['status']=='OPEN' and task['status']=='COMPLETED':
+                if view['status']=='OPEN' and view['stage']!='EXPIRED' and task['status']=='COMPLETED' and not technical and not row['report_body']:
                     processor.store.update(row['id'],state='RUNNING');processor.store.diagnose(row['id'],'RESULT_READY')
                     outcomes.append({'state':'RUNNING','event_id':row['id'],'reconciled':True,'isolated':True});continue
-                if resume and task['status']=='EXPIRED' and task.get('error')=='TASK_DEADLINE_EXCEEDED':
-                    recovery.root(processor,row,task);continue
-                if view['status']=='OPEN' and task['status'] in ('FAILED','EXPIRED','CANCELLED') and view.get('executions') and view['executions'][-1]['task_id']==row['task_id'] and not row['report_body']:
-                    summary='Technical execution ended without a deliverable result. Preserve failure evidence; later PR events may proceed.'
-                    body={'expected_revision':view['revision'],'attempt_id':row['attempt_id'],'kind':'FAILED','summary':summary}
-                    processor.mutation(row['event_key']+'.close-failed-attempt',triage.ROOT+'/'+row['work_id']+'/reports',body)
-                    with db:
-                        db.execute("UPDATE events SET state=?,report_body=? WHERE id=?",('FAILED' if newer else 'RECOVERY_BLOCKED',triage.encoded(body),row['id']))
-                        db.execute("DELETE FROM event_processing WHERE event_id IN (SELECT id FROM events WHERE repo=? AND number=? AND id>?) AND code='WORK_REPORT_REQUIRED'",(row['repo'],row['number'],row['id']))
-                    processor.store.diagnose(row['id'],'TASK_FAILED')
-                    outcomes.append({'state':'FAILED' if newer else 'RECOVERY_BLOCKED','event_id':row['id'],'reconciled':True,'isolated':True})
-                    continue
-                if not resume:continue
-                if task['status']=='EXPIRED' and task.get('error')=='TASK_DEADLINE_EXCEEDED':
-                    recovery.root(processor,row,task)
+                if view['status']=='OPEN' and view['stage']!='EXPIRED' and (task['status'] in ('FAILED','EXPIRED','CANCELLED') or task['status']=='COMPLETED' and technical):
+                    latest=(view.get('executions') or [{}])[-1]
+                    if all(latest.get(k)==row[k] for k in ('task_id','attempt_id','input_id')):
+                        outcomes.append(recovery.root(processor,row,task,allow_retry=resume)|{'event_id':row['id'],'reconciled':True,'isolated':True})
                 continue
-            if not resume:continue
+            if not resume or not plan or blocked and blocked['code']!='TASK_NOT_FOUND':continue
             state=recovery.partition_state(processor,row)
             if state is None and not any(n['state']=='RECOVERY_BLOCKED' for n in nodes):
                 processor.store.update(row['id'],state='DISPATCHING')

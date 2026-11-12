@@ -450,6 +450,10 @@ python3 examples/repo-triage/result_length_report.py --db /path/to/inbox.sqlite
 
 技术失败现在进入 `RECOVERING` 或 `RECOVERY_BLOCKED`，不转成需要业务回答的结论。只重跑失败部分，保留成功分片和冻结请求，所有尝试计入用量。重试采用四档持久退避；达到上限后可在运维修复后用 `recovery.py` 幂等恢复，真实人工待办保持不变。需要中台 V68 及新的 `/recovery`、`/inputs/{input}/retry` 协议。详见[参考落地与边界](../../docs/opensuperagent-adoption.md)。
 
+重试耗尽或不可重试时，ISSUE、单任务和 PR 的最终执行统一收尾：仅对 OPEN、未过期工作项的最新 attempt、仍为 DISPATCHED 的输入提交 `FAILED` 最终报告，保留技术 `BLOCKED` 记录。报告意图使用既有 `.close-failed-attempt` 键持久化，响应丢失重放原键和正文；已有最终报告先核验并同步本地。历史 attempt、STOPPED/到期事项以及没有最终 attempt 的 PR 分片不补报。
+
+新输入被 `WORK_REPORT_REQUIRED` 拒绝时进入 `WAITING_REPORT`，不增加普通派发失败次数；后台尝试收尾旧执行，确认旧输入 PROCESSED 后自动续派。依赖每 30 秒计一次等待，连续 20 次未解决则以 `REPORT_DEPENDENCY_BLOCKED` 隔离，需核验后用 `resume-processing` 恢复。单任务和 ISSUE 也使用既有准入与容量门禁。明确拒绝、放弃或隔离时在同一事务释放未接受的预约；超时、传输失败及其他不明结果保留预约。准入初始化自动清理终态/隔离事件的 NULL 预约，并记录清理数。`process` 输出列表增加 `DISPATCH_STATUS` 记录，调度日志 `counts` 包含 `reservations_null`、`dispatch_paused`、`reservations_null_oldest_age_seconds` 和 `reservations_reconciled`；旧数据库没有预约时间，首次升级从首次观测起计龄。
+
 
 ### 新建 PR 审阅计划与异常隔离
 

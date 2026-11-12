@@ -156,6 +156,16 @@ class SchedulerTest(unittest.TestCase):
             row=schedule.db.execute('SELECT * FROM jobs').fetchone()
             self.assertEqual(0,row['failures']);self.assertEqual('ITEMS_REQUIRE_ATTENTION',row['last_outcome'])
 
+    def test_process_dispatch_metrics_reach_printed_counts_on_success_and_item_failure(self):
+        metrics={'reservations_null':3,'dispatch_paused':True,'reservations_null_oldest_age_seconds':3600}
+        for state,exit_code,isolated in (('WAITING_CAPACITY',0,False),('OPERATOR_REQUIRED',2,True),('RETRY_REQUIRED',2,False)):
+            with self.subTest(state=state):
+                output=[{'state':state,'isolated':isolated},{'state':'DISPATCH_STATUS','counts':metrics}]
+                script='import json; print('+repr(json.dumps(output))+'); raise SystemExit('+str(exit_code)+')'
+                result=m.run_child([sys.executable,'-c',script],threading.Event(),5)
+                self.assertEqual(metrics,{k:result['counts'][k] for k in metrics})
+                self.assertNotIn('DISPATCH_STATUS',result['counts'])
+
 
 if __name__ == "__main__":
     unittest.main()

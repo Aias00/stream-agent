@@ -111,18 +111,24 @@ def run_child(command, stop, timeout):
         sites=re.findall(rb'File "[^"\n]*/([A-Za-z0-9_.-]+\.py)", line ([0-9]+)',stderr)
         if sites:details["site"]=sites[-1][0].decode("ascii")+":"+sites[-1][1].decode("ascii")
         return {"ok": False, "code": "CHILD_FAILED","counts":details}
+    dispatch_counts={}
+    if isinstance(value,list):
+        for item in value:
+            if item.get('state')=='DISPATCH_STATUS':
+                dispatch_counts={k:item['counts'][k] for k in ('reservations_null','dispatch_paused','reservations_null_oldest_age_seconds','reservations_reconciled') if k in item.get('counts',{})}
+        value=[item for item in value if item.get('state')!='DISPATCH_STATUS']
     if child.returncode == 0:
         counts = dict(collections.Counter("ALREADY_PUBLISHED" if x.get("state")=="PUBLISHED" and x.get("replayed") else x.get("state", "UNKNOWN") for x in value)) if isinstance(value, list) else (value["usage_sync"] if "usage_sync" in value else {"new_events": value.get("new_events", 0)})
-        return {"ok": True, "code": "OK", "counts": counts}
+        return {"ok": True, "code": "OK", "counts": counts|dispatch_counts}
     errors = value if isinstance(value, list) else [value]
     item_errors=[x for x in errors if isinstance(x,dict) and x.get('state') in ('RETRY_REQUIRED','OPERATOR_REQUIRED')]
     if child.returncode==2 and isinstance(value,list) and item_errors and all(x.get('isolated') is True for x in item_errors):
-        return {'ok':True,'code':'ITEMS_REQUIRE_ATTENTION','counts':dict(collections.Counter(x.get('state','UNKNOWN') for x in value))}
+        return {'ok':True,'code':'ITEMS_REQUIRE_ATTENTION','counts':dict(collections.Counter(x.get('state','UNKNOWN') for x in value))|dispatch_counts}
     retries = [x.get("retry_after") for x in errors if isinstance(x, dict)]
     retries = [x for x in retries if type(x) is int and 0 <= x <= 10 ** 12]
     codes = [x.get("error_code", x.get("error")) for x in errors if isinstance(x, dict)]
     code = next((x for x in codes if isinstance(x, str) and re.fullmatch(r"[A-Z_]{1,100}", x)), None)
-    return {"ok": False, "code": code or ("ITEMS_REQUIRE_ATTENTION" if child.returncode == 2 else "REMOTE_REJECTED"), "retry_after": max(retries, default=0)}
+    return {"ok": False, "code": code or ("ITEMS_REQUIRE_ATTENTION" if child.returncode == 2 else "REMOTE_REJECTED"), "retry_after": max(retries, default=0),'counts':dispatch_counts}
 
 
 def tick(schedule, jobs, stop, timeout, runner=run_child, clock=time.time, log=print):
