@@ -144,6 +144,53 @@ class ScheduleMetricsTest {
 
     @ParameterizedTest
     @MethodSource("databases")
+    void livenessEnabledAndUnreconciledIncludeDetachedAdvanceRuns(String backend) {
+        try (var f = new DurableStoreTest.Fixture(backend);
+                var meters = new Meters()) {
+            long now = DatabaseClock.now(f.db);
+            schedule(f, "alpha", "block", false, 30, now);
+            schedule(f, "alpha", "advance", true, 30, now);
+            schedule(f, "beta", "disabled", false, 30, now);
+            f.db.update(
+                    "UPDATE agent_application_schedule SET on_unknown='ADVANCE' WHERE"
+                            + " schedule_id='advance'");
+            String block = run(f, "alpha", "block", "UNKNOWN", now - 1000, now - 120000);
+            String advance = run(f, "alpha", "advance", "UNKNOWN", now - 1000, now - 60000);
+            f.db.update(
+                    "UPDATE agent_application_schedule SET active_run=NULL WHERE"
+                            + " schedule_id='advance'");
+            f.db.update(
+                    "INSERT INTO agent_application_schedule_executor VALUES('alpha',?)",
+                    now - 650000);
+            var metrics = new ScheduleMetrics(f.db, meters, false);
+            metrics.collect();
+            assertEquals(1, gauge(meters, "blocked.runs", "alpha"));
+            assertEquals(2, gauge(meters, "unreconciled.runs", "alpha"));
+            assertEquals(1, gauge(meters, "enabled", "alpha"));
+            assertEquals(0, gauge(meters, "enabled", "beta"));
+            assertEquals(650, gauge(meters, "executor.last.seen.seconds", "alpha"), 5);
+            assertTrue(gauge(meters, "executor.last.seen.seconds", "beta") > 600);
+            f.db.update(
+                    "UPDATE agent_application_schedule_run SET"
+                            + " status='COMPLETED',completed_late_at=? WHERE run_id=?",
+                    now,
+                    advance);
+            f.db.update(
+                    "UPDATE agent_application_schedule_run SET status='RECONCILED' WHERE run_id=?",
+                    block);
+            f.db.update(
+                    "UPDATE agent_application_schedule_executor SET last_seen_at=? WHERE"
+                            + " client_id='alpha'",
+                    now);
+            metrics.collect();
+            assertEquals(0, gauge(meters, "unreconciled.runs", "alpha"));
+            assertEquals(0, gauge(meters, "blocked.runs", "alpha"));
+            assertEquals(0, gauge(meters, "executor.last.seen.seconds", "alpha"), 5);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("databases")
     void relayEnabledIsDeploymentLocal(String backend) {
         try (var f = new DurableStoreTest.Fixture(backend);
                 var enabled = new Meters();
@@ -165,14 +212,23 @@ class ScheduleMetricsTest {
             }
             var metrics = new ScheduleMetrics(f.db, meters, false);
             metrics.collect();
-            assertEquals(256, meters.find("agent.schedule.blocked.runs").gauges().size());
+            for (String name :
+                    List.of(
+                            "blocked.runs",
+                            "blocked.oldest.seconds",
+                            "overdue.intervals",
+                            "unreconciled.runs",
+                            "enabled",
+                            "executor.last.seen.seconds")) {
+                assertEquals(256, meters.find("agent.schedule." + name).gauges().size());
+            }
             assertNull(
                     meters.find("agent.schedule.blocked.runs")
                             .tag("client_id", "client-256")
                             .gauge());
             f.db.update("DELETE FROM agent_application_schedule WHERE client_id='client-000'");
             metrics.collect();
-            assertEquals(256 * 3 + 1, meters.getMeters().size());
+            assertEquals(256 * 6 + 1, meters.getMeters().size());
             assertNull(
                     meters.find("agent.schedule.blocked.runs")
                             .tag("client_id", "client-000")

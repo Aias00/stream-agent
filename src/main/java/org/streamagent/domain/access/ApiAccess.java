@@ -1342,6 +1342,20 @@ public class ApiAccess {
                         if (consumeRate) tenants.authenticate(principal);
                         else tenants.authenticateControlPlane(principal);
                     }
+                    // Separate from the application rate row: maintenance must not wait for
+                    // business admission. The conditional upsert bounds writes across gateways.
+                    if ("schedules:execute".equals(scope)) {
+                        long seen = now();
+                        db.update(
+                                "INSERT INTO"
+                                    + " agent_application_schedule_executor(client_id,last_seen_at)"
+                                    + " VALUES(?,?) ON DUPLICATE KEY UPDATE last_seen_at=CASE WHEN"
+                                    + " last_seen_at<=? THEN ? ELSE last_seen_at END",
+                                clientId,
+                                seen,
+                                seen - 15000,
+                                seen);
+                    }
                     return principal;
                 });
     }

@@ -78,6 +78,20 @@ groups:
         annotations:
           summary: 'Application {{ $labels.client_id }} has blocked schedule runs'
           description: 'Inspect UNKNOWN or expired RUNNING leases for client {{ $labels.client_id }} in the admin console Periodic tasks page; verify business receipts and that the executor has stopped before schedule reconcile. See docs/admin-console.md#周期任务.'
+      - alert: AgentScheduleExecutorOffline
+        expr: max by (client_id) (agent_schedule_executor_last_seen_seconds) > 600 and on (client_id) max by (client_id) (agent_schedule_enabled) > 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Application {{ $labels.client_id }} schedule executor is offline'
+          description: 'No schedule control-plane authentication for more than ten minutes with enabled schedules; inspect executor connectivity. See docs/admin-console.md#周期任务.'
+      - alert: AgentScheduleUnreconciled
+        expr: max by (client_id) (agent_schedule_unreconciled_runs) > 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Application {{ $labels.client_id }} has unreconciled schedule results'
+          description: 'Inspect UNKNOWN runs including ADVANCE history; verify external effects and reconcile or submit a late receipt. See docs/admin-console.md#周期任务.'
       - alert: AgentScheduleOverdue
         expr: max by (client_id) (agent_schedule_overdue_intervals) > 3
         for: 10m

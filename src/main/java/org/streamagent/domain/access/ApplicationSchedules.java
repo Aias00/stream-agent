@@ -22,6 +22,8 @@ public final class ApplicationSchedules {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.beans.factory.ObjectProvider<ApplicationScheduleWheel> timingWheel;
 
+    static final long LEASE_MS = 90000;
+
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final ApiAccess access;
@@ -42,8 +44,29 @@ public final class ApplicationSchedules {
             String businessSubject,
             boolean enabled,
             int intervalSeconds,
-            long nextRunAt) {
+            long nextRunAt,
+            String onUnknown) {
+        public Configuration(
+                long revision,
+                String jobKey,
+                String businessTenant,
+                String businessSubject,
+                boolean enabled,
+                int intervalSeconds,
+                long nextRunAt) {
+            this(
+                    revision,
+                    jobKey,
+                    businessTenant,
+                    businessSubject,
+                    enabled,
+                    intervalSeconds,
+                    nextRunAt,
+                    "BLOCK");
+        }
+
         public Configuration {
+            if (onUnknown == null) onUnknown = "BLOCK";
             if (revision < 0
                     || jobKey == null
                     || !jobKey.matches("[A-Za-z0-9_.:/=-]{1,128}")
@@ -53,7 +76,9 @@ public final class ApplicationSchedules {
                     || businessSubject.length() > 256
                     || intervalSeconds < 30
                     || intervalSeconds > 2592000
-                    || nextRunAt < 0) throw new ApiProblem(400, "INVALID_SCHEDULE");
+                    || nextRunAt < 0
+                    || !Set.of("BLOCK", "ADVANCE").contains(onUnknown))
+                throw new ApiProblem(400, "INVALID_SCHEDULE");
         }
     }
 
@@ -95,8 +120,8 @@ public final class ApplicationSchedules {
                                 >= 64) throw new ApiProblem(429, "SCHEDULE_LIMITED");
                         db.update(
                                 "INSERT INTO"
-                                    + " agent_application_schedule(client_id,schedule_id,revision,job_key,business_tenant,business_subject,enabled,interval_seconds,next_run_at)"
-                                    + " VALUES(?,?,?,?,?,?,?,?,?)",
+                                    + " agent_application_schedule(client_id,schedule_id,revision,job_key,business_tenant,business_subject,enabled,interval_seconds,next_run_at,on_unknown)"
+                                    + " VALUES(?,?,?,?,?,?,?,?,?,?)",
                                 client,
                                 id,
                                 1,
@@ -105,7 +130,8 @@ public final class ApplicationSchedules {
                                 c.businessSubject(),
                                 c.enabled(),
                                 c.intervalSeconds(),
-                                c.nextRunAt() == 0 ? now() : c.nextRunAt());
+                                c.nextRunAt() == 0 ? now() : c.nextRunAt(),
+                                c.onUnknown());
                     } else {
                         var previous = rows.getFirst();
                         if (!c.jobKey().equals(previous.get("job_key"))
@@ -118,11 +144,12 @@ public final class ApplicationSchedules {
                             throw new ApiProblem(409, "SCHEDULE_RUN_ACTIVE");
                         db.update(
                                 "UPDATE agent_application_schedule SET"
-                                    + " revision=revision+1,enabled=?,interval_seconds=?,next_run_at=?"
+                                    + " revision=revision+1,enabled=?,interval_seconds=?,next_run_at=?,on_unknown=?"
                                     + " WHERE client_id=? AND schedule_id=?",
                                 c.enabled(),
                                 c.intervalSeconds(),
                                 c.nextRunAt(),
+                                c.onUnknown(),
                                 client,
                                 id);
                     }
@@ -143,7 +170,9 @@ public final class ApplicationSchedules {
                                     "revision",
                                     revision + 1,
                                     "enabled",
-                                    c.enabled()));
+                                    c.enabled(),
+                                    "on_unknown",
+                                    c.onUnknown()));
                     return view(client, id);
                 });
     }
@@ -176,7 +205,7 @@ public final class ApplicationSchedules {
                 db
                         .queryForList(
                                 "SELECT"
-                                    + " run_id,job_key,status,code,created_at,finished_at,lease_until"
+                                    + " run_id,job_key,status,code,created_at,finished_at,lease_until,completed_late_at"
                                     + " FROM agent_application_schedule_run WHERE client_id=? AND"
                                     + " schedule_id=? ORDER BY created_at DESC,run_id LIMIT 50",
                                 client,
@@ -236,40 +265,29 @@ public final class ApplicationSchedules {
                                 "lease_remaining_ms",
                                 ((Number) r.get("lease_until")).longValue() - now);
                     }
+                    // At most 64 schedules per client. Lock them before pruning run history,
+                    // matching receipt/reconciliation order even for another business scope.
+                    var schedules =
+                            db.queryForList(
+                                    "SELECT * FROM agent_application_schedule WHERE client_id=?"
+                                            + " ORDER BY next_run_at,schedule_id FOR UPDATE",
+                                    caller.clientId());
                     db.update(
                             "DELETE FROM agent_application_schedule_run WHERE client_id=? AND"
                                     + " status IN ('COMPLETED','FAILED','RECONCILED') AND"
                                     + " finished_at<?",
                             caller.clientId(),
                             now - 7L * 86400000);
-                    var schedules =
-                            db.queryForList(
-                                    "SELECT * FROM agent_application_schedule WHERE client_id=? AND"
-                                            + " business_tenant=? AND business_subject=? ORDER BY"
-                                            + " next_run_at,schedule_id",
-                                    caller.clientId(),
-                                    caller.businessTenant(),
-                                    caller.businessSubject());
                     for (var s : schedules) {
+                        if (!Objects.equals(caller.businessTenant(), s.get("business_tenant"))
+                                || !Objects.equals(
+                                        caller.businessSubject(), s.get("business_subject")))
+                            continue;
                         String id = (String) s.get("schedule_id");
-                        if (s.get("active_run") instanceof String active) {
-                            var run =
-                                    db.queryForMap(
-                                            "SELECT status,lease_until FROM"
-                                                + " agent_application_schedule_run WHERE run_id=?",
-                                            active);
-                            if ("RUNNING".equals(run.get("status"))
-                                    && ((Number) run.get("lease_until")).longValue() <= now)
-                                db.update(
-                                        "UPDATE agent_application_schedule_run SET"
-                                            + " status='UNKNOWN',code='EXECUTOR_LEASE_EXPIRED',finished_at=?"
-                                            + " WHERE run_id=? AND status='RUNNING' AND"
-                                            + " lease_until<=?",
-                                        now,
-                                        active,
-                                        now);
-                            continue; // Unknown effects require reconciliation, never blind
-                            // redelivery.
+                        if (s.get("active_run") != null) {
+                            expire(s, now);
+                            // ADVANCE starts a fresh fixed delay, never immediate redelivery.
+                            continue;
                         }
                         if (!(Boolean.TRUE.equals(s.get("enabled"))
                                         || s.get("enabled") instanceof Number n
@@ -295,7 +313,7 @@ public final class ApplicationSchedules {
                                         caller.clientId())
                                 >= 100000) throw new ApiProblem(429, "SCHEDULE_HISTORY_LIMITED");
                         String run = UUID.randomUUID().toString(), lease = token;
-                        long until = now + 90000;
+                        long until = now + LEASE_MS;
                         db.update(
                                 "INSERT INTO"
                                     + " agent_application_schedule_run(run_id,client_id,schedule_id,business_tenant,business_subject,job_key,lease_hash,lease_until,status,created_at)"
@@ -333,7 +351,7 @@ public final class ApplicationSchedules {
                                 "lease_until",
                                 until,
                                 "lease_remaining_ms",
-                                90000);
+                                LEASE_MS);
                     }
                     return Map.of("empty", true);
                 });
@@ -346,101 +364,173 @@ public final class ApplicationSchedules {
             boolean heartbeat,
             Boolean success,
             String code) {
-        return tx.execute(
-                t -> {
-                    access.requireControlPlaneKey(caller, "schedules:execute");
-                    var scheduleIds =
-                            db.queryForList(
-                                    "SELECT schedule_id FROM agent_application_schedule_run WHERE"
-                                            + " run_id=? AND client_id=?",
-                                    String.class,
-                                    id,
-                                    caller.clientId());
-                    if (scheduleIds.isEmpty()) throw new ApiProblem(404, "SCHEDULE_RUN_NOT_FOUND");
-                    // Keep the schedule -> run lock order used by reconciliation, without taking
-                    // the application rate gate. Business requests never lock this schedule row.
-                    var s =
-                            db.queryForMap(
-                                    "SELECT * FROM agent_application_schedule WHERE client_id=? AND"
-                                            + " schedule_id=? FOR UPDATE",
-                                    caller.clientId(),
-                                    scheduleIds.getFirst());
-                    var rows =
-                            db.queryForList(
-                                    "SELECT * FROM agent_application_schedule_run WHERE run_id=?"
-                                            + " AND client_id=? FOR UPDATE",
-                                    id,
-                                    caller.clientId());
-                    if (rows.isEmpty()) throw new ApiProblem(404, "SCHEDULE_RUN_NOT_FOUND");
-                    var r = rows.getFirst();
-                    access.requireBusinessScope(
-                            caller,
-                            (String) r.get("business_tenant"),
-                            (String) r.get("business_subject"),
-                            "SCHEDULE_RUN_NOT_FOUND");
-                    if (lease == null || !ApiAccess.hash(lease).equals(r.get("lease_hash")))
-                        throw new ApiProblem(409, "SCHEDULE_LEASE_LOST");
-                    if (!heartbeat && Set.of("COMPLETED", "FAILED").contains(r.get("status"))) {
-                        if (!Objects.equals(r.get("code"), code)
-                                || !Objects.equals("COMPLETED".equals(r.get("status")), success))
-                            throw new ApiProblem(409, "SCHEDULE_RECEIPT_CONFLICT");
-                        return Map.of("status", r.get("status"));
-                    }
-                    long now = now();
-                    if (!"RUNNING".equals(r.get("status"))
-                            || ((Number) r.get("lease_until")).longValue() <= now)
-                        throw new ApiProblem(409, "SCHEDULE_LEASE_LOST");
-                    if (heartbeat) {
-                        db.update(
-                                "UPDATE agent_application_schedule_run SET lease_until=? WHERE"
-                                        + " run_id=?",
-                                now + 90000,
-                                id);
-                        return Map.of(
-                                "status",
-                                "RUNNING",
-                                "lease_until",
-                                now + 90000,
-                                "lease_remaining_ms",
-                                90000);
-                    }
-                    if (success == null || code == null || !code.matches("[A-Z][A-Z0-9_]{0,63}"))
-                        throw new ApiProblem(400, "INVALID_SCHEDULE_RECEIPT");
-                    int failures =
-                            success ? 0 : Math.min(30, ((Number) s.get("failures")).intValue() + 1);
-                    long delay = ((Number) s.get("interval_seconds")).longValue() * 1000;
-                    if (!success)
-                        delay =
-                                Math.max(
-                                        delay,
-                                        Math.min(
-                                                1800000L,
-                                                30000L * (1L << Math.min(6, failures - 1))));
-                    String status = success ? "COMPLETED" : "FAILED";
-                    db.update(
-                            "UPDATE agent_application_schedule_run SET"
-                                    + " status=?,code=?,finished_at=? WHERE run_id=?",
-                            status,
-                            code,
-                            now,
-                            id);
-                    db.update(
-                            "UPDATE agent_application_schedule SET"
-                                + " active_run=NULL,next_run_at=?,failures=? WHERE client_id=? AND"
-                                + " schedule_id=? AND active_run=?",
-                            now + delay,
-                            failures,
-                            caller.clientId(),
-                            r.get("schedule_id"),
-                            id);
-                    db.update(
-                            "DELETE FROM agent_application_schedule_due WHERE client_id=? AND"
-                                    + " schedule_id=?",
-                            caller.clientId(),
-                            r.get("schedule_id"));
-                    wakeWheel();
-                    return Map.of("status", status, "next_run_at", now + delay);
-                });
+        var result =
+                tx.execute(
+                        t -> {
+                            access.requireControlPlaneKey(caller, "schedules:execute");
+                            var scheduleIds =
+                                    db.queryForList(
+                                            "SELECT schedule_id FROM agent_application_schedule_run"
+                                                    + " WHERE run_id=? AND client_id=?",
+                                            String.class,
+                                            id,
+                                            caller.clientId());
+                            if (scheduleIds.isEmpty())
+                                throw new ApiProblem(404, "SCHEDULE_RUN_NOT_FOUND");
+                            // All receipt, expiry and operator paths lock schedule before run.
+                            var s =
+                                    db.queryForMap(
+                                            "SELECT * FROM agent_application_schedule WHERE"
+                                                    + " client_id=? AND schedule_id=? FOR UPDATE",
+                                            caller.clientId(),
+                                            scheduleIds.getFirst());
+                            var rows =
+                                    db.queryForList(
+                                            "SELECT * FROM agent_application_schedule_run WHERE"
+                                                    + " run_id=? AND client_id=? FOR UPDATE",
+                                            id,
+                                            caller.clientId());
+                            if (rows.isEmpty()) throw new ApiProblem(404, "SCHEDULE_RUN_NOT_FOUND");
+                            var r = rows.getFirst();
+                            access.requireBusinessScope(
+                                    caller,
+                                    (String) r.get("business_tenant"),
+                                    (String) r.get("business_subject"),
+                                    "SCHEDULE_RUN_NOT_FOUND");
+                            if (lease == null || !ApiAccess.hash(lease).equals(r.get("lease_hash")))
+                                throw new ApiProblem(409, "SCHEDULE_LEASE_LOST");
+                            if (!heartbeat && "RECONCILED".equals(r.get("status"))) {
+                                audit.record(
+                                        caller.keyId(),
+                                        ApiAccess.tenant(caller.clientId()),
+                                        "",
+                                        "schedule_receipt_rejected",
+                                        Map.of("run_id", id, "reason", "OPERATOR_RECONCILED"));
+                                // Throw after commit so the rejection audit survives the 409.
+                                return Map.<String, Object>of("status", "RECONCILED");
+                            }
+                            if (!heartbeat
+                                    && Set.of("COMPLETED", "FAILED").contains(r.get("status"))) {
+                                if (!Objects.equals(r.get("code"), code)
+                                        || !Objects.equals(
+                                                "COMPLETED".equals(r.get("status")), success))
+                                    throw new ApiProblem(409, "SCHEDULE_RECEIPT_CONFLICT");
+                                return receipt(r);
+                            }
+                            long now = now();
+                            boolean expired =
+                                    "RUNNING".equals(r.get("status"))
+                                            && ((Number) r.get("lease_until")).longValue() <= now;
+                            boolean late =
+                                    expired
+                                            || ("UNKNOWN".equals(r.get("status"))
+                                                    && ("EXECUTOR_OFFLINE".equals(r.get("code"))
+                                                            || "EXECUTOR_LEASE_EXPIRED"
+                                                                    .equals(r.get("code"))));
+                            if (heartbeat) {
+                                if (!"RUNNING".equals(r.get("status")) || expired)
+                                    throw new ApiProblem(409, "SCHEDULE_LEASE_LOST");
+                                db.update(
+                                        "UPDATE agent_application_schedule_run SET lease_until=?"
+                                                + " WHERE run_id=?",
+                                        now + LEASE_MS,
+                                        id);
+                                return Map.<String, Object>of(
+                                        "status",
+                                        "RUNNING",
+                                        "lease_until",
+                                        now + LEASE_MS,
+                                        "lease_remaining_ms",
+                                        LEASE_MS);
+                            }
+                            if (!"RUNNING".equals(r.get("status")) && !late)
+                                throw new ApiProblem(409, "SCHEDULE_LEASE_LOST");
+                            if (success == null
+                                    || code == null
+                                    || !code.matches("[A-Z][A-Z0-9_]{0,63}"))
+                                throw new ApiProblem(400, "INVALID_SCHEDULE_RECEIPT");
+                            // Only the run still occupying active_run may change the schedule or
+                            // due marker.
+                            Long next = finishActive(s, id, now, success);
+                            String status = success ? "COMPLETED" : "FAILED";
+                            long lateAt = late ? now : 0;
+                            db.update(
+                                    "UPDATE agent_application_schedule_run SET"
+                                        + " status=?,code=?,finished_at=?,completed_late_at=?,receipt_next_run_at=?"
+                                        + " WHERE run_id=?",
+                                    status,
+                                    code,
+                                    now,
+                                    lateAt,
+                                    next,
+                                    id);
+                            if (late)
+                                audit.record(
+                                        caller.keyId(),
+                                        ApiAccess.tenant(caller.clientId()),
+                                        "",
+                                        "schedule_completed_late",
+                                        Map.of(
+                                                "run_id",
+                                                id,
+                                                "schedule_id",
+                                                r.get("schedule_id"),
+                                                "success",
+                                                success,
+                                                "code",
+                                                code));
+                            r.put("status", status);
+                            r.put("completed_late_at", lateAt);
+                            r.put("receipt_next_run_at", next);
+                            return receipt(r);
+                        });
+        if ("RECONCILED".equals(result.get("status")))
+            throw new ApiProblem(409, "SCHEDULE_RUN_RECONCILED");
+        return result;
+    }
+
+    private static Map<String, Object> receipt(Map<String, Object> run) {
+        var result = new LinkedHashMap<String, Object>();
+        result.put("status", run.get("status"));
+        result.put("late", ((Number) run.get("completed_late_at")).longValue() > 0);
+        if (run.get("receipt_next_run_at") != null)
+            result.put("next_run_at", run.get("receipt_next_run_at"));
+        return result;
+    }
+
+    private Long finishActive(Map<String, Object> s, String run, long now, boolean success) {
+        if (!Objects.equals(run, s.get("active_run"))) return null;
+        int failures = success ? 0 : Math.min(30, ((Number) s.get("failures")).intValue() + 1);
+        long delay = ((Number) s.get("interval_seconds")).longValue() * 1000;
+        if (!success)
+            delay = Math.max(delay, Math.min(1800000L, 30000L * (1L << Math.min(6, failures - 1))));
+        return releaseActive(s, run, now + delay, failures);
+    }
+
+    private void advanceActive(Map<String, Object> s, String run, long now) {
+        if (Objects.equals(run, s.get("active_run")))
+            releaseActive(
+                    s,
+                    run,
+                    now + ((Number) s.get("interval_seconds")).longValue() * 1000,
+                    ((Number) s.get("failures")).intValue());
+    }
+
+    private long releaseActive(Map<String, Object> s, String run, long next, int failures) {
+        db.update(
+                "UPDATE agent_application_schedule SET active_run=NULL,next_run_at=?,failures=?"
+                        + " WHERE client_id=? AND schedule_id=? AND active_run=?",
+                next,
+                failures,
+                s.get("client_id"),
+                s.get("schedule_id"),
+                run);
+        db.update(
+                "DELETE FROM agent_application_schedule_due WHERE client_id=? AND schedule_id=?",
+                s.get("client_id"),
+                s.get("schedule_id"));
+        wakeWheel();
+        return next;
     }
 
     public Map<String, Object> reconcile(
@@ -456,34 +546,28 @@ public final class ApplicationSchedules {
                                             + " schedule_id=? FOR UPDATE",
                                     client,
                                     id);
-                    if (!Objects.equals(run, s.get("active_run")))
-                        throw new ApiProblem(409, "SCHEDULE_RUN_CHANGED");
-                    var r =
-                            db.queryForMap(
-                                    "SELECT status,lease_until FROM agent_application_schedule_run"
-                                            + " WHERE run_id=?",
-                                    run);
+                    var runs =
+                            db.queryForList(
+                                    "SELECT * FROM agent_application_schedule_run WHERE run_id=?"
+                                            + " AND client_id=? AND schedule_id=? FOR UPDATE",
+                                    run,
+                                    client,
+                                    id);
+                    if (runs.isEmpty()) throw new ApiProblem(409, "SCHEDULE_RUN_CHANGED");
+                    var r = runs.getFirst();
+                    long now = now();
                     if ("RUNNING".equals(r.get("status"))
-                            && ((Number) r.get("lease_until")).longValue() > now())
+                            && ((Number) r.get("lease_until")).longValue() > now)
                         throw new ApiProblem(409, "SCHEDULE_RUN_ACTIVE");
+                    if (!Set.of("RUNNING", "UNKNOWN").contains(r.get("status")))
+                        throw new ApiProblem(409, "SCHEDULE_RUN_CHANGED");
                     db.update(
                             "UPDATE agent_application_schedule_run SET"
                                 + " status='RECONCILED',code='OPERATOR_RECONCILED',finished_at=?"
                                 + " WHERE run_id=?",
-                            now(),
+                            now,
                             run);
-                    db.update(
-                            "UPDATE agent_application_schedule SET active_run=NULL,next_run_at=?"
-                                    + " WHERE client_id=? AND schedule_id=?",
-                            now() + ((Number) s.get("interval_seconds")).longValue() * 1000,
-                            client,
-                            id);
-                    db.update(
-                            "DELETE FROM agent_application_schedule_due WHERE client_id=? AND"
-                                    + " schedule_id=?",
-                            client,
-                            id);
-                    wakeWheel();
+                    advanceActive(s, run, now);
                     audit.record(
                             actor,
                             ApiAccess.tenant(client),
@@ -492,6 +576,65 @@ public final class ApplicationSchedules {
                             Map.of("schedule_id", id, "run_id", run, "note", note));
                     return view(client, id);
                 });
+    }
+
+    /**
+     * Bounded, indexed recovery independent of executor polling, including when the wheel is off.
+     */
+    public int sweepExpired(int limit) {
+        if (limit < 1 || limit > 256) throw new IllegalArgumentException("invalid expiry batch");
+        var candidates =
+                db.queryForList(
+                        "SELECT client_id,schedule_id FROM agent_application_schedule_run WHERE"
+                                + " status='RUNNING' AND lease_until<=? ORDER BY lease_until,run_id"
+                                + " LIMIT ?",
+                        now(),
+                        limit);
+        int count = 0;
+        for (var candidate : candidates) {
+            count +=
+                    tx.execute(
+                            t -> {
+                                var schedules =
+                                        db.queryForList(
+                                                "SELECT * FROM agent_application_schedule WHERE"
+                                                    + " client_id=? AND schedule_id=? FOR UPDATE",
+                                                candidate.get("client_id"),
+                                                candidate.get("schedule_id"));
+                                return schedules.isEmpty()
+                                        ? 0
+                                        : expire(schedules.getFirst(), now());
+                            });
+        }
+        return count;
+    }
+
+    private int expire(Map<String, Object> s, long now) {
+        if (!(s.get("active_run") instanceof String run)) return 0;
+        var r =
+                db.queryForMap(
+                        "SELECT * FROM agent_application_schedule_run WHERE run_id=? FOR UPDATE",
+                        run);
+        if (!"RUNNING".equals(r.get("status")) || ((Number) r.get("lease_until")).longValue() > now)
+            return 0;
+        var seen =
+                db.queryForList(
+                        "SELECT last_seen_at FROM agent_application_schedule_executor WHERE"
+                                + " client_id=?",
+                        Long.class,
+                        s.get("client_id"));
+        String code =
+                !seen.isEmpty() && seen.getFirst() > now - LEASE_MS
+                        ? "EXECUTOR_LEASE_EXPIRED"
+                        : "EXECUTOR_OFFLINE";
+        db.update(
+                "UPDATE agent_application_schedule_run SET status='UNKNOWN',code=?,finished_at=?"
+                        + " WHERE run_id=?",
+                code,
+                now,
+                run);
+        if ("ADVANCE".equals(s.get("on_unknown"))) advanceActive(s, run, now);
+        return 1;
     }
 
     public record Due(String client, String schedule, long revision, long dueAt) {}

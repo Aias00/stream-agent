@@ -275,9 +275,17 @@ revision拒绝覆盖。诊断完成不等于恢复；结束跟进也不等于已
 
 
 ### 周期任务
-工作台的“周期任务”页按应用管理周期、启停、下次运行和最近 50 条执行记录。中台持久保存周期并发放租约，业务进程只映射 job key 到部署方登记的命令。消费者须使用独立的 schedules:execute 密钥，并且租户、用户必须匹配。租约失效后的未知效果不自动重派，管理员核对业务回执、确认执行器已停止后填写说明恢复周期。暂停只阻止新领取，不会撤销已经提交的外部操作。运行记录保留七天。
+工作台的“周期任务”页按应用管理周期、启停、下次运行和最近 50 条执行记录。中台持久保存周期并发放租约，业务进程只映射 job key 到部署方登记的命令。消费者须使用独立的 schedules:execute 密钥，并且租户、用户必须匹配。默认租约失效后的未知效果阻塞周期，管理员核对业务回执、确认执行器已停止后填写说明恢复周期，也可由执行器提交延迟完成回执。暂停只阻止新领取，不会撤销已经提交的外部操作。已完成、失败和已对账的运行记录保留七天；未对账 UNKNOWN 不自动清理。
 
 运行租约的 heartbeat（续租）和 complete（完成回执）不计入应用、业务租户或业务用户的请求限额，避免业务流量耗尽配额后中断租约；claim（领取）仍计入这些请求限额。续租和完成回执仍校验有效密钥、应用启用状态、`schedules:execute` 权限、业务租户及用户归属和租约令牌。
+
+每次 claim、heartbeat、complete 成功通过控制面身份认证时记录应用的 `last_seen_at`，跨实例最多每 15 秒写一次，错误密钥或业务身份不会刷新。租约为 90 秒。Worker 每 5 秒按到期索引最多扫描 256 条 RUNNING，不依赖 claim 或时间轮启用状态：应用最近 90 秒仍有控制面活动时标记 `UNKNOWN / EXECUTOR_LEASE_EXPIRED`（该运行停止续租），否则标记 `UNKNOWN / EXECUTOR_OFFLINE`（执行器离线）。身份认证成功但回执或租约验证失败的请求仍表明执行器在线。可用 `AGENT_SCHEDULE_SWEEP_MS`（`agent.schedules.sweep-ms`）调整扫描间隔；堆积时按批继续处理。
+
+配置字段 `onUnknown`（返回字段 `on_unknown`）支持 `BLOCK`（默认，已有配置均保持 BLOCK）和 `ADVANCE`，与其他配置共用 revision 乐观锁。BLOCK 保留 active_run，直到管理员对账或收到有效延迟回执。ADVANCE 在到期时保留 UNKNOWN 记录、释放 active_run，并从检测时间开始等待一个正常间隔再执行下个周期，不补跑错过的周期。ADVANCE **仅适用于幂等任务**：旧执行可能仍在运行，后续周期可能与之重叠、重复产生外部操作。UNKNOWN 即使不再阻塞也须对账；切换策略不追溯释放已经 UNKNOWN 的活动运行。
+
+complete 携带原运行的有效租约令牌时，可为租约到期的 UNKNOWN 提交延迟成功或失败结果；管理台显示 `completed_late_at`，并记录 `schedule_completed_late` 审计。若仍为 active_run，则按正常完成的间隔和失败退避更新周期；若已推进到其他运行，则仅更新旧运行，不改新运行、失败计数或就绪标记。同一 success/code 重放返回原结果；不同内容返回 `409 SCHEDULE_RECEIPT_CONFLICT`。管理员已对账的运行返回 `409 SCHEDULE_RUN_RECONCILED` 并审计拒绝，管理员决定优先。heartbeat 对 UNKNOWN 始终返回 `409 SCHEDULE_LEASE_LOST`，不会恢复租约。ADVANCE 的历史 UNKNOWN 也可在执行记录中单独对账，不影响当前运行。
+
+告警：`AgentScheduleExecutorOffline` 在有启用调度且最后控制面认证距今 >600 秒持续 5 分钟时发 critical；`AgentScheduleUnreconciled` 在任意策略的 UNKNOWN 未对账数 >0 持续 30 分钟时发 warning。`AgentScheduleRunBlocked` 仅统计 BLOCK 的阻塞运行，>0 持续 5 分钟发 critical；`AgentScheduleOverdue` 迟到 >3 个周期持续 10 分钟发 warning。离线时先检查执行器网络和进程，未知结果需核对外部业务效果后再对账。
 
 ### 周期任务的时间轮引擎
 

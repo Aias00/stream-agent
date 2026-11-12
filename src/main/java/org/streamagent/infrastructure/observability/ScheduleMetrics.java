@@ -12,7 +12,7 @@ import org.streamagent.infrastructure.persistence.DatabaseClock;
 
 import java.util.*;
 
-/** Read-only schedule snapshots; no run history scans or schedule state changes. */
+/** Read-only schedule snapshots with bounded client labels and indexed UNKNOWN counts. */
 @Component
 public final class ScheduleMetrics {
     public static final int MAX_CLIENTS = 256;
@@ -21,17 +21,29 @@ public final class ScheduleMetrics {
     // MAX_CLIENTS clients (lexicographically) are exported; additional clients are omitted.
     // Both the result and the number of registered client labels are bounded.
     private static final String QUERY =
-            "SELECT s.client_id, SUM(CASE WHEN r.status='UNKNOWN' OR (r.status='RUNNING' AND"
-                + " r.lease_until<=?) THEN 1 ELSE 0 END) AS blocked, MAX(CASE WHEN"
-                + " r.status='UNKNOWN' OR (r.status='RUNNING' AND r.lease_until<=?) THEN"
+            "SELECT s.client_id, SUM(CASE WHEN s.on_unknown='BLOCK' AND (r.status='UNKNOWN' OR"
+                + " (r.status='RUNNING' AND r.lease_until<=?)) THEN 1 ELSE 0 END) AS blocked,"
+                + " MAX(CASE WHEN s.on_unknown='BLOCK' AND (r.status='UNKNOWN' OR"
+                + " (r.status='RUNNING' AND r.lease_until<=?)) THEN"
                 + " GREATEST(0,?-r.created_at)/1000.0 ELSE 0 END) AS oldest, MAX(CASE WHEN"
                 + " s.enabled=TRUE AND s.active_run IS NULL THEN"
-                + " GREATEST(0,?-s.next_run_at)/(s.interval_seconds*1000.0) ELSE 0 END) AS overdue"
-                + " FROM agent_application_schedule s LEFT JOIN agent_application_schedule_run r ON"
-                + " r.run_id=s.active_run GROUP BY s.client_id ORDER BY s.client_id LIMIT "
+                + " GREATEST(0,?-s.next_run_at)/(s.interval_seconds*1000.0) ELSE 0 END) AS overdue,"
+                + " SUM(CASE WHEN s.enabled=TRUE THEN 1 ELSE 0 END) AS enabled,"
+                + " MAX(COALESCE(e.last_seen_at,0)) AS last_seen, (SELECT COUNT(*) FROM"
+                + " agent_application_schedule_run u WHERE u.client_id=s.client_id AND"
+                + " u.status='UNKNOWN') AS unreconciled FROM agent_application_schedule s LEFT JOIN"
+                + " agent_application_schedule_executor e ON e.client_id=s.client_id LEFT JOIN"
+                + " agent_application_schedule_run r ON r.run_id=s.active_run GROUP BY s.client_id"
+                + " ORDER BY s.client_id LIMIT "
                     + MAX_CLIENTS;
 
-    private record Health(long blocked, double oldest, double overdue) {}
+    private record Health(
+            long blocked,
+            double oldest,
+            double overdue,
+            long unreconciled,
+            long enabled,
+            double lastSeenAge) {}
 
     private final JdbcTemplate db;
     private final MeterRegistry meters;
@@ -60,7 +72,10 @@ public final class ScheduleMetrics {
                             new Health(
                                     r.getLong("blocked"),
                                     r.getDouble("oldest"),
-                                    r.getDouble("overdue")));
+                                    r.getDouble("overdue"),
+                                    r.getLong("unreconciled"),
+                                    r.getLong("enabled"),
+                                    Math.max(0, now - r.getLong("last_seen")) / 1000.0));
                 },
                 now,
                 now,
@@ -93,6 +108,24 @@ public final class ScheduleMetrics {
                                             .tag("client_id", key)
                                             .register(meters),
                                     Gauge.builder(
+                                                    "agent.schedule.unreconciled.runs",
+                                                    this,
+                                                    v -> v.health(key).unreconciled())
+                                            .tag("client_id", key)
+                                            .register(meters),
+                                    Gauge.builder(
+                                                    "agent.schedule.enabled",
+                                                    this,
+                                                    v -> v.health(key).enabled())
+                                            .tag("client_id", key)
+                                            .register(meters),
+                                    Gauge.builder(
+                                                    "agent.schedule.executor.last.seen.seconds",
+                                                    this,
+                                                    v -> v.health(key).lastSeenAge())
+                                            .tag("client_id", key)
+                                            .register(meters),
+                                    Gauge.builder(
                                                     "agent.schedule.overdue.intervals",
                                                     this,
                                                     v -> v.health(key).overdue())
@@ -102,6 +135,6 @@ public final class ScheduleMetrics {
     }
 
     private Health health(String client) {
-        return snapshot.getOrDefault(client, new Health(0, 0, 0));
+        return snapshot.getOrDefault(client, new Health(0, 0, 0, 0, 0, 0));
     }
 }

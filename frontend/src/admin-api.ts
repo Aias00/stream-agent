@@ -301,3 +301,18 @@ export async function loginAdmin(key: string): Promise<AdminSession> {
     catch { throw error; }
   }
 }
+
+export type ScheduleUnknownPolicy = "BLOCK" | "ADVANCE";
+export interface ApplicationSchedule {
+  schedule_id: string; revision: number; job_key: string; business_tenant: string;
+  business_subject: string; enabled: boolean; interval_seconds: number; next_run_at: number;
+  active_run: string | null; failures: number; on_unknown: ScheduleUnknownPolicy;
+}
+export interface ApplicationScheduleRun {
+  run_id: string; status: string; code: string | null; created_at: number;
+  finished_at: number; completed_late_at: number;
+}
+export interface ApplicationScheduleConfiguration {
+  revision: number; jobKey: string; businessTenant: string; businessSubject: string;
+  enabled: boolean; intervalSeconds: number; nextRunAt: number; onUnknown: ScheduleUnknownPolicy;
+}

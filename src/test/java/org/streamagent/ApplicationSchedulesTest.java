@@ -506,12 +506,7 @@ class ApplicationSchedulesTest {
                     ApiProblem.class,
                     () ->
                             s.updateRun(
-                                    caller,
-                                    id,
-                                    (String) run.get("lease_token"),
-                                    false,
-                                    true,
-                                    "OK"));
+                                    caller, id, (String) run.get("lease_token"), true, null, null));
             assertThrows(ApiProblem.class, () -> s.reconcile("alpha", "job", id, "", "admin"));
             s.reconcile(
                     "alpha", "job", id, "Verified external receipt and executor stopped", "admin");
