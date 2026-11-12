@@ -45,15 +45,30 @@ class Publisher:
                 SELECT event_id,'COMMENT',body,commit_sha,author_id,state,review_id,url FROM github_reviews r WHERE NOT EXISTS(SELECT 1 FROM github_review_deliveries d WHERE d.event_id=r.event_id)""")
             store.db.execute("CREATE TABLE IF NOT EXISTS github_review_policy(event_id INTEGER PRIMARY KEY, proposed TEXT, effective TEXT, reason TEXT)")
 
+    def publication_skip(self, row):
+        """Recognize intentional no-result work and local closure before validation."""
+        if not row:return None
+        if row['state']=='DONE' and not row['result'] and not row['task_id'] and not row['attempt_id']:
+            diagnostic=self.store.db.execute('SELECT code FROM event_diagnostics WHERE event_id=?',(row['id'],)).fetchone()
+            if diagnostic and diagnostic['code']=='REVIEW_NO_DIFF':
+                return {'state':'SKIPPED','code':'REVIEW_NO_DIFF'}
+        snapshot=json.loads(row['payload'])
+        import merged_lifecycle,closed_lifecycle
+        if snapshot.get('merged') is True or merged_lifecycle.merged(self.store,row['repo'],row['number']):
+            return {'state':'SKIPPED','code':'PR_MERGED'}
+        if snapshot.get('state')=='closed' or closed_lifecycle.verified_closed(self.store,row['repo'],row['number']):
+            return {'state':'SKIPPED','code':'PR_CLOSED'}
+        return None
+
     def publish(self, repo, number):
         row = self.store.db.execute('''SELECT * FROM events WHERE repo=? AND number=?
             ORDER BY id DESC LIMIT 1''', (repo, number)).fetchone()
+        skipped=self.publication_skip(row)
+        if skipped:return skipped
         if not row or row['state'] != 'DONE' or not row['result']:
             raise ValueError('Latest event must have a validated completed recommendation')
         import review_history
         if review_history.expired(self.store,row['id']):return {'state':'SKIPPED','code':'EVIDENCE_HISTORY_EXPIRED'}
-        import merged_lifecycle
-        if merged_lifecycle.merged(self.store,repo,number):return {'state':'SKIPPED','code':'PR_MERGED'}
         snapshot = json.loads(row['payload'])
         result = triage.validate_result(json.loads(row['result']))
         sha = snapshot.get('head_sha', '')
@@ -61,8 +76,6 @@ class Publisher:
             raise ValueError('A PR with immutable head SHA is required')
         if result['decision'] != 'RECOMMENDATION':
             raise ValueError('Clarifications are not publishable recommendations')
-        if snapshot.get('state') == 'closed':
-            return {'state': 'SKIPPED', 'code': 'PR_CLOSED'}
         actor = self.github.request('GET', '/user')['id']
         path = f'/repos/{repo}/pulls/{number}'
         live = self.github.request('GET', path)
@@ -206,12 +219,14 @@ class Publisher:
         return {'state':'PUBLISHED','review_id':prior['review_id'],'url':prior['url'],'action':prior['action'],'replayed':True,'source':'LOCAL_RECEIPT','number':number}
 
     def publish_one(self, repo, number, expected_event=None):
-        latest = self.store.db.execute('SELECT id FROM events WHERE repo=? AND number=? ORDER BY id DESC LIMIT 1', (repo, number)).fetchone()
+        latest = self.store.db.execute('SELECT * FROM events WHERE repo=? AND number=? ORDER BY id DESC LIMIT 1', (repo, number)).fetchone()
         if expected_event is not None and (not latest or latest['id'] != expected_event):
             return {'state': 'SKIPPED', 'code': 'EVENT_SUPERSEDED', 'number': number}
-        receipt=self.local_receipt(repo,number,latest['id']) if latest else None
-        if receipt:return receipt
         try:
+            skipped=self.publication_skip(latest)
+            if skipped:return skipped|{'number':number}
+            receipt=self.local_receipt(repo,number,latest['id']) if latest else None
+            if receipt:return receipt
             import ci_refresh
             refresh=ci_refresh.pending(self.store,latest['id']) if latest else None
             result = self.publish(repo, number) | {'number': number}

@@ -18,7 +18,7 @@ GAUGES={
     'inflight':'Distinct accepted reservation tasks live in local event or review node state.',
     'report_dependency_blocked':'Events with processing code REPORT_DEPENDENCY_BLOCKED.',
     'quarantined':'Events with a processing record and no retry time.',
-    'oldest_pending_seconds':'Age since enqueue of the oldest PENDING event.',
+    'oldest_pending_seconds':'Age since enqueue of the oldest actionable PENDING event, excluding human waits and quarantine.',
     'intake_paused':'Whether the durable intake gate is paused.',
     'metrics_scrape_timestamp_seconds':'Unix time of the last successful database snapshot.',
     'metrics_stale':'Whether this scrape could not refresh the database snapshot.',
@@ -52,9 +52,9 @@ class Snapshot:
                 values['inflight']=dispatch_admission.local_inflight(db,'review_nodes' in tables)
             # Group by a fixed CASE expression, never by arbitrary source labels.
             marks=','.join('?' for _ in STATES)
-            for state,count,oldest in db.execute("SELECT CASE WHEN state IN ("+marks+") THEN state ELSE 'other' END,COUNT(*),MIN(CASE WHEN state='PENDING' THEN enqueued_at END) FROM events GROUP BY 1",STATES):
+            for state,count in db.execute("SELECT CASE WHEN state IN ("+marks+") THEN state ELSE 'other' END,COUNT(*) FROM events GROUP BY 1",STATES):
                 values['events'][state]=count
-                if state=='PENDING' and oldest is not None:values['oldest_pending_seconds']=max(0,int(now-oldest))
+            values['oldest_pending_seconds']=backpressure.oldest_pending_seconds(db,now)
             blocked,quarantined=db.execute("SELECT COALESCE(SUM(code='REPORT_DEPENDENCY_BLOCKED'),0),COALESCE(SUM(retry_at IS NULL),0) FROM event_processing").fetchone()
             values['report_dependency_blocked']=blocked
             values['quarantined']=quarantined

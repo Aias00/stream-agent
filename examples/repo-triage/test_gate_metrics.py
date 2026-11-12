@@ -96,6 +96,30 @@ class MetricsTest(unittest.TestCase):
             self.assertEqual(0,values['repo_triage_'+name],name)
         self.assertEqual(12,values['repo_triage_events{state="DONE"}'])
 
+    def test_pending_age_excludes_human_waits_and_quarantine_but_includes_timed_retries(self):
+        with self.store.db:
+            self.store.db.execute('UPDATE events SET enqueued_at=? WHERE id=1',(NOW-9000,))
+            self.store.db.execute('UPDATE events SET enqueued_at=? WHERE id=9',(NOW-100,))
+        self.store.diagnose(1,'WAITING_INPUT')
+        self.assertEqual(100,samples(self.snapshot.render())['repo_triage_oldest_pending_seconds'])
+        with self.store.db:
+            self.store.db.execute('DELETE FROM event_diagnostics WHERE event_id=1')
+            self.store.db.execute("INSERT INTO event_processing VALUES(1,1,NULL,'REPORT_DEPENDENCY_BLOCKED')")
+        self.assertEqual(100,samples(self.snapshot.render())['repo_triage_oldest_pending_seconds'])
+        with self.store.db:self.store.db.execute('UPDATE event_processing SET retry_at=? WHERE event_id=1',(NOW+100,))
+        self.assertEqual(9000,samples(self.snapshot.render())['repo_triage_oldest_pending_seconds'])
+
+    def test_only_human_waits_and_permanent_blocks_have_zero_pending_age(self):
+        self.store.diagnose(1,'WAITING_INPUT')
+        with self.store.db:self.store.db.execute("INSERT INTO event_processing VALUES(9,1,NULL,'INVALID_LOCAL_STATE')")
+        values=samples(self.snapshot.render())
+        self.assertEqual(0,values['repo_triage_oldest_pending_seconds'])
+        self.assertEqual(2,values['repo_triage_events{state="PENDING"}'])
+        self.assertEqual(1,values['repo_triage_events{state="WAITING"}'])
+        self.assertEqual(1,values['repo_triage_events{state="RECOVERY_BLOCKED"}'])
+        self.assertEqual(3,values['repo_triage_quarantined'])
+        self.assertEqual(0,values['repo_triage_metrics_stale'])
+
     def test_locked_database_uses_last_good_snapshot_then_recovers(self):
         good=samples(self.snapshot.render())
         self.snapshot.clock=lambda:NOW+100

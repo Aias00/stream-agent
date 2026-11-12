@@ -54,6 +54,8 @@ Compose 的 `web` 服务使用同一镜像中的 web.py 和静态资源，读取
 
 该目标用于宿主上的 Prometheus；容器中的 `127.0.0.1` 属于容器自身，需要另行配置可达的私有网络。相邻中台可观测性模板中的 [alerts.yml](../../../deploy/observability/alerts.yml) 包含门控卡死、空 reservation 泄漏、报告依赖阻塞、积压停滞和抓取不可用五条业务规则。指标含义与历史入队年龄的迁移限制见[业务 README](../README.md#审阅业务页面)。这些文件仅为部署模板，修改不会应用到运行环境。
 
+积压停滞规则只看 PENDING 的可处理入队年龄：排除 `WAITING_INPUT` 诊断及无重试时间的隔离记录；有定时重试的 PENDING 仍计入。WAITING、RECOVERY_BLOCKED、DISPATCHING、RUNNING、RECOVERING 和所有终态均不计入该年龄。正常 process / reconcile 会将已有较新 DONE + 已校验 recommendation 的历史 RECOVERY_BLOCKED 幂等改为 SUPERSEDED，释放 intake 背压计数，保留失败与回执证据，且该转换本身不调用中台或修改报告。完整状态定义见业务 README。
+
 ## 运维边界
 
 中台管理任务时间，容器或 systemd 管理进程存活。停止执行器不会删除中台配置或队列；恢复后只领取当前到期任务，不补跑所有遗漏的周期。数据卷、登录状态与源码缓存须单独备份。

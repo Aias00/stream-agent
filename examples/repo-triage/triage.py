@@ -478,6 +478,31 @@ class Store:
             raise ValueError("Invalid local event update")
         with self.db:
             self.db.execute("UPDATE events SET " + ",".join(k + "=?" for k in fields) + " WHERE id=?", (*fields.values(), event))
+        if fields.get('state')=='DONE':self.supersede_blocked(successor=event)
+
+    def supersede_blocked(self, successor=None):
+        """Retire failed history after a newer validated recommendation, locally only.
+
+        Change just the event state. Task/input identities, reports, diagnostics,
+        quarantine, recovery and review-node evidence remain untouched.
+        """
+        changed=[]
+        with self.db:
+            candidates=self.db.execute("""SELECT newer.* FROM events newer
+                JOIN (SELECT repo,number,MIN(id) AS oldest FROM events
+                    WHERE state='RECOVERY_BLOCKED' GROUP BY repo,number) blocked
+                    ON blocked.repo=newer.repo AND blocked.number=newer.number AND newer.id>blocked.oldest
+                WHERE newer.state='DONE' AND newer.result IS NOT NULL
+                """+(' AND newer.id=?' if successor is not None else '')+' ORDER BY newer.id DESC',
+                (successor,) if successor is not None else ()).fetchall()
+            for newer in candidates:
+                try:result=validate_result(json.loads(newer['result']))
+                except (ValueError,TypeError):continue
+                if result['decision']!='RECOMMENDATION':continue
+                ids=[r[0] for r in self.db.execute("SELECT id FROM events WHERE repo=? AND number=? AND id<? AND state='RECOVERY_BLOCKED' ORDER BY id",(newer['repo'],newer['number'],newer['id']))]
+                self.db.executemany("UPDATE events SET state='SUPERSEDED' WHERE id=? AND state='RECOVERY_BLOCKED'",((event,) for event in ids))
+                changed.extend(ids)
+        return changed
 
 
 def task_text(snapshot):
@@ -655,9 +680,9 @@ class Processor:
         return {'item':f"{row['repo']}#{row['number']}",'event_id':row['id'],'state':'OPERATOR_REQUIRED' if code=='REPORT_DEPENDENCY_BLOCKED' else 'WAITING_REPORT','error_code':code,'isolated':True}
 
     def process(self):
+        outcomes=[{'state':'SUPERSEDED','event_id':event,'reconciled':True,'isolated':True} for event in self.store.supersede_blocked()]
         import problem_handoff
         problem_handoff.flush(self)
-        outcomes = []
         import operator_actions
         for stopping in self.store.db.execute("SELECT * FROM operations WHERE path LIKE 'operator:stop:%' AND receipt IS NULL").fetchall():
             try:outcomes.append(operator_actions.apply_stop(self,stopping))

@@ -17,6 +17,8 @@ groups:
         labels: {severity: warning}
         annotations: {summary: "Repo-triage report dependencies require operator attention"}
       - alert: RepoTriageBacklogStalled
+        # Age includes only PENDING work without WAITING_INPUT diagnostics or
+        # permanent quarantine (event_processing.retry_at IS NULL).
         expr: repo_triage_oldest_pending_seconds > 7200 and on() repo_triage_dispatch_paused == 0
         for: 30m
         labels: {severity: warning}

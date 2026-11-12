@@ -16,6 +16,13 @@ def read_state(db):
     row=db.execute('SELECT document FROM review_backpressure WHERE id=1').fetchone()
     return json.loads(row[0]) if row else {}
 
+def oldest_pending_seconds(db,now):
+    """Age of actionable PENDING work; human waits and quarantine have other signals."""
+    oldest=db.execute("""SELECT MIN(e.enqueued_at) FROM events e WHERE e.state='PENDING'
+        AND NOT EXISTS (SELECT 1 FROM event_processing p WHERE p.event_id=e.id AND p.retry_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM event_diagnostics d WHERE d.event_id=e.id AND d.code='WAITING_INPUT')""").fetchone()[0]
+    return max(0,int(now-oldest)) if oldest is not None else 0
+
 class Control:
     def __init__(self,store,clock=time.time):
         self.store=store;self.db=store.db;self.clock=clock

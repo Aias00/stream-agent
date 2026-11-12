@@ -156,6 +156,66 @@ class ReviewTest(unittest.TestCase):
             self.publisher.publish('example/project', 12)
         self.assertEqual(0, self.github.posts)
 
+    def test_closed_no_diff_pr_is_counted_as_skipped_by_the_publication_scan(self):
+        from reviews import scan_numbers
+        payload=self.payload|{'repository':'apache/shenyu','number':7042,'state':'closed','files':[]}
+        self.store.enqueue(payload)
+        self.store.update(2,state='DONE')
+        self.store.diagnose(2,'REVIEW_NO_DIFF')
+        self.assertEqual([7042],scan_numbers(self.store,'apache/shenyu',5))
+        with patch.object(self.github,'request',side_effect=AssertionError('No GitHub I/O for skipped work')),patch('problem_handoff.observe_error') as handoff:
+            self.assertEqual({'state':'SKIPPED','code':'REVIEW_NO_DIFF','number':7042},self.publisher.publish_one('apache/shenyu',7042))
+            handoff.assert_not_called()
+        self.assertEqual(0,self.github.posts)
+        self.assertEqual('REVIEW_NO_DIFF',self.store.db.execute('SELECT code FROM event_diagnostics WHERE event_id=2').fetchone()[0])
+
+    def test_open_no_diff_with_a_prepared_input_is_also_skipped(self):
+        self.store.update(1,result=None,task_id=None,attempt_id=None,input_id='prepared-input')
+        self.store.diagnose(1,'REVIEW_NO_DIFF')
+        with patch.object(self.github,'request',side_effect=AssertionError('No GitHub I/O for no-diff work')):
+            self.assertEqual('REVIEW_NO_DIFF',self.publisher.publish('example/project',12)['code'])
+
+    def test_executed_review_missing_result_still_requires_operator_check(self):
+        self.store.update(1,result=None,attempt_id='executed-attempt')
+        for diagnostic in ('OK','REVIEW_NO_DIFF'):
+            with self.subTest(diagnostic=diagnostic):
+                self.store.diagnose(1,diagnostic)
+                with self.assertRaisesRegex(ValueError,'Latest event must have a validated completed recommendation'):
+                    self.publisher.publish('example/project',12)
+                with patch('problem_handoff.observe_error'):
+                    outcome=self.publisher.publish_one('example/project',12)
+                self.assertEqual('OPERATOR_REQUIRED',outcome['state'])
+                self.assertEqual('REVIEW_CHECK_REQUIRED',outcome['error_code'])
+        self.assertEqual(0,self.github.posts)
+
+    def test_closed_or_merged_source_skips_before_result_validation(self):
+        for change,code in (({'state':'closed'},'PR_CLOSED'),({'merged':True},'PR_MERGED')):
+            with self.subTest(change=change):
+                with self.store.db:self.store.db.execute('UPDATE events SET payload=?,result=NULL WHERE id=1',(triage.encoded(self.payload|change),))
+                with patch.object(self.github,'request',side_effect=AssertionError('No publication for a closed source')):
+                    outcome=self.publisher.publish_one('example/project',12)
+                self.assertEqual('SKIPPED',outcome['state']);self.assertEqual(code,outcome['code'])
+        self.assertEqual(0,self.github.posts)
+
+    def test_verified_closed_source_overrides_an_open_snapshot_and_cached_receipt(self):
+        import closed_lifecycle
+        self.publisher.publish('example/project',12)
+        closed_lifecycle.initialize(self.store)
+        with self.store.db:self.store.db.execute("INSERT INTO github_source_lifecycle VALUES('example/project',12,'closed',1,1,NULL)")
+        with patch.object(self.github,'request',side_effect=AssertionError('No publication after verified closure')):
+            outcome=self.publisher.publish_one('example/project',12)
+        self.assertEqual('SKIPPED',outcome['state']);self.assertEqual('PR_CLOSED',outcome['code'])
+        self.assertEqual(1,self.github.posts)
+
+    def test_live_closed_source_never_posts_a_review(self):
+        original=self.github.request
+        def request(method,path,body=None):
+            if path=='/repos/example/project/pulls/12':return {'state':'closed','merged':False,'head':{'sha':self.github.sha}}
+            return original(method,path,body)
+        with patch.object(self.github,'request',side_effect=request):outcome=self.publisher.publish_one('example/project',12)
+        self.assertEqual('SKIPPED',outcome['state']);self.assertEqual('PR_CLOSED',outcome['code'])
+        self.assertEqual(0,self.github.posts)
+
 
 if __name__ == '__main__':
     unittest.main()

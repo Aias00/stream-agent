@@ -169,7 +169,7 @@ def reconcile_blocked(processor):
     """Poll accepted siblings and recover only technical expiry within the existing retry cap."""
     import batched_review,recovery
     db=processor.store.db
-    outcomes=[]
+    outcomes=[{'state':'SUPERSEDED','event_id':event,'reconciled':True,'isolated':True} for event in processor.store.supersede_blocked()]
     recovery.initialize(processor.store)
     plans=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='review_plans' AND type='table'").fetchone())
     rows=db.execute("SELECT e.*,i.work_id FROM events e JOIN items i USING(repo,number) WHERE e.state='RECOVERY_BLOCKED'").fetchall()

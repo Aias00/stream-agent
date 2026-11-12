@@ -45,7 +45,9 @@ python3 examples/repo-triage/web.py \
 
 每次抓取只读同一个 `inbox.sqlite`，不调用中台、不推进门控；SQLite 锁等待上限 100ms，查询有 250ms 执行预算。读取失败时保留上次完整快照与成功时间，并设置 `repo_triage_metrics_stale=1`；首次成功前各值与时间为 0、stale 为 1。指标全部为 gauge，仅 `repo_triage_events` 使用固定 `state` 标签：PENDING、DISPATCHING、RUNNING、RECOVERING、RECOVERY_BLOCKED、WAITING、FAILED、DONE，以及汇总其他状态的 `other`，没有仓库或编号标签。
 
-指标包括 `repo_triage_dispatch_paused`、`repo_triage_reservations_null`、`repo_triage_reservations_null_oldest_seconds`、`repo_triage_inflight`、`repo_triage_events{state}`、`repo_triage_report_dependency_blocked`、`repo_triage_quarantined`、`repo_triage_oldest_pending_seconds`、`repo_triage_intake_paused`、`repo_triage_metrics_scrape_timestamp_seconds` 和 `repo_triage_metrics_stale`。inflight 仅统计非空 reservation 对应、在本地活动事件或 RUNNING 审阅节点中仍存活的去重 Task；包含 RECOVERY_BLOCKED 事件的运行中兄弟节点。它是本地投影，不远程轮询 Task。quarantined 统计 `event_processing.retry_at IS NULL`，dependency blocked 统计其 `REPORT_DEPENDENCY_BLOCKED` 代码。pending 年龄仅针对 PENDING 状态。
+指标包括 `repo_triage_dispatch_paused`、`repo_triage_reservations_null`、`repo_triage_reservations_null_oldest_seconds`、`repo_triage_inflight`、`repo_triage_events{state}`、`repo_triage_report_dependency_blocked`、`repo_triage_quarantined`、`repo_triage_oldest_pending_seconds`、`repo_triage_intake_paused`、`repo_triage_metrics_scrape_timestamp_seconds` 和 `repo_triage_metrics_stale`。inflight 仅统计非空 reservation 对应、在本地活动事件或 RUNNING 审阅节点中仍存活的去重 Task；包含 RECOVERY_BLOCKED 事件的运行中兄弟节点。它是本地投影，不远程轮询 Task。quarantined 统计 `event_processing.retry_at IS NULL`，dependency blocked 统计其 `REPORT_DEPENDENCY_BLOCKED` 代码；两者保留历史证据，即使事件已 SUPERSEDED 也不抹去记录。
+
+`repo_triage_oldest_pending_seconds` 和 `RepoTriageBacklogStalled` 只使用可继续处理的 **PENDING** 事件入队年龄：排除 `event_diagnostics.code=WAITING_INPUT` 的人工等待，以及 `event_processing.retry_at IS NULL` 的永久阻塞 / 隔离；有明确重试时间的 PENDING 事件仍计入年龄，包括到期前的退避。DISPATCHING、RUNNING、RECOVERING、RECOVERY_BLOCKED、WAITING、DONE、FAILED、ANSWERED、SUPERSEDED、MERGED 及其他状态均不计入该年龄；没有符合条件的事件时为 0。`repo_triage_events{state}` 仍统计原始状态数，收件箱 intake 背压的积压计数则沿用下文的五种状态，两者用途不同。
 
 执行器正常打开 Store 时迁移 `enqueued_at`，新事件记录入队时间；历史事件缺少原始时间，年龄从首次迁移时刻开始，可能低估已有积压。仅启动新版 web 而执行器未迁移旧表时，指标报告 stale；抓取不会写入或迁移数据库。门控和 reservation 表尚未初始化时按未暂停 / 零 reservation 处理。
 
@@ -263,6 +265,8 @@ python3 examples/repo-triage/reviews.py \
 
 定时运行时，在原有 `scheduler.py` 参数后增加 `--publish-reviews`。结果校验通过、业务报告与本地 DONE 状态提交后，处理器立即尝试发布；独立 review 周期任务兜底扫描已有完成结果、补发和核对回执。发布问题不把已完成的分析改成失败。`web.py --publish-reviews` 显示匹配的自动模式，不单独承担调度。未启用时保留兼容的只读 / 手动流程。启用会包含已有完成结果；Issue、未完成、失败、等待人工输入的任务不发布。
 
+有意跳过的无差异审阅保留 `DONE` 和 `REVIEW_NO_DIFF` 诊断；没有 Task / attempt、也没有 recommendation 的这类事件在发布扫描中计为 `SKIPPED`，不产生 `REVIEW_CHECK_REQUIRED`。已执行审阅缺失结果仍需人工检查，不能仅凭缺失结果当作跳过。快照已 closed / merged、已核验关闭的来源以及实时 GitHub 检查发现关闭 / 合并的 PR 均不提交新 Review；核对既有不确定回执的独立流程保留。
+
 发布前确认 PR 仍开放且 head SHA 与分析快照一致。已关闭的 PR 跳过；head 变化则收集新证据并创建带稳定命令键的重新分析意图，待新结果校验通过后提交，不把旧结论发到新版本。单条不符合条件或结果待核对的 PR 不会阻断其他 PR；限流仍按 Retry-After 退避。Review 明确披露证据范围、任务 ID 和 commit；当前是汇总评审，不生成未经验证的行内定位，不宣称已执行测试。检查和提交之间如果发生新 push，Review 仍绑定原 commit，不会错误绑定新版本。
 
 SQLite `github_reviews` 保存发布意图、GitHub 身份和回执。`github_review_deliveries` 保留各类型独立的意图和回执，`github_review_policy` 保存判定原因；同一仓库/PR/commit/类型最多发布一次，讨论更新或采集自己的 Review 不会循环发布。采集器只忽略能同时匹配本地发布回执 ID 和作者 ID 的自身 Review，不依据正文标记过滤他人反馈；只有 updated_at 改变、其余已收集证据未变时不创建新分析，避免自身提交形成反馈任务。提交响应丢失后先分页核对同一作者、正文及 commit 的远程记录；无法确认时停止，绝不直接重发。此时需人工核对远程状态和本地 SUBMITTING 记录，不应删库绕过去重。更换 GitHub 身份或改动已持久化意图会被拒绝。
@@ -460,6 +464,8 @@ python3 examples/repo-triage/result_length_report.py --db /path/to/inbox.sqlite
 ## 技术恢复与持续推进
 
 技术失败现在进入 `RECOVERING` 或 `RECOVERY_BLOCKED`，不转成需要业务回答的结论。只重跑失败部分，保留成功分片和冻结请求，所有尝试计入用量。重试采用四档持久退避；达到上限后可在运维修复后用 `recovery.py` 幂等恢复，真实人工待办保持不变。需要中台 V68 及新的 `/recovery`、`/inputs/{input}/retry` 协议。详见[参考落地与边界](../../docs/opensuperagent-adoption.md)。
+
+同一 repo / number 的较新事件已 `DONE` 且持有通过现有 schema 校验的 `RECOMMENDATION`（包括 INCONCLUSIVE）时，`Store.supersede_blocked()` 将更早的 `RECOVERY_BLOCKED` 改为 `SUPERSEDED`。新 DONE 提交后立即执行；普通 process 和 blocked reconcile 也会幂等修复历史行。仅修改事件状态，不调用中台、不重试、不发布、不改报告；保留失败诊断、隔离记录、recovery / review-node / attempt 记录及所有 Task / input 身份。其他仓库或编号、较早的成功、无结果 / 非法结果的 DONE、等待人工输入的结果及尚未完成的后继都不能触发该转换。转换后的历史事件退出 intake 背压积压计数；未被成功后继替代的 RECOVERY_BLOCKED 仍计入。
 
 重试耗尽或不可重试时，ISSUE、单任务和 PR 的最终执行统一收尾：仅对 OPEN、未过期工作项的最新 attempt、仍为 DISPATCHED 的输入提交 `FAILED` 最终报告，保留技术 `BLOCKED` 记录。报告意图使用既有 `.close-failed-attempt` 键持久化，响应丢失重放原键和正文；已有最终报告先核验并同步本地。历史 attempt、STOPPED/到期事项以及没有最终 attempt 的 PR 分片不补报。
 

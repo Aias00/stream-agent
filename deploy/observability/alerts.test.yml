@@ -91,6 +91,27 @@ tests:
       - eval_time: 37m
         alertname: RepoTriageBacklogStalled
         exp_alerts: []
+  - name: repo triage stalled backlog ignores human waits and permanent blocks
+    interval: 1m
+    input_series:
+      - series: 'repo_triage_dispatch_paused{job="repo-triage",instance="waiting"}'
+        values: '0+0x40'
+      - series: 'repo_triage_oldest_pending_seconds{job="repo-triage",instance="waiting"}'
+        values: '0+0x40'
+      - series: 'repo_triage_events{job="repo-triage",instance="waiting",state="PENDING"}'
+        values: '10+0x40'
+      - series: 'repo_triage_events{job="repo-triage",instance="waiting",state="WAITING"}'
+        values: '10+0x40'
+      - series: 'repo_triage_events{job="repo-triage",instance="waiting",state="RECOVERY_BLOCKED"}'
+        values: '10+0x40'
+      - series: 'repo_triage_quarantined{job="repo-triage",instance="waiting"}'
+        values: '10+0x40'
+      - series: 'repo_triage_report_dependency_blocked{job="repo-triage",instance="waiting"}'
+        values: '10+0x40'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: RepoTriageBacklogStalled
+        exp_alerts: []
   - name: repo triage metrics down covers scrape failure stale snapshots and overlapping failures
     interval: 1m
     input_series:
