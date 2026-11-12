@@ -1,0 +1,30 @@
+global:
+  smtp_from: ops@example.com
+  smtp_smarthost: smtp.163.com:465
+  smtp_auth_username: ops@example.com
+  smtp_auth_password_file: /ABSOLUTE/PATH/stream-agent/alertmanager/smtp_password
+  smtp_require_tls: true
+  smtp_force_implicit_tls: true
+  smtp_tls_config:
+    min_version: TLS12
+    server_name: smtp.163.com
+
+templates:
+  - /ABSOLUTE/PATH/stream-agent/alertmanager/notifications.tmpl
+
+route:
+  receiver: email-ops
+  group_by: [alertname, client_id]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: email-ops
+    email_configs:
+      - to: ops@example.com
+        send_resolved: true
+        headers:
+          Subject: '{{ template "streamagent.email.subject" . }}'
+        text: '{{ template "streamagent.email.text" . }}'
+        html: '{{ template "streamagent.email.html" . }}'

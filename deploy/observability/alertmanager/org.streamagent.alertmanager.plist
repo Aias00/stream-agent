@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>org.streamagent.alertmanager</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/ABSOLUTE/PATH/stream-agent/alertmanager/bin/v0.35.0/alertmanager</string>
+		<string>--config.file=/ABSOLUTE/PATH/stream-agent/alertmanager/alertmanager.yml</string>
+		<string>--storage.path=/ABSOLUTE/PATH/stream-agent/alertmanager/storage</string>
+		<string>--web.listen-address=127.0.0.1:9093</string>
+		<string>--cluster.listen-address=</string>
+		<string>--log.level=debug</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/ABSOLUTE/PATH/stream-agent/alertmanager/alertmanager-error.log</string>
+	<key>StandardOutPath</key>
+	<string>/ABSOLUTE/PATH/stream-agent/alertmanager/alertmanager.log</string>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>WorkingDirectory</key>
+	<string>/ABSOLUTE/PATH/stream-agent/alertmanager</string>
+</dict>
+</plist>

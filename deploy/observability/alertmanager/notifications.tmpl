@@ -1,0 +1,25 @@
+{{ define "streamagent.email.subject" }}[Stream Agent][{{ .Status | toUpper }}][{{ .CommonLabels.severity }}] {{ .GroupLabels.alertname }}{{ end }}
+
+{{ define "streamagent.email.text" }}Stream Agent alert notification
+Status: {{ .Status }}
+Receiver: {{ .Receiver }}
+{{ range .Alerts }}
+Alertname: {{ .Labels.alertname }}
+Severity: {{ .Labels.severity }}
+Status: {{ .Status }}
+Summary: {{ .Annotations.summary }}
+Description: {{ if .Annotations.description }}{{ .Annotations.description }}{{ else }}(not provided){{ end }}
+Start time: {{ .StartsAt.Format "2006-01-02T15:04:05Z07:00" }}
+{{ if eq .Status "resolved" }}End time: {{ .EndsAt.Format "2006-01-02T15:04:05Z07:00" }}
+{{ end }}Labels:
+{{ range .Labels.SortedPairs }}  {{ .Name }}={{ .Value }}
+{{ end }}{{ end }}
+Admin console (local only; open on the Stream Agent host): http://127.0.0.1:18080/admin
+{{ end }}
+
+{{ define "streamagent.email.html" }}<!doctype html>
+<html><body>
+<pre>{{ template "streamagent.email.text" . }}</pre>
+<p>Admin console (local only; open on the Stream Agent host):
+<a href="http://127.0.0.1:18080/admin">http://127.0.0.1:18080/admin</a></p>
+</body></html>{{ end }}

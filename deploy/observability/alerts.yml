@@ -71,8 +71,22 @@ groups:
         for: 2m
         labels: {severity: warning}
         annotations: {summary: "Durable task metric snapshot is stale"}
+      - alert: AgentScheduleRunBlocked
+        expr: max by (client_id) (agent_schedule_blocked_runs) > 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Application {{ $labels.client_id }} has blocked schedule runs'
+          description: 'Inspect UNKNOWN or expired RUNNING leases for client {{ $labels.client_id }} in the admin console Periodic tasks page; verify business receipts and that the executor has stopped before schedule reconcile. See docs/admin-console.md#周期任务.'
+      - alert: AgentScheduleOverdue
+        expr: max by (client_id) (agent_schedule_overdue_intervals) > 3
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Application {{ $labels.client_id }} schedules are more than three intervals overdue'
+          description: 'Inspect enabled schedules without an active run for client {{ $labels.client_id }}; check executor polling and capacity in the admin console. See docs/admin-console.md#周期任务.'
       - alert: AgentOutputOutboxBacklog
-        expr: max(agent_outbox_pending) > 10000
+        expr: max(agent_outbox_pending) > 10000 and on() max(agent_outbox_relay_enabled) == 1
         for: 5m
         labels: {severity: warning}
         annotations: {summary: "Unpublished durable outbox exceeds 10000 events"}

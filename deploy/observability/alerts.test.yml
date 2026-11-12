@@ -134,6 +134,8 @@ tests:
         values: '6000+0x8'
       - series: 'agent_outbox_pending{instance="runtime-a"}'
         values: '6000+0x8'
+      - series: 'agent_outbox_relay_enabled{instance="worker-a"}'
+        values: '1+0x8'
     alert_rule_test:
       - eval_time: 7m
         alertname: AgentOutputOutboxBacklog
@@ -143,6 +145,8 @@ tests:
     input_series:
       - series: 'agent_outbox_pending{instance="gateway-a"}'
         values: '10001+0x8'
+      - series: 'agent_outbox_relay_enabled{instance="worker-a"}'
+        values: '1+0x8'
     alert_rule_test:
       - eval_time: 4m
         alertname: AgentOutputOutboxBacklog
@@ -520,3 +524,94 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, job: stream-agent, instance: worker-a}
             exp_annotations: {summary: "Result-only repairs were rejected or failed; original candidates remain preserved"}
+
+  - name: retained outbox does not alert with relay disabled
+    interval: 1m
+    input_series:
+      - series: 'agent_outbox_pending{instance="gateway-a"}'
+        values: '50000+0x20'
+      - series: 'agent_outbox_relay_enabled{instance="gateway-a"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AgentOutputOutboxBacklog
+        exp_alerts: []
+  - name: absent relay metric does not alert and disabling relay clears an alert
+    interval: 1m
+    input_series:
+      - series: 'agent_outbox_pending{instance="gateway-a"}'
+        values: '50000+0x20'
+      - series: 'agent_outbox_relay_enabled{instance="worker-a"}'
+        values: '_ _ 1+0x6 0+0x11'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AgentOutputOutboxBacklog
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: AgentOutputOutboxBacklog
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Unpublished durable outbox exceeds 10000 events"}
+      - eval_time: 9m
+        alertname: AgentOutputOutboxBacklog
+        exp_alerts: []
+  - name: blocked schedules alert per client after five minutes and clear on reconcile
+    interval: 1m
+    input_series:
+      - series: 'agent_schedule_blocked_runs{client_id="alpha",instance="worker-a"}'
+        values: '1+0x6 0+0x10'
+      - series: 'agent_schedule_blocked_runs{client_id="alpha",instance="gateway-a"}'
+        values: '1+0x6 0+0x10'
+      - series: 'agent_schedule_blocked_runs{client_id="beta",instance="worker-a"}'
+        values: '0+0x17'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentScheduleRunBlocked
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: AgentScheduleRunBlocked
+        exp_alerts:
+          - exp_labels: {severity: critical, client_id: alpha}
+            exp_annotations:
+              summary: 'Application alpha has blocked schedule runs'
+              description: 'Inspect UNKNOWN or expired RUNNING leases for client alpha in the admin console Periodic tasks page; verify business receipts and that the executor has stopped before schedule reconcile. See docs/admin-console.md#周期任务.'
+      - eval_time: 7m
+        alertname: AgentScheduleRunBlocked
+        exp_alerts: []
+  - name: overdue schedules use strict threshold hold for ten minutes and clear on recovery
+    interval: 1m
+    input_series:
+      - series: 'agent_schedule_overdue_intervals{client_id="alpha",instance="worker-a"}'
+        values: '4+0x11 0+0x3'
+      - series: 'agent_schedule_overdue_intervals{client_id="alpha",instance="gateway-a"}'
+        values: '0+0x15'
+      - series: 'agent_schedule_overdue_intervals{client_id="beta",instance="worker-a"}'
+        values: '3+0x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: AgentScheduleOverdue
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: AgentScheduleOverdue
+        exp_alerts:
+          - exp_labels: {severity: warning, client_id: alpha}
+            exp_annotations:
+              summary: 'Application alpha schedules are more than three intervals overdue'
+              description: 'Inspect enabled schedules without an active run for client alpha; check executor polling and capacity in the admin console. See docs/admin-console.md#周期任务.'
+      - eval_time: 12m
+        alertname: AgentScheduleOverdue
+        exp_alerts: []
+  - name: short schedule failures reset hold periods and missing clients do not alert
+    interval: 1m
+    input_series:
+      - series: 'agent_schedule_blocked_runs{client_id="alpha"}'
+        values: '1 1 1 1 0 1 1 1 1 0'
+      - series: 'agent_schedule_overdue_intervals{client_id="alpha"}'
+        values: '4 4 4 4 0 4 4 4 4 0'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: AgentScheduleRunBlocked
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: AgentScheduleOverdue
+        exp_alerts: []

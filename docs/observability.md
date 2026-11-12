@@ -353,7 +353,7 @@ python3 scripts/volume-access-observer.test.py
 
 `agent_delivery_unreceived` 继续展示会话累计未确认输出，跨共享数据库副本取 max。外部 Task 可以通过 REST 读取结果，也可以选择不发送业务 ACK；因此该数值不能单独判定执行或交付系统故障。
 
-默认 `AgentDeliveryBacklog` 已替换为 `AgentOutputOutboxBacklog`：依据 `max(agent_outbox_pending) > 10000` 持续 5 分钟告警，检查真正尚未发布的持久 outbox。可选 ACK 造成的历史未确认水位保留在仪表盘，不再自动触发基础设施积压告警。强制业务 ACK 的应用应依据自己配置的 consumer、处理时限与持久 ACK 水位制定规则。
+默认 `AgentDeliveryBacklog` 已替换为 `AgentOutputOutboxBacklog`：依据 `max(agent_outbox_pending) > 10000 and on() max(agent_outbox_relay_enabled) == 1` 持续 5 分钟告警，检查真正尚未发布的持久 outbox。可选 ACK 造成的历史未确认水位保留在仪表盘，不再自动触发基础设施积压告警。强制业务 ACK 的应用应依据自己配置的 consumer、处理时限与持久 ACK 水位制定规则。
 
 模型响应三个阶段、Collector 持久导出队列和告警部署见 [Langfuse 文档](langfuse.md#导出持久队列与本地告警)。
 
@@ -385,3 +385,22 @@ while errors and real Agent spans survive.
 `Models.inputFits` 为无请求、无预留副作用的输入预检。兼容适配器与路由模型使用与真实请求一致的序列化请求体和有效输入限制；工具循环窗口同时检查字符量与该预检，覆盖工具 Schema、UTF-8 和协议开销。只读归档继续保留原指令、最近观察、公开证据笔记和工具调用配对；完整观察仍在工具台账。原有观察模式不会被预检改为强制计额。
 
 真实恢复验证：#8342 后继 Task `56d21da2-96c2-4dc8-b6c8-1584f637f792` 完成，约229秒、45次模型调用，`resource_diff_coverage.complete=true`，覆盖121,597字符，结构化结果校验成功。业务结论 PASS，自动交付产生 APPROVE 回执 `https://github.com/apache/shenyu/pull/8342#pullrequestreview-5833395804`。该次用量完整，为681,420 tokens。该成功样本验证当前链路可完成，不代表所有任务或供应商均已稳定。
+
+## 周期任务健康与邮件告警
+
+每 5 秒（`agent.metrics.refresh-ms`）只读采集一次调度快照，查询超时 3 秒。按应用索引扫描调度表，仅以主键关联 active_run，不扫描运行历史，复杂度 O(schedules)。仅有调度的应用导出以下 Prometheus gauge：
+
+| 指标 | 定义 |
+|---|---|
+| `agent_schedule_blocked_runs{client_id}` | active_run 指向 UNKNOWN，或 RUNNING 且 lease_until <= 数据库当前时间的调度数；暂停的调度仍可能阻塞 |
+| `agent_schedule_blocked_oldest_seconds{client_id}` | 上述阻塞运行中最早 created_at 到数据库当前时间的秒数，非阻塞时为 0 |
+| `agent_schedule_overdue_intervals{client_id}` | 启用且无 active_run 的调度中，max(0, now-next_run_at)/(interval_seconds×1000) 的最大值 |
+| `agent_outbox_relay_enabled` | 当前部署 agent.kafka.enabled=true 时为 1，否则为 0；不改变 relay 或 outbox 行为 |
+
+最多导出 client_id 字典序前 256 个有调度的应用，其余应用不导出，不合并到虚构应用；删除或移出此集合的应用会移除仪表。多副本按 client_id 取 max。超过此上限时须另行分片或监控未导出的应用。
+
+`AgentScheduleRunBlocked` 在阻塞数 >0 持续 5 分钟后发 critical；`AgentScheduleOverdue` 在迟到 >3 个周期持续 10 分钟后发 warning。阻塞处理见[管理台周期任务](admin-console.md#周期任务)：先核对业务回执与执行器状态，再在“周期任务”页填写说明 reconcile。抓取中断已有 `AgentScrapeUnavailable` 覆盖 `stream-agent` / `stream-agent-pods`，持续 2 分钟发 warning。outbox 告警仅在 relay 启用时触发；Kafka 关闭时按设计保留的 outbox 不再触发该规则，不做清理。
+
+邮件链路：Prometheus → 本机 Alertmanager（127.0.0.1:9093）→ SMTP → 运维邮箱。模板位于 `deploy/observability/alertmanager/`；部署前替换 `/ABSOLUTE/PATH/stream-agent`、收发地址和 SMTP 主机配置。163 SMTP 示例使用 465 隐式 TLS，要求支持 `smtp_force_implicit_tls` 的 Alertmanager（本机 v0.35.0）。SMTP 授权码仅存放在 `smtp_auth_password_file` 指定的独立 0600 文件，禁止写入 YAML、Git 或命令行。
+
+轮换时安全地替换该密码文件，保留属主与 0600 权限，然后运行 `launchctl kickstart -k gui/$(id -u)/org.streamagent.alertmanager`。检查 Alertmanager 就绪与通知成功计数，并通过短时 synthetic-test 告警验证 SMTP 接受；不要在生产创建真实阻塞任务。launchd plist 是需替换绝对路径的安装模板，生产通知日志也应限制访问。
