@@ -19,7 +19,7 @@ test.beforeAll(async()=>{
   const directory=mkdtempSync(join(tmpdir(),'stream-agent-auth-browser-'));
   const socket=net.createServer();await new Promise(resolve=>socket.listen(0,'127.0.0.1',resolve));const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));origin=`http://127.0.0.1:${port}`;
   const fd=openSync(join(directory,'server.log'),'a');
-  server=spawn(java,['-jar',(process.env.AGENT_TEST_JAR || 'target/stream-agent-0.1.0-SNAPSHOT.jar'),`--server.port=${port}`,'--agent.grpc.port=0','--agent.auth.enabled=true',`--agent.auth.jwt-secret=${secret}`,'--agent.auth.issuer=browser-test','--agent.auth.audience=stream-agent',`--spring.datasource.url=jdbc:h2:file:${join(directory,'database')};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`],{stdio:['ignore',fd,fd]});closeSync(fd);
+  server=spawn(java,['-jar',(process.env.AGENT_TEST_JAR || 'target/stream-agent-0.1.0-SNAPSHOT.jar'),`--server.port=${port}`,'--agent.grpc.port=0','--agent.auth.enabled=true',`--agent.auth.jwt-secret=${secret}`,'--agent.auth.issuer=browser-test','--agent.auth.audience=stream-agent',`--spring.datasource.url=jdbc:h2:file:${join(directory,'database')};MODE=MySQL;WRITE_DELAY=0;MAX_COMPACT_TIME=60000;DB_CLOSE_ON_EXIT=FALSE`],{stdio:['ignore',fd,fd]});closeSync(fd);
   await expect.poll(async()=>{try{return (await fetch(origin+'/api/config')).status;}catch{return 0;}},{timeout:25000}).toBe(200);
 });
 test.beforeEach(async({page})=>{await page.addInitScript(name=>window.__accountTestDB=name,'stream-agent-account-'+createHash('sha256').update('tenant-browser\0alice').digest('hex'));});

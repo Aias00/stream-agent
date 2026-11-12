@@ -80,7 +80,7 @@ Compose 显式传入模型配置、数据库覆盖值、Redis 密码 / 前缀、
 要读取原 Compose H2 历史，在 `.env` 设置以下值，并保持原项目名、数据卷及浏览器入口：
 
 ```dotenv
-AGENT_DB_URL=jdbc:h2:file:/app/data/stream-agent;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0
+AGENT_DB_URL=jdbc:h2:file:/app/data/stream-agent;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0;MAX_COMPACT_TIME=60000
 AGENT_DB_USER=sa
 AGENT_DB_PASSWORD=
 ```

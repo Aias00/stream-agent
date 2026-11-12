@@ -20,7 +20,7 @@ test.beforeEach(async () => {
     "--agent.auth.enabled=true","--agent.auth.jwt-secret=","--agent.auth.issuer=","--agent.auth.audience=","--agent.auth.jwk-set-uri=",
     "--agent.login.enabled=true","--agent.login.cookie-secure=false",`--agent.login.public-origin=${origin}`,"--agent.login.access-ttl-ms=30000","--agent.login.max-active-tokens=4","--agent.login.max-active-sessions=3",
     "--agent.admin.console-enabled=true",`--agent.admin.key=${adminKey}`,"--agent.admin.cookie-secure=false",`--agent.admin.public-origin=${origin}`,
-    `--spring.datasource.url=jdbc:h2:file:${join(directory,"database")};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`,
+    `--spring.datasource.url=jdbc:h2:file:${join(directory,"database")};MODE=MySQL;WRITE_DELAY=0;MAX_COMPACT_TIME=60000;DB_CLOSE_ON_EXIT=FALSE`,
   ],{stdio:["ignore",fd,fd]});closeSync(fd);
   await expect.poll(async()=>{try{return (await fetch(origin+"/api/config")).status;}catch{return 0;}},{timeout:25000,message:`see ${directory}/server.log`}).toBe(200);
   const response=await fetch(origin+"/api/admin/console/login",{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify({key:adminKey})});expect(response.status).toBe(200);

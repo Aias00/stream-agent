@@ -8,12 +8,12 @@
 
 本文对应当前代码的持久化协议。逐片输出、Redis Streams、音频缓存与播放 ACK 的新增细节见 [可靠输出重放](output-replay.md)。系统支持配置多个 Agent，每个 Session 固定绑定其中一个，每个 Run 仍由一个 Agent 执行。任务执行独立于 WebSocket：关闭页面或断线不会取消已接受的任务。Agent 配置与即时用户撤权的区别见[管理后台](admin-console.md)，模型能力和音频格式沿用架构方案。
 
-保证成立的前提是客户端 IndexedDB 未被清除、服务端使用同一个可靠数据库、数据库提交和存储设备满足持久化配置。默认文件型 H2 使用 WRITE_DELAY=0；生产 MySQL 需持久卷、备份及合适的事务日志刷盘策略。主机磁盘损毁不能仅靠应用重启恢复。
+保证成立的前提是客户端 IndexedDB 未被清除、服务端使用同一个可靠数据库、数据库提交和存储设备满足持久化配置。默认文件型 H2 使用 `WRITE_DELAY=0;MAX_COMPACT_TIME=60000`。MVStore 在同步写入及更新、删除后积累失效页，正常关闭时为自动压缩预留最多 60 秒；强杀不会触发关闭压缩。该参数只属于 H2 默认文件 URL，不修改 MySQL URL；生产 MySQL 需持久卷、备份及合适的事务日志刷盘策略。主机磁盘损毁不能仅靠应用重启恢复。
 
 | 范围 | 已实现保证 | 不保证的内容 |
 |---|---|---|
 | 客户端命令 | 保存后发送；按 client_seq 接受；同 command_id 幂等 | 浏览器数据被主动清理后的未确认命令恢复 |
-| ACK | 命令、任务 / 取消意图、事件、Outbox 同事务提交后发送 | ACK 不代表模型执行完成 |
+| ACK | 命令、任务 / 取消意图、事件及启用时的 Outbox 同事务提交后发送 | ACK 不代表模型执行完成 |
 | 服务端事件 | Session 内连续 server_seq；最终结果和终态先落库再交付 | 供应商未提交到日志的输出恢复 |
 | 断线 | 任务继续运行；重连补发持久事件 | 网络连接本身不断开 |
 | 服务重启 | 安全的 CREATED 继续执行；准备模式允许且无模型预留 / 工具 / 输出的过期 RUNNING 有限次自动重排，其余进入 RECOVERY_REQUIRED | 恢复供应商的在途 ASR / LLM / TTS 解码器 |
@@ -75,7 +75,7 @@ sequenceDiagram
     C->>I: 同事务保存 command + client_seq
     C->>S: 发送命令
     S->>D: 锁 Session，校验 epoch / seq / fingerprint
-    S->>D: 命令 + Run / 取消意图 + Event + Outbox + 游标
+    S->>D: 命令 + Run / 取消意图 + Event + Outbox（启用时）+ 游标
     D-->>S: COMMIT
     S-->>C: command.ack
     C->>I: 删除对应未确认命令
@@ -143,11 +143,15 @@ server_seq 来自事务内 Session 行计数器，与事件一起回滚，不使
 
 run.created、generation.started、transcript.final、text.final、终态及恢复状态持久化。text.delta 也进入事件日志；PCM 正文进入持久 Blob 存储，事件保存引用和校验信息。所有交付从统一输出日志按序读取，已完成任务的片段同样可以补发。客户端保存音频后才 ACK 接收；播放游标独立维护，刷新后可继续未播放音频，已播放或主动放弃的片段不重复调度。
 
-默认保留全部事件。可配置保留期仅清理已确认的连续前缀；音频还须已播放或主动放弃，业务 Outbox 须已投递。客户端低于 retention floor 时收到 recovery.gap 和一致性快照，页面明确提示；Redis 缓存失效则回源数据库。授权 GET /api/sessions/{id} 也可查询状态快照。
+默认保留全部事件。可配置保留期仅清理已确认的连续前缀；音频还须已播放或主动放弃，启用的业务 Outbox 须已投递；Outbox 关闭时历史待发记录不阻塞保留清理。客户端低于 retention floor 时收到 recovery.gap 和一致性快照，页面明确提示；Redis 缓存失效则回源数据库。授权 GET /api/sessions/{id} 也可查询状态快照。
 
 ## 6. Outbox 与 Kafka
 
-每个持久事件都在同一数据库事务生成 Outbox 行。Kafka relay 可关闭，事件恢复仍正常；关闭时待发记录保留。
+业务事件在 `agent.outbox.enabled=true` 时同事务生成 Outbox 行，`text.delta` / `audio.chunk` 只进入可靠事件日志。该开关默认跟随 `agent.kafka.enabled`；关闭 Kafka 时默认不再新增 Outbox，事件恢复仍正常。可独立保持 Outbox 开启以等待后续投递，此时待发记录仍阻塞输出保留清理。
+
+`agent.outbox.discard-unpublished-when-disabled` 默认 false。仅当 Outbox 关闭且显式开启此选项时，Worker 每 60 秒最多删除 1000 条未发布 Outbox 行，并记录删除数与 `agent.outbox.discarded` 计数；不删除已发布行或可靠事件。Outbox 开启时该选项无效。关闭 Outbox 后，普通输出保留任务仍可按原有 ACK、终态与播放条件删除事件前缀及对应 Outbox 行，与此选项无关。
+
+环境变量为 `AGENT_OUTBOX_ENABLED`、`AGENT_OUTBOX_DISCARD_UNPUBLISHED_WHEN_DISABLED`。共享数据库的各角色须配置一致。关闭期间的事件不会补建 Outbox，之后启用 Kafka 只投递重新启用后产生的事件；历史已存在、未丢弃且未被保留清理的待发记录仍会投递。
 
 启用 relay 后：
 

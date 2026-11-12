@@ -62,7 +62,7 @@ flowchart LR
 | 音频 | AudioStorage / AudioBlobs / S3AudioStorage | 内容寻址音频保存于共享卷或私有 S3；已补条件写入、校验和离线引用清理；在线 GC 与 S3 自动联合恢复待补 |
 | 观测 | OpenTelemetry、Prometheus、Grafana | 连接、执行、数据库、缓存与异步事件的指标和追踪 |
 
-H2 文件库仅供单实例；分布式角色共享 MySQL 与音频存储。默认可选模式在 Redis 停机时通过有界数据库回源保持输出读取；启用 AGENT_REDIS_REQUIRED 时故障暂停实时准入、恢复后继续补发。Redis 投影原子发布输出通知，Runtime 合并唤醒、按序读取，并保留低频权限 / 输出对账；重启后由活跃投影与历史修复补齐；缓存 TTL 不删除数据库事实。Kafka 不参与任务领取或逐片输出交付，关闭它会保留待发 Outbox。输出音频已有[私有 S3 后端](audio-storage.md)；已提供[离线引用清理与隔离副本](audio-gc.md)；Kafka 归档 / 摘要 / 分析消费者、在线 GC 及 S3 自动联合恢复仍需后续实现。可选会话摘要在 Worker 上下文阶段执行，不依赖 Kafka 消费者。
+H2 文件库仅供单实例；默认 URL 使用 `WRITE_DELAY=0;MAX_COMPACT_TIME=60000`。MVStore 在同步写入及更新、删除后会积累失效页，正常关闭时为自动压缩预留最多 60 秒；强杀不执行关闭压缩，MySQL URL 不受影响。分布式角色共享 MySQL 与音频存储。默认可选模式在 Redis 停机时通过有界数据库回源保持输出读取；启用 AGENT_REDIS_REQUIRED 时故障暂停实时准入、恢复后继续补发。Redis 投影原子发布输出通知，Runtime 合并唤醒、按序读取，并保留低频权限 / 输出对账；重启后由活跃投影与历史修复补齐；缓存 TTL 不删除数据库事实。Kafka 不参与任务领取或逐片输出交付，关闭它时默认也关闭 Outbox 写入，可靠事件日志与重放继续工作；历史待发记录可显式丢弃，见[可靠性说明](reliability.md#6-outbox-与-kafka)。输出音频已有[私有 S3 后端](audio-storage.md)；已提供[离线引用清理与隔离副本](audio-gc.md)；Kafka 归档 / 摘要 / 分析消费者、在线 GC 及 S3 自动联合恢复仍需后续实现。可选会话摘要在 Worker 上下文阶段执行，不依赖 Kafka 消费者。
 
 ### 模型与工具执行链路
 
@@ -230,6 +230,8 @@ Netty `isWritable` / 出站水位反映下行压力；`isReadable` 不是发送�
 | 各业务 retry / dlt Topic | 原 key | 对应恢复消费者 | 重试次数、原因、原 event_id 与审计信息 |
 
 Gateway 不通过共享 Kafka consumer group 寻找目标连接：同组消息只交给某个消费者，不能保证它持有该 WS。实时返回使用已有 Gateway–Runtime gRPC；异步结果若需通知在线客户端，先持久写事件，由会话 owner 经直接通道推送，断线后用事件存储恢复。
+
+`agent.outbox.enabled` 默认跟随 `agent.kafka.enabled`，关闭时不写业务 Outbox，历史未发记录也不阻塞输出保留期。`agent.outbox.discard-unpublished-when-disabled` 默认 false；仅显式设为 true 且 Outbox 关闭时，Worker 每 60 秒最多丢弃 1000 条历史未发记录。关闭期间的事件不会补建 Outbox，以后启用 Kafka 只投递重新启用后新建的事件；此前已存在且未清理的待发记录仍会投递。共享数据库的各角色应使用一致的 Outbox 配置。
 
 Outbox Relay 在 Kafka ACK 后标记已发送；崩溃可能重复发送。生产者启用幂等及 `acks=all`，生产起点为副本 3、min ISR 2，配置需与所选 Broker / Java 客户端版本核对锁定。消费者完成业务事务及 inbox 去重后再提交 offset；对象写入采用稳定对象 key，外部调用采用幂等键及结果查询。Kafka 幂等生产或事务不能覆盖 MySQL 与外部服务。
 

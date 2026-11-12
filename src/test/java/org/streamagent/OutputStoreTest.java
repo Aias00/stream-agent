@@ -6,7 +6,9 @@ import com.google.protobuf.ByteString;
 
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.streamagent.infrastructure.output.AudioBlobs;
 import org.streamagent.infrastructure.persistence.DurableStore;
 import org.streamagent.proto.ServerEvent;
@@ -19,6 +21,49 @@ class OutputStoreTest {
 
     static Stream<String> databases() {
         return DurableStoreTest.databases();
+    }
+
+    static Stream<Arguments> retentionModes() {
+        return databases()
+                .flatMap(
+                        backend ->
+                                Stream.of(true, false)
+                                        .map(enabled -> Arguments.of(backend, enabled)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("databases")
+    void disabledOutboxDoesNotBlockRetentionButAcknowledgementAndTerminalStateStillDo(
+            String backend) {
+        try (var f = new DurableStoreTest.Fixture(backend)) {
+            var b = DurableStoreTest.bind(f.store);
+            String id = f.store.accept(b, DurableStoreTest.command(1, "retention")).runId();
+            var run = f.store.claim(id, "node", 10000);
+            f.store.complete(run, "done");
+            f.db.update("UPDATE agent_event SET created_at=0");
+            long high = f.store.highWater(b.sessionId());
+            f.store.acknowledge(b, high, high);
+            assertTrue(
+                    f.db.queryForObject(
+                                    "SELECT COUNT(*) FROM agent_outbox WHERE published=0",
+                                    Integer.class)
+                            > 0);
+            assertEquals(0, f.store.trim(b.sessionId(), 1));
+            ReflectionTestUtils.setField(f.store, "outboxEnabled", false);
+            // Opt-in discard remains false: normal retention still removes the event prefix.
+            f.db.update(
+                    "UPDATE agent_session SET received_seq=0 WHERE session_id=?", b.sessionId());
+            assertEquals(0, f.store.trim(b.sessionId(), 1));
+            f.store.acknowledge(b, high, high);
+            f.db.update("UPDATE agent_run SET status='RUNNING' WHERE run_id=?", id);
+            assertEquals(0, f.store.trim(b.sessionId(), 1));
+            f.db.update("UPDATE agent_run SET status='COMPLETED' WHERE run_id=?", id);
+            assertEquals(high, f.store.trim(b.sessionId(), 1));
+            assertEquals(high, f.store.floor(b.sessionId()));
+            assertEquals(
+                    0, f.db.queryForObject("SELECT COUNT(*) FROM agent_outbox", Integer.class));
+            assertTrue(f.store.events(b.sessionId(), 0, 100).isEmpty());
+        }
     }
 
     @ParameterizedTest
@@ -70,8 +115,8 @@ class OutputStoreTest {
     }
 
     @ParameterizedTest
-    @MethodSource("databases")
-    void retentionProtectsUnreceivedAndUnplayedOutputs(String backend) {
+    @MethodSource("retentionModes")
+    void retentionProtectsUnreceivedAndUnplayedOutputs(String backend, boolean enabled) {
         try (var f = new DurableStoreTest.Fixture(backend)) {
             var b = DurableStoreTest.bind(f.store);
             String id = f.store.accept(b, DurableStoreTest.command(1, "retention")).runId();
@@ -89,7 +134,9 @@ class OutputStoreTest {
             f.store.complete(run, "text");
             long high = f.store.highWater(b.sessionId());
             f.db.update("UPDATE agent_event SET created_at=0");
-            f.db.update("UPDATE agent_outbox SET published=1");
+            if (enabled) f.db.update("UPDATE agent_outbox SET published=1");
+            // Disabled outbox keeps historical pending rows while ACK/playback checks still apply.
+            else ReflectionTestUtils.setField(f.store, "outboxEnabled", false);
             assertEquals(0, f.store.trim(b.sessionId(), 1));
             assertThrows(
                     DurableStore.ProtocolException.class,

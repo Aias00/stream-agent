@@ -178,6 +178,14 @@ public class DurableStore {
 
     private final ObjectMapper json;
 
+    @org.springframework.beans.factory.annotation.Value(
+            "${agent.outbox.enabled:${agent.kafka.enabled:false}}")
+    private boolean outboxEnabled = true;
+
+    @org.springframework.beans.factory.annotation.Value(
+            "${agent.outbox.discard-unpublished-when-disabled:false}")
+    private boolean discardUnpublishedWhenDisabled;
+
     public DurableStore(JdbcTemplate db, TransactionTemplate tx, ObjectMapper json) {
         this.db = db;
         this.tx = tx;
@@ -1310,7 +1318,7 @@ public class DurableStore {
                 session,
                 seq,
                 emittedAt);
-        if (!Set.of("text.delta", "audio.chunk").contains(built.getType()))
+        if (outboxEnabled && !Set.of("text.delta", "audio.chunk").contains(built.getType()))
             db.update(
                     "INSERT INTO agent_outbox(event_id,session_id,server_seq) VALUES(?,?,?)",
                     id,
@@ -1591,12 +1599,13 @@ public class DurableStore {
                                                 Long.class,
                                                 run.id())
                                         < event.getOutputSeq()) break;
-                        if (db.queryForObject(
-                                        "SELECT COUNT(*) FROM agent_outbox WHERE event_id=? AND"
-                                                + " published=0",
-                                        Integer.class,
-                                        event.getEventId())
-                                > 0) break;
+                        if (outboxEnabled
+                                && db.queryForObject(
+                                                "SELECT COUNT(*) FROM agent_outbox WHERE event_id=?"
+                                                        + " AND published=0",
+                                                Integer.class,
+                                                event.getEventId())
+                                        > 0) break;
                         db.update("DELETE FROM agent_outbox WHERE event_id=?", event.getEventId());
                         db.update("DELETE FROM agent_event WHERE event_id=?", event.getEventId());
                         floor = event.getServerSeq();
@@ -2890,6 +2899,16 @@ public class DurableStore {
     }
 
     public record Pending(String id, byte[] payload) {}
+
+    public boolean outboxEnabled() {
+        return outboxEnabled;
+    }
+
+    /** Discard only explicitly abandoned delivery records; retain events for normal replay. */
+    public int discardUnpublishedOutbox() {
+        if (outboxEnabled || !discardUnpublishedWhenDisabled) return 0;
+        return db.update("DELETE FROM agent_outbox WHERE published=0 LIMIT 1000");
+    }
 
     public List<Pending> pendingOutbox(int limit) {
         return db.query(

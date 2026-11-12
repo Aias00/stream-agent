@@ -55,7 +55,7 @@ class RestartRecoveryTest {
                                 "--agent.models.mode=fake",
                                 "--spring.datasource.url=jdbc:h2:file:"
                                         + directory.resolve("state")
-                                        + ";MODE=MySQL;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0",
+                                        + ";MODE=MySQL;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0;MAX_COMPACT_TIME=60000",
                                 "--agent.worker.poll-ms=" + pollMs,
                                 "--agent.worker.lease-ms=5000",
                                 "--agent.worker.renew-ms=300",

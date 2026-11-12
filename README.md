@@ -109,7 +109,7 @@ AGENT_MODELS_CHAT_MODEL=your-model
 
 ## 架构与文档
 
-一个 Java 21 / Spring Boot 工程、同一 JAR，可运行 `all` 或拆为 Gateway、Runtime、Worker 角色。SQL 保存权威状态，Redis 提供可重建投影和唤醒提示，Kafka 用于可选 Outbox 投递。
+一个 Java 21 / Spring Boot 工程、同一 JAR，可运行 `all` 或拆为 Gateway、Runtime、Worker 角色。SQL 保存权威状态，Redis 提供可重建投影和唤醒提示，Kafka 用于可选 Outbox 投递。`AGENT_OUTBOX_ENABLED` 默认跟随 Kafka 开关；关闭时不新增 Outbox，也不让历史待发记录阻塞输出保留期。历史未发记录的显式丢弃开关及重新启用边界见[Outbox 与 Kafka](docs/reliability.md#6-outbox-与-kafka)。
 
 | 想了解什么 | 从这里开始 |
 |---|---|

@@ -62,7 +62,7 @@ V22 将 Session 主键空间划分为 16 个不重叠范围，所有 Worker 通�
 
 ## 6. 保留与缺口
 
-默认不自动删除可靠日志。可选清理只删除超过保留期的连续前缀，而且必须满足客户端已确认、任务已终止、相关业务 Outbox 已投递；音频还需已播放或被明确取消。未确认记录不会因 TTL 被删除。
+默认不自动删除可靠日志。可选清理只删除超过保留期的连续前缀，而且必须满足客户端已确认、任务已终止、启用时相关业务 Outbox 已投递；音频还需已播放或被明确取消。未确认记录不会因 TTL 被删除。`agent.outbox.enabled=false` 时，历史待发 Outbox 不阻塞清理，其对应行随事件前缀一起删除；ACK、终态与播放条件仍然生效。
 
 Session 保存 retention floor。客户端游标早于 floor 时发送 recovery.gap 与一致性快照，页面明确提示历史逐片输出已超出保留期；客户端保存快照和新游标后继续。禁止静默跳过缺口。Redis 缓存过期无需触发此分支，直接数据库回源即可。
 
@@ -86,7 +86,7 @@ Session 保存 retention floor。客户端游标早于 floor 时发送 recovery.
 - IndexedDB v2 同事务保存音频正文、界面数据与接收游标。本机未播放音频预算为 16 MB，达到上限明确暂停 / 重连，数据库未确认消息保留。
 - WebAudio 调度窗口约 1 秒；已结束但尚未保存播放进度的片段不会再次调度。刷新需重新点击启用音频，这是浏览器自动播放限制。
 
-配置：`AGENT_REDIS_ENABLED`（默认 false）、`AGENT_REDIS_HOST/PORT/PASSWORD`、`AGENT_REDIS_PREFIX`、`AGENT_REDIS_CACHE_ENTRIES`（默认 10000）、`AGENT_REDIS_CACHE_TTL_SECONDS`（默认 86400）、`AGENT_AUDIO_BLOB_DIR`（默认 data/audio）、`AGENT_OUTPUT_RETENTION_MS`（默认 0，不清理）。启用保留期时业务 Outbox 仍须已确认，否则前缀不会删除。
+配置：`AGENT_REDIS_ENABLED`（默认 false）、`AGENT_REDIS_HOST/PORT/PASSWORD`、`AGENT_REDIS_PREFIX`、`AGENT_REDIS_CACHE_ENTRIES`（默认 10000）、`AGENT_REDIS_CACHE_TTL_SECONDS`（默认 86400）、`AGENT_AUDIO_BLOB_DIR`（默认 data/audio）、`AGENT_OUTPUT_RETENTION_MS`（默认 0，不清理）。`AGENT_OUTBOX_ENABLED` 默认跟随 Kafka 开关，启用时业务 Outbox 仍须已发布才可清理前缀。`AGENT_OUTBOX_DISCARD_UNPUBLISHED_WHEN_DISABLED` 默认 false，显式开启且 Outbox 关闭时每 60 秒最多丢弃 1000 条历史未发记录，不删除可靠事件。关闭期间的事件不会在重新启用 Kafka 后补发；此前未清理的待发记录仍可投递。详见[Outbox 与 Kafka](reliability.md#6-outbox-与-kafka)。
 
 后台维护参数在裸 Java 与两套 Compose 中均可覆盖：
 

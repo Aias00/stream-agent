@@ -402,11 +402,13 @@ repo-triage 的独立指标监听器通过 `web.py --metrics-host 0.0.0.0 --metr
 | `agent_schedule_executor_last_seen_seconds{client_id}` | 数据库当前时间距最后一次成功的 schedule 控制面认证的秒数（Java 名 `agent.schedule.executor.last.seen.seconds`）；从未认证按 last_seen_at=0 计算 |
 | `agent_schedule_enabled{client_id}` | 启用的调度数，供离线告警关联；应用暂停时仍保留该指标 |
 | `agent_schedule_overdue_intervals{client_id}` | 启用且无 active_run 的调度中，max(0, now-next_run_at)/(interval_seconds×1000) 的最大值 |
-| `agent_outbox_relay_enabled` | 当前部署 agent.kafka.enabled=true 时为 1，否则为 0；不改变 relay 或 outbox 行为 |
+| `agent_outbox_enabled` | Worker/all 上当前 agent.outbox.enabled=true 时为 1，否则为 0；默认跟随 Kafka 开关 |
+| `agent_outbox_discarded_total` | Worker/all 显式丢弃历史未发布 Outbox 行的累计数；普通输出保留清理不计入 |
+| `agent_outbox_relay_enabled` | 当前部署 agent.kafka.enabled=true 时为 1，否则为 0；供 relay 积压告警判断 |
 
 最多导出 client_id 字典序前 256 个有调度的应用，其余应用不导出，不合并到虚构应用；删除或移出此集合的应用会移除仪表。多副本按 client_id 取 max。超过此上限时须另行分片或监控未导出的应用。
 
-`AgentScheduleExecutorOffline` 在启用调度数 >0 且认证年龄 >600 秒持续 5 分钟后发 critical；`AgentScheduleUnreconciled` 在 UNKNOWN 未对账数 >0 持续 30 分钟后发 warning。`AgentScheduleRunBlocked` 在 BLOCK 阻塞数 >0 持续 5 分钟后发 critical；`AgentScheduleOverdue` 在迟到 >3 个周期持续 10 分钟后发 warning。阻塞处理见[管理台周期任务](admin-console.md#周期任务)：先核对业务回执与执行器状态，再在“周期任务”页填写说明 reconcile。抓取中断已有 `AgentScrapeUnavailable` 覆盖 `stream-agent` / `stream-agent-pods`，持续 2 分钟发 warning。outbox 告警仅在 relay 启用时触发；Kafka 关闭时按设计保留的 outbox 不再触发该规则，不做清理。
+`AgentScheduleExecutorOffline` 在启用调度数 >0 且认证年龄 >600 秒持续 5 分钟后发 critical；`AgentScheduleUnreconciled` 在 UNKNOWN 未对账数 >0 持续 30 分钟后发 warning。`AgentScheduleRunBlocked` 在 BLOCK 阻塞数 >0 持续 5 分钟后发 critical；`AgentScheduleOverdue` 在迟到 >3 个周期持续 10 分钟后发 warning。阻塞处理见[管理台周期任务](admin-console.md#周期任务)：先核对业务回执与执行器状态，再在“周期任务”页填写说明 reconcile。抓取中断已有 `AgentScrapeUnavailable` 覆盖 `stream-agent` / `stream-agent-pods`，持续 2 分钟发 warning。outbox 告警仅在 relay 启用时触发；Kafka 关闭时不触发该规则。`agent.outbox.enabled`（`AGENT_OUTBOX_ENABLED`）默认跟随 Kafka，关闭时不新增 Outbox，历史待发记录不阻塞输出保留清理。仅当它为 false 且 `agent.outbox.discard-unpublished-when-disabled`（`AGENT_OUTBOX_DISCARD_UNPUBLISHED_WHEN_DISABLED`，默认 false）为 true 时，Worker 每 60 秒最多删除 1000 条未发布行，日志记录条数并累加 `agent_outbox_discarded_total`；保留已发布行与可靠事件。关闭期间的事件不会在以后启用 Kafka 时补发，历史未清理待发记录仍可投递。
 
 邮件链路：Prometheus → 本机 Alertmanager（127.0.0.1:9093）→ SMTP → 运维邮箱。模板位于 `deploy/observability/alertmanager/`；部署前替换 `/ABSOLUTE/PATH/stream-agent`、收发地址和 SMTP 主机配置。163 SMTP 示例使用 465 隐式 TLS，要求支持 `smtp_force_implicit_tls` 的 Alertmanager（本机 v0.35.0）。SMTP 授权码仅存放在 `smtp_auth_password_file` 指定的独立 0600 文件，禁止写入 YAML、Git 或命令行。
 

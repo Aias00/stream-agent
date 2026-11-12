@@ -69,7 +69,7 @@ async function startServer(auth) {
       `--agent.auth.jwt-secret=${secret}`,
       "--agent.auth.issuer=agents-browser",
       "--agent.auth.audience=stream-agent",
-      `--spring.datasource.url=jdbc:h2:file:${join(directory, "database")};MODE=MySQL;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE`,
+      `--spring.datasource.url=jdbc:h2:file:${join(directory, "database")};MODE=MySQL;WRITE_DELAY=0;MAX_COMPACT_TIME=60000;DB_CLOSE_ON_EXIT=FALSE`,
     ],
     { stdio: ["ignore", fd, fd] },
   );
