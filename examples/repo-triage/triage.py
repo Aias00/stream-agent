@@ -469,6 +469,48 @@ class Store:
         self.enqueue(payload, event_key=event_key, source="OPERATOR")
         return {"state": "ACCEPTED", "event": event_key, "replayed": False}
 
+    def supersede_operator_request(self, event_id, reason, api=None):
+        """Explicitly retire an undispatched pinned request, retaining all evidence.
+
+        Collection/reanalyze supplies the replacement snapshot; this command never
+        changes a payload, dispatches work, clears a quarantine or publishes.
+        """
+        if not isinstance(reason,str) or not reason.strip() or len(reason.encode('utf-16-le'))//2>500:
+            raise ValueError('Expected a reason of at most 500 UTF-16 units')
+        with self.db:
+            self.db.execute('CREATE TABLE IF NOT EXISTS operator_supersessions(event_id INTEGER PRIMARY KEY REFERENCES events(id),reason TEXT NOT NULL,created_at REAL NOT NULL)')
+            row=self.db.execute('SELECT e.*,i.work_id FROM events e JOIN items i USING(repo,number) WHERE e.id=?',(event_id,)).fetchone()
+            previous=self.db.execute('SELECT reason FROM operator_supersessions WHERE event_id=?',(event_id,)).fetchone()
+            if previous:
+                if previous['reason']!=reason or row['state']!='SUPERSEDED':
+                    raise ValueError('Operator supersession conflicts with recorded decision')
+                return {'event_id':event_id,'state':'SUPERSEDED','replayed':True}
+            if not row or row['source']!='OPERATOR' or row['state']!='PENDING' or not self.db.execute('SELECT 1 FROM event_processing WHERE event_id=? AND retry_at IS NULL',(event_id,)).fetchone():
+                raise ValueError('Expected a PENDING quarantined OPERATOR event')
+            if any(row[k] is not None for k in ('task_id','attempt_id','result','report_body','attention_id')):
+                raise ValueError('Operator request already has execution evidence')
+            tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            prefix=row['event_key']+'.'
+            if 'review_dispatch_intents' in tables and self.db.execute('SELECT 1 FROM review_dispatch_intents WHERE substr(op_key,1,?)=?',(len(prefix),prefix)).fetchone():
+                raise ValueError('Operator request has a dispatch intent; reconcile first')
+            if 'review_nodes' in tables and self.db.execute("SELECT 1 FROM review_nodes WHERE event_id=? AND (task_id IS NOT NULL OR state!='PENDING')",(event_id,)).fetchone():
+                raise ValueError('Operator request has dispatched review nodes')
+            if 'review_node_attempts' in tables and self.db.execute('SELECT 1 FROM review_node_attempts WHERE event_id=?',(event_id,)).fetchone():
+                raise ValueError('Operator request has review attempt history')
+            if row['input_id']:
+                if api is None or not row['work_id']:
+                    raise ValueError('Verify the existing input through the scoped WorkItem API')
+                binding=self.db.execute('SELECT value FROM binding WHERE id=1').fetchone()
+                if not binding or any(json.loads(binding[0])[k]!=v for k,v in {'origin':api.origin,'tenant':api.headers['X-Agent-Tenant'],'subject':api.headers['X-Agent-Subject']}.items()):
+                    raise ValueError('Credential scope differs from database binding')
+                view=api.request('GET',ROOT+'/'+row['work_id'])
+                inputs=[i for i in view.get('inputs',[]) if i.get('input_id')==row['input_id']]
+                if len(inputs)!=1 or inputs[0].get('state')!='PENDING' or inputs[0].get('task_id') or inputs[0].get('attempt_id') or any(e.get('input_id')==row['input_id'] for e in view.get('executions',[])):
+                    raise ValueError('Operator input is dispatched or could not be verified PENDING')
+            self.db.execute('INSERT INTO operator_supersessions VALUES(?,?,?)',(event_id,reason,time.time()))
+            self.db.execute("UPDATE events SET state='SUPERSEDED' WHERE id=?",(event_id,))
+        return {'event_id':event_id,'state':'SUPERSEDED','replayed':False,'replacement':'Collect current evidence; reanalyze if an explicit new review is required'}
+
     def observe_result(self, task, value):
         # Length metadata only; never duplicate answer content or hidden reasoning.
         with self.db:
@@ -1181,6 +1223,9 @@ def main():
     sub.add_parser("import").add_argument("file")
     sub.add_parser("use-version").add_argument("--version", required=True)
     sub.add_parser('resume-processing',help='Clear one event processing quarantine/backoff after correcting its cause; does not execute or publish').add_argument('--event-id',required=True,type=int)
+    supersede=sub.add_parser('supersede-operator-request',help='Retire one quarantined, undispatched OPERATOR request; collect/reanalyze current evidence afterwards')
+    supersede.add_argument('--event-id',required=True,type=int)
+    supersede.add_argument('--reason',required=True)
     sub.add_parser("status").add_argument("--refresh-usage", action="store_true", help="Refresh task token usage through the scoped task API; default reads cached usage")
     sub.add_parser("sync-sources", help="Verify source closure and archive tracking without model execution")
     sub.add_parser("sync-usage", help="Refresh a bounded batch of task usage without executing tasks").add_argument("--limit", type=int, choices=range(1,129), default=32)
@@ -1246,6 +1291,10 @@ def main():
             print(encoded({"usage_sync": counts, **({"error_code": "USAGE_REFRESH_INCOMPLETE", "retry_after": counts["retry_after"]} if counts["failed"] else {})}))
             if counts["failed"]:
                 return 2
+        elif args.command == 'supersede-operator-request':
+            row=store.db.execute('SELECT input_id,state FROM events WHERE id=?',(args.event_id,)).fetchone()
+            api=api_from_env() if row and row['input_id'] and row['state']!='SUPERSEDED' else None
+            print(encoded(store.supersede_operator_request(args.event_id,args.reason,api)))
         elif args.command == 'resume-processing':
             with store.db:
                 count=store.db.execute('DELETE FROM event_processing WHERE event_id=?',(args.event_id,)).rowcount

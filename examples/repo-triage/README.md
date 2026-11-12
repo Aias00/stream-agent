@@ -829,3 +829,20 @@ Task, report and snapshot identities remain in history. A fresh GitHub-collected
 open snapshot updates the cached lifecycle to open (retaining archived_at), even
 if its evidence matches an older superseded open snapshot, so it can resume the
 WorkItem. HUMAN/OPERATOR commands do not themselves override verified closure.
+
+To replace a stale pinned OPERATOR request after an explicit operator decision,
+stop the executor and pause schedules, then run:
+
+```sh
+python3 triage.py --db /data/inbox.sqlite --env-file /config/adapter-env.json supersede-operator-request --event-id 560 --reason 'Review the current head instead of the stale pinned request'
+```
+
+Only PENDING, quarantined OPERATOR requests with no execution evidence or dispatch
+intent qualify. An existing input must be verified PENDING, with no execution,
+through the bound, scoped WorkItem GET API. The command retains the immutable
+payload, input, quarantine, plans and receipts, and records the reason and time in
+`operator_supersessions`. Repeating the same decision is idempotent; a different
+reason is rejected. It does not dispatch work. Collect current evidence afterwards
+and use `process --coalesce-pending` to select the fresh GitHub snapshot; use the
+existing `reanalyze` command after collection when an explicit new analysis is
+needed. Historical superseded OPERATOR commands no longer shadow newer events.
