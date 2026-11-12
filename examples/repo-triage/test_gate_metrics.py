@@ -71,8 +71,9 @@ class MetricsTest(unittest.TestCase):
         expected={
             'repo_triage_dispatch_paused':1,'repo_triage_intake_paused':1,
             'repo_triage_reservations_null':2,'repo_triage_reservations_null_oldest_seconds':2000,
-            'repo_triage_inflight':4,'repo_triage_report_dependency_blocked':2,
-            'repo_triage_quarantined':2,'repo_triage_oldest_pending_seconds':3009,
+            'repo_triage_inflight':4,'repo_triage_report_dependency_blocked':1,
+            'repo_triage_quarantined':1,'repo_triage_quarantined_oldest_seconds':3005,
+            'repo_triage_shadowed_events':0,'repo_triage_oldest_pending_seconds':3009,
             'repo_triage_metrics_scrape_timestamp_seconds':NOW,'repo_triage_metrics_stale':0,
         }
         expected.update({'repo_triage_events{state="'+state+'"}':2 if state=='PENDING' else 1 for state in gate_metrics.STATES})
@@ -92,7 +93,7 @@ class MetricsTest(unittest.TestCase):
             self.store.db.execute("UPDATE events SET state='DONE'")
             self.store.db.execute('DELETE FROM event_processing')
         values=samples(self.snapshot.render())
-        for name in ('dispatch_paused','intake_paused','reservations_null','reservations_null_oldest_seconds','inflight','oldest_pending_seconds','report_dependency_blocked','quarantined','metrics_stale'):
+        for name in ('dispatch_paused','intake_paused','reservations_null','reservations_null_oldest_seconds','inflight','oldest_pending_seconds','report_dependency_blocked','quarantined','quarantined_oldest_seconds','shadowed_events','metrics_stale'):
             self.assertEqual(0,values['repo_triage_'+name],name)
         self.assertEqual(12,values['repo_triage_events{state="DONE"}'])
 
@@ -117,7 +118,7 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(2,values['repo_triage_events{state="PENDING"}'])
         self.assertEqual(1,values['repo_triage_events{state="WAITING"}'])
         self.assertEqual(1,values['repo_triage_events{state="RECOVERY_BLOCKED"}'])
-        self.assertEqual(3,values['repo_triage_quarantined'])
+        self.assertEqual(2,values['repo_triage_quarantined'])
         self.assertEqual(0,values['repo_triage_metrics_stale'])
 
     def test_locked_database_uses_last_good_snapshot_then_recovers(self):
@@ -135,6 +136,39 @@ class MetricsTest(unittest.TestCase):
         refreshed=samples(self.snapshot.render())
         self.assertEqual(0,refreshed['repo_triage_metrics_stale'])
         self.assertEqual(NOW+100,refreshed['repo_triage_metrics_scrape_timestamp_seconds'])
+
+    def test_quarantine_metrics_exclude_retired_evidence_and_age_starts_at_enqueue(self):
+        with self.store.db:
+            self.store.db.execute('DELETE FROM event_processing')
+            self.store.db.execute("UPDATE events SET state='SUPERSEDED',enqueued_at=0")
+            self.store.db.executemany('INSERT INTO event_processing VALUES(?,8,NULL,?)',[(1,'OLD_FAILURE'),(2,'REPORT_DEPENDENCY_BLOCKED')])
+            self.store.db.execute("UPDATE events SET state='DONE' WHERE id=2")
+        self.store.diagnose(1,'OLD_FAILURE');self.store.diagnose(2,'REPORT_DEPENDENCY_BLOCKED')
+        values=samples(self.snapshot.render())
+        for name in ('quarantined','quarantined_oldest_seconds','shadowed_events','report_dependency_blocked'):
+            self.assertEqual(0,values['repo_triage_'+name])
+        self.store.update(1,state='PENDING')
+        values=samples(self.snapshot.render())
+        self.assertEqual(1,values['repo_triage_quarantined'])
+        self.assertEqual(NOW,values['repo_triage_quarantined_oldest_seconds'])
+        self.assertEqual(2,self.store.db.execute('SELECT COUNT(*) FROM event_processing').fetchone()[0])
+        body=self.snapshot.render().decode()
+        self.assertIn('excludes terminal history',body)
+        self.assertIn('Age since enqueue',body)
+
+    def test_shadow_count_uses_input_priority_and_excludes_nonselectable_states(self):
+        self.store.enqueue({'repository':'private/project','kind':'PR','number':1,'state':'open','title':'new'},'newer')
+        with self.store.db:
+            # The newer operator input wins over an older GitHub event without input.
+            self.store.db.execute("UPDATE events SET source='OPERATOR',input_id='explicit' WHERE event_key='newer'")
+            event=self.store.db.execute("SELECT id FROM events WHERE event_key='newer'").fetchone()[0]
+            self.store.db.execute("INSERT INTO event_processing VALUES(?,1,NULL,'REVIEW_HEAD_CHANGED')",(event,))
+        self.assertEqual(1,samples(self.snapshot.render())['repo_triage_shadowed_events'])
+        self.store.update(1,state='WAITING')
+        self.assertEqual(0,samples(self.snapshot.render())['repo_triage_shadowed_events'])
+        self.store.update(1,state='PENDING')
+        with self.store.db:self.store.db.execute('UPDATE event_processing SET retry_at=? WHERE event_id=?',(NOW+60,event))
+        self.assertEqual(0,samples(self.snapshot.render())['repo_triage_shadowed_events'])
 
     def test_initial_read_failure_is_stale_and_does_not_create_database(self):
         missing=Path(self.temp.name)/'missing.sqlite'

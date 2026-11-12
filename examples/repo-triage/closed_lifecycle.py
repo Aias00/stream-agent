@@ -60,6 +60,6 @@ def maintain(processor, github, now=None, work_ids=None):
 
 
 def verified_closed(store,repo,number):
-    initialize(store)
+    if not store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_source_lifecycle'").fetchone():return False
     row=store.db.execute('SELECT state FROM github_source_lifecycle WHERE repo=? AND number=?',(repo,number)).fetchone()
     return bool(row and row['state']=='closed')

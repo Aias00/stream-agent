@@ -1,6 +1,18 @@
 groups:
   - name: repo-triage
     rules:
+      # Quarantine gauges cover active events only; terminal evidence is retained
+      # in SQLite but excluded. Oldest age starts at event enqueue, not isolation.
+      - alert: RepoTriageQuarantineGrowing
+        expr: increase(repo_triage_quarantined[1h]) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Repo-triage active quarantines are growing"}
+      - alert: RepoTriageQuarantineStale
+        expr: repo_triage_quarantined_oldest_seconds > 3600 and repo_triage_quarantined > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "Repo-triage has active quarantined work older than one hour"}
       - alert: RepoTriageDispatchGateStuck
         expr: repo_triage_dispatch_paused == 1 and repo_triage_inflight == 0
         for: 15m

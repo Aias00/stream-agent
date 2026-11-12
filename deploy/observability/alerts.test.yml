@@ -2,6 +2,81 @@ rule_files:
   - alerts.yml
 evaluation_interval: 1m
 tests:
+  - name: repo triage quarantine growth holds five minutes and expires after the hour window
+    interval: 1m
+    input_series:
+      - series: 'repo_triage_quarantined{job="repo-triage",instance="growing"}'
+        values: '0 1+0x69'
+      - series: 'repo_triage_quarantined{job="repo-triage",instance="stable"}'
+        values: '3+0x70'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RepoTriageQuarantineGrowing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RepoTriageQuarantineGrowing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: repo-triage, instance: growing}
+            exp_annotations: {summary: "Repo-triage active quarantines are growing"}
+      - eval_time: 61m
+        alertname: RepoTriageQuarantineGrowing
+        exp_alerts: []
+  - name: repo triage stale quarantine uses strict age and active count and clears after retirement
+    interval: 1m
+    input_series:
+      - series: 'repo_triage_quarantined_oldest_seconds{job="repo-triage",instance="stale"}'
+        values: '3600 3601+0x10 0+0x3'
+      - series: 'repo_triage_quarantined{job="repo-triage",instance="stale"}'
+        values: '1+0x11 0+0x3'
+      - series: 'repo_triage_quarantined_oldest_seconds{job="repo-triage",instance="boundary"}'
+        values: '3600+0x15'
+      - series: 'repo_triage_quarantined{job="repo-triage",instance="boundary"}'
+        values: '1+0x15'
+      - series: 'repo_triage_quarantined_oldest_seconds{job="repo-triage",instance="no-active"}'
+        values: '9000+0x15'
+      - series: 'repo_triage_quarantined{job="repo-triage",instance="no-active"}'
+        values: '0+0x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RepoTriageQuarantineStale
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: RepoTriageQuarantineStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: repo-triage, instance: stale}
+            exp_annotations: {summary: "Repo-triage has active quarantined work older than one hour"}
+      - eval_time: 12m
+        alertname: RepoTriageQuarantineStale
+        exp_alerts: []
+  - name: repo triage historical quarantines and absent metrics never fire quarantine alerts
+    interval: 1m
+    input_series:
+      - series: 'repo_triage_events{job="repo-triage",instance="historical",state="SUPERSEDED"}'
+        values: '12+1x70'
+      - series: 'repo_triage_events{job="repo-triage",instance="historical",state="DONE"}'
+        values: '100+1x70'
+      - series: 'repo_triage_quarantined{job="repo-triage",instance="historical"}'
+        values: '0+0x70'
+      - series: 'repo_triage_quarantined_oldest_seconds{job="repo-triage",instance="historical"}'
+        values: '0+0x70'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: RepoTriageQuarantineGrowing
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: RepoTriageQuarantineStale
+        exp_alerts: []
+  - name: repo triage interrupted stale quarantine resets the hold period
+    interval: 1m
+    input_series:
+      - series: 'repo_triage_quarantined{instance="interrupted"}'
+        values: '1+0x20'
+      - series: 'repo_triage_quarantined_oldest_seconds{instance="interrupted"}'
+        values: '4000+0x8 0 4000+0x8'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: RepoTriageQuarantineStale
+        exp_alerts: []
   - name: repo triage gate stuck waits fifteen minutes and ignores active tasks or an open gate
     interval: 1m
     input_series:

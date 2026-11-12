@@ -35,6 +35,7 @@ MAX_EVENTS = 100000
 MAX_ITEMS = 10000
 REPORT_DEPENDENCY_LIMIT = 20
 STORAGE_KEYS = {"REPO_TRIAGE_MAX_ITEMS", "REPO_TRIAGE_MAX_EVENTS", "REPO_TRIAGE_SOURCE_FETCH_SECONDS"}
+SELECTABLE_EVENT_PREDICATE = "state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED','MERGED','RECOVERY_BLOCKED')"
 
 
 def encoded(value):
@@ -410,7 +411,9 @@ class Store:
                         raise ValueError("Event identity reused with changed payload")
                     return False
             last = self.db.execute("SELECT * FROM events WHERE repo=? AND number=? AND source IN ('GITHUB','WAKEUP') ORDER BY id DESC LIMIT 1", (repo, number)).fetchone()
-            if not event_key and last:
+            import closed_lifecycle
+            reopened=source=='GITHUB' and snapshot['state']=='open' and closed_lifecycle.verified_closed(self,repo,number)
+            if not event_key and last and not reopened:
                 previous = json.loads(last["payload"])
                 # Modification time alone is not new evidence, including our own Review delivery.
                 if source=='GITHUB':
@@ -427,12 +430,16 @@ class Store:
             self.db.execute("INSERT OR IGNORE INTO items VALUES(?,?,?,?,NULL)", (repo, number, kind, str(uuid.uuid4())))
             self.db.execute("INSERT INTO events(event_key,repo,number,digest,payload,input_id,source,enqueued_at) VALUES(?,?,?,?,?,?,?,?)",
                             (event_key or str(uuid.uuid4()), repo, number, digest(snapshot), encoded(snapshot), input_id, source, time.time()))
+            if reopened:
+                self.db.execute("UPDATE github_source_lifecycle SET state='open',checked_at=?,last_error=NULL WHERE repo=? AND number=?",(time.time(),repo,number))
         return True
 
-    def coalesce_pending(self):
+    def coalesce_pending(self, quarantined_only=False):
         # Keep every historical row, every accepted Task and every explicit human/operator command.
         with self.db:
-            count = self.db.execute("UPDATE events SET state='SUPERSEDED' WHERE source='GITHUB' AND state='PENDING' AND task_id IS NULL AND report_body IS NULL AND EXISTS (SELECT 1 FROM events newer WHERE newer.repo=events.repo AND newer.number=events.number AND newer.source='GITHUB' AND newer.state='PENDING' AND newer.task_id IS NULL AND newer.id>events.id)").rowcount
+            quarantine=" AND EXISTS (SELECT 1 FROM event_processing p WHERE p.event_id=events.id AND p.retry_at IS NULL)" if quarantined_only else ""
+            count = self.db.execute("UPDATE events SET state='SUPERSEDED' WHERE source='GITHUB' AND state='PENDING' AND task_id IS NULL AND report_body IS NULL AND EXISTS (SELECT 1 FROM events newer WHERE newer.repo=events.repo AND newer.number=events.number AND newer.source='GITHUB' AND newer.state='PENDING' AND newer.task_id IS NULL AND newer.id>events.id)"+quarantine).rowcount
+            if quarantined_only:return count
             for command in self.db.execute("SELECT id,repo,number,payload FROM events WHERE source='OPERATOR'").fetchall():
                 baseline = json.loads(command["payload"])
                 if "analysis_request" not in baseline:continue
@@ -634,6 +641,9 @@ class Processor:
         try:
             receipt = self.api.request("POST", path, body, key)
         except (RemoteError,AdapterError) as error:
+            if path=='/api/v1/resource-snapshots':
+                import source_content
+                source_content.classify(error,body)
             import backpressure
             backpressure.Control(self.store).rejected(error,key)
             if path=='/api/v1/tasks':error.dispatch_key=key
@@ -700,13 +710,13 @@ class Processor:
             context_lifecycle.maintain(self)
             forgotten=merged_lifecycle.forget_archived(self,merged_pairs)
             review_history.cleanup(self.store,merged_pairs=merged_pairs,forgotten_resources=forgotten)
-        if self.coalesce:self.store.coalesce_pending()
+        self.store.coalesce_pending(quarantined_only=not self.coalesce)
         self.admission=None
         import dispatch_admission
         outcomes.extend(dispatch_admission.reconcile_blocked(self))
         self.admission=dispatch_admission.Admission(self)
         # At most one event per item per invocation, so a hot PR cannot starve all other items.
-        rows = self.store.db.execute("SELECT i.*, e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number WHERE e.id=(SELECT x.id FROM events x WHERE x.repo=i.repo AND x.number=i.number AND x.state NOT IN ('DONE','WAITING','FAILED','ANSWERED','SUPERSEDED','MERGED','RECOVERY_BLOCKED') ORDER BY (x.input_id IS NULL),x.id LIMIT 1) ORDER BY e.id").fetchall()
+        rows = self.store.db.execute("SELECT i.*, e.* FROM items i JOIN events e ON i.repo=e.repo AND i.number=e.number WHERE e.id=(SELECT x.id FROM events x WHERE x.repo=i.repo AND x.number=i.number AND x."+SELECTABLE_EVENT_PREDICATE+" ORDER BY (x.input_id IS NULL),x.id LIMIT 1) ORDER BY e.id").fetchall()
         if self.admission is not None:rows=self.admission.ordered(rows)
         for row in rows:
             if operator_actions.pending(self.store,row["id"]):continue
@@ -732,10 +742,15 @@ class Processor:
                         self.store.db.execute('INSERT INTO event_processing VALUES(?,?,?,?)',(row['id'],1,None,'WORK_NOT_OPEN'))
                         dispatch_admission.release(self.store,row['id'])
                         outcome=outcome|{'isolated':True,'event_id':row['id']}
-                self.store.diagnose(row["id"], "WAITING_INPUT" if outcome["state"] in ("WAITING_INPUT", "WAITING") else "TASK_FAILED" if outcome["state"] == "FAILED" else "OK")
+                self.store.diagnose(row["id"], "SOURCE_CLOSED" if outcome['state']=='SOURCE_CLOSED' else "WAITING_INPUT" if outcome["state"] in ("WAITING_INPUT", "WAITING") else "TASK_FAILED" if outcome["state"] == "FAILED" else "OK")
                 outcomes.append(outcome)
             except (RuntimeError, ValueError) as error:
+                if getattr(error,'source_content_unavailable',False):
+                    import source_content
+                    outcomes.append(source_content.defer(self,row,delayed,error))
+                    continue
                 permanent = isinstance(error, ValueError) or isinstance(error, RemoteError) and (error.status in (401, 403, 404, 422) or error.code in {"WORK_INPUT_LIMITED", "WORK_ATTEMPT_LIMITED", "WORK_REPORT_LIMITED", "WORK_COMMAND_LIMITED", "WORK_DEADLINE_EXCEEDED", "WORK_NOT_OPEN", "WORK_REVISION_EXHAUSTED"})
+                permanent=permanent or getattr(error,'invalid_resource_snapshot',False)
                 import backpressure
                 backpressure.Control(self.store).rejected(error)
                 code = error.code if isinstance(error, (RemoteError, AdapterError)) else "INVALID_LOCAL_STATE" if isinstance(error, ValueError) else "PROCESSING_FAILED"
@@ -755,7 +770,7 @@ class Processor:
                     self.store.diagnose(row['id'],code)
                     outcomes.append({'item':f"{row['repo']}#{row['number']}",'state':'SKIPPED','reason':code})
                     continue
-                shared=isinstance(error,RemoteError) and error.status in (401,403,429,503) and code not in ('CONTEXT_STORAGE_LIMITED','WORK_STORAGE_LIMITED','WORK_CAPACITY_LIMITED')
+                shared=isinstance(error,RemoteError) and error.status in (401,403,429,503) and not getattr(error,'invalid_resource_snapshot',False) and code not in ('CONTEXT_STORAGE_LIMITED','WORK_STORAGE_LIMITED','WORK_CAPACITY_LIMITED')
                 if code=='SOURCE_CACHE_BUSY':
                     import sources
                     sources.defer_busy(self.store,row['id'],delayed['attempts'] if delayed else 0)
@@ -806,6 +821,10 @@ class Processor:
                 return {'item':item,'state':'MERGE_VERIFICATION_PENDING'}
         import closed_lifecycle
         if closed_lifecycle.verified_closed(self.store,row["repo"],row["number"]):
+            import batched_review
+            batched_review.cancel(self,row)
+            with self.store.db:
+                self.store.db.execute("UPDATE events SET state='SUPERSEDED' WHERE id=? AND "+SELECTABLE_EVENT_PREDICATE,(row['id'],))
             return {"item":item,"state":"SOURCE_CLOSED"}
         work_id = row["work_id"]
         if not work_id:

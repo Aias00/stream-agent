@@ -8,6 +8,7 @@ import time
 
 import backpressure
 import dispatch_admission
+import triage
 
 
 STATES=('PENDING','DISPATCHING','RUNNING','RECOVERING','RECOVERY_BLOCKED','WAITING','FAILED','DONE','SUPERSEDED')
@@ -16,8 +17,10 @@ GAUGES={
     'reservations_null':'Dispatch reservations without a known task.',
     'reservations_null_oldest_seconds':'Age of the oldest unresolved reservation.',
     'inflight':'Distinct accepted reservation tasks live in local event or review node state.',
-    'report_dependency_blocked':'Events with processing code REPORT_DEPENDENCY_BLOCKED.',
-    'quarantined':'Events with a processing record and no retry time.',
+    'report_dependency_blocked':'Active events with processing code REPORT_DEPENDENCY_BLOCKED.',
+    'quarantined':'Active events (PENDING, DISPATCHING, RUNNING, RECOVERING, RECOVERY_BLOCKED) with no retry time; excludes terminal history.',
+    'quarantined_oldest_seconds':'Age since enqueue of the oldest active quarantined event; zero when none.',
+    'shadowed_events':'Selectable nonterminal events blocked by the selected quarantined event for the same item; excludes the blocker itself.',
     'oldest_pending_seconds':'Age since enqueue of the oldest actionable PENDING event, excluding human waits and quarantine.',
     'intake_paused':'Whether the durable intake gate is paused.',
     'metrics_scrape_timestamp_seconds':'Unix time of the last successful database snapshot.',
@@ -55,9 +58,20 @@ class Snapshot:
             for state,count in db.execute("SELECT CASE WHEN state IN ("+marks+") THEN state ELSE 'other' END,COUNT(*) FROM events GROUP BY 1",STATES):
                 values['events'][state]=count
             values['oldest_pending_seconds']=backpressure.oldest_pending_seconds(db,now)
-            blocked,quarantined=db.execute("SELECT COALESCE(SUM(code='REPORT_DEPENDENCY_BLOCKED'),0),COALESCE(SUM(retry_at IS NULL),0) FROM event_processing").fetchone()
+            blocked,quarantined,oldest,shadowed=db.execute("""WITH candidates AS (
+                SELECT id,repo,number,ROW_NUMBER() OVER (PARTITION BY repo,number ORDER BY (input_id IS NULL),id) AS position
+                FROM events WHERE """+triage.SELECTABLE_EVENT_PREDICATE+""")
+                SELECT COALESCE(SUM(p.code='REPORT_DEPENDENCY_BLOCKED'),0),
+                COALESCE(SUM(p.retry_at IS NULL),0),MIN(CASE WHEN p.retry_at IS NULL THEN e.enqueued_at END),
+                (SELECT COUNT(*) FROM candidates shadow JOIN candidates selected USING(repo,number)
+                    JOIN event_processing p ON p.event_id=selected.id
+                    WHERE shadow.position>1 AND selected.position=1 AND p.retry_at IS NULL)
+                FROM event_processing p JOIN events e ON e.id=p.event_id
+                WHERE e.state IN ('PENDING','DISPATCHING','RUNNING','RECOVERING','RECOVERY_BLOCKED')""").fetchone()
             values['report_dependency_blocked']=blocked
             values['quarantined']=quarantined
+            values['quarantined_oldest_seconds']=max(0,int(now-oldest)) if oldest is not None else 0
+            values['shadowed_events']=shadowed
         values['metrics_scrape_timestamp_seconds']=now
         return values
 

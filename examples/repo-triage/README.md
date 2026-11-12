@@ -45,13 +45,13 @@ python3 examples/repo-triage/web.py \
 
 每次抓取只读同一个 `inbox.sqlite`，不调用中台、不推进门控；SQLite 锁等待上限 100ms，查询有 250ms 执行预算。读取失败时保留上次完整快照与成功时间，并设置 `repo_triage_metrics_stale=1`；首次成功前各值与时间为 0、stale 为 1。指标全部为 gauge，仅 `repo_triage_events` 使用固定 `state` 标签：PENDING、DISPATCHING、RUNNING、RECOVERING、RECOVERY_BLOCKED、WAITING、FAILED、DONE，以及汇总其他状态的 `other`，没有仓库或编号标签。
 
-指标包括 `repo_triage_dispatch_paused`、`repo_triage_reservations_null`、`repo_triage_reservations_null_oldest_seconds`、`repo_triage_inflight`、`repo_triage_events{state}`、`repo_triage_report_dependency_blocked`、`repo_triage_quarantined`、`repo_triage_oldest_pending_seconds`、`repo_triage_intake_paused`、`repo_triage_metrics_scrape_timestamp_seconds` 和 `repo_triage_metrics_stale`。inflight 仅统计非空 reservation 对应、在本地活动事件或 RUNNING 审阅节点中仍存活的去重 Task；包含 RECOVERY_BLOCKED 事件的运行中兄弟节点。它是本地投影，不远程轮询 Task。quarantined 统计 `event_processing.retry_at IS NULL`，dependency blocked 统计其 `REPORT_DEPENDENCY_BLOCKED` 代码；两者保留历史证据，即使事件已 SUPERSEDED 也不抹去记录。
+指标包括 `repo_triage_dispatch_paused`、`repo_triage_reservations_null`、`repo_triage_reservations_null_oldest_seconds`、`repo_triage_inflight`、`repo_triage_events{state}`、`repo_triage_report_dependency_blocked`、`repo_triage_quarantined`、`repo_triage_quarantined_oldest_seconds`、`repo_triage_shadowed_events`、`repo_triage_oldest_pending_seconds`、`repo_triage_intake_paused`、`repo_triage_metrics_scrape_timestamp_seconds` 和 `repo_triage_metrics_stale`。inflight 仅统计非空 reservation 对应、在本地活动事件或 RUNNING 审阅节点中仍存活的去重 Task；包含 RECOVERY_BLOCKED 事件的运行中兄弟节点。它是本地投影，不远程轮询 Task。quarantined 仅统计 PENDING、DISPATCHING、RUNNING、RECOVERING、RECOVERY_BLOCKED 五种活动状态中 `event_processing.retry_at IS NULL` 的事件；dependency blocked 也仅统计这些状态中的 `REPORT_DEPENDENCY_BLOCKED`。DONE、SUPERSEDED、FAILED、ANSWERED、MERGED 等历史事件不计入，SQLite 中的诊断和隔离证据仍保留。`repo_triage_quarantined_oldest_seconds` 是这些活动隔离事件中最早的 **enqueued_at** 距今秒数，无匹配事件为 0；这是入队年龄，不是进入隔离后的时长。`repo_triage_shadowed_events` 复用执行器的同项选择顺序（非空 input_id 优先，再按 id）：统计因该项被选中的事件处于永久隔离而无法被选中的其他候选事件，排除阻塞事件本身及不可选的终态、WAITING、RECOVERY_BLOCKED；有限退避不算隔离。显式 OPERATOR 请求继续保持选择优先级，它阻塞的新 GitHub 快照会计入 shadowed_events。
 
 `repo_triage_oldest_pending_seconds` 和 `RepoTriageBacklogStalled` 只使用可继续处理的 **PENDING** 事件入队年龄：排除 `event_diagnostics.code=WAITING_INPUT` 的人工等待，以及 `event_processing.retry_at IS NULL` 的永久阻塞 / 隔离；有明确重试时间的 PENDING 事件仍计入年龄，包括到期前的退避。DISPATCHING、RUNNING、RECOVERING、RECOVERY_BLOCKED、WAITING、DONE、FAILED、ANSWERED、SUPERSEDED、MERGED 及其他状态均不计入该年龄；没有符合条件的事件时为 0。`repo_triage_events{state}` 仍统计原始状态数，收件箱 intake 背压的积压计数则沿用下文的五种状态，两者用途不同。
 
 执行器正常打开 Store 时迁移 `enqueued_at`，新事件记录入队时间；历史事件缺少原始时间，年龄从首次迁移时刻开始，可能低估已有积压。仅启动新版 web 而执行器未迁移旧表时，指标报告 stale；抓取不会写入或迁移数据库。门控和 reservation 表尚未初始化时按未暂停 / 零 reservation 处理。
 
-原生宿主 Prometheus 示例见 [prometheus-host.yml](../../deploy/observability/prometheus-host.yml)，作业 `repo-triage` 抓取 `127.0.0.1:18083`；容器 Prometheus 的回环地址属于其自身，应先安排可达的私有网络。规则见 [alerts.yml](../../deploy/observability/alerts.yml)：门控暂停且无活动任务持续 15 分钟触发 critical；空 reservation 年龄超过 30 分钟持续 10 分钟、报告依赖阻塞持续 10 分钟、未暂停时 PENDING 年龄超过 2 小时持续 30 分钟、指标不可达或 stale 持续 10 分钟分别触发 warning。
+原生宿主 Prometheus 示例见 [prometheus-host.yml](../../deploy/observability/prometheus-host.yml)，作业 `repo-triage` 抓取 `127.0.0.1:18083`；容器 Prometheus 的回环地址属于其自身，应先安排可达的私有网络。规则见 [alerts.yml](../../deploy/observability/alerts.yml)：门控暂停且无活动任务持续 15 分钟触发 critical；空 reservation 年龄超过 30 分钟持续 10 分钟、报告依赖阻塞持续 10 分钟、未暂停时 PENDING 年龄超过 2 小时持续 30 分钟、指标不可达或 stale 持续 10 分钟分别触发 warning。`RepoTriageQuarantineGrowing` 使用 `increase(repo_triage_quarantined[1h]) > 0` 持续 5 分钟；`RepoTriageQuarantineStale` 使用活动隔离最老入队年龄 > 3600 秒且活动隔离数 > 0 持续 10 分钟，两者均为 warning。终态历史不会使这些隔离指标持续非零。
 
 测试：`python3 -m unittest discover -s examples/repo-triage -p 'test_*.py'` 与 `node --test examples/repo-triage/test_web_browser.mjs`（浏览器测试需要根工程 Node 开发依赖）。测试使用本地模拟中台，不发布真实 GitHub 内容。
 
@@ -326,7 +326,7 @@ python3 examples/repo-triage/scheduler.py \
 
 启用 `--source-cache` 需要本机安装 Git。`--source-cache` 是显式授权的**业务适配器能力**：仅为已配置的 repository/resource-source 映射准备 base/head 精确 commit；版本已缓存就复用，否则从规范 `https://github.com/OWNER/REPOSITORY.git` 有界拉取。只接受绝对 bare 缓存目录及不可变 SHA，禁止交互认证、外部 / file 协议和 HTTP 重定向，缓存写入持非阻塞锁，每次准备最多45秒。不执行源码、不建立每任务完整副本、不将网络拉取权限交给模型；中台通用资源 Provider 继续只读已配置本地源。私有 Git 仓库的受控凭证和其他托管服务不在此实现范围内，不能通过 task 输入指定任意远端或本地目录。
 
-`--coalesce-pending` 只把尚未进入派发阶段的旧 GITHUB 快照标记为 `SUPERSEDED`，保留原始行、版本和已接受 Input；不会取消已创建 Task，不合并 HUMAN 或 OPERATOR 命令。派发 POST 前会先持久化 `DISPATCHING`；响应丢失或进程重启后，这类输入不会被合并，也禁止切换定义版本，必须沿用原输入核对执行回执。同一快照已有显式重新分析意图时，不再额外执行其原始待分析 GitHub 输入。新快照到来仍可形成新的分析，不能据此宣称全局每 commit 只执行一次。此策略避免阻塞恢复后把旧快照积压逐条转为付费模型任务。
+普通 process 会自动合并被永久隔离、尚未派发的旧 GITHUB 快照与同项较新的 PENDING GITHUB 快照；即使未设置 `--coalesce-pending` 也如此。显式 OPERATOR 请求不自动替换。`--coalesce-pending` 进一步把尚未进入派发阶段的旧 GITHUB 快照标记为 `SUPERSEDED`，保留原始行、版本和已接受 Input；不会取消已创建 Task，不合并 HUMAN 或 OPERATOR 命令。派发 POST 前会先持久化 `DISPATCHING`；响应丢失或进程重启后，这类输入不会被合并，也禁止切换定义版本，必须沿用原输入核对执行回执。同一快照已有显式重新分析意图时，不再额外执行其原始待分析 GitHub 输入。新快照到来仍可形成新的分析，不能据此宣称全局每 commit 只执行一次。此策略避免阻塞恢复后把旧快照积压逐条转为付费模型任务。
 
 GitHub / 中台 GET 遇到连接中断时最多重试一次；POST 没有新增传输自动重试。GitHub 在可用时采用 `gh api` 原生 HTTP/TLS，明确固定 GitHub 主机，token 仅通过子进程环境传递，Review 正文通过 stdin 传递，不写入 argv 或请求日志；标准库客户端作为未安装 gh 时的兼容路径。原生调用有20秒超时和响应预算，保留限流状态及 Retry-After，不能因超时就盲目重发 Review。采集和处理错误输出结构化诊断码，调度日志保留错误码与退避，不记录模型草稿或任意异常正文。`event_diagnostics` 保存业务事件最后检查状态，页面区分网络 / 源缓存问题和人工等待；不是把进程存活当作业务成功。
 
@@ -796,3 +796,36 @@ same head can close the incident, while model completion alone cannot.
 ### 跨平台执行器
 
 标准部署入口为 [Docker Compose／Linux systemd](deploy/README.md)。run_executor.py 强制使用中台托管调度，并要求显式应用、调度和 GitHub 凭据；不依赖 macOS 或宿主钥匙串。上文 launchd 操作仅描述旧本机部署，不再作为推荐部署方式。迁移时应同时搬迁队列与回执，停用旧服务，避免两套执行器并行。
+
+Resource snapshot dependency retries preserve the original operation key/body, receipts,
+frozen capability, plan and source versions. In ResourceSnapshotsController, the
+platform maps GitResourceProvider local cache/commit/object read failures to HTTP
+422 `RESOURCE_VERSION_OR_CONTENT_UNAVAILABLE`; it reads local objects without fetching.
+Only that code at POST `/api/v1/resource-snapshots`, with a syntactically valid
+source ID, full immutable SHA and Git paths, becomes `SOURCE_CONTENT_UNAVAILABLE`.
+Invalid versions/paths and other 4xx snapshot rejections (including
+`INVALID_RESOURCE_SNAPSHOT`, `RESOURCE_SOURCE_NOT_FOUND`, `RESOURCE_SOURCE_REVOKED`,
+permission/policy errors and `RESOURCE_SNAPSHOT_TOO_LARGE`) remain permanent;
+401 authentication failures retain the shared scheduler failure path. The legacy
+422 code also conflates content budgets/encoding failures with missing objects;
+these otherwise valid requests receive the same bounded dependency budget.
+`RESOURCE_PREPARATION_UNAVAILABLE` (503) and `RESOURCE_SOURCE_UNAVAILABLE` (503)
+retain the existing shared outage handling; they are not proof of missing objects.
+
+Dependency failures have a separate append-only `event_source_content_attempts`
+ledger (platform code, time and dependency attempt). They preserve, without
+incrementing or resetting, the generic `event_processing.attempts` failure count.
+Retry delays are 30s, 60s, 120s, etc., capped at one hour; the twelfth failed
+dependency attempt quarantines with `SOURCE_CONTENT_UNAVAILABLE`. Success clears
+the processing wait but retains the ledger; explicit `resume-processing` starts
+a fresh bounded retry episode without deleting that evidence. Retries do not
+repair or synchronize platform caches: the requested objects must become readable
+in the platform's configured cache. Existing historical quarantines are not
+automatically resumed by this change.
+
+Verified closed sources settle outstanding selected events as `SUPERSEDED` before
+returning `SOURCE_CLOSED`, including snapshots arriving after archival. Input,
+Task, report and snapshot identities remain in history. A fresh GitHub-collected
+open snapshot updates the cached lifecycle to open (retaining archived_at), even
+if its evidence matches an older superseded open snapshot, so it can resume the
+WorkItem. HUMAN/OPERATOR commands do not themselves override verified closure.
