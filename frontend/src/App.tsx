@@ -1,4 +1,5 @@
 import {UiSelect,UiStatusBadge,ChatButton as UiButton,UiInput,UiTextarea,UiLink} from "./ui";
+import {CapabilityGapButton} from "./CapabilityGapButton";
 import {PersonalTasks} from "./PersonalTasks";
 import {ConversationPage,ConversationWelcome} from "./ConversationPage";
 import { GmailDraft } from "./GmailDraft";
@@ -560,6 +561,7 @@ function ClientAlerts({ snapshot }: { snapshot: ChatSnapshot }) {
         <div role="alert" className="client-alert" key={error.id}>
           <CircleHelp size={17} />
           <p>{error.message}</p>
+          {snapshot.config.capability_gaps_enabled && error.capabilityGap && <CapabilityGapButton controller={controller} gap={error.capabilityGap}/>}
           <UiButton
             className="icon-button"
             aria-label="关闭提示"

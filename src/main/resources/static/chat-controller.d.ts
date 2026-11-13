@@ -45,6 +45,7 @@ export interface ChatState {
 }
 
 export interface ChatConfig {
+  readonly capability_gaps_enabled?: boolean;
   readonly mode: string;
   readonly server_tts: boolean;
   readonly auth_required?: boolean;
@@ -52,7 +53,14 @@ export interface ChatConfig {
   readonly [key: string]: unknown;
 }
 
+export interface CapabilityGap {
+  readonly text: string;
+  readonly source: string;
+  readonly sessionId?: string;
+}
+
 export interface ChatError {
+  readonly capabilityGap?: CapabilityGap;
   readonly id: number;
   readonly message: string;
 }
@@ -251,6 +259,7 @@ export class ChatController {
   enqueue(type: string, fields?: Record<string, unknown>): Promise<void>;
   retryRun(runId: string): Promise<void>;
   /** Caller cancellation, session switching, and shutdown cancel the batch. */
+  createCapabilityGap(text:string,source:string,sessionId?:string):Promise<{gapId:string;status:string;occurrences:number}>;
   routeTask(text:string,options?:{signal?:AbortSignal;sessionId?:string}):Promise<{action:"NEW_TASK"|"CONTINUE_TASK"|"STOP_TASK"|"CLARIFY";agentId:string;runId:string;sessionId:string;question:string;source:string;confidence:number;callId:string}>;
   accountTaskDetails(sessionId:string,runId:string,options?:{signal?:AbortSignal}):Promise<Record<string,{data?:any;error?:string}>>;
   accountTaskAction(sessionId:string,runId:string,action:"stop"|"retry"|"supplement",text?:string):Promise<void>;

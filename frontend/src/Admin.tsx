@@ -62,14 +62,16 @@ import { AgentToolsEditor } from "./AgentToolsEditor";
 import { useResource } from "./admin-resource";
 import { OrganizationAdmin } from "./OrganizationAdmin";
 import { AccountAdmin } from "./AccountAdmin";
+import { CapabilityGapRecords } from "./CapabilityGapRecords";
 import { AlertRecords } from "./AlertRecords";
 import { WorkBench } from "./WorkBench";
 import { IntegrationsAdmin } from "./IntegrationsAdmin";
 import { ProcessorPlanEditor } from "./ProcessorPlanEditor";
 import { onlyDisablesAgent, processorAvailable, processorKey } from "./processor-plan";
 
-type Tab = "alerts" | "workbench" | "integrations" | "agent" | "organization" | "accounts" | "users" | "quota" | "audit";
+type Tab = "capability-gaps" | "alerts" | "workbench" | "integrations" | "agent" | "organization" | "accounts" | "users" | "quota" | "audit";
 const navigation = [
+  {id:"capability-gaps" as const,label:"能力需求",subtitle:"需求记录与待处理数",icon:Activity},
   {id:"alerts" as const,label:"告警与自愈记录",subtitle:"人工关注与自动处理留痕",icon:Activity},
   {id:"workbench" as const,label:"工作台",subtitle:"事项、执行与人工待办",icon:Bot},
   {id:"integrations" as const,label:"应用接入",subtitle:"API Key 与能力授权",icon:KeyRound},
@@ -1714,7 +1716,7 @@ function Dashboard({
           ) : (
             overview.data && (
               <>
-                <div className="admin-overview" aria-label="工作区概况" hidden={tab==="workbench" || tab==="alerts"}>
+                <div className="admin-overview" aria-label="工作区概况" hidden={tab==="workbench" || tab==="alerts" || tab==="capability-gaps"}>
                   {[
                     {
                       label: "租户",
@@ -1754,6 +1756,8 @@ function Dashboard({
                 <div key={tab}>
                   {tab === "workbench" ? (
                     <WorkBench api={api} roles={<AgentSettings api={api} overview={overview.data}/>}/>
+                  ) : tab === "capability-gaps" ? (
+                    <CapabilityGapRecords api={api}/>
                   ) : tab === "alerts" ? (
                     <AlertRecords api={api}/>
                   ) : tab === "integrations" ? (

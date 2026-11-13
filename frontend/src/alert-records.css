@@ -51,3 +51,6 @@
  .alert-record-badges {flex-shrink:1;}
  .alert-pagination {gap:14px;}
 }
+.capability-gap-text {white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;margin:16px 0 0;}
+
+.capability-gap-records h3 {margin:0;font-size:15px;}

@@ -179,7 +179,7 @@ export class ChatController {
     const recovery=['connection','takeover'].includes(error?.recovery)?error.recovery:undefined;
     if(recovery)message='连接暂时中断，正在自动重试；消息已保留';
     if(recovery && this._errors.some(item=>item.message===message && item.recovery===recovery))return;
-    this._errors = Object.freeze([...this._errors,Object.freeze({id:++this._errorId,message,...(recovery?{recovery}:{})})].slice(-8));
+    this._errors = Object.freeze([...this._errors,Object.freeze({id:++this._errorId,message,...(error?.capabilityGap?{capabilityGap:Object.freeze({...error.capabilityGap})}:{}),...(recovery?{recovery}:{})})].slice(-8));
     this._publish();
   }
 
@@ -424,6 +424,15 @@ export class ChatController {
     const value=await response.json();check();if(!value || !['NEW_TASK','CONTINUE_TASK','STOP_TASK','CLARIFY'].includes(value.action))throw new Error('任务分派响应无效');return value;
   }
 
+  async createCapabilityGap(text,source,sessionId) {
+    const epoch=this._accountEpoch,owner=this._account?.accountKey;
+    const check=()=>{if(this._stopped || this._accountLoggedOut || !owner || epoch!==this._accountEpoch || owner!==this._account?.accountKey)throw conversationAbort();};
+    check();const token=this._client.identityToken;if(!token)throw new Error('请先登录账号');
+    const response=await fetch('/api/account/tasks/gaps',{method:'POST',credentials:'omit',redirect:'error',cache:'no-store',headers:{Accept:'application/json','Content-Type':'application/json',Authorization:'Bearer '+token.replace(/^Bearer\s+/i,'')},body:JSON.stringify({text,source:source?.startsWith('MODEL')?'MODEL':source,...(sessionId?{sessionId}:{})})});check();
+    if(!response.ok)throw new Error(response.status===429?'待处理需求已达上限，请稍后重试':response.status===404?'能力需求记录暂未开放':response.status===401?'请重新登录账号':response.status===400?'需求内容或来源无效，请重新匹配任务':'暂时无法记录需求，请稍后重试');
+    const value=await response.json();check();return value;
+  }
+
   async accountTaskDetails(sessionId,runId,{signal}={}) {
     if(!/^[a-f0-9-]{36}$/i.test(sessionId)||!/^[a-f0-9-]{36}$/i.test(runId))throw new Error('任务标识无效');
     const owner=this._account?.accountKey,epoch=this._accountEpoch;
@@ -538,7 +547,7 @@ export class ChatController {
       this._client.validateCommand('text.submit',{text});
       const decision=await this.routeTask(text,{signal:request.signal,sessionId:this._client.state?.credentials?.session_id});
       this._assertSession(epoch);if(account!==this._accountEpoch)throw conversationAbort();
-      if(decision.action==='CLARIFY')throw new Error(decision.question || '请明确要继续的任务或新的任务目标');
+      if(decision.action==='CLARIFY')throw Object.assign(new Error(decision.question || '请明确要继续的任务或新的任务目标'),{capabilityGap:{text,source:decision.source?.startsWith('MODEL')?'MODEL':decision.source,sessionId:this._client.state?.credentials?.session_id}});
       if(decision.action==='STOP_TASK'){
         if(!globalThis.confirm('停止所选任务？已发生的业务操作不会撤销。'))throw new Error('尚未停止任务，输入已保留');
         await this.switchConversation(decision.sessionId);await this.enqueue('interrupt',{run_id:decision.runId});return;
