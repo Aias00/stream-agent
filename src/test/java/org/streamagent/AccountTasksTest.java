@@ -99,4 +99,133 @@ class AccountTasksTest {
             database.close();
         }
     }
+
+    @Test
+    void gapsHttpUsesAccountIdentityAndReportsAllExpectedStatuses() throws Exception {
+        var database = new org.streamagent.gateway.http.DatabaseTasks();
+        try (var x = new CapabilityGapsTest.Fixture("h2")) {
+            var controller =
+                    new org.streamagent.gateway.security.AccountTasksController(
+                            null, database, null, x.service(true, 604800000, 1));
+            var client =
+                    org.springframework.test.web.reactive.server.WebTestClient.bindToController(
+                                    controller)
+                            .build();
+            String root = "/api/account/tasks/gaps", alice = x.token("alice"), bob = x.token("bob");
+            client.get()
+                    .uri(root)
+                    .exchange()
+                    .expectStatus()
+                    .isUnauthorized()
+                    .expectBody()
+                    .jsonPath("$.error")
+                    .isEqualTo("account_required");
+            client.post()
+                    .uri(root)
+                    .bodyValue(Map.of("text", "ok", "source", "NONE"))
+                    .exchange()
+                    .expectStatus()
+                    .isUnauthorized();
+            client.get()
+                    .uri(root)
+                    .header("Authorization", "Bearer invalid")
+                    .exchange()
+                    .expectStatus()
+                    .isUnauthorized();
+            var authed = client.mutate().defaultHeader("Authorization", alice).build();
+            authed.post()
+                    .uri(root)
+                    .bodyValue(Map.of("text", "request", "source", "NONE"))
+                    .exchange()
+                    .expectStatus()
+                    .isOk()
+                    .expectBody()
+                    .jsonPath("$.status")
+                    .isEqualTo("OPEN")
+                    .jsonPath("$.occurrences")
+                    .isEqualTo(1);
+            authed.post()
+                    .uri(root)
+                    .bodyValue(Map.of("text", "request", "source", "NONE"))
+                    .exchange()
+                    .expectStatus()
+                    .isOk()
+                    .expectBody()
+                    .jsonPath("$.occurrences")
+                    .isEqualTo(2);
+            authed.get()
+                    .uri(root)
+                    .exchange()
+                    .expectStatus()
+                    .isOk()
+                    .expectHeader()
+                    .valueEquals("Cache-Control", "no-store")
+                    .expectBody()
+                    .jsonPath("$.items[0].requirementText")
+                    .isEqualTo("request");
+            client.get()
+                    .uri(root)
+                    .header("Authorization", bob)
+                    .exchange()
+                    .expectStatus()
+                    .isOk()
+                    .expectBody()
+                    .jsonPath("$.items.length()")
+                    .isEqualTo(0);
+            authed.post()
+                    .uri(root)
+                    .bodyValue(Map.of("text", "next", "source", "NONE"))
+                    .exchange()
+                    .expectStatus()
+                    .isEqualTo(429)
+                    .expectBody()
+                    .jsonPath("$.error")
+                    .isEqualTo("capability_gap_limit");
+            authed.post()
+                    .uri(root)
+                    .bodyValue(Map.of("text", "", "source", "NONE"))
+                    .exchange()
+                    .expectStatus()
+                    .isBadRequest();
+            authed.post()
+                    .uri(root)
+                    .bodyValue(Map.of("text", "ok", "source", "invalid"))
+                    .exchange()
+                    .expectStatus()
+                    .isBadRequest();
+            authed.get().uri(root + "?limit=0").exchange().expectStatus().isBadRequest();
+            authed.get()
+                    .uri(root + "?limit=bad")
+                    .exchange()
+                    .expectStatus()
+                    .isBadRequest()
+                    .expectBody()
+                    .jsonPath("$.error")
+                    .exists();
+            client =
+                    org.springframework.test.web.reactive.server.WebTestClient.bindToController(
+                                    new org.streamagent.gateway.security.AccountTasksController(
+                                            null, database, null, x.service(false, 604800000, 1)))
+                            .build();
+            authed = client.mutate().defaultHeader("Authorization", alice).build();
+            for (var c : List.of(client, authed)) {
+                c.get()
+                        .uri(root)
+                        .exchange()
+                        .expectStatus()
+                        .isNotFound()
+                        .expectBody()
+                        .jsonPath("$.error")
+                        .isEqualTo("capability_gaps_disabled");
+                c.post()
+                        .uri(root)
+                        .bodyValue(Map.of("text", "request", "source", "NONE"))
+                        .exchange()
+                        .expectStatus()
+                        .isNotFound();
+            }
+        } finally {
+            database.close();
+        }
+    }
 }

@@ -2,6 +2,7 @@ package org.streamagent.gateway.security;
 
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
+import org.streamagent.domain.routing.CapabilityGaps;
 import org.streamagent.domain.security.AccountTasks;
 import org.streamagent.gateway.http.DatabaseTasks;
 import org.streamagent.infrastructure.persistence.DurableStore;
@@ -14,15 +15,48 @@ import java.util.Map;
 @org.streamagent.bootstrap.deployment.EnabledRole("gateway")
 @RequestMapping("/api/account/tasks")
 public class AccountTasksController {
-    @org.springframework.beans.factory.annotation.Autowired
-    private org.streamagent.domain.routing.RouterAdvisor router;
+    private final org.streamagent.domain.routing.RouterAdvisor router;
+
+    private final CapabilityGaps gaps;
 
     private final AccountTasks tasks;
     private final DatabaseTasks database;
 
-    public AccountTasksController(AccountTasks tasks, DatabaseTasks database) {
+    public AccountTasksController(
+            AccountTasks tasks,
+            DatabaseTasks database,
+            org.streamagent.domain.routing.RouterAdvisor router,
+            CapabilityGaps gaps) {
+        this.router = router;
+        this.gaps = gaps;
         this.tasks = tasks;
         this.database = database;
+    }
+
+    @PostMapping("/gaps")
+    public Mono<CapabilityGaps.Created> createGap(
+            @RequestHeader(value = "Authorization", required = false) String bearer,
+            @RequestBody CapabilityGaps.Request request) {
+        return database.call(
+                () -> gaps.create(bearer, request.text(), request.sessionId(), request.source()));
+    }
+
+    @GetMapping("/gaps")
+    public Mono<CapabilityGaps.Page> gaps(
+            @RequestHeader(value = "Authorization", required = false) String bearer,
+            @RequestParam(defaultValue = "") String cursor,
+            @RequestParam(defaultValue = "30") int limit) {
+        return database.call(() -> gaps.listForAccount(bearer, cursor, limit));
+    }
+
+    @ExceptionHandler(CapabilityGaps.Disabled.class)
+    public ResponseEntity<Map<String, String>> gapsDisabled() {
+        return ResponseEntity.status(404).body(Map.of("error", "capability_gaps_disabled"));
+    }
+
+    @ExceptionHandler(CapabilityGaps.LimitExceeded.class)
+    public ResponseEntity<Map<String, String>> gapsLimit() {
+        return ResponseEntity.status(429).body(Map.of("error", "capability_gap_limit"));
     }
 
     @PostMapping("/route")
@@ -51,7 +85,10 @@ public class AccountTasksController {
         return ResponseEntity.status(401).body(Map.of("error", "account_required"));
     }
 
-    @ExceptionHandler(IllegalArgumentException.class)
+    @ExceptionHandler({
+        IllegalArgumentException.class,
+        org.springframework.web.server.ServerWebInputException.class
+    })
     public ResponseEntity<Map<String, String>> invalid() {
         return ResponseEntity.badRequest().body(Map.of("error", "invalid_task_query"));
     }
