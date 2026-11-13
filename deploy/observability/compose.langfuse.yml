@@ -4,5 +4,8 @@ services:
     environment:
       LANGFUSE_OTLP_ENDPOINT: ${LANGFUSE_OTLP_ENDPOINT:?Set the Langfuse OTLP base endpoint ending in /api/public/otel}
       LANGFUSE_AUTH: ${LANGFUSE_AUTH:?Set base64 of the Langfuse public-key colon secret-key pair}
+      LANGFUSE_SAMPLE_PERCENTAGE: ${LANGFUSE_SAMPLE_PERCENTAGE:-20}
+      LANGFUSE_SLOW_TRACE_MS: ${LANGFUSE_SLOW_TRACE_MS:-30000}
+      LANGFUSE_DECISION_WAIT: ${LANGFUSE_DECISION_WAIT:-75m}
     volumes:
       - ./collector.langfuse.yml:/etc/otelcol/config.yml:ro

@@ -16,21 +16,48 @@ processors:
     check_interval: 1s
     limit_mib: 128
     spike_limit_mib: 32
-  # Successful scheduled wrappers and idle recovery scans only; errors, useful recovery and agent.* spans survive.
-  filter/langfuse_maintenance:
-    error_mode: ignore
+  # Explicit application failures use Langfuse level; align OTEL status before sampling.
+  transform/langfuse_error_status:
+    error_mode: propagate
+    trace_statements:
+      - context: span
+        statements:
+          - 'set(status.code, STATUS_CODE_ERROR) where resource.attributes["service.name"] == "stream-agent" and attributes["langfuse.observation.level"] == "ERROR"'
+  # Fail closed for other services, including Langfuse's own telemetry.
+  filter/langfuse_allowlist:
+    error_mode: propagate
     traces:
       span:
-        - 'resource.attributes["service.name"] == "stream-agent" and IsMatch(name, "^task (run-worker[.](poll|recover)|output-log[.]project|api-task-expiry[.]expire|api-event-notifications[.]subscribe-redis|worker-notifications[.]subscribe-redis|redis-output-notifications[.]probe|sandbox-reconciler[.]tick|work-wakeup-maintenance[.]scan|conversations[.]expire|conversation-inputs[.]expire|conversation-reminders[.]sweep|user-memories[.]prune|client-observation-maintenance[.]cleanup|router-advisor[.]cleanup|workflow-coordinator[.]wake|workflow-notifications[.]reconnect|task-metrics[.]collect|context-history-maintenance[.]cleanup|context-resource-maintenance[.]cleanup|api-event-maintenance[.]cleanup|memory-service[.]prune-expired|output-log[.]cleanup|user-logins[.]cleanup)$") and attributes["outcome"] == "SUCCESS" and attributes["exception"] == "none" and status.code != STATUS_CODE_ERROR and attributes["api.task_id"] == nil'
-        - 'resource.attributes["service.name"] == "stream-agent" and name == "worker.recovery.scan" and attributes["outcome"] == "success" and attributes["recovery.processed"] == "0" and attributes["capacity_wait.expired"] == "0" and status.code != STATUS_CODE_ERROR and attributes["api.task_id"] == nil and attributes["run.id"] == nil and attributes["session.id"] == nil'
-  # Langfuse is the Agent execution view, not the HTTP polling/access-log view.
-  # This processor is intentionally absent from the Tempo pipeline.
-  filter/langfuse_transport_noise:
-    error_mode: ignore
+        - 'resource.attributes["service.name"] == nil or resource.attributes["service.name"] != "stream-agent"'
+        - 'not (IsMatch(name, "^agent[.]") or attributes["api.task_id"] != nil or attributes["run.id"] != nil or attributes["session.id"] != nil or status.code == STATUS_CODE_ERROR)'
+  # v0.123.0 supports both decision caches. Keep late spans on the original decision.
+  # 75m covers the 3600s execution limit plus margin, excluding unbounded queue/retries.
+  tail_sampling/langfuse:
+    decision_wait: ${env:LANGFUSE_DECISION_WAIT:-75m}
+    num_traces: 512
+    expected_new_traces_per_sec: 1
+    decision_cache:
+      sampled_cache_size: 8192
+      non_sampled_cache_size: 32768
+    policies:
+      - name: errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      - name: slow
+        type: latency
+        latency:
+          threshold_ms: ${env:LANGFUSE_SLOW_TRACE_MS:-30000}
+      - name: successful
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: ${env:LANGFUSE_SAMPLE_PERCENTAGE:-20}
+  # Compact after sampling so queue/stage intervals still inform the latency policy.
+  filter/langfuse_compact:
+    error_mode: propagate
     traces:
       span:
-        - 'resource.attributes["service.name"] == "stream-agent" and IsMatch(name, "^http (get|head|options) ") and attributes["outcome"] == "SUCCESS" and attributes["exception"] == "none" and status.code != STATUS_CODE_ERROR'
-        - 'resource.attributes["service.name"] == "stream-agent" and IsMatch(name, "^http post /api/account/conversations/[^ ]+/channels/[^ ]+/devices/[^ ]+/ack$") and attributes["outcome"] == "SUCCESS" and attributes["exception"] == "none" and status.code != STATUS_CODE_ERROR'
+        - 'status.code != STATUS_CODE_ERROR and (IsMatch(name, "^agent[.]stage[.]") or name == "agent.task.queue" or name == "agent.task.output" or name == "agent.task.complete")'
   batch:
     timeout: 1s
     send_batch_size: 128
@@ -64,5 +91,5 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, filter/langfuse_maintenance, filter/langfuse_transport_noise, batch]
+      processors: [memory_limiter, transform/langfuse_error_status, filter/langfuse_allowlist, tail_sampling/langfuse, filter/langfuse_compact, batch]
       exporters: [otlphttp/langfuse]

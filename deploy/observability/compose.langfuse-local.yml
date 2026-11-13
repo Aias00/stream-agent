@@ -137,6 +137,9 @@ services:
     command: ["--config=/etc/otelcol/config.yml"]
     environment:
       LANGFUSE_AUTH: ${LANGFUSE_AUTH:?Set base64 project key pair}
+      LANGFUSE_SAMPLE_PERCENTAGE: ${LANGFUSE_SAMPLE_PERCENTAGE:-20}
+      LANGFUSE_SLOW_TRACE_MS: ${LANGFUSE_SLOW_TRACE_MS:-30000}
+      LANGFUSE_DECISION_WAIT: ${LANGFUSE_DECISION_WAIT:-75m}
     volumes: ["./collector.langfuse-local.yml:/etc/otelcol/config.yml:ro", "collector-queue:/var/lib/otelcol"]
     ports: ["127.0.0.1:4318:4318", "127.0.0.1:18888:8888"]
     depends_on:

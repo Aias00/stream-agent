@@ -10,14 +10,14 @@
 |---|---|
 | agent.work.dispatch | span；工作项显式派发，HTTP parent随Run持久化，关联工作项/输入/任务 |
 | agent.api.submit / agent.api.submit.replay | span；应用任务受理与幂等重放，关联 task / client / Run |
-| agent.task.queue | span；数据库最近一次进入 CREATED 至本次 Worker 领取的排队区间 |
+| agent.task.queue | 源头记录排队区间；Langfuse 仅保留 ERROR |
 | agent.run | agent；Run、Session、execution epoch、Agent ID / revision |
 | agent.model.request | generation；每次实际聊天、ASR、TTS 请求各自一个 span |
 | agent.model.turn | chain；工具决策/回答轮次，不重复计为 generation |
 | agent.tool.call | tool；工具名、调用 ID、状态与耗时，默认不导出参数或结果正文 |
-| agent.stage.rag | retriever；检索命中数，正文仍默认关闭 |
-| agent.task.output | span；一次执行尝试的输出写入汇总，不按 token / 分块创建 span |
-| agent.task.complete / agent.task.fail | span；完成或失败的持久化调用及其结果 |
+| agent.stage.* | 源头记录阶段；Langfuse 仅保留 ERROR，LLM 轮次保留 agent.model.turn |
+| agent.task.output | 源头记录一次执行尝试的输出写入汇总；Langfuse 仅保留 ERROR |
+| agent.task.complete / agent.task.fail | 完成或失败的持久化调用；Langfuse 仅保留 ERROR 的 complete，保留 fail |
 | agent.api.events | span；一次 SSE / WebSocket 订阅的 Publisher 交付区间与重放计数 |
 | agent.api.ack | span；显式 consumer 的累计 ACK 请求及事务提交结果 |
 
@@ -93,12 +93,15 @@ Langfuse 侧可按 trace metadata 的 `task_id` 查找任务，再按 observatio
 AGENT_TRACING_EXPORT_ENABLED=true
 AGENT_TRACING_ENDPOINT=http://127.0.0.1:4318/v1/traces
 AGENT_TRACING_SAMPLE_RATE=1.0
+AGENT_TRACING_SCHEDULED_TASKS=false
 AGENT_MODELS_PROVIDER=openai-compatible
 AGENT_AI_CONTENT_MODE=off
 AGENT_AI_MAX_CONTENT_CHARACTERS=2000
 ```
 
 应用在容器中时，Collector 地址应使用可达的内部服务名，例如 http://collector:4318/v1/traces，不能使用应用容器自己的 127.0.0.1。AGENT_MODELS_PROVIDER 只标记 Provider，不改变路由、模型选择或鉴权。
+
+AGENT_TRACING_SAMPLE_RATE 保持 1.0，采样由 Collector 统一决定；应用提前丢弃的错误和慢链路无法恢复。`management.observations.enable.tasks.scheduled.execution=${AGENT_TRACING_SCHEDULED_TASKS:false}` 关闭 Spring 定时 wrapper 观测（包括其计时指标），显式 `agent.*`、`worker.recovery.scan` 等观测继续产生。Worker 使用受理时随 Run 持久化的 trace parent，独立于定时 wrapper 的上下文。
 
 Collector 端准备 LANGFUSE_OTLP_ENDPOINT 和 LANGFUSE_AUTH：
 
@@ -116,7 +119,7 @@ docker compose -f deploy/observability/compose.yml \
 
 模板面向 Langfuse v4，携带 x-langfuse-ingestion-version: 4。使用其他版本应先核对其 OTLP 接口和 header 支持；本次没有验证旧版本。参考 [Langfuse 官方 OpenTelemetry 接入说明](https://langfuse.com/integrations/native/opentelemetry)。
 
-Collector 同时导出 Tempo 和 Langfuse，队列和重试有上限；Langfuse 不可用不会改变 MySQL 的任务状态或恢复事实，但进程崩溃、队列满、重试耗尽和抽样都可能造成观测丢失。Trace 不是审计或计费的可靠存储。当前模板会转发收到的其他应用 Trace；如需只保留 AI spans，应按部署需求增加过滤和容量规划。
+Collector 同时导出 Tempo 和 Langfuse，队列和重试有上限；Langfuse 不可用不会改变 MySQL 的任务状态或恢复事实，但进程崩溃、队列满、重试耗尽和抽样都可能造成观测丢失。Trace 不是审计或计费的可靠存储。Langfuse 出口仅接收 stream-agent 的执行与任务关联 span、错误，并应用下文的尾部采样；Tempo 出口保留收到的完整数据。
 
 ## 独立本机实例（已验收）
 
@@ -195,7 +198,7 @@ Provider 错误只导出固定状态说明和既有结构化诊断，错误响�
 ## 接入验收与限制
 
 1. 检查应用和 Collector 的网络、鉴权与项目地域；确认 Collector 无持续导出错误。
-2. 用无敏感内容的应用任务验证 submit → queue / run → generation / tool / retriever，以及 output、SSE 和可选 ACK；按 task_id 检查 Run、Session 和执行 epoch 的关联。
+2. 用无敏感内容的应用任务验证源头 submit → queue / run → generation / tool / retriever，以及 output、SSE 和可选 ACK；Langfuse 按白名单、精简和采样规则查看保留的边界，按 task_id 检查 Run、Session 和执行 epoch 的关联。
 3. 对照 MySQL 用量记录与 Langfuse generation usage，区分缺失用量和零用量；核对自定义模型价格。
 4. 验证幂等重试、事务回滚、取消、Provider 失败、多轮工具、自动重做和采样，确认原任务 parent 不被替换，没有重复 generation 计费观测或原文泄漏。
 5. 分别核对 SSE Publisher 交付、应用业务事务和 ACK 提交；断线重连应产生新订阅 span，不能把交付数量直接视为已处理数量。
@@ -233,17 +236,50 @@ Run 执行阶段及其模型等显式子观测中会包含：
 
 Repo Triage 在新审阅事件的各分片和最终任务中使用同一关联 ID；步骤为 `part-*`、汇总节点名或 `final`。原有未决派发意图保留原始请求，不为了补埋点更换幂等请求内容。复用的历史分片保留原 Task 和原 session，通过业务库中的 `reused_from`、Task ID 查找，不能当作新一轮又发生了一次模型调用。历史任务不回填虚构的 Trace。
 
-## Langfuse 维护轮询降噪
+## Langfuse 过滤与采样
 
-两个 Langfuse Collector 模板新增 `filter/langfuse_maintenance`，仅过滤 `stream-agent` 服务中明确列出的成功调度 wrapper，例如 `task run-worker.poll` 和 `task output-log.project`。必须同时满足 outcome=SUCCESS、exception=none、非 ERROR 且无 `api.task_id`，才会被丢弃。错误、显式 `agent.*` 阶段、带任务标识、其他服务和未知名称均保留。
+两份 Collector 模板使用相同的 Langfuse 处理顺序：`memory_limiter` → 错误状态同步 → 白名单 → `tail_sampling` → 阶段精简 → `batch`。双出口模板的 Tempo 管道只有 `memory_limiter` 与 `batch`，不应用这些导出规则。
 
-使用 Tempo + Langfuse 的模板已拆为独立出口 pipeline：Tempo 保留完整 Trace，只有 Langfuse 出口应用过滤。Prometheus 的采集和指标不受影响。过滤使用[Collector 0.123.0 官方 filter processor](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.123.0/processor/filterprocessor/README.md)；配置经过同版本镜像 validate，并以 6 条合成 span 实际投递验证（过滤 1 条，保留 5 条）。过滤只作用于后续写入，不删除 Langfuse 已有数据，也不提供可靠事件账本或持久导出队列。
+白名单只接受 `service.name == "stream-agent"`，且名称以 `agent.` 开头、带 `api.task_id` / `run.id` / `session.id` 中任意一个属性，或 OTEL 状态为 ERROR。缺少服务名和其他服务全部丢弃，包括 Langfuse 自身的 worker/web。成功定时任务、GET/HEAD/OPTIONS、轮询 POST 与 Redis `evalsha/get/set` 没有上述关联时不会进入 Langfuse；带任务标识或 ERROR 的同名 span 仍遵循白名单。显式应用错误已有 `langfuse.observation.level=ERROR`，Collector 仅对 stream-agent 将其同步为 OTEL ERROR，避免错误链路被当作成功抽样；WARNING 不转换。
+
+选项 C 在采样决定后丢弃非 ERROR 的 `agent.stage.*`、`agent.task.queue`、`agent.task.output`、`agent.task.complete`，即使它们带任务标识。错误版本保留，LLM 成功轮次由 `agent.model.turn` 表达，模型请求与工具调用继续保留。阶段/排队区间先参与慢链路判断，再被精简。应用仍记录全部显式执行 span；`ExecutionTelemetry.Scope.finish()` 直接写入 `agent.operation.duration`，`WorkerObservations` 直接写入 `agent.worker.phase` Prometheus 直方图，均不依赖 Collector 是否导出 span。
+
+采样以 trace ID 为单位，多策略取并集：决策窗口内出现 ERROR 的链路、最早 start 到最晚 end 达到阈值的慢链路全部保留，其他链路按 20% 概率保留。这里的“全部”指通过白名单及选项 C 精简后的 span。同一 trace 的数据必须发往同一 Collector；多实例需按 trace ID 路由。Compose 已把以下变量传给 Collector，两份模板均可直接覆盖：
+
+| 变量 | 默认值 | 含义 |
+|---|---|---|
+| `LANGFUSE_SAMPLE_PERCENTAGE` | `20` | 快速成功 trace 的采样百分比，0–100 |
+| `LANGFUSE_SLOW_TRACE_MS` | `30000` | 慢链路阈值，毫秒 |
+| `LANGFUSE_DECISION_WAIT` | `75m` | 从第一个 span 到达开始的决策等待时间 |
+
+采用 [Collector 0.123.0 tail sampling 配置](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.123.0/processor/tailsamplingprocessor/README.md)及[同版本配置定义](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.123.0/processor/tailsamplingprocessor/config.go)：`num_traces=512`，`expected_new_traces_per_sec=1`（分配提示，不是吞吐限制），保留/丢弃 LRU 决策缓存分别为 8192/32768，均超过活动 trace 容量一个数量级。两种缓存均开启，使长任务的迟到 span 在缓存命中时跟随原决定，不会重新抽签；这两个缓存没有 TTL，也不持久化。
+
+75 分钟覆盖当前最长 3600 秒生成执行及 15 分钟余量，新 trace 也因此延迟约 75 分钟导出。无界排队、多次重试、恢复执行和长连接可能超出窗口。决定后的迟到 ERROR 或慢 span **不会推翻已缓存的丢弃决定**；缓存淘汰或 Collector 重启后也不能保证原决定。应按实际排队与端到端时长调整窗口；若要求任意迟到错误都能还原完整历史，需要先落完整 trace 数据再进行离线选择。尾部缓存和 SDK/batch 中的数据都不在持久导出队列的恢复保证内。
+
+192 MiB 容器上保留 `memory_limiter` 硬阈值 128 MiB、spike 32 MiB（软阈值 96 MiB），为堆外/运行时预留 64 MiB。以 11-12 的 385 条 Agent trace/日计，75 分钟平均约 20 条活动 trace，512 容量约有 25 倍余量；按每条 40 span、每 span 2 KiB 的规划假设，满活动容量约 40 MiB span 数据，决策缓存另按每项约 128 B 预留约 5 MiB。实际对象、正文、其他任务标识 trace、双出口队列与批次会增加内存；这是容量起点，不是内存上界或压力实测。内存限制器会拒绝新输入，活动 trace 满时 tail sampler 会提前淘汰，均可能丢失链路。
+
+运行时应监测 `otelcol_processor_tail_sampling_sampling_trace_dropped_too_early`、`sampling_trace_removal_age`、`sampling_late_span_age`、策略采样计数及 Collector 内存/拒绝数量。若 removal age 接近决策窗口，需重新评估容量与窗口；不能直接把 512 和长等待用于更高吞吐。配置和采样实现依据同版本[概率策略源码](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.123.0/processor/tailsamplingprocessor/internal/sampling/probabilistic.go)，使用 trace ID 的 FNV-1a 哈希。
+
+`scripts/verify-langfuse-noise.py --static` 无需凭据，读取两份模板的实际 OTTL 表达式，用受限语法模拟白名单、精简、错误/慢链路与按 trace 采样，并验证迟到 span 跟随已有决定。它是静态模拟，不能替代 Collector 的语法和运行验证。合成 span 均带布尔 `test.synthetic=true`，不会调用模型或工具，也不打印认证值。
+
+有同版本 Collector 时，在独立实例用 JSON 文件 exporter 替换 Langfuse 出口，保留上述处理器，把 `LANGFUSE_DECISION_WAIT=1s`，监听测试专用端口，并运行：
+
+```sh
+python3 scripts/verify-langfuse-noise.py \
+  --otlp-url http://127.0.0.1:14318 \
+  --export-file /tmp/sa-ci-langfuse-spans.json \
+  --late-delay 4 --timeout 10
+```
+
+文件必须可由验证脚本读取；`--late-delay` 需大于测试决策窗口和 1 秒评估周期。也可用 `--langfuse-url` 配合受保护环境中的 `LANGFUSE_AUTH` 检查实际实例；这会写入合成观测，应使用专用项目。脚本会比对 span ID、拒绝集合及整条 trace 的采样结果，并等待完整验证窗口，检查迟到的错误导出。
+
+按 11-12 `q4.out` 的名称构成，15350 个 Agent span 减去 `2583 + 3×434 + 434 + 419 + 399 = 5137` 个阶段/排队/输出/完成 span，快速成功假设下采样前约 **10213/日**，20% 后期望约 **2043/日**（约 6.13 万/30 日）。ERROR 阶段需加回；任务关联的非 Agent span 也需加上。若精简后总数为 B，错误/慢 trace 中的保留 span 总数为 H，期望日量为 `0.2×B + 0.8×H`。q4 没有状态、任务属性和 trace 延迟交叉分布，无法从名称表给出错误/慢链路修正后的精确值，也不能把 385 条 trace 的随机结果视为稳定的逐日 20%。
 
 ## 导出持久队列与本地告警
 
 三个 Collector 模板均配置 `file_storage/exports`、`fsync: true` 和独立 `collector-queue` 卷。Compose 的一次性 `collector-init` 为非 root Collector 初始化卷权限。可重试的导出错误采用无固定截止时间的退避重试；队列上限仍为 256 个请求批次，填满后拒绝入队，不能据此承诺零丢失。双出口模板分别保存 Tempo、Langfuse 的队列。实现依据 [file storage](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.123.0/extension/storage/filestorage/README.md) 与 [exporter persistent queue](https://github.com/open-telemetry/opentelemetry-collector/blob/v0.123.0/exporter/exporterhelper/README.md)。
 
-保证边界是已写入 Collector 持久队列的记录可跨 Collector 重启恢复。SDK 内存队列、Collector batch processor 中尚未入队的记录、磁盘损坏、永久 HTTP 拒绝、队列满及人工删除卷仍会造成缺失。重试可能重复交付同一 span ID，不是业务 exactly-once 或用量账本。`docker compose down -v` 会删除队列卷，应避免把它当作常规重启。
+保证边界是已写入 Collector 持久队列的记录可跨 Collector 重启恢复。SDK 内存队列、Collector tail_sampling 的 trace/决策缓存、batch processor 中尚未入队的记录、磁盘损坏、永久 HTTP 拒绝、队列满及人工删除卷仍会造成缺失。重试可能重复交付同一 span ID，不是业务 exactly-once 或用量账本。`docker compose down -v` 会删除队列卷，应避免把它当作常规重启。
 
 自包含 Langfuse 模板在 `127.0.0.1:18888/metrics` 暴露 Collector 指标；基础 Compose 中 Prometheus 通过 `collector:8888` 访问。平台绑定宿主 loopback 时，使用 `prometheus-host.yml` 原生运行：
 
@@ -263,14 +299,14 @@ promtool check rules deploy/observability/alerts.yml
 promtool test rules deploy/observability/alerts.test.yml
 ```
 
-隔离故障回归使用单独容器与卷，模拟接收端不可达、队列有数据时 SIGKILL、重建 Collector，然后核对 Langfuse 实际收妥记录。设置 `LANGFUSE_AUTH` 环境变量后运行；该测试只产生合成 span，不调用模型、不写 GitHub，测试完成清理自己的临时容器和卷：
+隔离故障回归使用单独容器与卷，模拟接收端不可达、队列有数据时 SIGKILL、重建 Collector，然后核对 Langfuse 实际收妥记录。设置 `LANGFUSE_AUTH` 环境变量后运行；该测试使用 `service.name=stream-agent`、`test.synthetic=true` 的 ERROR 合成 span，经过实际白名单/错误采样规则；测试实例仅将决策等待缩短至 1 秒，不修改过滤规则或断言。容器/卷使用 `sa-ci-` 前缀且禁止拉取镜像，测试完成清理。不调用模型、不写 GitHub：
 
 ```sh
 python3 deploy/observability/verify_queue.py \
   --docker-context colima-otel --network stream-agent-langfuse_default
 ```
 
-实际验证 4 条 span 全部在强制终止后补发成功。这个测试不覆盖磁盘故障或 SDK 在发送前崩溃。
+该检查要求 4 条 span 全部在强制终止后补发成功；不覆盖磁盘故障、SDK 在发送前崩溃或 tail sampling 决策前尚在内存的 span。当前过滤与采样配置的运行验证结果应以实际测试输出为准。
 
 ## 模型等待阶段
 
@@ -283,7 +319,7 @@ python3 deploy/observability/verify_queue.py \
 
 V67 的结果修复使用 `agent.result.repair` span，模型子调用带 `model_purpose=result_repair`。候选原文仅存在受控数据库，不加入 Trace metadata；`repair.mode / repair.attempt / repair.status` 区分规范化、模型修复和拒绝。业务 Task 的既有完成/失败及用量事实仍是依据。
 
-`agent_work_wakeup_total{outcome=fired|blocked|failed}` 记录到期处理；预期的身份/期限/深度阻塞和数据库等运行失败分开统计。成功的 `task work-wakeup-maintenance.scan` wrapper 进入维护降噪规则，显式执行观测仍保留。新增 `AgentWorkWakeupFailures` 与 `AgentResultRepairFailed` 告警，详见 [参考改造](agent-autoloop-adoption.md)。
+`agent_work_wakeup_total{outcome=fired|blocked|failed}` 记录到期处理；预期的身份/期限/深度阻塞和数据库等运行失败分开统计。`task work-wakeup-maintenance.scan` 定时 wrapper 默认不产生观测；显式执行观测继续产生，Langfuse 按上述规则选择导出。新增 `AgentWorkWakeupFailures` 与 `AgentResultRepairFailed` 告警，详见 [参考改造](agent-autoloop-adoption.md)。
 
 ## 分阶段与完整成本口径
 
@@ -325,10 +361,4 @@ Input/output in Langfuse contains business content even after credential redacti
 access and retention follow the configured Langfuse project policy. Enable only for
 operators permitted to inspect the corresponding tasks.
 
-### 区分执行链路与轮询噪声
-
-Langfuse 导出管线增加 `filter/langfuse_transport_noise`：仅针对 `service.name=stream-agent`，过滤成功且无异常的 GET／HEAD／OPTIONS HTTP span，以及账号对话设备的成功 ACK HTTP span。任务提交、业务写入、交付回执、错误请求及 `agent.*` 执行 span 保留。成功维护包装与无工作量恢复扫描继续由原有维护过滤器处理。
-
-过滤发生在 Langfuse 分支，Tempo 分支不变；HTTP 指标也不受影响。修改 Collector 配置后须重启／重载采集器，仅修改挂载文件不会改变正在运行的处理链。导出队列持久化保留。已进入 Langfuse 的历史记录不会被清除，查看生效效果应选择部署后的时间范围。
-
-可运行 `scripts/verify-langfuse-noise.py`，通过环境变量传入 `LANGFUSE_AUTH`，发送带 `test.synthetic=true` 的合成 OTLP span 检查过滤边界；不调用模型、不执行业务工具。检查范围包括成功轮询、维护扫描、ACK 被过滤，以及错误、其他服务、任务提交和 Agent span 保留。不要在命令行或日志打印凭据。
+修改 Collector 配置后需重启或重载 Collector；仅修改挂载文件不会改变正在运行的处理链。白名单和采样只影响后续写入，历史数据不会清除。HTTP 指标继续产生；定时 wrapper 指标随源头观测一起关闭。
