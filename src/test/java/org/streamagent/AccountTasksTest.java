@@ -101,6 +101,45 @@ class AccountTasksTest {
     }
 
     @Test
+    void gapsHttpAcceptsDefaultClarifySource() throws Exception {
+        var database = new org.streamagent.gateway.http.DatabaseTasks();
+        try (var x = new CapabilityGapsTest.Fixture("h2")) {
+            var client =
+                    org.springframework.test.web.reactive.server.WebTestClient.bindToController(
+                                    new org.streamagent.gateway.security.AccountTasksController(
+                                            null, database, null, x.service(true, 604800000, 50)))
+                            .build()
+                            .mutate()
+                            .defaultHeader("Authorization", x.token("alice"))
+                            .build();
+            String root = "/api/account/tasks/gaps";
+            client.post()
+                    .uri(root)
+                    .bodyValue(Map.of("text", "default clarification", "source", "DEFAULT"))
+                    .exchange()
+                    .expectStatus()
+                    .isOk()
+                    .expectBody()
+                    .jsonPath("$.status")
+                    .isEqualTo("OPEN")
+                    .jsonPath("$.occurrences")
+                    .isEqualTo(1);
+            client.get()
+                    .uri(root)
+                    .exchange()
+                    .expectStatus()
+                    .isOk()
+                    .expectBody()
+                    .jsonPath("$.items[0].source")
+                    .isEqualTo("DEFAULT")
+                    .jsonPath("$.items[0].requirementText")
+                    .isEqualTo("default clarification");
+        } finally {
+            database.close();
+        }
+    }
+
+    @Test
     void gapsHttpUsesAccountIdentityAndReportsAllExpectedStatuses() throws Exception {
         var database = new org.streamagent.gateway.http.DatabaseTasks();
         try (var x = new CapabilityGapsTest.Fixture("h2")) {

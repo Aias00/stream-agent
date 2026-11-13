@@ -40,15 +40,32 @@ test('chat clarification records the original requirement once and preserves mod
   await page.screenshot({path:'/tmp/sa-gap-g0-shots/chat-recorded.png',fullPage:true});
 });
 
-test('personal tasks clarification offers the same recording action',async({page})=>{
-  await clarify(page,'RULE');await login(page,enabled);
-  await page.getByRole('button',{name:'我的任务',exact:true}).click();await page.getByRole('tab',{name:'执行记录',exact:true}).click();
-  await page.getByLabel('你想推进什么任务？').fill('我的任务中的需求');await page.getByRole('button',{name:'匹配任务',exact:true}).click();
-  await expect(page.getByText('请补充需求的目标',{exact:true})).toBeVisible();
-  await page.getByRole('button',{name:title}).click();await expect(page.getByText('已记录，等待管理员配置',{exact:true})).toBeVisible();
-  const response=await page.request.get(enabled+'/api/account/tasks/gaps',{headers:{Authorization:'Bearer '+token()}});expect((await response.json()).items.some(row=>row.requirementText==='我的任务中的需求'&&row.source==='RULE'&&row.sessionId===null)).toBe(true);
-  await page.screenshot({path:'/tmp/sa-gap-g0-shots/personal-recorded.png',fullPage:true});
-});
+for(const source of ['DEFAULT','GOAL_STATE']){
+  test(`chat ${source} clarification records the unchanged source`,async({page})=>{
+    const text=`聊天追问来源 ${source}`;
+    await clarify(page,source);await login(page,enabled);await submit(page,text);
+    const posted=page.waitForRequest(request=>request.url().endsWith('/api/account/tasks/gaps')&&request.method()==='POST');
+    await page.getByRole('button',{name:title}).click();
+    await expect(page.getByText('已记录，等待管理员配置',{exact:true})).toBeVisible();
+    const body=(await posted).postDataJSON();expect(body).toMatchObject({text,source});expect(body.sessionId).toMatch(/^[a-f0-9-]{36}$/);
+    const response=await page.request.get(enabled+'/api/account/tasks/gaps',{headers:{Authorization:'Bearer '+token()}});expect(response.ok()).toBe(true);
+    expect((await response.json()).items.some(row=>row.requirementText===text&&row.source===source&&row.occurrences===1&&row.sessionId===body.sessionId)).toBe(true);
+    await expect(page.locator('#text')).toHaveValue(text);
+  });
+}
+
+for(const source of ['RULE','DEFAULT','GOAL_STATE']){
+  test(`personal tasks ${source} clarification offers the same recording action`,async({page})=>{
+    const text=`我的任务中的需求 ${source}`;
+    await clarify(page,source);await login(page,enabled);
+    await page.getByRole('button',{name:'我的任务',exact:true}).click();await page.getByRole('tab',{name:'执行记录',exact:true}).click();
+    await page.getByLabel('你想推进什么任务？').fill(text);await page.getByRole('button',{name:'匹配任务',exact:true}).click();
+    await expect(page.getByText('请补充需求的目标',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:title}).click();await expect(page.getByText('已记录，等待管理员配置',{exact:true})).toBeVisible();
+    const response=await page.request.get(enabled+'/api/account/tasks/gaps',{headers:{Authorization:'Bearer '+token()}});expect((await response.json()).items.some(row=>row.requirementText===text&&row.source===source&&row.sessionId===null)).toBe(true);
+    await page.screenshot({path:`/tmp/sa-gap-g0-shots/personal-${source}-recorded.png`,fullPage:true});
+  });
+}
 
 test('disabled feature hides both buttons and both account endpoints return 404',async({page})=>{
   await clarify(page);await login(page,disabled);await submit(page,'关闭时仍保留追问');

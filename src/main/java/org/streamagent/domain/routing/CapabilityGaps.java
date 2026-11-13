@@ -16,6 +16,10 @@ import java.util.*;
 @Service
 @org.streamagent.bootstrap.deployment.EnabledRole("gateway")
 public class CapabilityGaps {
+    // Must match RouterAdvisor CLARIFY sources after the frontend normalizes MODEL* to MODEL.
+    private static final Set<String> CLARIFY_SOURCES =
+            Set.of("NONE", "RULE", "DEFAULT", "MODEL", "GOAL_STATE");
+
     public record Request(String text, String sessionId, String source) {}
 
     public record Created(String gapId, String status, int occurrences) {}
@@ -84,7 +88,7 @@ public class CapabilityGaps {
         if (requirement.isEmpty()
                 || requirement.length() > 4000
                 || source == null
-                || !Set.of("NONE", "RULE", "MODEL").contains(source))
+                || !CLARIFY_SOURCES.contains(source))
             throw new IllegalArgumentException("invalid capability gap");
         if (sessionId != null) {
             if (!sessionId.matches("[a-f0-9-]{36}"))

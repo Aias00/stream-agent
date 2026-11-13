@@ -14,8 +14,11 @@ import org.streamagent.domain.routing.CapabilityGaps;
 import org.streamagent.domain.security.SessionSecurity;
 import org.streamagent.infrastructure.persistence.DurableStore;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 class CapabilityGapsTest {
@@ -59,6 +62,62 @@ class CapabilityGapsTest {
 
         public void close() {
             f.close();
+        }
+    }
+
+    @Test
+    void acceptedSourcesMatchRouterAdvisorClarifications() throws Exception {
+        // RouterAdvisor has no exposed source set: its private clarify helper takes literals.
+        // Inspect those call sites, applying the same MODEL* normalization as the frontend.
+        String advisor =
+                Files.readString(
+                        Path.of("src/main/java/org/streamagent/domain/routing/RouterAdvisor.java"));
+        String literal = "\"(?:\\\\.|[^\"\\\\])*\"";
+        var calls =
+                Pattern.compile(
+                                "\\bclarify\\s*\\(\\s*"
+                                        + literal
+                                        + "(?:\\s*\\+\\s*"
+                                        + literal
+                                        + ")*\\s*,\\s*\"([A-Z_]+)\"")
+                        .matcher(advisor);
+        var sources = new HashSet<String>();
+        int matched = 0;
+        while (calls.find()) {
+            String source = calls.group(1);
+            sources.add(source.startsWith("MODEL") ? "MODEL" : source);
+            matched++;
+        }
+        // Count the helper declaration separately so an unparsed/new call site fails the check.
+        assertEquals(
+                Pattern.compile("\\bclarify\\s*\\(").matcher(advisor).results().count() - 1,
+                (long) matched);
+        assertEquals(
+                sources,
+                org.springframework.test.util.ReflectionTestUtils.getField(
+                        CapabilityGaps.class, "CLARIFY_SOURCES"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("databases")
+    void acceptsEveryClarifySource(String backend) throws Exception {
+        try (var x = new Fixture(backend)) {
+            var gaps = x.service(true, 604800000, 50);
+            String token = x.token("alice");
+            for (String source : List.of("NONE", "RULE", "DEFAULT", "MODEL", "GOAL_STATE")) {
+                String text = "requirement from " + source;
+                var created = gaps.create(token, text, null, source);
+                assertEquals("OPEN", created.status());
+                assertEquals(1, created.occurrences());
+                var row =
+                        gaps.listForAccount(token, "", 10).items().stream()
+                                .filter(gap -> gap.gapId().equals(created.gapId()))
+                                .findFirst()
+                                .orElseThrow();
+                assertEquals(source, row.source());
+                assertEquals(text, row.requirementText());
+            }
+            assertEquals(5, gaps.pendingCount());
         }
     }
 
@@ -122,6 +181,7 @@ class CapabilityGapsTest {
     @ParameterizedTest
     @MethodSource("databases")
     void limitsLengthsAndSources(String backend) throws Exception {
+        var database = new org.streamagent.gateway.http.DatabaseTasks();
         try (var x = new Fixture(backend)) {
             var gaps = x.service(true, 604800000, 2);
             String a = x.token("alice"), b = x.token("bob");
@@ -129,9 +189,23 @@ class CapabilityGapsTest {
                 assertThrows(
                         IllegalArgumentException.class, () -> gaps.create(a, text, null, "NONE"));
             assertThrows(IllegalArgumentException.class, () -> gaps.create(a, null, null, "NONE"));
-            for (String source : new String[] {"DEFAULT", "USER_REQUEST", "model", "NONE'"})
+            var client =
+                    org.springframework.test.web.reactive.server.WebTestClient.bindToController(
+                                    new org.streamagent.gateway.security.AccountTasksController(
+                                            null, database, null, gaps))
+                            .build();
+            for (String source :
+                    new String[] {"", "USER_REQUEST", "model", "NONE'", "MODEL_UNAVAILABLE"}) {
                 assertThrows(
                         IllegalArgumentException.class, () -> gaps.create(a, "ok", null, source));
+                client.post()
+                        .uri("/api/account/tasks/gaps")
+                        .header("Authorization", a)
+                        .bodyValue(Map.of("text", "ok", "source", source))
+                        .exchange()
+                        .expectStatus()
+                        .isBadRequest();
+            }
             assertThrows(IllegalArgumentException.class, () -> gaps.create(a, "ok", null, null));
             gaps.create(a, "x", null, "RULE");
             gaps.create(a, "x".repeat(4000), null, "MODEL");
@@ -140,6 +214,8 @@ class CapabilityGapsTest {
                     () -> gaps.create(a, "third", null, "NONE"));
             assertEquals(2, gaps.create(a, "x", null, "NONE").occurrences());
             gaps.create(b, "third", null, "NONE");
+        } finally {
+            database.close();
         }
     }
 

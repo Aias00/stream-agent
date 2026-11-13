@@ -68,7 +68,7 @@ G0 已通过 `V101__capability_gaps.sql` 新增 `agent_capability_gap`，只包�
 | `gap_id` | 需求 ID |
 | `account_hash` | 发起账号（与现有 Router 台账一致，使用账号哈希） |
 | `session_id` | 发起时的对话，可为空；用于回到原对话提示 |
-| `source` | G0：`NONE` / `RULE` / `MODEL`；G3 再扩展模型原因 |
+| `source` | G0：`NONE` / `RULE` / `DEFAULT` / `MODEL` / `GOAL_STATE`；与账号 RouterAdvisor 的追问来源一致（`MODEL*` 归一为 `MODEL`） |
 | `request_hash` | 需求原文哈希，用于去重 |
 | `requirement_text` | 需求原文，最多 4000 字符（与 `AgentAssistant` 上限一致） |
 | `status` | G0 仅 `OPEN` / `EXPIRED`；后续阶段：`PENDING_QUOTA`、`DRAFTING`、`DRAFTED`、`DRAFT_FAILED`、`APPROVED`、`REJECTED`、`EXPIRED` |
