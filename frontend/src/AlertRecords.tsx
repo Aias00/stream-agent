@@ -1,10 +1,12 @@
-import {UiSelect,UiButton,UiInput,UiStatusBadge} from "./ui";
+import {Banner, Button, Card, Empty, Input, Select, Space, Spin, Table, Tag, Typography} from "@douyinfe/semi-ui";
+import {IconActivity, IconRefresh} from "@douyinfe/semi-icons";
 import {useEffect, useState} from "react";
-import {Activity, CheckCircle2, RefreshCw} from "lucide-react";
+import {useAppearance} from "./AppProviders";
 import {adminError, type AdminApi} from "./admin-api";
 import {useResource} from "./admin-resource";
 import "./alert-records.css";
 
+const {Title, Text, Paragraph} = Typography;
 type AlertEvent = {id:string;fingerprint:string;alertname:string;status:"firing"|"resolved";severity:string;notify:"human"|"record"|"none";summary:string;summaryZh:string;description:string;labels:Record<string,string>;startsAt:number;endsAt:number|null;receivedAt:number;groupKey:string};
 type AlertPage = {items:AlertEvent[];nextCursor:string|null};
 type AlertCount = {alertname:string;last24h:number;last7d:number;currentlyFiring:number};
@@ -15,35 +17,37 @@ export function alertDuration(start:number, end:number|null, now=Date.now()) {
   const minutes = Math.floor(seconds/60);
   return minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes/60)} 小时 ${minutes%60} 分钟`;
 }
-function AlertRow({event, now}:{event:AlertEvent;now:number}) {
-  const name = event.summaryZh || event.summary || event.alertname;
-  return <article className={`alert-record ${event.status}`}>
-    <div className="alert-record-icon" aria-hidden="true">{event.status === "firing" ? <Activity size={18}/> : <CheckCircle2 size={18}/>}</div>
-    <div className="alert-record-body">
-      <div className="alert-record-heading"><h4>{name}</h4><div className="alert-record-badges">
-        <UiStatusBadge status={event.notify} tone={event.notify==="human"?"waiting":event.notify==="record"?"running":"neutral"} className={`alert-badge ${event.notify}`}>{event.notify === "human" ? "需要处理" : event.notify === "record" ? "自动处理" : "仅记录"}</UiStatusBadge>
-        <UiStatusBadge status={event.severity} tone={event.severity==="critical"?"blocked":event.severity==="warning"?"waiting":"neutral"} className="alert-badge">{({critical:"严重",warning:"警告",info:"提示"} as Record<string,string>)[event.severity] || event.severity || "未分级"}</UiStatusBadge>
-        <UiStatusBadge status={event.status} tone={event.status==="firing"?"running":"success"} className={`alert-badge ${event.status}`}>{event.status === "firing" ? "进行中" : "已恢复"}</UiStatusBadge>
-      </div></div>
-      <p className="alert-record-code">{event.alertname}</p>
-      {event.summary && event.summary !== name && <p className="alert-record-summary">{event.summary}</p>}
-      <dl><div><dt>开始时间</dt><dd><time dateTime={new Date(event.startsAt).toISOString()}>{date(event.startsAt)}</time></dd></div>
-        <div><dt>恢复时间</dt><dd>{event.endsAt === null ? "等待恢复" : <time dateTime={new Date(event.endsAt).toISOString()}>{date(event.endsAt)}</time>}</dd></div>
-        <div><dt>持续时长</dt><dd>{alertDuration(event.startsAt,event.endsAt,now)}</dd></div>
-        <div><dt>应用</dt><dd>{event.labels.client_id || "平台"}</dd></div></dl>
-      {event.description && <details><summary>查看说明</summary><p>{event.description}</p></details>}
-    </div>
-  </article>;
-}
 function Records({resource, now, empty}:{resource:ReturnType<typeof useResource<AlertPage>>;now:number;empty:string}) {
-  if (resource.busy) return <p className="admin-loading" role="status">正在读取告警记录…</p>;
-  if (resource.error != null) return <div role="alert">无法读取告警：{adminError(resource.error)} <UiButton type="button" onClick={resource.reload}>重试</UiButton></div>;
-  return resource.data?.items.length ? <div className="alert-record-list">{resource.data.items.map(event => <AlertRow key={event.id} event={event} now={now}/>)}</div> : <p className="admin-empty">{empty}</p>;
+  if (resource.busy) return <div role="status"><Spin tip="正在读取告警记录…"/></div>;
+  if (resource.error != null) return <Banner type="danger" closeIcon={null} description={<Space wrap>无法读取告警：{adminError(resource.error)}<Button onClick={resource.reload}>重试</Button></Space>}/>;
+  return <Table<AlertEvent> rowKey="id" dataSource={resource.data?.items ?? []} pagination={false} size="small" scroll={{x:920}}
+    empty={<Empty description={empty}/>}
+    columns={[
+      {title:"告警", dataIndex:"alertname", width:320, render:(_value,event)=>{
+        const name = event.summaryZh || event.summary || event.alertname;
+        return <Space vertical align="start"><Title heading={4}>{name}</Title><Text type="tertiary" code>{event.alertname}</Text>
+          {event.summary && event.summary !== name && <Text type="secondary">{event.summary}</Text>}
+          {event.description && <details><summary>查看说明</summary><Paragraph>{event.description}</Paragraph></details>}</Space>;
+      }},
+      {title:"处理与状态", dataIndex:"status", width:180, render:(_value,event)=><Space wrap>
+        <Tag color={event.notify === "human" ? "orange" : event.notify === "record" ? "cyan" : "grey"}>{event.notify === "human" ? "需要处理" : event.notify === "record" ? "自动处理" : "仅记录"}</Tag>
+        <Tag color={event.severity === "critical" ? "red" : event.severity === "warning" ? "amber" : "grey"}>{({critical:"严重",warning:"警告",info:"提示"} as Record<string,string>)[event.severity] || event.severity || "未分级"}</Tag>
+        <Tag color={event.status === "firing" ? "orange" : "green"}>{event.status === "firing" ? "进行中" : "已恢复"}</Tag>
+      </Space>},
+      {title:"时间与时长", dataIndex:"startsAt", width:260, render:(_value,event)=><Space vertical align="start">
+        <Text>开始时间：<time dateTime={new Date(event.startsAt).toISOString()}>{date(event.startsAt)}</time></Text>
+        <Text>恢复时间：{event.endsAt === null ? "等待恢复" : <time dateTime={new Date(event.endsAt).toISOString()}>{date(event.endsAt)}</time>}</Text>
+        <Text>持续时长：{alertDuration(event.startsAt,event.endsAt,now)}</Text>
+      </Space>},
+      {title:"应用", dataIndex:"labels", width:160, render:(_value,event)=><Text>{event.labels.client_id || "平台"}</Text>},
+    ]}/>;
 }
+// The API exposes cursors, not totals. Only adjacent pages can be requested.
 function Pagination({cursors, setCursors, resource}:{cursors:string[];setCursors:(value:string[])=>void;resource:ReturnType<typeof useResource<AlertPage>>}) {
-  return <div className="alert-pagination"><span>第 {cursors.length} 页</span><UiButton disabled={resource.busy || cursors.length === 1} onClick={()=>setCursors(cursors.slice(0,-1))}>上一页</UiButton><UiButton disabled={resource.busy || !resource.data?.nextCursor} onClick={()=>{if(resource.data?.nextCursor)setCursors([...cursors,resource.data.nextCursor]);}}>下一页</UiButton></div>;
+  return <nav className="alert-pagination" aria-label="游标分页"><Text type="secondary">第 {cursors.length} 页</Text><Button disabled={resource.busy || cursors.length === 1} onClick={()=>setCursors(cursors.slice(0,-1))}>上一页</Button><Button disabled={resource.busy || !resource.data?.nextCursor} onClick={()=>{if(resource.data?.nextCursor)setCursors([...cursors,resource.data.nextCursor]);}}>下一页</Button></nav>;
 }
 export function AlertRecords({api}:{api:AdminApi}) {
+  const {appearance,setAppearance} = useAppearance();
   const [notify,setNotify] = useState("all"), [status,setStatus] = useState("all");
   const [name,setName] = useState(""), [input,setInput] = useState(""), [since,setSince] = useState("");
   const [cursors,setCursors] = useState([""]), [activeCursors,setActiveCursors] = useState([""]);
@@ -57,18 +61,18 @@ export function AlertRecords({api}:{api:AdminApi}) {
   function reset() { setCursors([""]);setActiveCursors([""]); }
   const totals = counts.data?.items.reduce((a,x)=>({day:a.day+x.last24h,week:a.week+x.last7d,firing:a.firing+x.currentlyFiring}),{day:0,week:0,firing:0});
   return <section className="alert-records" aria-label="告警与自愈记录">
-    <header className="alert-page-heading"><div><p className="admin-eyebrow">运行观测</p><h2>告警与自愈记录</h2><p>需要人工关注的告警与系统自动处理的信号，都在这里留痕。恢复表示监控条件已消退。</p></div><UiButton onClick={()=>{reset();active.reload();history.reload();counts.reload();setNow(Date.now());}} aria-label="刷新告警记录"><RefreshCw size={16}/>刷新</UiButton></header>
-    {counts.error != null && <p role="alert">无法读取告警概况：{adminError(counts.error)}</p>}
-    <section className="alert-stats" aria-label="告警概况"><div><span>当前进行中</span><strong>{totals?.firing ?? "—"}</strong></div><div><span>近 24 小时发生</span><strong>{totals?.day ?? "—"}</strong></div><div><span>近 7 天发生</span><strong>{totals?.week ?? "—"}</strong></div></section>
+    <header className="alert-page-heading"><div><Text type="tertiary">运行观测</Text><Title heading={2}>告警与自愈记录</Title><Paragraph type="secondary">需要人工关注的告警与系统自动处理的信号，都在这里留痕。恢复表示监控条件已消退。</Paragraph></div><Space wrap><Button aria-label={appearance === "light" ? "切换暗色模式" : "切换亮色模式"} onClick={()=>setAppearance(appearance === "light" ? "dark" : "light")}>{appearance === "light" ? "暗色" : "亮色"}</Button><Button onClick={()=>{reset();active.reload();history.reload();counts.reload();setNow(Date.now());}} aria-label="刷新告警记录"><IconRefresh/>刷新</Button></Space></header>
+    {counts.error != null && <Banner type="danger" closeIcon={null} description={`无法读取告警概况：${adminError(counts.error)}`}/>}
+    <section className="alert-stats" aria-label="告警概况"><Card><Text type="secondary">当前进行中</Text><strong>{totals?.firing ?? "—"}</strong></Card><Card><Text type="secondary">近 24 小时发生</Text><strong>{totals?.day ?? "—"}</strong></Card><Card><Text type="secondary">近 7 天发生</Text><strong>{totals?.week ?? "—"}</strong></Card></section>
     <form className="alert-filters" onSubmit={e=>{e.preventDefault();reset();setName(input.trim());}}>
-      <label>处理方式<UiSelect aria-label="告警处理方式" value={notify} onChange={e=>{reset();setNotify(e.target.value);}}><option value="all">全部</option><option value="human">需要处理</option><option value="record">自动处理</option></UiSelect></label>
-      <label>记录状态<UiSelect aria-label="告警状态" value={status} onChange={e=>{reset();setStatus(e.target.value);}}><option value="all">全部状态</option><option value="firing">进行中</option><option value="resolved">已恢复</option></UiSelect></label>
-      <label>告警规则<UiInput aria-label="告警规则名称" value={input} maxLength={256} placeholder="输入完整规则名称" onChange={e=>setInput(e.target.value)}/></label>
-      <label>发生时间<UiSelect aria-label="告警发生时间" value={since} onChange={e=>{reset();setSince(e.target.value);}}><option value="">保留期内全部</option><option value={new Date(filterTime-86400000).toISOString()}>近 24 小时</option><option value={new Date(filterTime-7*86400000).toISOString()}>近 7 天</option></UiSelect></label>
-      <UiButton type="submit" intent="secondary">查询</UiButton>
+      <div className="alert-filter"><label id="alert-notify-label">告警处理方式</label><Select aria-labelledby="alert-notify-label" value={notify} onChange={value=>{reset();setNotify(String(value));}} optionList={[{value:"all",label:"全部"},{value:"human",label:"需要处理"},{value:"record",label:"自动处理"}]}/></div>
+      <div className="alert-filter"><label id="alert-status-label">告警状态</label><Select aria-labelledby="alert-status-label" value={status} onChange={value=>{reset();setStatus(String(value));}} optionList={[{value:"all",label:"全部状态"},{value:"firing",label:"进行中"},{value:"resolved",label:"已恢复"}]}/></div>
+      <div className="alert-filter"><label htmlFor="alert-name">告警规则</label><Input id="alert-name" aria-label="告警规则名称" value={input} maxLength={256} placeholder="输入完整规则名称" onChange={setInput}/></div>
+      <div className="alert-filter"><label id="alert-since-label">告警发生时间</label><Select aria-labelledby="alert-since-label" value={since} onChange={value=>{reset();setSince(String(value));}} optionList={[{value:"",label:"保留期内全部"},{value:new Date(filterTime-86400000).toISOString(),label:"近 24 小时"},{value:new Date(filterTime-7*86400000).toISOString(),label:"近 7 天"}]}/></div>
+      <Button htmlType="submit" theme="solid">查询</Button>
     </form>
-    <section className="admin-card alert-active" aria-label="当前进行中的告警"><div className="alert-section-heading"><h3><Activity size={18}/>当前进行中</h3><span>按处理方式、规则与时间筛选</span></div><Records resource={active} now={now} empty="当前没有进行中的告警。"/>{(active.data?.nextCursor || activeCursors.length>1) && <Pagination cursors={activeCursors} setCursors={setActiveCursors} resource={active}/>}</section>
-    <section className="admin-card" aria-label="告警时间线"><div className="alert-section-heading"><h3>告警时间线</h3><span>按首次收录时间倒序 · 每个周期保留一条记录</span></div><Records resource={history} now={now} empty="尚无符合条件的告警记录。"/><Pagination cursors={cursors} setCursors={setCursors} resource={history}/></section>
+    <section className="alert-table-section" aria-label="当前进行中的告警"><div className="alert-section-heading"><Title heading={3}><IconActivity/>当前进行中</Title><span>按处理方式、规则与时间筛选</span></div><Records resource={active} now={now} empty="当前没有进行中的告警。"/>{(active.data?.nextCursor || activeCursors.length>1) && <Pagination cursors={activeCursors} setCursors={setActiveCursors} resource={active}/>}</section>
+    <section className="alert-table-section" aria-label="告警时间线"><div className="alert-section-heading"><Title heading={3}>告警时间线</Title><span>按首次收录时间倒序 · 每个周期保留一条记录</span></div><Records resource={history} now={now} empty="尚无符合条件的告警记录。"/><Pagination cursors={cursors} setCursors={setCursors} resource={history}/></section>
     {counts.data && counts.data.items.length>0 && <details className="alert-counts"><summary>按规则查看近 24 小时 / 7 天统计（全部告警）</summary>{counts.data.items.map(x=><p key={x.alertname}>{x.alertname}：{x.last24h} / {x.last7d} 次，进行中 {x.currentlyFiring} 次</p>)}</details>}
   </section>;
 }

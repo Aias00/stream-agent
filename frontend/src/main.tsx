@@ -1,11 +1,9 @@
+import "@douyinfe/semi-ui/react19-adapter";
 import {UiButton} from "./ui";
 import { Component, StrictMode, Suspense, lazy, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import {Theme} from "@radix-ui/themes";
-import "@radix-ui/themes/styles.css";
-import "./styles.css";
-import "./product-theme.css";
+import {AppProviders} from "./AppProviders";
 
 const MailSettings = lazy(()=>import("./MailSettings"));
 const mailPage = /^\/settings\/mail\/?$/.test(location.pathname);
@@ -35,19 +33,15 @@ class PageBoundary extends Component<
   }
 }
 
-const consoleAppearance="light";
-document.body.classList.add("radix-themes",consoleAppearance);
-Object.assign(document.body.dataset,{accentColor:"gray",grayColor:"slate",radius:"medium",scaling:"100%",panelBackground:"solid"});
-
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <Theme appearance={consoleAppearance} accentColor={"gray"} grayColor="slate" radius="medium" panelBackground="solid">
+    <AppProviders>
     <PageBoundary>
       <Suspense fallback={<main className="page-fallback">正在加载…</main>}>
         {mailPage ? <MailSettings /> : adminPage ? <Admin /> : <App />}
       </Suspense>
     </PageBoundary>
-    </Theme>
+    </AppProviders>
   </StrictMode>,
 );
 window.addEventListener("pageshow", (event) => {

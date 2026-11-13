@@ -1,6 +1,7 @@
 /* Radix owns palette and component styling. This file only adapts existing layouts. */
 :root {color-scheme:light;}
-body.radix-themes {margin:0;background:var(--gray-1);color:var(--gray-12);}
+/* Semi sets a body font; preserve the legacy shell font while both libraries coexist. */
+body.radix-themes {font-family:inherit;margin:0;background:var(--gray-1);color:var(--gray-12);}
 .radix-themes {
  --ink:var(--gray-12);--muted:var(--gray-11);--green:var(--accent-9);--border:var(--gray-6);--paper:var(--gray-1);
  --admin-green:var(--accent-9);--admin-ink:var(--gray-12);--admin-muted:var(--gray-11);--admin-border:var(--gray-6);--admin-paper:var(--gray-2);
@@ -32,7 +33,7 @@ body :is(.markdown-body pre,.markdown-body code,.wb-result) {background:var(--gr
 body :is(.gmail-send-dialog .gmail-send-panel,.gmail-send-dialog-heading,.gmail-send-preview,.tenant-admin-dialog header) {background:var(--gray-2);color:var(--gray-12);border-color:var(--gray-6);}
 body :is(.gmail-send-dialog,.tenant-admin-dialog)::backdrop {background:#0009;}
 body :is(.gmail-send-dialog p,.tenant-admin-dialog p) {color:var(--gray-11);}
-body :is(select,input:not(.rt-reset),textarea:not(.rt-reset)) {background:var(--gray-2);color:var(--gray-12);border-color:var(--gray-7);accent-color:var(--accent-9);}
+body :is(select,input:not(.rt-reset,.semi-input),textarea:not(.rt-reset,.semi-input-textarea)) {background:var(--gray-2);color:var(--gray-12);border-color:var(--gray-7);accent-color:var(--accent-9);}
 body :is(.workspace-label>span,.sidebar-section-label>span,.badge,.mode-badge,.wb-badge,.admin-badge) {background:var(--gray-3);color:var(--gray-11);border-color:var(--gray-6);}
 body :is(.wb-completed,.wb-ended,.wb-done,.wb-merged) {background:var(--green-a3);color:var(--green-11);}
 body :is(.wb-failed,.wb-expired,.run-notice) {color:var(--red-11);border-color:var(--red-7);}

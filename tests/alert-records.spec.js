@@ -7,9 +7,9 @@ const fixture='frontend/.alert-records-test.html';
 test.beforeAll(async()=>{
   const socket=net.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));origin=`http://127.0.0.1:${port}`;
   writeFileSync(fixture,`<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width, initial-scale=1"><body><div id="root"></div><script type="module">
-  import React from 'react';import {createRoot} from 'react-dom/client';import {Theme} from '@radix-ui/themes';import '@radix-ui/themes/styles.css';import '/src/styles.css';import '/src/product-theme.css';import Admin from '/src/Admin.tsx';
-  const appearance=new URLSearchParams(location.search).get('theme')||'light';document.body.classList.add('radix-themes',appearance);Object.assign(document.body.dataset,{accentColor:'gray',grayColor:'slate',radius:'medium'});
-  createRoot(document.getElementById('root')).render(React.createElement(Theme,{appearance,accentColor:'gray',grayColor:'slate',radius:'medium'},React.createElement(Admin)));
+  import React from 'react';import {createRoot} from 'react-dom/client';import {AppProviders} from '/src/AppProviders.tsx';import Admin from '/src/Admin.tsx';
+  const appearance=new URLSearchParams(location.search).get('theme')||'light';
+  createRoot(document.getElementById('root')).render(React.createElement(AppProviders,{initialAppearance:appearance},React.createElement(Admin)));
   </script></body></html>`);
   server=spawn(process.execPath,['node_modules/vite/bin/vite.js','--config','frontend/vite.config.ts','--port',String(port),'--strictPort'],{stdio:'ignore'});
   await expect.poll(async()=>{try{return(await fetch(origin+'/.alert-records-test.html')).status;}catch{return 0;}}).toBe(200);
@@ -34,20 +34,20 @@ async function setup(page,{theme='light',empty=false,fail=false}={}){
     return route.fulfill({json:value});
   });
   await page.goto(origin+'/.alert-records-test.html?theme='+theme);
-  await page.locator('#admin-nav-alerts').click();
+  await page.getByRole('button',{name:'告警与自愈记录'}).click();
   return {requests,errors};
 }
 test('admin navigation opens records, filters and cursor pagination reset correctly',async({page})=>{
   const {requests,errors}=await setup(page);const timeline=page.getByRole('region',{name:'告警时间线'}),active=page.getByRole('region',{name:'当前进行中的告警'});
-  await expect(active.locator('.alert-record')).toHaveCount(2);await expect(timeline.locator('.alert-record')).toHaveCount(20);
+  await expect(active.getByRole('row').filter({has:page.getByRole('gridcell')})).toHaveCount(2);await expect(timeline.getByRole('row').filter({has:page.getByRole('gridcell')})).toHaveCount(20);
   await expect(timeline.getByRole('heading',{name:'External rule summary fallback'})).toBeVisible();
   await expect(timeline.getByText('repo-triage-development',{exact:true})).toBeVisible();
-  await timeline.getByRole('button',{name:'下一页'}).click();await expect(timeline.getByText('第 2 页',{exact:true})).toBeVisible();await expect(timeline.locator('.alert-record')).toHaveCount(3);
-  await page.getByLabel('告警处理方式').selectOption('record');await expect(timeline.getByText('第 1 页',{exact:true})).toBeVisible();await expect(timeline.locator('.alert-badge.human')).toHaveCount(0);await expect(active.locator('.alert-record')).toHaveCount(1);
-  await page.getByLabel('告警状态',{exact:true}).selectOption('resolved');await expect(timeline.locator('.alert-badge.firing')).toHaveCount(0);await expect(active.locator('.alert-record')).toHaveCount(1);
-  await page.getByLabel('告警规则名称').fill('AgentAggregateStale');await page.getByRole('button',{name:'查询',exact:true}).click();await expect(timeline.locator('.alert-record')).toHaveCount(1);await expect(active.getByText('当前没有进行中的告警。')).toBeVisible();
-  await page.getByLabel('告警发生时间').selectOption({label:'近 24 小时'});await expect(timeline.locator('.alert-record')).toHaveCount(1);
-  await page.getByRole('button',{name:'刷新告警记录'}).click();await expect(timeline.locator('.alert-record')).toHaveCount(1);
+  await timeline.getByRole('button',{name:'下一页'}).click();await expect(timeline.getByText('第 2 页',{exact:true})).toBeVisible();await expect(timeline.getByRole('row').filter({has:page.getByRole('gridcell')})).toHaveCount(3);
+  await page.getByRole('combobox',{name:'告警处理方式',exact:true}).click();await page.getByRole('listbox').getByText('自动处理',{exact:true}).click();await expect(timeline.getByText('第 1 页',{exact:true})).toBeVisible();await expect(timeline.getByText('需要处理',{exact:true})).toHaveCount(0);await expect(active.getByRole('row').filter({has:page.getByRole('gridcell')})).toHaveCount(1);
+  await page.getByRole('combobox',{name:'告警状态',exact:true}).click();await page.getByRole('listbox').getByText('已恢复',{exact:true}).click();await expect(timeline.getByText('进行中',{exact:true})).toHaveCount(0);await expect(active.getByRole('row').filter({has:page.getByRole('gridcell')})).toHaveCount(1);
+  await page.getByLabel('告警规则名称').fill('AgentAggregateStale');await page.getByRole('button',{name:'查询',exact:true}).click();await expect(timeline.getByRole('row').filter({has:page.getByRole('gridcell')})).toHaveCount(1);await expect(active.getByText('当前没有进行中的告警。')).toBeVisible();
+  await page.getByRole('combobox',{name:'告警发生时间',exact:true}).click();await page.getByRole('listbox').getByText('近 24 小时',{exact:true}).click();await expect(timeline.getByRole('row').filter({has:page.getByRole('gridcell')})).toHaveCount(1);
+  await page.getByRole('button',{name:'刷新告警记录'}).click();await expect(timeline.getByRole('row').filter({has:page.getByRole('gridcell')})).toHaveCount(1);
   expect(requests.every(x=>x.method==='GET')).toBe(true);expect(requests.some(x=>x.path==='/alerts/summary')).toBe(true);expect(errors).toEqual([]);
 });
 test('empty records explain both current and historical state',async({page})=>{
@@ -57,11 +57,11 @@ test('failed reads offer refresh without presenting stale records as an empty su
   await setup(page,{fail:true});await expect(page.getByRole('region',{name:'告警时间线'}).getByRole('alert')).toBeVisible();await expect(page.getByText('尚无符合条件的告警记录。')).toHaveCount(0);await expect(page.getByRole('button',{name:'刷新告警记录'})).toBeEnabled();
 });
 for(const width of [1440,390])for(const theme of ['light','dark'])test(`records fit ${width}px in ${theme} theme`,async({page})=>{
-  await page.setViewportSize({width,height:1000});const {errors}=await setup(page,{theme});
-  await expect(page.getByRole('region',{name:'当前进行中的告警'}).locator('.alert-record')).toHaveCount(2);
-  await expect(page.getByRole('region',{name:'告警时间线'}).locator('.alert-record')).toHaveCount(20);
+  await page.setViewportSize({width,height:width===1440?900:844});const {errors}=await setup(page,{theme});
+  await expect(page.getByRole('region',{name:'当前进行中的告警'}).getByRole('row').filter({has:page.getByRole('gridcell')})).toHaveCount(2);
+  await expect(page.getByRole('region',{name:'告警时间线'}).getByRole('row').filter({has:page.getByRole('gridcell')})).toHaveCount(20);
   await expect(page.locator('.radix-themes').last()).toHaveClass(new RegExp(theme));
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-  const colors=await page.locator('.alert-stats>div').first().evaluate(el=>({color:getComputedStyle(el).color,background:getComputedStyle(el).backgroundColor}));expect(colors.color).not.toBe(colors.background);
-  mkdirSync('/tmp/sa-alert-records-shots',{recursive:true});await page.screenshot({path:`/tmp/sa-alert-records-shots/alerts-${width}-${theme}-full.png`,fullPage:true});await page.screenshot({path:`/tmp/sa-alert-records-shots/alerts-${width}-${theme}.png`});expect(errors).toEqual([]);
+  const colors=await page.getByRole('region',{name:'告警概况'}).locator('strong').first().evaluate(el=>({color:getComputedStyle(el).color,background:getComputedStyle(el.closest('.semi-card')).backgroundColor}));expect(colors.color).not.toBe(colors.background);
+  mkdirSync('/tmp/semi-pilot-shots',{recursive:true});await page.screenshot({path:`/tmp/semi-pilot-shots/alerts-${width}-${theme}-full.png`,fullPage:true});await page.screenshot({path:`/tmp/semi-pilot-shots/alerts-${width}-${theme}.png`});expect(errors).toEqual([]);
 });
