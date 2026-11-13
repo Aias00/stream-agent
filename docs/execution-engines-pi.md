@@ -187,7 +187,7 @@ POC 记录规则：
 ## 8. 发布与版本冻结
 
 - 现状：`TaskApiV2Controller` 的能力描述输出 `runtime: {kind, version, features, capabilities}`，固定取 `AgentRuntime.NATIVE_DESCRIPTOR`；已发布定义没有持久的引擎字段，隐式使用 `native@1`。
-- 目标：能力定义增加 `engine: { id, version, config }`，发布时校验并冻结，新任务受理时选定，不改写旧任务；能力描述的 `runtime` 输出实际冻结的引擎。
+- 目标：已发布定义 `ApiAccess.Definition` 增加可选 JSON 字段 `engine: { id, version, config }`（`@JsonInclude(NON_NULL)`，为空不序列化，历史发布指纹不变，无需数据库迁移），发布时校验并冻结，新任务受理时选定，不改写旧任务；能力描述的 `runtime` 输出实际冻结的引擎。
 - 未声明引擎的现有定义继续隐式使用 `native@1`，序列化与执行语义不变。
 - 引擎配置变更走现有草稿、差异、预检发布与回滚流程。
 - 首个承载 pi 的入口：建议 v2 `agent_task`（能力描述已有 `runtime` 字段）；P0 调研后确定，也可能选 v3 单 Agent。
@@ -196,7 +196,7 @@ POC 记录规则：
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| P0 | `ExecutionEngine` 接口、`EngineEvent`、Worker 的 L2 分支、能力定义的引擎字段与迁移 | 用假引擎的单元测试覆盖正常结束、取消升级各级、进程崩溃、背压失败、期限、失去租约；H2 与 MySQL 迁移通过；未声明引擎的定义行为不变 |
+| P0 | `ExecutionEngine` 接口、`EngineEvent`、Worker 的 L2 分支、已发布定义的可选引擎字段（无数据库迁移） | 用假引擎的单元测试覆盖正常结束、取消升级各级、进程崩溃、背压失败、期限、失去租约；H2 与 MySQL 下 fencing 测试通过；未声明引擎的定义的发布 JSON、指纹与行为不变 |
 | P1 | pi 适配器、`sa-bridge`（静态策略）、事件映射、引擎上报计量 | 本机端到端：PR 审阅任务提交后 SSE 续传、取消、强杀后中断标记、用量记录都正确；路径白名单外的读取被阻断；冷启动耗时与单进程内存有实测记录 |
 | P2 | 模型透传代理、回调复核、可写工作区与沙箱 | 代理与引擎上报的对账误差有记录；密钥不进入引擎进程；副作用工具中断时为 UNKNOWN 且不重做 |
 | P3 | PR 审阅对比实验：native 与 pi | 在 20～30 个已有人工结论的 PR 上比较结论准确率、真实问题数、token、耗时 |
