@@ -1,6 +1,6 @@
 # 账号侧能力缺口起草与人工审核（草案）
 
-状态：设计草案，未实现。本文是目标方案，不是部署契约。现有账号侧自动分派、AI 配置助手和 Agent 管理流程的行为不因本文改变。
+状态：G0（需求记录与按钮）已实现，默认关闭；G1–G3 未实现。自动起草、审核发布和模型 `reason` 仍是目标方案。
 
 范围：只做账号侧，即登录 stream-agent 网页的账号在聊天主输入框或"我的任务"中发起的请求。业务方（应用 API Key 调用、应用任务路由 `NO_MATCH`）不在本方案范围内，相关路由行为不变。
 
@@ -30,7 +30,9 @@
 
 ## 3. 触发方式
 
-两种触发，首版以第一种为主：
+G0 已接入下述两个入口的按钮，点击只创建需求记录并显示“已记录，等待管理员配置”；不会自动起草。功能通过 `agent.capability-gaps.enabled` 开启。
+
+后续目标有两种触发，首版以第一种为主：
 
 1. **用户一键触发（主路径）。** 分派返回追问时，对话中除了原有的追问文字，再提供"为这个需求起草 Agent"按钮；"我的任务"匹配失败时同样提供。用户点击即创建需求记录并进入起草。这样不依赖模型判断"没有合适的 Agent"是否准确。
 2. **模型判断（辅助路径）。** 模型分类输出增加一个原因字段 `reason`：`AMBIGUOUS`（意图不明确）或 `NO_SUITABLE_AGENT`（候选中没有能完成该任务的 Agent）。只有 `NO_SUITABLE_AGENT` 且置信度达到阈值时，追问文字提示"当前没有适合的 Agent"，按钮默认高亮；仍需用户点击，不自动起草。来源为 `NONE`（没有任何可用 Agent）时同样提示。
@@ -59,22 +61,22 @@ flowchart TD
 
 ## 5. 需求记录
 
-新增表（迁移版本在实施时确定）：
+G0 已通过 `V101__capability_gaps.sql` 新增 `agent_capability_gap`，只包含需求记录字段；另有 `agent_capability_gap_gate` 按账号串行化创建事务。G1/G2 的草稿与审核字段尚未添加。
 
 | 字段 | 说明 |
 |---|---|
 | `gap_id` | 需求 ID |
 | `account_hash` | 发起账号（与现有 Router 台账一致，使用账号哈希） |
 | `session_id` | 发起时的对话，可为空；用于回到原对话提示 |
-| `source` | `USER_REQUEST`（一键触发）、附带分派来源 `NONE` / `RULE` / 模型 `reason` |
+| `source` | G0：`NONE` / `RULE` / `MODEL`；G3 再扩展模型原因 |
 | `request_hash` | 需求原文哈希，用于去重 |
 | `requirement_text` | 需求原文，最多 4000 字符（与 `AgentAssistant` 上限一致） |
-| `status` | `OPEN`、`PENDING_QUOTA`、`DRAFTING`、`DRAFTED`、`DRAFT_FAILED`、`APPROVED`、`REJECTED`、`EXPIRED` |
+| `status` | G0 仅 `OPEN` / `EXPIRED`；后续阶段：`PENDING_QUOTA`、`DRAFTING`、`DRAFTED`、`DRAFT_FAILED`、`APPROVED`、`REJECTED`、`EXPIRED` |
 | `draft` | Agent 表单草稿 JSON |
 | `draft_call_id` | 起草模型调用台账 ID，用量独立记账 |
 | `reviewed_by`、`reviewed_at`、`review_note` | 审核记录 |
 | `agent_ref` | 通过后保存的 Agent ID 与 revision |
-| `created_at`、`expires_at` | 未处理记录按保留期过期，`requirement_text` 随之清除 |
+| `created_at`、`updated_at`、`expires_at` | 未处理记录按保留期过期，`requirement_text` 随之清除 |
 | `revision` | 状态迁移 CAS |
 
 ## 6. 草稿生成
@@ -105,13 +107,13 @@ flowchart TD
 ## 9. 隐私、安全与保留
 
 - 需求原文来自账号本人，保存需在配置中开启（默认关闭整个功能）。
-- 保留期可配置，默认 7 天；过期、驳回或通过后清除 `requirement_text`，只保留哈希与审核记录。
+- G0 保留期可配置，默认 7 天；到期的 `OPEN` 每小时清理一次，每批最多 1000 条，清空原文并置为 `EXPIRED`；读取接口在清理前也隐藏已到期原文。关闭功能后清理仍继续。后续阶段：过期、驳回或通过后清除 `requirement_text`，只保留哈希与审核记录。
 - 只有管理员和发起账号本人能看到需求原文；其他账号不可见。
 - 起草不扩大任何现有权限；通过审核前，草稿对分派和执行不可见。
 
 ## 10. 限流与去重
 
-- 去重：同账号、相同 `request_hash`、在保留期内的需求关联到已有记录；相近需求聚类不在首版范围。
+- G0 去重：同账号、需求去首尾空白后相同 `request_hash`、未过期的 `OPEN` 记录复用原 `gap_id`，`occurrences` 加一；不延长保留期。账号门闩保证并发去重与配额检查在同一事务内完成。每账号默认最多 50 条未过期 `OPEN`，超限返回 429；重复需求仍可累计。相近需求聚类不在首版范围。
 - 起草配额：每账号每小时、全局每小时分别限制；超出时 `PENDING_QUOTA`，恢复后按时间顺序起草。
 - 起草并发沿用 `AgentAssistant` 的并发上限；模型调用设超时。
 - 起草模型用量单独记账，不计入任何 Run。
@@ -125,9 +127,9 @@ flowchart TD
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| G0 | 需求表与迁移；追问附带起草按钮；一键创建记录；去重；后台只读列表；功能开关默认关闭 | 关闭时分派行为与耗时完全不变；H2 与 MySQL 迁移通过；其他账号看不到需求原文 |
+| G0 | 已实现：需求表与迁移；两处追问起草按钮；记录与去重；过期清理；账号及管理只读列表与待处理数。配置：`agent.capability-gaps.enabled=false`、`agent.capability-gaps.retention-ms=604800000`、`agent.capability-gaps.max-open-per-account=50`、`agent.capability-gaps.cleanup-delay-ms=3600000` | 关闭时分派行为与耗时完全不变；H2 与 MySQL 迁移通过；其他账号看不到需求原文 |
 | G1 | 自动起草（READ 工具过滤、预设基线）；配额与并发；起草用量记账 | 草稿不含非 READ 工具；超配额进入 `PENDING_QUOTA`；起草失败不影响分派；提示注入样例不能让草稿出现未授权工具 |
-| G2 | 审核界面与通过流程；原对话提示与重新提交按钮；后台待处理数 | 每一步失败可见且不留下部分保存；审计完整；重新提交走新会话，不改旧会话 |
+| G2 | 审核界面与通过流程；原对话提示与重新提交按钮；后台待处理数已在 G0 提供 | 每一步失败可见且不留下部分保存；审计完整；重新提交走新会话，不改旧会话 |
 | G3 | 模型分类增加 `reason`，`NO_SUITABLE_AGENT` 提示 | `reason` 缺失或非法时行为与现在一致；原有四种动作的解析与执行不变 |
 
 ## 13. 已确认的决定
@@ -135,3 +137,7 @@ flowchart TD
 - 通知：只在后台显示待处理数。
 - 发起账号：不限制角色，任何可使用账号侧分派的账号都能发起；审核由管理员进行。当前部署只有一个账号。
 - 需求原文保留期：默认 7 天，可配置。
+
+G0 配置环境变量依次为 `AGENT_CAPABILITY_GAPS_ENABLED`、`AGENT_CAPABILITY_GAPS_RETENTION_MS`、`AGENT_CAPABILITY_GAPS_MAX_OPEN_PER_ACCOUNT`、`AGENT_CAPABILITY_GAPS_CLEANUP_DELAY_MS`。保留期范围为 1 毫秒至 365 天，账号上限为 1–10000，清理间隔为 1 毫秒至 7 天；非法配置在启动加载时失败。
+
+账号接口：`POST /api/account/tasks/gaps` 创建记录，`GET /api/account/tasks/gaps?cursor&limit` 读取本人记录。管理员接口：`GET /api/admin/console/capability-gaps` 和 `GET /api/admin/console/capability-gaps/summary`，只读且需要管理登录。列表使用 `items` / `nextCursor`，每页 1–100 条。功能关闭时接口返回 404，身份无效返回 401，参数非法返回 400，账号配额超限返回 429；管理接口先验证管理员身份。原文只对本人和管理员可见，不写入日志或 span 属性。

@@ -37,4 +37,4 @@
 
 详情在活动任务上每5秒刷新，关闭或切换详情时中止读取。按需并行读取的各段详情失败独立展示，不影响其他已保存证据。页面不把 Run 重新执行称作 WorkItem 的长期目标恢复；跨应用、跨任务的统一长期目标仍需显式归属与绑定协议。
 
-账号侧能力需求起草的设计草案见[能力需求起草与人工审核](capability-gap-drafts.md)。
+账号侧能力需求起草的设计见[能力需求起草与人工审核](capability-gap-drafts.md)。G0 的需求记录与起草按钮由 `agent.capability-gaps.enabled`（环境变量 `AGENT_CAPABILITY_GAPS_ENABLED`）控制，默认关闭。
