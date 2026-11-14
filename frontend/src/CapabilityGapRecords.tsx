@@ -4,6 +4,7 @@ import {RefreshCw} from "lucide-react";
 import {adminError,type AdminApi} from "./admin-api";
 import {useResource} from "./admin-resource";
 import "./alert-records.css";
+import "./capability-gap-records.css";
 type Gap={gapId:string;accountHash:string;source:string;occurrences:number;status:string;requirementText:string|null;createdAt:number};
 type Page={items:Gap[];nextCursor:string|null};
 export function CapabilityGapRecords({api}:{api:AdminApi}) {

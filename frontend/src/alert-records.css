@@ -11,9 +11,34 @@
 .alert-table-section {min-width:0;}
 .alert-section-heading {margin-bottom:16px;flex-wrap:wrap;}
 .alert-section-heading>span {font-size:12px;color:var(--semi-color-text-2);}
-.alert-records .semi-table td {overflow-wrap:anywhere;}
+/* Spacing follows Semi Sass tokens: extra-tight 4, tight 8, base 16, loose 24px. */
+/* Scope pilot refinements to this page; capability gaps share the legacy layout classes. */
+.alert-records-page {padding-top:24px;}
+.alert-section-title {display:flex;align-items:center;gap:8px;}
+.alert-record-table,.alert-record-table .semi-table {width:100%;}
+.alert-record-table :is(th,td) {overflow-wrap:anywhere;}
+.alert-record-table td {vertical-align:top;}
+.alert-record-content,.alert-record-times {display:grid;gap:4px;min-width:0;}
+.alert-record-title {width:100%;}
+.alert-rule-name code {font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;}
+.alert-card-list {list-style:none;margin:0;padding:0;display:grid;gap:16px;min-width:0;}
+.alert-record-card {min-width:0;overflow-wrap:anywhere;}
+.alert-record-card .semi-card-body {padding:16px;}
+.alert-record-card dl {display:grid;gap:8px;margin:16px 0 0;}
+.alert-record-card dt {color:var(--semi-color-text-2);font-size:12px;margin-bottom:4px;}
+.alert-record-card dd {margin:0;}
 .alert-pagination {display:flex;justify-content:flex-end;align-items:center;gap:18px;padding-top:14px;}
 .alert-counts {overflow-wrap:anywhere;}
+@media(max-width:768px) {
+ .alert-records-page {gap:16px;}
+ .alert-records-page .alert-page-heading {align-items:flex-start;flex-wrap:wrap;}
+ .alert-records-page .alert-stats {gap:8px;}
+ .alert-records-page .alert-stats .semi-card-body {padding:12px 8px;}
+ .alert-records-page .alert-stats strong {font-size:25px;}
+ .alert-records-page .alert-filters {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}
+ .alert-records-page .alert-filter {min-width:0;}
+ .alert-records-page .alert-pagination {gap:14px;}
+}
 @media(max-width:700px) {
  .admin-workspace #admin-nav-alerts strong {font-size:11px;white-space:nowrap;}
  .alert-records {gap:16px;}
