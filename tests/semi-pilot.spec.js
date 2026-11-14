@@ -1,10 +1,11 @@
+import {adminNavigate} from "./browser-controls.js";
 import {test,expect} from '@playwright/test';
 import {spawn} from 'node:child_process';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import net from 'node:net';
 
 let server,origin;
-const shots='/tmp/semi-step1-shots',consoleLog=[];
+const shots='/tmp/semi-step2-shots',consoleLog=[];
 const records=(region,width=1440)=>width<=768?region.getByRole('list',{name:'告警记录'}).getByRole('listitem'):region.getByRole('row').filter({has:region.page().getByRole('gridcell')});
 const clock=Date.parse('2026-11-13T12:00:00Z');
 const events=Array.from({length:7},(_,i)=>({id:String(i),fingerprint:String(i),alertname:'PilotRule'+i,status:i<6?'firing':'resolved',severity:i===0?'critical':'warning',notify:i===0?'human':i===6?'none':'record',summary:'Original monitoring evidence '+i,summaryZh:i===0?'周期任务执行器离线，需要人工检查连接。':'连接租约释放降级，系统等待租约到期回收。',description:'保留原始执行证据，确认实际恢复情况。',labels:{client_id:'review-service'},startsAt:clock-3600000,endsAt:i<6?null:clock-1800000,receivedAt:clock,groupKey:'pilot'}));
@@ -15,7 +16,7 @@ test.beforeAll(async()=>{
   server=spawn(process.execPath,['node_modules/vite/bin/vite.js','--config','frontend/vite.config.ts','--port',String(port),'--strictPort'],{stdio:'ignore'});
   await expect.poll(async()=>{try{return(await fetch(origin)).status;}catch{return 0;}}).toBe(200);
 });
-test.afterAll(()=>{server?.kill();mkdirSync('/tmp/sa-semi-step1-evidence',{recursive:true});writeFileSync('/tmp/sa-semi-step1-evidence/pilot-console.json',JSON.stringify(consoleLog,null,2));});
+test.afterAll(()=>{server?.kill();mkdirSync('/tmp/sa-semi-step2-evidence',{recursive:true});writeFileSync('/tmp/sa-semi-step2-evidence/pilot-console.json',JSON.stringify(consoleLog,null,2));});
 
 async function setup(page,state='data') {
   const messages=[],errors=[],requests=[];
@@ -40,7 +41,7 @@ async function setup(page,state='data') {
     return route.fulfill({json});
   });
   await page.goto(origin+'/admin/');
-  await page.getByRole('button',{name:'告警与自愈记录'}).click();
+  await adminNavigate(page,'#admin-nav-alerts');
   return {messages,errors,requests,setState:value=>{state=value;}};
 }
 
@@ -111,7 +112,7 @@ for(const theme of ['light','dark'])test(`full-width tables and complete cards a
     expect(Math.abs(geometry.left)).toBeLessThan(1);expect(Math.abs(geometry.right)).toBeLessThan(1);expect(Math.abs(geometry.hint)).toBeLessThan(1);
     expect(geometry.widths[0]).toBeGreaterThan(Math.max(...geometry.widths.slice(1)));
   }
-  const headingGap=await page.locator('.alert-page-heading').evaluate(el=>el.getBoundingClientRect().top-document.querySelector('.admin-header').getBoundingClientRect().bottom);
+  const headingGap=await page.locator('.alert-page-heading').evaluate(el=>el.getBoundingClientRect().top-document.querySelector('.semi-admin-header').getBoundingClientRect().bottom);
   expect(headingGap).toBeGreaterThanOrEqual(24);
   const iconGap=await page.locator('.alert-section-title').evaluate(el=>parseFloat(getComputedStyle(el).gap));expect(iconGap).toBeGreaterThanOrEqual(8);
   await expect(page.getByRole('button',{name:'刷新告警记录'}).locator('.semi-button-content>.semi-button-content-right')).toHaveCount(1);
@@ -140,7 +141,12 @@ for(const width of [1440,390])test(`long alert titles use two lines and reveal t
   const title=page.getByRole('region',{name:'当前进行中的告警'}).locator('.alert-record-title');
   await expect(title).toHaveText(longTitle);
   await expect(title).toHaveCSS('font-size','14px');
-  const metrics=await title.evaluate(el=>({height:el.getBoundingClientRect().height,lineHeight:parseFloat(getComputedStyle(el).lineHeight),fontSize:parseFloat(getComputedStyle(el).fontSize),clamp:getComputedStyle(el).webkitLineClamp,overflow:el.scrollHeight>el.clientHeight}));
+  // Semi replaces its measurement node while clamping; capture metrics only from a connected, styled node.
+  let metrics;
+  await expect.poll(async()=>{
+    metrics=await title.evaluate(el=>({connected:el.isConnected,height:el.getBoundingClientRect().height,lineHeight:parseFloat(getComputedStyle(el).lineHeight),fontSize:parseFloat(getComputedStyle(el).fontSize),clamp:getComputedStyle(el).webkitLineClamp,overflow:el.scrollHeight>el.clientHeight}));
+    return metrics.connected && Number.isFinite(metrics.fontSize) && Number.isFinite(metrics.lineHeight);
+  }).toBe(true);
   expect(metrics.fontSize).toBeGreaterThanOrEqual(14);expect(metrics.fontSize).toBeLessThanOrEqual(15);
   expect(metrics.clamp).toBe('2');expect(metrics.height).toBeLessThanOrEqual(metrics.lineHeight*2+1);expect(metrics.overflow).toBe(true);
   await title.hover();await expect(page.getByRole('tooltip')).toHaveText(longTitle);

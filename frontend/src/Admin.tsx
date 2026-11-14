@@ -8,11 +8,20 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type FormEvent,
   type ReactNode,
 } from "react";
 import {
   Activity,
+  Lightbulb,
+  Menu,
+  MessageSquare,
+  Moon,
+  Settings,
+  Sun,
+  UserRoundCog,
+  UserRoundKey,
   ArrowLeft,
   ArrowRight,
   Bot,
@@ -56,7 +65,10 @@ import {
   type TenantResources,
   type UserPolicy,
 } from "./admin-api";
+import {Button, Layout, Nav, SideSheet, Typography} from "@douyinfe/semi-ui";
+import {useAppearance} from "./AppProviders";
 import "./admin.css";
+import "./admin-shell.scss";
 import { AgentAclEditor } from "./AgentAclEditor";
 import { AgentToolsEditor } from "./AgentToolsEditor";
 import { useResource } from "./admin-resource";
@@ -71,17 +83,17 @@ import { onlyDisablesAgent, processorAvailable, processorKey } from "./processor
 
 type Tab = "capability-gaps" | "alerts" | "workbench" | "integrations" | "agent" | "organization" | "accounts" | "users" | "quota" | "audit";
 const navigation = [
-  {id:"capability-gaps" as const,label:"能力需求",subtitle:"需求记录与待处理数",icon:Activity},
+  {id:"capability-gaps" as const,label:"能力需求",subtitle:"需求记录与待处理数",icon:Lightbulb},
   {id:"alerts" as const,label:"告警与自愈记录",subtitle:"人工关注与自动处理留痕",icon:Activity},
   {id:"workbench" as const,label:"工作台",subtitle:"事项、执行与人工待办",icon:Bot},
   {id:"integrations" as const,label:"应用接入",subtitle:"API Key 与能力授权",icon:KeyRound},
   { id: "organization" as const, label: "组织与角色", subtitle: "成员与角色授权", icon: ShieldCheck },
-  { id: "accounts" as const, label: "登录账号", subtitle: "内置账号与凭据", icon: Users },
+  { id: "accounts" as const, label: "登录账号", subtitle: "内置账号与凭据", icon: UserRoundKey },
   {
     id: "users" as const,
     label: "用户权限",
     subtitle: "租户与访问策略",
-    icon: Users,
+    icon: UserRoundCog,
   },
   {
     id: "quota" as const,
@@ -96,6 +108,55 @@ const navigation = [
     icon: ScrollText,
   },
 ];
+
+const settingsTabs = new Set<string>(["organization", "accounts", "users", "quota"]);
+const collapsedStorageKey = "stream-agent.admin.nav.collapsed";
+const mobileQuery = "(max-width: 768px)";
+function subscribeMobile(onChange: () => void) {
+  const query = window.matchMedia(mobileQuery);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+function readCollapsed() {
+  try { return localStorage.getItem(collapsedStorageKey) === "true"; }
+  catch { return false; }
+}
+
+// Nav.Sub supplies Semi string sizes to its icon; keep Lucide dimensions numeric.
+function SettingsNavIcon() { return <Settings size={20} aria-hidden="true"/>; }
+
+function AdminNavigation({tab, onSelect, collapsed, onCollapseChange}: {
+  tab: Tab;
+  onSelect: (tab: Tab) => void;
+  collapsed: boolean;
+  onCollapseChange?: (collapsed: boolean) => void;
+}) {
+  const [openKeys, setOpenKeys] = useState<(string | number)[]>(settingsTabs.has(tab) ? ["settings"] : []);
+  useEffect(() => {
+    if (settingsTabs.has(tab)) setOpenKeys(keys => keys.includes("settings") ? keys : [...keys, "settings"]);
+  }, [tab]);
+  const item = (entry: typeof navigation[number]) => <Nav.Item key={entry.id} itemKey={entry.id}
+    text={entry.label} icon={<entry.icon size={20} aria-hidden="true"/>}
+    link={`#admin-${entry.id}`} linkOptions={{id: `admin-nav-${entry.id}`,
+      "aria-current": tab === entry.id ? "page" : undefined,
+      onClick: event => event.preventDefault()}}/>;
+  return <nav className="semi-admin-navigation" aria-label="管理导航"><Nav className="semi-admin-nav" isCollapsed={collapsed}
+    selectedKeys={[tab]} openKeys={openKeys} onOpenChange={({openKeys}) => setOpenKeys(openKeys || [])}
+    onCollapseChange={onCollapseChange}
+    onClick={({itemKey}) => { if (navigation.some(entry => entry.id === itemKey)) onSelect(itemKey as Tab); }}
+    >
+    <Nav.Header logo={<Waves size={24} aria-hidden="true"/>} text={<span className="semi-admin-brand">streamagent<small>管理工作台 · ADMIN</small></span>}
+      link="/" linkOptions={{"aria-label": "streamagent 返回对话"}}/>
+    <Nav.Footer><ul role="menu" aria-label="对话入口" className="semi-admin-return">
+      <Nav.Item itemKey="return-chat" text="返回对话" icon={<ArrowLeft size={20} aria-hidden="true"/>} link="/"/>
+    </ul></Nav.Footer>
+    {onCollapseChange && <Nav.Footer collapseButton/>}
+    {navigation.filter(entry => !settingsTabs.has(entry.id)).map(item)}
+    <Nav.Sub itemKey="settings" text="设置" icon={<SettingsNavIcon/>}>
+      {navigation.filter(entry => settingsTabs.has(entry.id)).map(item)}
+    </Nav.Sub>
+  </Nav></nav>;
+}
 
 function date(value: string | number | undefined) {
   if (!value) return "尚无记录";
@@ -1618,6 +1679,17 @@ function Dashboard({
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState<unknown>(null);
   const current = navigation.find((item) => item.id === tab)!;
+  const {appearance, setAppearance} = useAppearance();
+  const mobile = useSyncExternalStore(subscribeMobile, () => window.matchMedia(mobileQuery).matches, () => false);
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (!mobile) setMenuOpen(false); }, [mobile]);
+  function selectTab(next: Tab) { setTab(next); setMenuOpen(false); }
+  function collapseNav(next: boolean) {
+    setCollapsed(next);
+    try { localStorage.setItem(collapsedStorageKey, String(next)); } catch { /* Navigation also works without storage. */ }
+  }
   async function logout() {
     setLogoutBusy(true);
     setLogoutError(null);
@@ -1631,81 +1703,32 @@ function Dashboard({
     }
   }
   return (
-    <AdminTenantScope><div className="admin-workspace">
-      <aside className="admin-sidebar">
-        <a className="admin-brand" href="/">
-          <span>
-            <Waves size={23} />
-          </span>
-          stream<span className="admin-brand-light">agent</span>
-          <b>.</b>
-        </a>
-        <div className="admin-workspace-label">
-          <ShieldCheck size={14} />
-          管理工作台<span>ADMIN</span>
-        </div>
-        <nav aria-label="管理导航">
-          {navigation.filter(item=>!["organization","accounts","users","quota"].includes(item.id)).map((item) => (
-            <UiButton
-              id={`admin-nav-${item.id}`}
-              key={item.id}
-              className={`admin-nav-item${tab === item.id ? " active" : ""}`}
-              aria-current={tab === item.id ? "page" : undefined}
-              onClick={() => setTab(item.id)}
-            >
-              <item.icon size={19} />
-              <span>
-                <strong>{item.label}</strong>
-                <small>{item.subtitle}</small>
-              </span>
-              <ChevronRight className="admin-nav-arrow" size={15} />
-            </UiButton>
-          ))}
-          <details className="admin-settings-nav" open={["organization","accounts","users","quota"].includes(tab) || undefined}>
-            <summary>设置</summary>
-            {navigation.filter(item=>["organization","accounts","users","quota"].includes(item.id)).map(item=><UiButton type="button" id={`admin-nav-${item.id}`} key={item.id} className={`admin-nav-item${tab===item.id?" active":""}`} aria-current={tab===item.id?"page":undefined} onClick={()=>setTab(item.id)}><item.icon size={17}/><span><strong>{item.label}</strong></span></UiButton>)}
-          </details>
-        </nav>
-        <div className="admin-sidebar-bottom">
-          <div className="admin-security-note">
-            <ShieldCheck size={19} />
-            <p>
-              独立管理会话<small>退出不影响已提交的对话任务</small>
-            </p>
+    <AdminTenantScope><Layout className="admin-workspace semi-admin-layout">
+      {!mobile && <Layout.Sider className="semi-admin-sider" style={{width: collapsed ? 60 : 240, flex: `0 0 ${collapsed ? 60 : 240}px`}}>
+        <AdminNavigation tab={tab} onSelect={selectTab} collapsed={collapsed} onCollapseChange={collapseNav}/>
+      </Layout.Sider>}
+      {mobile && <SideSheet title="管理菜单" aria-label="管理菜单" placement="left" width="min(320px, 90vw)"
+        className="semi-admin-sheet" closeOnEsc visible={menuOpen} onCancel={() => setMenuOpen(false)}
+        afterVisibleChange={visible => { if (!visible) menuButton.current?.querySelector("button")?.focus(); }}>
+        <AdminNavigation tab={tab} onSelect={selectTab} collapsed={false}/>
+      </SideSheet>}
+      <Layout className="semi-admin-main">
+        <Layout.Header className="semi-admin-header">
+          <div className="semi-admin-heading" ref={menuButton}>
+            {mobile && <Button icon={<Menu size={18}/>} theme="borderless" type="tertiary"
+              aria-expanded={menuOpen} aria-haspopup="dialog" onClick={() => setMenuOpen(true)}>菜单</Button>}
+            <Typography.Title heading={5}>{current.label}</Typography.Title>
           </div>
-          <a className="admin-return" href="/">
-            <ArrowLeft size={16} />
-            返回对话
-          </a>
-        </div>
-      </aside>
-      <main className="admin-main">
-        <header className="admin-header">
-          <div>
-            <span className="admin-header-kicker">WORKSPACE SETTINGS</span>
-            <h1>{current.label}</h1>
+          <div className="semi-admin-actions">
+            <Button theme="borderless" type="tertiary" icon={appearance === "light" ? <Moon size={18}/> : <Sun size={18}/>}
+              aria-label={appearance === "light" ? "切换暗色模式" : "切换亮色模式"}
+              onClick={() => setAppearance(appearance === "light" ? "dark" : "light")}/>
+            <Button tag="a" href="/" theme="borderless" type="tertiary" icon={<MessageSquare size={18}/>}>对话</Button>
+            <Button id="admin-logout" type="tertiary" icon={<LogOut size={18}/>} onClick={() => void logout()}
+              loading={logoutBusy} disabled={logoutBusy}>退出管理</Button>
           </div>
-          <div className="admin-header-actions">
-            <a href="/" className="admin-button subtle admin-mobile-return">
-              <ArrowLeft size={16} />
-              对话
-            </a>
-            <UiButton
-              id="admin-logout"
-              className="admin-button secondary"
-              onClick={() => void logout()}
-              disabled={logoutBusy}
-            >
-              {logoutBusy ? (
-                <LoaderCircle size={15} className="spin" />
-              ) : (
-                <LogOut size={15} />
-              )}
-              退出管理
-            </UiButton>
-          </div>
-        </header>
-        <div className="admin-content">
+        </Layout.Header>
+        <Layout.Content className="semi-admin-content">
           {logoutError != null && (
             <Notice tone="error">{adminError(logoutError)}</Notice>
           )}
@@ -1779,16 +1802,16 @@ function Dashboard({
               </>
             )
           )}
-          <footer className="admin-footer">
+          <Layout.Footer className="semi-admin-footer">
             <span>
               <ShieldCheck size={13} />
               Agent 与权限变更均留有审计记录
             </span>
             <span>会话有效至 {date(session.expiresAt)}</span>
-          </footer>
-        </div>
-      </main>
-    </div></AdminTenantScope>
+          </Layout.Footer>
+        </Layout.Content>
+      </Layout>
+    </Layout></AdminTenantScope>
   );
 }
 

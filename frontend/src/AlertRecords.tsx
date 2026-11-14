@@ -1,7 +1,6 @@
 import {Banner, Button, Card, Empty, Input, Select, Space, Spin, Table, Tag, Typography} from "@douyinfe/semi-ui";
-import {IconActivity, IconRefresh} from "@douyinfe/semi-icons";
+import {Activity, RefreshCw} from "lucide-react";
 import {useEffect, useState, useSyncExternalStore} from "react";
-import {useAppearance} from "./AppProviders";
 import {adminError, type AdminApi} from "./admin-api";
 import {useResource} from "./admin-resource";
 import "./alert-records.css";
@@ -74,7 +73,6 @@ function Pagination({cursors, setCursors, resource}:{cursors:string[];setCursors
   return <nav className="alert-pagination" aria-label="游标分页"><Text type="secondary">第 {cursors.length} 页</Text><Button disabled={resource.busy || cursors.length === 1} onClick={()=>setCursors(cursors.slice(0,-1))}>上一页</Button><Button disabled={resource.busy || !resource.data?.nextCursor} onClick={()=>{if(resource.data?.nextCursor)setCursors([...cursors,resource.data.nextCursor]);}}>下一页</Button></nav>;
 }
 export function AlertRecords({api}:{api:AdminApi}) {
-  const {appearance,setAppearance} = useAppearance();
   const [notify,setNotify] = useState("all"), [status,setStatus] = useState("all");
   const [name,setName] = useState(""), [input,setInput] = useState(""), [since,setSince] = useState("");
   const [cursors,setCursors] = useState([""]), [activeCursors,setActiveCursors] = useState([""]);
@@ -88,7 +86,7 @@ export function AlertRecords({api}:{api:AdminApi}) {
   function reset() { setCursors([""]);setActiveCursors([""]); }
   const totals = counts.data?.items.reduce((a,x)=>({day:a.day+x.last24h,week:a.week+x.last7d,firing:a.firing+x.currentlyFiring}),{day:0,week:0,firing:0});
   return <section className="alert-records alert-records-page" aria-label="告警与自愈记录">
-    <header className="alert-page-heading"><div><Text type="tertiary">运行观测</Text><Title heading={2}>告警与自愈记录</Title><Paragraph type="secondary">需要人工关注的告警与系统自动处理的信号，都在这里留痕。恢复表示监控条件已消退。</Paragraph></div><Space wrap><Button aria-label={appearance === "light" ? "切换暗色模式" : "切换亮色模式"} onClick={()=>setAppearance(appearance === "light" ? "dark" : "light")}>{appearance === "light" ? "暗色" : "亮色"}</Button><Button onClick={()=>{reset();active.reload();history.reload();counts.reload();setNow(Date.now());}} aria-label="刷新告警记录" icon={<IconRefresh/>}>刷新</Button></Space></header>
+    <header className="alert-page-heading"><div><Text type="tertiary">运行观测</Text><Title heading={2}>告警与自愈记录</Title><Paragraph type="secondary">需要人工关注的告警与系统自动处理的信号，都在这里留痕。恢复表示监控条件已消退。</Paragraph></div><Space wrap><Button onClick={()=>{reset();active.reload();history.reload();counts.reload();setNow(Date.now());}} aria-label="刷新告警记录" icon={<RefreshCw size={16}/>}>刷新</Button></Space></header>
     {counts.error != null && <Banner type="danger" closeIcon={null} description={`无法读取告警概况：${adminError(counts.error)}`}/>}
     <section className="alert-stats" aria-label="告警概况"><Card><Text type="secondary">当前进行中</Text><strong>{totals?.firing ?? "—"}</strong></Card><Card><Text type="secondary">近 24 小时发生</Text><strong>{totals?.day ?? "—"}</strong></Card><Card><Text type="secondary">近 7 天发生</Text><strong>{totals?.week ?? "—"}</strong></Card></section>
     <form className="alert-filters" onSubmit={e=>{e.preventDefault();reset();setName(input.trim());}}>
@@ -98,7 +96,7 @@ export function AlertRecords({api}:{api:AdminApi}) {
       <div className="alert-filter"><label id="alert-since-label">告警发生时间</label><Select aria-labelledby="alert-since-label" value={since} onChange={value=>{reset();setSince(String(value));}} optionList={[{value:"",label:"保留期内全部"},{value:new Date(filterTime-86400000).toISOString(),label:"近 24 小时"},{value:new Date(filterTime-7*86400000).toISOString(),label:"近 7 天"}]}/></div>
       <Button htmlType="submit" theme="solid">查询</Button>
     </form>
-    <section className="alert-table-section" aria-label="当前进行中的告警"><div className="alert-section-heading"><Title heading={3} className="alert-section-title"><IconActivity/>当前进行中</Title><span>按处理方式、规则与时间筛选</span></div><Records resource={active} now={now} empty="当前没有进行中的告警。"/>{(active.data?.nextCursor || activeCursors.length>1) && <Pagination cursors={activeCursors} setCursors={setActiveCursors} resource={active}/>}</section>
+    <section className="alert-table-section" aria-label="当前进行中的告警"><div className="alert-section-heading"><Title heading={3} className="alert-section-title"><Activity size={16}/>当前进行中</Title><span>按处理方式、规则与时间筛选</span></div><Records resource={active} now={now} empty="当前没有进行中的告警。"/>{(active.data?.nextCursor || activeCursors.length>1) && <Pagination cursors={activeCursors} setCursors={setActiveCursors} resource={active}/>}</section>
     <section className="alert-table-section" aria-label="告警时间线"><div className="alert-section-heading"><Title heading={3}>告警时间线</Title><span>按首次收录时间倒序 · 每个周期保留一条记录</span></div><Records resource={history} now={now} empty="尚无符合条件的告警记录。"/><Pagination cursors={cursors} setCursors={setCursors} resource={history}/></section>
     {counts.data && counts.data.items.length>0 && <details className="alert-counts"><summary>按规则查看近 24 小时 / 7 天统计（全部告警）</summary>{counts.data.items.map(x=><p key={x.alertname}>{x.alertname}：{x.last24h} / {x.last7d} 次，进行中 {x.currentlyFiring} 次</p>)}</details>}
   </section>;

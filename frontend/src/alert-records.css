@@ -13,7 +13,7 @@
 .alert-section-heading>span {font-size:12px;color:var(--semi-color-text-2);}
 /* Spacing follows Semi Sass tokens: extra-tight 4, tight 8, base 16, loose 24px. */
 /* Scope pilot refinements to this page; capability gaps share the legacy layout classes. */
-.alert-records-page {padding-top:24px;}
+
 .alert-section-title {display:flex;align-items:center;gap:8px;}
 .alert-record-table,.alert-record-table .semi-table {width:100%;}
 .alert-record-table :is(th,td) {overflow-wrap:anywhere;}
@@ -40,7 +40,6 @@
  .alert-records-page .alert-pagination {gap:14px;}
 }
 @media(max-width:700px) {
- .admin-workspace #admin-nav-alerts strong {font-size:11px;white-space:nowrap;}
  .alert-records {gap:16px;}
  .alert-page-heading {align-items:flex-start;flex-wrap:wrap;}
  .alert-stats {gap:8px;}

@@ -1,3 +1,4 @@
+import {adminNavigate} from "./browser-controls.js";
 import {test,expect} from '@playwright/test';
 import {spawn} from 'node:child_process';
 import {mkdtempSync,openSync,closeSync,rmSync,mkdirSync} from 'node:fs';
@@ -88,7 +89,7 @@ test('admin capability tab displays original text and pending count with read-on
   expect((await page.request.post(enabled+'/api/account/tasks/gaps',{headers:{Authorization:'Bearer '+token()},data:{text,source:'NONE'}})).ok()).toBe(true);
   await page.goto(enabled+'/admin/');await page.locator('#admin-login-key').fill(adminKey);await page.locator('#admin-login-submit').click();
   const reads=[];page.on('request',request=>{if(request.url().includes('/api/admin/console/capability-gaps'))reads.push(request.method());});
-  await page.locator('#admin-nav-capability-gaps').click();
+  await adminNavigate(page,'#admin-nav-capability-gaps');
   const region=page.getByRole('region',{name:'能力需求记录'});await expect(region.getByText(text,{exact:true})).toBeVisible();await expect(region.getByRole('region',{name:'需求概况'}).locator('strong')).toHaveText(/[1-9]/);
   await expect(region.locator('img')).toHaveCount(0);expect(reads).toEqual(['GET','GET']);
   await page.screenshot({path:'/tmp/sa-gap-g0-shots/admin-list.png',fullPage:true});

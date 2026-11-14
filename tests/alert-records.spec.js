@@ -1,3 +1,4 @@
+import {adminNavigate} from "./browser-controls.js";
 import {test,expect} from '@playwright/test';
 import {spawn} from 'node:child_process';
 import {writeFileSync,rmSync,mkdirSync} from 'node:fs';
@@ -35,7 +36,7 @@ async function setup(page,{theme='light',empty=false,fail=false}={}){
     return route.fulfill({json:value});
   });
   await page.goto(origin+'/.alert-records-test.html?theme='+theme);
-  await page.getByRole('button',{name:'告警与自愈记录'}).click();
+  await adminNavigate(page,'#admin-nav-alerts');
   return {requests,errors};
 }
 for(const width of [1440,390])test(`admin navigation opens records, filters and cursor pagination reset correctly at ${width}px`,async({page})=>{
