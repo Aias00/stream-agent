@@ -120,10 +120,10 @@ async function fixture(page, { enabled = true, disabled = false } = {}) {
       expiresAt: Date.now() + 3600000,
       authenticationEnabled: enabled,
     };
-    if (path === "/session")
+    if ((path === "/session" || path === "/session/status"))
       return state.logged
         ? json(session)
-        : json({ error: "unauthorized" }, 401);
+        : path === "/session/status" ? json({authenticated:false}) : json({ error: "unauthorized" }, 401);
     if (path === "/login") {
       if (state.loginError) return json({ error: state.loginError }, 403);
       if (request.postDataJSON().key !== "fixture-bootstrap-key")

@@ -1,3 +1,4 @@
+import {Banner,Button,Card,Empty,Input,Space,Spin,Table,Typography} from "@douyinfe/semi-ui";
 import {UiSelect,UiButton,UiInput,UiLink,UiTabs,UiStatusBadge} from "./ui";
 import {useMobileDetail} from "./use-mobile-detail";
 import {SchedulesBoard} from "./SchedulesBoard";
@@ -11,6 +12,7 @@ import {useCatalog} from "./admin-catalog";
 import {useResource} from "./admin-resource";
 import "./workbench.css";
 import "./linear-workspace.css";
+import "./operations-ui.css";
 
 type Client={id:string;name:string;enabled:boolean};
 type Work={stage?:string;work_id:string;goal:string;business_tenant:string;business_subject:string;status:string;revision:number;created_at:number;deadline:number;attention_count:number;active_count:number;recovery_status:string|null};
@@ -35,7 +37,7 @@ export function WorkBench({api,roles}:{api:AdminApi;roles?:ReactNode}){
 function ExecutionMonitor({api}:{api:AdminApi}){
  const clients=useCatalog<Client>(api,"/integrations/clients",c=>c.id);const [client,setClient]=useState("");
  useEffect(()=>{if(!client&&clients.data?.items.length){let saved="";try{saved=sessionStorage.getItem("stream-agent.workbench.client")||"";}catch{}setClient(clients.data.items.some(c=>c.id===saved)?saved:clients.data.items[0].id);}},[clients.data,client]);
- return <div className="workbench"><section className="admin-card wb-toolbar"><div><h2>持续事项</h2><p className="admin-muted">查看进展、处理阻塞、追溯执行</p></div><label className="admin-field"><span>应用</span><UiSelect aria-label="工作台应用" value={client} onChange={e=>{setClient(e.target.value);try{sessionStorage.setItem("stream-agent.workbench.client",e.target.value);}catch{}}}><option value="">选择应用</option>{clients.data?.items.map(c=><option key={c.id} value={c.id}>{c.name}{c.enabled?"":"（已停用）"}</option>)}</UiSelect></label>{clients.data?.nextCursor&&<UiButton className="admin-button secondary" onClick={()=>void clients.loadMore()} disabled={clients.busy}>更多应用</UiButton>}{clients.error!=null&&<p role="alert">{adminError(clients.error)}</p>}</section>
+ return <div className="workbench semi-operations"><section className="admin-card wb-toolbar"><div><h2>持续事项</h2><p className="admin-muted">查看进展、处理阻塞、追溯执行</p></div><label className="admin-field"><span>应用</span><UiSelect aria-label="工作台应用" value={client} onChange={e=>{setClient(e.target.value);try{sessionStorage.setItem("stream-agent.workbench.client",e.target.value);}catch{}}}><option value="">选择应用</option>{clients.data?.items.map(c=><option key={c.id} value={c.id}>{c.name}{c.enabled?"":"（已停用）"}</option>)}</UiSelect></label>{clients.data?.nextCursor&&<UiButton className="admin-button secondary" onClick={()=>void clients.loadMore()} disabled={clients.busy}>更多应用</UiButton>}{clients.error!=null&&<p role="alert">{adminError(clients.error)}</p>}</section>
  {client?<WorkItemsBoard key={client} api={api} client={client}/>:<p role="status">{clients.busy?"正在读取应用…":"暂无可查看的应用。"}</p>}</div>;
 }
 export function WorkItemsBoard({api,client}:{api:AdminApi;client:string}){
@@ -47,12 +49,25 @@ export function WorkItemsBoard({api,client}:{api:AdminApi;client:string}){
  const mobile=useMobileDetail();
  useEffect(()=>{if(current&&!detail.busy)mobile.revealReady();},[current,detail.busy]);
  function select(id:string){setSelected(id);mobile.reveal(id);}
- return <><section className="wb-recent"><div className="wb-recent-heading"><h3>近期任务</h3><span>最近 50 条 · 包含未绑定持续事项的调用</span></div>{recent.busy&&<p role="status">正在读取任务…</p>}{recent.error!=null&&<div role="alert">{adminError(recent.error)} <UiButton type="button" onClick={recent.reload}>重试</UiButton></div>}{!recent.busy&&recent.error==null&&recent.data?.items.length===0&&<p className="admin-muted">当前应用暂无任务调用记录。</p>}{!recent.busy&&recent.error==null&&recent.data&&recent.data.items.length>0&&<div className="wb-recent-grid">{recent.data.items.slice(0,12).map(t=><article key={t.id}><Badge status={t.status}/><strong>{t.capability_id}</strong><time>{date(t.created_at)}</time><code>{t.id}</code>{t.error&&<p className="task-error">{t.error}</p>}</article>)}</div>}{!recent.busy&&recent.error==null&&recent.data&&recent.data.items.length>12&&<details><summary>查看其余 {recent.data.items.length-12} 条任务</summary>{recent.data.items.slice(12).map(t=><p key={t.id}><Badge status={t.status}/> {t.capability_id} · {date(t.created_at)} · <code>{t.id}</code>{t.error?` · ${t.error}`:""}</p>)}</details>}</section><div className="wb-summary" aria-label="已加载事项统计">{[["已加载事项",items.length],["执行或恢复中",items.filter(w=>["WORKING","RECOVERING"].includes(phase(w))).length],["等待人工",items.filter(w=>phase(w)==="WAITING_INPUT").length],["受阻或过期",items.filter(w=>["BLOCKED","EXPIRED"].includes(phase(w))).length]].map(([name,count])=><div key={name}><strong>{catalog.data?count:"—"}</strong><span>{name}</span></div>)}</div>
- <div className="wb-controls"><UiInput aria-label="搜索工作项" placeholder="搜索目标、标识或业务身份" value={search} onChange={e=>setSearch(e.target.value)}/><UiSelect aria-label="筛选工作项" value={filter} onChange={e=>setFilter(e.target.value)}>{[["ALL","全部状态"],["ACTIVE","执行或恢复中"],["ATTENTION","等待人工"],["BLOCKED","受阻或过期"],["CLOSED","已结束或停止"]].map(([v,t])=><option key={v} value={v}>{t}</option>)}</UiSelect><UiButton type="button" className="admin-button secondary" disabled={catalog.busy||detail.busy} onClick={()=>{catalog.reload();detail.reload();recent.reload();}}>刷新</UiButton></div>
+ return <><RecentTasks resource={recent}/><div className="operations-summary operations-work-summary" aria-label="已加载事项统计">{[["已加载事项",items.length],["执行或恢复中",items.filter(w=>["WORKING","RECOVERING"].includes(phase(w))).length],["等待人工",items.filter(w=>phase(w)==="WAITING_INPUT").length],["受阻或过期",items.filter(w=>["BLOCKED","EXPIRED"].includes(phase(w))).length]].map(([name,count])=><Card key={name}><Typography.Text type="secondary">{name}</Typography.Text><strong>{catalog.data?count:"—"}</strong></Card>)}</div>
+ <div className="wb-controls"><Input aria-label="搜索工作项" placeholder="搜索目标、标识或业务身份" value={search} onChange={setSearch} showClear/><UiSelect aria-label="筛选工作项" value={filter} onChange={e=>setFilter(e.target.value)}>{[["ALL","全部状态"],["ACTIVE","执行或恢复中"],["ATTENTION","等待人工"],["BLOCKED","受阻或过期"],["CLOSED","已结束或停止"]].map(([v,t])=><option key={v} value={v}>{t}</option>)}</UiSelect><UiButton type="button" className="admin-button secondary" disabled={catalog.busy||detail.busy} onClick={()=>{catalog.reload();detail.reload();recent.reload();}}>刷新</UiButton></div>
  {catalog.data&&<p className="admin-muted">统计与筛选仅覆盖已加载的 {items.length} 条事项{catalog.data?.nextCursor?"，还有更多未加载":""}。当前为管理员只读视图。</p>}
  {catalog.error!=null&&<div role="alert">无法读取工作项：{adminError(catalog.error)} <UiButton type="button" onClick={catalog.reload}>重试</UiButton></div>}
  <div className="wb-layout" ref={mobile.listRef}><aside className="wb-list" aria-label="工作项列表">{catalog.busy&&!items.length&&<p role="status">正在读取工作项…</p>}{catalog.data&&<MulticaWorkTable emptyMessage={items.length?"没有符合条件的工作项。":"当前应用暂无工作项。"} rows={visible.map(w=>({id:w.work_id,goal:w.goal,phase:phase(w),phaseLabel:label(phase(w)),tenant:w.business_tenant,subject:w.business_subject,createdAt:w.created_at}))} selected={selected} onSelect={select}/>}{catalog.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={catalog.busy} onClick={()=>void catalog.loadMore()}>加载更多事项</UiButton>}</aside>
  <section className="wb-detail" aria-label="工作项详情" ref={mobile.detailRef} tabIndex={-1}>{selected&&<UiButton type="button" className="rw-close-detail" onClick={()=>{setSelected("");mobile.restore();}}>返回列表</UiButton>}{!selected&&<div className="wb-empty"><h3>选择一个工作项</h3><p>查看目标、执行过程、报告和下一步待办。</p></div>}{selected&&detail.busy&&<p role="status">正在读取详情…</p>}{detail.error!=null&&<p role="alert">{adminError(detail.error)}</p>}{current&&<WorkDetail key={current.id} api={api} root={root} work={current}/>}</section></div></>;
+}
+type RecentTask={id:string;status:string;capability_id:string;created_at:number;error:string|null};
+function RecentTasks({resource}:{resource:ReturnType<typeof useResource<{items:RecentTask[]}>>}){
+ return <section className="operations-history" aria-label="近期任务"><Card title={<Typography.Title heading={4}>近期任务</Typography.Title>} headerExtraContent={<Typography.Text type="secondary">最近 50 条调用 · 包含未绑定持续事项的任务</Typography.Text>}>
+  {resource.error!=null&&<Banner type="danger" closeIcon={null} description={<Space><span>{adminError(resource.error)}</span><Button onClick={resource.reload}>重试</Button></Space>}/>}
+  {resource.busy&&!resource.data&&<div className="operations-state" role="status"><Spin tip="正在读取任务…"/></div>}
+  {resource.data&&<Table<RecentTask> rowKey="id" size="small" pagination={false} dataSource={resource.data.items} loading={resource.busy} scroll={{x:660}} empty={<Empty description="当前应用暂无任务调用记录。"/>} columns={[
+   {title:"能力与任务",dataIndex:"capability_id",width:240,render:(_value,task)=><Space vertical align="start"><Typography.Text strong>{task.capability_id}</Typography.Text><Typography.Text type="tertiary" code>{task.id}</Typography.Text></Space>},
+   {title:"状态",dataIndex:"status",width:110,render:value=><Badge status={value}/>},
+   {title:"创建时间",dataIndex:"created_at",width:190,render:value=>date(value)},
+   {title:"执行提示",dataIndex:"error",width:240,render:value=>value?<Typography.Text type="danger" code>{value}</Typography.Text>:<Typography.Text type="tertiary">—</Typography.Text>},
+  ]}/>}
+ </Card></section>;
 }
 function WorkDetail({api,root,work}:{api:AdminApi;root:string;work:Detail}){
  const [task,setTask]=useState("");const execution=useResource<Execution>(api,task?`${root}/${encodeURIComponent(work.id)}/executions/${encodeURIComponent(task)}`:null);

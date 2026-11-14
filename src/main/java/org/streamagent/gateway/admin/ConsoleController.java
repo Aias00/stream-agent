@@ -187,6 +187,22 @@ public class ConsoleController {
                 });
     }
 
+    /** Public session discovery is a normal logged-out state, not a failed protected request. */
+    @GetMapping("/session/status")
+    public Mono<ResponseEntity<Map<String, Object>>> sessionStatus(ServerHttpRequest request) {
+        return tasks.call(
+                () -> {
+                    Map<String, Object> value;
+                    try {
+                        value = session(admin.authenticate(request, false));
+                    } catch (AdminSecurity.Rejected rejected) {
+                        if (rejected.status != HttpStatus.UNAUTHORIZED) throw rejected;
+                        value = Map.of("authenticated", false);
+                    }
+                    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(value);
+                });
+    }
+
     @GetMapping("/session")
     public Mono<Map<String, Object>> session(ServerHttpRequest request) {
         return tasks.call(() -> session(admin.authenticate(request, false)));

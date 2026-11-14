@@ -1835,9 +1835,12 @@ export default function Admin() {
     const controller = new AbortController();
     setState("loading");
     setError("");
-    createAdminApi()<AdminSession>("/session", { signal: controller.signal })
+    createAdminApi()<AdminSession | {authenticated:false}>("/session/status", { signal: controller.signal })
       .then((value) => {
-        if (!controller.signal.aborted) setSession(value);
+        if (!controller.signal.aborted) {
+          if (value.authenticated) setSession(value);
+          else setState("login");
+        }
       })
       .catch((reason) => {
         if (controller.signal.aborted) return;

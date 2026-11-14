@@ -25,7 +25,7 @@ async function setup(page,{theme='light',empty=false,fail=false}={}){
   await page.route('**/api/admin/console/**',async route=>{
     const url=new URL(route.request().url());const path=url.pathname.replace('/api/admin/console','');requests.push({method:route.request().method(),path,query:url.searchParams.toString()});
     let value;
-    if(path==='/session')value={authenticated:true,csrfToken:'fixture-csrf',expiresAt:now+3600000};
+    if((path==='/session'||path==='/session/status'))value={authenticated:true,csrfToken:'fixture-csrf',expiresAt:now+3600000};
     else if(path==='/overview')value={authenticationEnabled:true,counts:{tenants:1,users:1,sessions:1,activeRuns:0},provider:{},deploymentTools:{},permissions:[]};
     else if(path==='/alerts/summary')value={items:empty?[]:[{alertname:'AgentScheduleExecutorOffline',last24h:8,last7d:23,currentlyFiring:2}]};
     else if(path==='/alerts'){

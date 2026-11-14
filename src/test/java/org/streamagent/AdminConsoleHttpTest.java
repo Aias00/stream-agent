@@ -51,6 +51,26 @@ class AdminConsoleHttpTest {
     }
 
     @Test
+    void publicSessionDiscoveryDoesNotGrantAccessOrLeakTokens() throws Exception {
+        var anonymous = call("GET", "/session/status", null, null, null, null);
+        assertEquals(200, anonymous.statusCode());
+        assertEquals(JSON.readTree("{\"authenticated\":false}"), JSON.readTree(anonymous.body()));
+        assertTrue(anonymous.headers().firstValue("cache-control").orElse("").contains("no-store"));
+        assertEquals(401, call("GET", "/session", null, null, null, null).statusCode());
+        assertEquals(401, call("GET", "/overview", null, null, null, null).statusCode());
+        var login = call("POST", "/login", Map.of("key", AdminConsoleSecurityTest.KEY), null, null, base());
+        assertEquals(200, login.statusCode());
+        String cookie = login.headers().firstValue("set-cookie").orElseThrow().split(";", 2)[0];
+        String csrf = JSON.readTree(login.body()).path("csrfToken").asText();
+        var valid = call("GET", "/session/status", null, cookie, null, null);
+        assertEquals(200, valid.statusCode());
+        assertEquals(csrf, JSON.readTree(valid.body()).path("csrfToken").asText());
+        assertTrue(JSON.readTree(valid.body()).path("authenticated").asBoolean());
+        assertEquals(204, call("POST", "/logout", null, cookie, csrf, base()).statusCode());
+        assertEquals(JSON.readTree(anonymous.body()), JSON.readTree(call("GET", "/session/status", null, cookie, null, null).body()));
+    }
+
+    @Test
     void
             browserConsoleUsesCookieCsrfPersistsIndependentAgentCatalogAndRejectsAnonymousUserMutation()
                     throws Exception {

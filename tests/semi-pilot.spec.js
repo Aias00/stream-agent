@@ -28,7 +28,7 @@ async function setup(page,state='data') {
     const url=new URL(route.request().url()),path=url.pathname.replace('/api/admin/console','');
     requests.push({path,query:Object.fromEntries(url.searchParams),method:route.request().method()});
     let json={items:[],nextCursor:null};
-    if(path==='/session')json={authenticated:true,csrfToken:'pilot-csrf',expiresAt:clock+3600000};
+    if((path==='/session'||path==='/session/status'))json={authenticated:true,csrfToken:'pilot-csrf',expiresAt:clock+3600000};
     else if(path==='/overview')json={authenticationEnabled:true,counts:{tenants:1,users:1,sessions:1,activeRuns:0},provider:{},deploymentTools:{},permissions:[]};
     else if(path==='/alerts/summary')json={items:state==='empty'?[]:[{alertname:'PilotRule',last24h:8,last7d:23,currentlyFiring:6}]};
     else if(path==='/alerts') {
