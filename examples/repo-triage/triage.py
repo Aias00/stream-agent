@@ -130,8 +130,9 @@ class Http:
             try:
                 return self._request(method, path, body, idem)
             except AdapterError as error:
-                if method != "GET" or error.code != "REMOTE_TRANSPORT_FAILED" or attempt:
+                if method != "GET" or error.code not in ("REMOTE_TRANSPORT_FAILED","REMOTE_INVALID_JSON") or attempt:
                     raise
+                self._disconnect()
                 time.sleep(.25)
 
     def _disconnect(self):
@@ -181,8 +182,15 @@ class Http:
                 if len(raw) > 2 * 1024 * 1024:
                     self._disconnect()
                     raise AdapterError("REMOTE_RESPONSE_LIMIT")
+                expected=response.headers.get("Content-Length")
+                if expected and expected.isdigit() and len(raw)<int(expected):
+                    self._disconnect()
+                    error=AdapterError("REMOTE_TRANSPORT_FAILED");error.transport_phase="RESPONSE_BODY"
+                    raise error
                 try:return json.loads(raw)
-                except ValueError:raise AdapterError("REMOTE_INVALID_JSON") from None
+                except ValueError:
+                    self._disconnect()
+                    raise AdapterError("REMOTE_INVALID_JSON") from None
         except urllib.error.HTTPError as error:
             retry_after = retry_delay(error.headers)
             retryable=None
@@ -274,8 +282,9 @@ class GitHub:
         if latest_items is not None and (type(latest_items) is not int or not 1 <= latest_items <= 100):
             raise ValueError("latest_items must be between 1 and 100")
         collected = 0
+        page_size=latest_items if latest_items is not None else 100
         for page in range(1, max_pages + 1):
-            rows = self.get(f"/repos/{repo}/issues?state={state}&sort=updated&direction=desc&per_page=100&page={page}")
+            rows = self.get(f"/repos/{repo}/issues?state={state}&sort=updated&direction=desc&per_page={page_size}&page={page}")
             if not isinstance(rows, list):
                 raise ValueError("Unexpected GitHub issues response")
             for issue in rows:
@@ -286,7 +295,7 @@ class GitHub:
                 collected += 1
                 if latest_items is not None and collected >= latest_items:
                     return
-            if len(rows) < 100:
+            if len(rows) < page_size:
                 return
         raise AdapterError("COLLECTION_PAGE_LIMIT")
 

@@ -846,3 +846,9 @@ reason is rejected. It does not dispatch work. Collect current evidence afterwar
 and use `process --coalesce-pending` to select the fresh GitHub snapshot; use the
 existing `reanalyze` command after collection when an explicit new analysis is
 needed. Historical superseded OPERATOR commands no longer shadow newer events.
+
+### GitHub 采集响应完整性
+
+配置 `latest_items=N` 时，更新列表直接请求 `per_page=N`，不再先取 100 条后仅处理前 N 条；完整列表模式仍遵守原分页和范围契约。HTTP 200 不代表正文完整：已知 Content-Length 未读全视作传输失败，JSON 解码失败不会作为采集证据。GET 最多重试一次并重建连接；POST 等写请求不因正文损坏或网络异常自动重发。永久损坏仍显式报错，不补括号、不接受部分 JSON，也不把失败解释为“无贡献”。
+
+GitHub 审阅处于 SUBMITTING 时先按完整正文、commit SHA、作者和 review 状态只读查找。查不到不等于从未提交；平台已 STARTED 的操作保持待对账，不直接再次 POST。

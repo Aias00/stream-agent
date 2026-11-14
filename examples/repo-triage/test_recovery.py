@@ -19,7 +19,8 @@ class RecoveryTest(unittest.TestCase):
             def open(self, request, timeout):
                 self.count+=1
                 if self.count==1:raise urllib.error.URLError('private transport text')
-                return io.BytesIO(b'{"ok":true}')
+                response=io.BytesIO(b'{"ok":true}');response.headers={}
+                return response
         http=triage.Http('https://example.test',{});http.opener=Opener()
         with patch('triage.time.sleep'):
             self.assertTrue(http.request('GET','/snapshot')['ok']);self.assertEqual(2,http.opener.count)

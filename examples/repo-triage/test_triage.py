@@ -155,6 +155,7 @@ class GitHubTest(unittest.TestCase):
         rows = list(GitHub(Http()).collect("apache/shenyu", "all", 1, 5))
         self.assertEqual([1, 2, 3, 4, 5], snapshots)
         self.assertEqual(1, len(calls))
+        self.assertIn("per_page=5&",calls[0])
         self.assertEqual(5, len(rows))
         self.assertTrue(all("not full repository history" in row["coverage"][0] for row in rows))
 

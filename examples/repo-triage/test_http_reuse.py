@@ -50,3 +50,32 @@ class Tests(unittest.TestCase):
             for t in workers:t.join(3)
             self.assertFalse(errors);self.assertEqual(2,server.connections)
         finally:server.shutdown();server.server_close();thread.join(2)
+
+class BrokenResponseTests(unittest.TestCase):
+    def test_truncated_or_invalid_reads_reconnect_but_writes_are_not_replayed(self):
+        class BrokenHandler(BaseHTTPRequestHandler):
+            protocol_version='HTTP/1.1'
+            def log_message(self,*args):pass
+            def reply(self):
+                with self.server.lock:
+                    count=self.server.counts.get((self.command,self.path),0)+1
+                    self.server.counts[(self.command,self.path)]=count
+                body=b'{"ok":true}' if count>1 and self.path!='/permanent' else b'{"unfinished":'
+                self.send_response(200);self.send_header('Content-Length',str(len(body)+(20 if self.path=='/truncated' and count==1 else 0)));self.send_header('Connection','close');self.end_headers();self.wfile.write(body);self.close_connection=True
+            do_GET=reply
+            do_POST=reply
+        server=ThreadingHTTPServer(('127.0.0.1',0),BrokenHandler);server.daemon_threads=True;server.counts={};server.lock=threading.Lock()
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            for pooled in (False,True):
+                server.counts.clear();api=triage.Http('http://127.0.0.1:'+str(server.server_address[1]),{},keep_alive=pooled)
+                try:
+                    self.assertEqual({'ok':True},api.request('GET','/truncated'))
+                    self.assertEqual({'ok':True},api.request('GET','/json'))
+                    with self.assertRaises(triage.AdapterError) as error:api.request('GET','/permanent')
+                    self.assertEqual('REMOTE_INVALID_JSON',error.exception.code)
+                    self.assertEqual(2,server.counts[('GET','/permanent')])
+                    with self.assertRaises(triage.AdapterError):api.request('POST','/json',{})
+                    self.assertEqual(1,server.counts[('POST','/json')])
+                finally:api._disconnect()
+        finally:server.shutdown();server.server_close();thread.join(2)
