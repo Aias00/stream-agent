@@ -1,0 +1,70 @@
+/* Shared workspace navigation and page framing. Content lives in workspace-content.css. */
+:root {--workspace-rail:224px;--workspace-bg:var(--gray-2,#f7f7f8);--workspace-line:var(--gray-6,#e6e6e9);--workspace-ink:var(--gray-12,#25252d);--workspace-muted:var(--gray-11,#777780);--workspace-accent:#5e6ad2;}
+.workspace-brand {display:flex;align-items:center;gap:10px;padding:20px 18px 16px;font-size:14px;font-weight:650;color:var(--workspace-ink);text-decoration:none;letter-spacing:-.2px;}
+.workspace-brand svg {width:22px;height:22px;color:var(--workspace-accent);}
+.workspace-brand small {display:block;font-size:10px;font-weight:400;color:var(--workspace-muted);margin-top:3px;}
+.workspace-primary-nav {padding:0 12px;text-align:left;}
+.workspace-nav-group {padding-bottom:10px;}
+.workspace-nav-caption {display:block;font-size:11px;font-weight:500;color:var(--workspace-muted);margin:18px 10px 6px;}
+.workspace-primary-nav a {display:flex;align-items:center;gap:10px;min-height:32px;border-radius:5px;padding:6px 10px;margin:2px 0;font-size:13px;text-decoration:none;color:var(--workspace-muted);}
+.workspace-primary-nav a span {flex:1;min-width:0;}
+.workspace-primary-nav a small {font-size:9px;color:var(--workspace-muted);}
+.workspace-primary-nav a:hover {background:var(--gray-3,#edeef1);color:var(--workspace-ink);}
+.workspace-primary-nav a[aria-current=page] {background:var(--gray-4,#eaeaf0);color:var(--workspace-ink);font-weight:600;}
+.workspace-primary-nav a:focus-visible {outline:2px solid var(--workspace-accent);outline-offset:1px;}
+.workspace-nav-access {display:block;font-size:10px;color:var(--workspace-muted);margin:5px 10px;}
+.workspace-shell {display:grid;grid-template-columns:var(--workspace-rail) minmax(0,1fr);height:100dvh;overflow:hidden;background:var(--workspace-bg);color:var(--workspace-ink);font-size:14px;}
+.workspace-shell-sidebar {display:flex;flex-direction:column;min-height:0;overflow:auto;border-right:1px solid var(--workspace-line);background:var(--workspace-bg);}
+.workspace-identity {display:flex;align-items:center;gap:10px;padding:20px 18px;margin-top:auto;border-top:1px solid var(--workspace-line);font-size:12px;}
+.workspace-identity strong,.workspace-identity small {display:block;overflow-wrap:anywhere;}
+.workspace-identity small {font-size:10px;color:var(--workspace-muted);margin-top:5px;}
+.workspace-avatar {display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--gray-4,#e4e7ed);flex-shrink:0;}
+.workspace-shell-main {display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--gray-1,#fff);}
+.workspace-shell-header {display:flex;align-items:center;gap:8px;height:48px;flex-shrink:0;padding:0 24px;border-bottom:1px solid var(--workspace-line);font-size:12px;color:var(--workspace-muted);}
+.workspace-shell-header strong {font-weight:500;color:var(--workspace-ink);}
+.workspace-breadcrumb {padding:0 12px;color:var(--gray-8,#c0c3ca);}
+.workspace-shell-header>small {margin-left:auto;font-size:10px;}
+.workspace-shell-content {overflow:auto;min-height:0;min-width:0;flex:1;}
+.workspace-shell-content>.mail-settings {max-width:1280px;margin:0 auto;padding:24px 32px;}
+.workspace-menu-toggle {display:none!important;}
+.workspace-skip {position:fixed;left:234px;top:-100px;padding:10px;background:var(--gray-1,#fff);z-index:100;}
+.workspace-skip:focus {top:4px;}
+body .conversation-page {grid-template-columns:var(--workspace-rail) minmax(0,1fr);}
+body .conversation-page[data-details=true] {grid-template-columns:var(--workspace-rail) minmax(0,1fr) 320px;}
+body .conversation-page .sidebar {width:var(--workspace-rail);background:var(--workspace-bg);border-right:1px solid var(--workspace-line);padding:0;}
+body .conversation-page .sidebar-heading {padding:0;}
+body .conversation-page .sidebar-heading .workspace-brand {flex:1;}
+body .conversation-page .workspace-label {display:none;}
+body .conversation-page #new-conversation {margin:0 12px 8px;width:calc(100% - 24px);background:var(--gray-1,#fff);color:var(--workspace-ink);border:1px solid var(--workspace-line);border-radius:6px;min-height:36px;box-shadow:none;}
+body .conversation-page .agent-picker,body .conversation-page .chat-history-search {margin:6px 18px;}
+body .conversation-page .sidebar-middle {padding:0 18px;}
+body .conversation-page .sidebar-footer {padding:12px 18px;background:var(--workspace-bg);}
+body .conversation-page .persistence-note {display:none;}
+body .conversation-page .personal-tasks-page {width:100%;max-width:1280px;margin:0 auto;padding:24px 32px;max-height:none;border:0;border-radius:0;box-shadow:none;background:var(--gray-1,#fff);}
+.workspace-task-content {flex:1;min-height:0;overflow:auto;background:var(--gray-1,#fff);}
+.personal-tasks-page .personal-task-intent {padding:16px;border:1px solid var(--workspace-line);border-radius:6px;background:var(--workspace-bg);margin:16px 0;}
+.personal-tasks-page .personal-task-intent label {display:grid;gap:12px;font-size:13px;}
+.personal-tasks-page .personal-task-intent textarea {width:100%;min-height:70px;resize:vertical;}
+.personal-tasks-page li h3 {font-size:14px;line-height:1.5;margin:8px 0;font-weight:550;overflow-wrap:anywhere;}
+.personal-tasks-page li p {font-size:13px;color:var(--workspace-muted);line-height:1.65;}
+.personal-tasks-page li small {font-size:11px;color:var(--workspace-muted);}
+.personal-tasks-page li button {margin:8px 8px 0 0;}
+.personal-tasks-page .personal-task-controls {justify-content:flex-start;flex-wrap:wrap;}
+.semi-admin-sider {background:var(--workspace-bg)!important;overflow:auto;}
+.semi-admin-sider .workspace-primary-nav {border-bottom:1px solid var(--workspace-line);margin-bottom:10px;}
+.semi-admin-sider .workspace-brand {padding-top:20px;padding-bottom:14px;}
+.semi-admin-nav .semi-navigation-header,.semi-admin-nav .semi-admin-return {display:none;}
+.semi-admin-sheet .workspace-primary-nav {border-bottom:1px solid var(--workspace-line);margin-bottom:12px;}
+.semi-admin-sider .semi-admin-navigation,.semi-admin-sider .semi-admin-nav.semi-navigation,.semi-admin-sider .semi-navigation-inner {height:auto;}
+.workspace-nav-collapsed .workspace-primary-nav a span,.workspace-nav-collapsed .workspace-primary-nav small,.workspace-nav-collapsed .workspace-nav-caption,.workspace-nav-collapsed .workspace-nav-access,.workspace-nav-collapsed .workspace-brand span {display:none;}
+.workspace-nav-collapsed .workspace-primary-nav {padding:0 6px;}
+.workspace-nav-collapsed .workspace-brand {padding-left:18px;}
+.workspace-shell .admin-auth-page {min-height:calc(100dvh - 48px);}
+.workspace-shell .admin-auth-back {display:none;}
+@media(max-width:1100px){body .conversation-page[data-details=true]{grid-template-columns:var(--workspace-rail) minmax(0,1fr);}}
+@media(max-width:768px){
+ .workspace-shell {grid-template-columns:minmax(0,1fr);}.workspace-shell-sidebar {display:none;}.workspace-menu-toggle {display:inline-flex!important;}
+ .workspace-shell-header {padding:0 14px;}.workspace-shell-content>.mail-settings {padding:20px 16px;}
+ body .conversation-page,body .conversation-page[data-details=true] {grid-template-columns:minmax(0,1fr);}
+ body .conversation-page .personal-tasks-page {padding:20px 16px;}.workspace-skip {left:12px;}
+}

@@ -1,0 +1,7 @@
+/* Mail supplies only its content placement; shared primitives own surfaces/controls. */
+.mail-settings {width:100%;min-width:0;line-height:1.6;}
+.mail-settings label {display:flex;flex-direction:column;gap:8px;margin:16px 0;font-size:12px;max-width:560px;}
+.mail-settings p {font-size:13px;overflow-wrap:anywhere;}
+.mail-settings a {color:var(--ws-accent);}
+.mail-history {min-width:0;}
+.mail-history code {overflow-wrap:anywhere;}

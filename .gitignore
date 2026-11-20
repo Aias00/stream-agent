@@ -22,3 +22,14 @@
 /sdk/python/dist/
 /sdk/python/*.egg-info/
 /sdk/python/**/__pycache__/
+
+# Standalone frontend and isolated source baseline build outputs
+/frontend/node_modules/
+/frontend/dist/
+/frontend/dist-fixture/
+/frontend/.vite-cache/
+/frontend/test-results/
+/frontend/playwright-report/
+/frontend/target/
+
+/integrations/pi/node_modules/

@@ -1,0 +1,31 @@
+/* Shared operational pages: Semi owns controls and states; these rules only lay them out. */
+.semi-operations {display:grid;gap:20px;min-width:0;color:var(--semi-color-text-0);}
+.operations-heading,.operations-toolbar,.operations-card-heading {display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;}
+.operations-heading>div {min-width:0;flex:1;}
+.operations-heading .semi-select {width:240px;max-width:100%;}
+.operations-summary {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;}
+.operations-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px;min-width:0;}
+.operations-card .semi-card-body {display:grid;gap:16px;}
+.operations-card h3 {margin:0;overflow-wrap:anywhere;}
+.operations-field {display:grid;gap:8px;min-width:0;}
+.operations-field>label {font-size:12px;color:var(--semi-color-text-2);}
+.operations-field .semi-select {width:100%;}
+.operations-meta {display:flex;flex-wrap:wrap;gap:8px 20px;color:var(--semi-color-text-2);font-size:12px;}
+.operations-actions {display:flex;gap:8px;flex-wrap:wrap;}
+.operations-actions .semi-button {flex-shrink:0;}
+.operations-state {display:flex;min-height:120px;align-items:center;justify-content:center;}
+.operations-history {min-width:0;scroll-margin-top:20px;}
+.operations-history .semi-table td {overflow-wrap:anywhere;}
+.operations-reconcile {display:grid;gap:12px;margin-top:16px;}
+.operations-reconcile>summary {cursor:pointer;font-weight:500;}
+.operations-reconcile[open]>summary {margin-bottom:12px;}
+@media(max-width:700px){
+ .semi-operations {gap:16px;}
+ .operations-heading {align-items:flex-start;}
+ .operations-heading .semi-select {width:100%;}
+ .operations-summary {gap:8px;}
+ .operations-grid {grid-template-columns:minmax(0,1fr);}
+}
+
+.operations-work-summary {grid-template-columns:repeat(4,minmax(0,1fr));}
+@media(max-width:700px){.operations-work-summary {grid-template-columns:repeat(2,minmax(0,1fr));}}
