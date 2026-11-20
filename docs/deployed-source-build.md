@@ -1,6 +1,6 @@
 # Deployed source reconstruction
 
-This branch reconstructs the gateway (`java`) and runtime packages observed on 2026-11-19. It does not switch a running service. Main integration and the immutable deployment-baseline tag are separate, later steps.
+This branch reconstructs the gateway (`java`) and runtime packages observed on 2026-11-19. It does not switch a running service. The independently verified source was locally fast-forwarded into main and tagged `deployed-baseline-20261119` at `513825d`; later maintenance commits are not deployed by that fact.
 
 The normal development sources include two dependency repairs: the authenticated Pi observation read projection belongs to infrastructure, and browser transport policy is shared without a domain dependency on a gateway class. `src/roles/common/java` preserves the original deployed implementations. Each role then selects the exact role-specific source under `src/roles/<role>/java`; these compatibility assemblies preserve the deployed public descriptors and Spring annotations.
 
