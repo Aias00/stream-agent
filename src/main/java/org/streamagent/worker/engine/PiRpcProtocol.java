@@ -24,8 +24,18 @@ public final class PiRpcProtocol {
 
     PiRpcProtocol(
             java.util.Set<String> allowedTools, java.util.function.Consumer<String> rejected) {
-        if (!org.streamagent.domain.execution.EngineToolCalls.RESOURCE_READS.containsAll(
-                allowedTools)) throw new IllegalArgumentException("unsupported resource tools");
+        this(
+                allowedTools,
+                rejected,
+                org.streamagent.domain.execution.EngineToolPolicy.resourceOnly());
+    }
+
+    PiRpcProtocol(
+            java.util.Set<String> allowedTools,
+            java.util.function.Consumer<String> rejected,
+            org.streamagent.domain.execution.EngineToolPolicy policy) {
+        if (!java.util.Objects.requireNonNull(policy, "policy").allowsAllNames(allowedTools))
+            throw new IllegalArgumentException("unsupported resource tools");
         this.allowedTools = java.util.Set.copyOf(allowedTools);
         this.rejected = rejected;
     }
@@ -149,7 +159,10 @@ public final class PiRpcProtocol {
             if (!record.path("aborted").isBoolean()) return fail("settled_aborted_shape");
             boolean aborted = record.path("aborted").asBoolean();
             if (!aborted && (!started || !"stop".equals(stopReason)))
-                return fail("settled_without_successful_stop");
+                return fail(
+                        started && "error".equals(stopReason)
+                                ? "settled_model_error"
+                                : "settled_without_successful_stop");
             return List.of(new EngineEvent.Settled(aborted));
         }
         return List.of();

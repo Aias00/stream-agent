@@ -18,16 +18,26 @@ public final class WorkerEngineTools {
     private final ToolRegistry registry;
     private final ToolEngine tools;
     private final DurableStore store;
+    private final EngineToolPolicy toolPolicy;
 
     public WorkerEngineTools(ToolRegistry registry, ToolEngine tools) {
-        this(registry, tools, null);
+        this(registry, tools, null, EngineToolPolicy.resourceOnly());
+    }
+
+    public WorkerEngineTools(ToolRegistry registry, ToolEngine tools, DurableStore store) {
+        this(registry, tools, store, EngineToolPolicy.resourceOnly());
     }
 
     @org.springframework.beans.factory.annotation.Autowired
-    public WorkerEngineTools(ToolRegistry registry, ToolEngine tools, DurableStore store) {
+    public WorkerEngineTools(
+            ToolRegistry registry,
+            ToolEngine tools,
+            DurableStore store,
+            EngineToolPolicy toolPolicy) {
         this.registry = registry;
         this.tools = tools;
         this.store = store;
+        this.toolPolicy = Objects.requireNonNull(toolPolicy, "toolPolicy");
     }
 
     public EngineToolCalls open(DurableStore.Run run, Set<String> names, ExecutionContext context) {
@@ -35,14 +45,13 @@ public final class WorkerEngineTools {
                 || !run.sessionId().equals(context.sessionId())
                 || run.epoch() != context.epoch())
             throw new java.util.concurrent.CancellationException("engine tool identity mismatch");
-        if (!EngineToolCalls.RESOURCE_READS.containsAll(names))
-            throw new ExecutionCapabilities.Unavailable();
+        if (!toolPolicy.allowsAllNames(names)) throw new ExecutionCapabilities.Unavailable();
         var registered = registry.snapshot(run.sessionId());
         var selected = new LinkedHashMap<String, ToolRegistry.Definition>();
         var descriptions = new LinkedHashMap<String, EngineToolCalls.Definition>();
         for (String name : names) {
             var definition = registered.get(name);
-            if (definition == null || definition.writes())
+            if (definition == null || !toolPolicy.allowsDefinition(name, definition.writes()))
                 throw new ExecutionCapabilities.Unavailable();
             selected.put(name, definition);
             descriptions.put(
@@ -79,6 +88,7 @@ public final class WorkerEngineTools {
                     if (store != null) store.step(run, "TOOLS", "COMPLETED");
                     context.checkActive();
                     return result;
-                });
+                },
+                toolPolicy);
     }
 }

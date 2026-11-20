@@ -103,29 +103,34 @@ public final class ProxyModelAccounting {
             return id;
         }
 
-        private boolean recorded;
+        private ProxyUsageParser.Usage persisted;
 
         public synchronized void record(ProxyUsageParser.Usage usage) {
             if (closed.get()
-                    || recorded
+                    || usage == null
                     || !usage.valid()
-                    || usage.input() == null && usage.output() == null) return;
+                    || usage.input() == null && usage.output() == null
+                    || usage.equals(persisted)) return;
             try {
+                String cacheStatus = cacheStatus(usage);
                 store.fenced(
                         run,
                         () ->
                                 db.update(
                                         "UPDATE agent_model_usage SET"
-                                            + " actual_input_tokens=?,actual_output_tokens=?,cached_input_tokens=?,cache_usage_status=?"
-                                            + " WHERE call_id=? AND run_id=? AND execution_epoch=?",
+                                            + " actual_input_tokens=?,actual_output_tokens=?,"
+                                            + " cached_input_tokens=?,cache_write_input_tokens=?,"
+                                            + " cache_usage_status=? WHERE call_id=? AND run_id=?"
+                                            + " AND execution_epoch=?",
                                         usage.input(),
                                         usage.output(),
                                         usage.cacheRead(),
-                                        usage.cacheRead() == null ? "UNKNOWN" : "PARTIAL",
+                                        usage.cacheWrite(),
+                                        cacheStatus,
                                         id,
                                         run.id(),
                                         run.epoch()));
-                recorded = true;
+                persisted = usage;
             } catch (RuntimeException failure) {
                 // Retry at stream cleanup; only a final validated snapshot may be compensated.
             }
@@ -134,33 +139,45 @@ public final class ProxyModelAccounting {
         public synchronized void finish(ProxyUsageParser.Usage usage) {
             if (closed.get()) return;
             try {
-                if (!usage.valid() && recorded) {
+                if ((usage == null || !usage.valid()) && persisted != null) {
                     store.fenced(
                             run,
                             () ->
                                     db.update(
                                             "UPDATE agent_model_usage SET"
-                                                + " actual_input_tokens=NULL,actual_output_tokens=NULL,cached_input_tokens=NULL,cache_usage_status='INVALID'"
-                                                + " WHERE call_id=? AND run_id=? AND"
-                                                + " execution_epoch=?",
+                                                + " actual_input_tokens=NULL,actual_output_tokens=NULL,"
+                                                + " cached_input_tokens=NULL,cache_write_input_tokens=NULL,"
+                                                + " cache_usage_status='INVALID' WHERE call_id=?"
+                                                + " AND run_id=? AND execution_epoch=?",
                                             id,
                                             run.id(),
                                             run.epoch()));
+                    persisted = null;
                 }
                 record(usage);
-                if (!recorded && usage.valid() && usage.input() != null && usage.output() != null)
+                if (persisted == null
+                        && usage != null
+                        && usage.valid()
+                        && usage.input() != null
+                        && usage.output() != null)
                     retries.defer(
                             id,
                             run.id(),
                             usage.input(),
                             usage.output(),
                             usage.cacheRead(),
-                            null,
-                            usage.cacheRead() == null ? "UNKNOWN" : "PARTIAL");
+                            usage.cacheWrite(),
+                            cacheStatus(usage));
             } finally {
                 closed.set(true);
                 if (permit != null) permit.close();
             }
+        }
+
+        private static String cacheStatus(ProxyUsageParser.Usage usage) {
+            if (usage.cacheRead() != null && usage.cacheWrite() != null) return "COMPLETE";
+            if (usage.cacheRead() != null || usage.cacheWrite() != null) return "PARTIAL";
+            return "UNKNOWN";
         }
     }
 }

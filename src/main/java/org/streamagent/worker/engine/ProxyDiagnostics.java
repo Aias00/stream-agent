@@ -16,12 +16,23 @@ final class ProxyDiagnostics {
                     "content_filter",
                     "network_error");
     private long ordinal;
+    private long failedRequests;
+    private String protocol = ProxyProtocol.OPENAI_CHAT.id();
     private State latest;
 
     synchronized State begin() {
+        return begin(ProxyProtocol.OPENAI_CHAT);
+    }
+
+    synchronized State begin(ProxyProtocol protocol) {
+        this.protocol = protocol == null ? ProxyProtocol.OPENAI_CHAT.id() : protocol.id();
         ordinal = Math.min(1_000_000_000L, ordinal + 1);
-        latest = new State(ordinal);
+        latest = new State(ordinal, this);
         return latest;
+    }
+
+    synchronized void recordFailure() {
+        failedRequests = Math.min(1_000_000_000L, failedRequests + 1);
     }
 
     synchronized Map<String, Object> snapshot(String run, long epoch) {
@@ -29,7 +40,9 @@ final class ProxyDiagnostics {
     }
 
     synchronized Map<String, Object> snapshot(String run, long epoch, boolean revoked) {
-        var result = latest == null ? new State(0).snapshot() : latest.snapshot();
+        var result = latest == null ? new State(0, this).snapshot() : latest.snapshot();
+        result.put("protocol", protocol);
+        result.put("failedRequests", failedRequests);
         result.put("runId", run.matches("[A-Za-z0-9_-]{1,80}") ? run : "redacted");
         result.put("epoch", epoch);
         result.put("scope", "latest_admitted_proxy_request_not_all_http_attempts");
@@ -39,15 +52,25 @@ final class ProxyDiagnostics {
 
     static final class State {
         private final long ordinal;
+        private final ProxyDiagnostics parent;
+        private boolean countedFailure;
         private Integer upstreamStatus, localStatus;
         private Boolean responseHeadersCommitted;
         private String terminal, callId = "unavailable";
         private ProxyUsageParser.Observation observation =
                 new ProxyUsageParser.Observation(false, false, "missing", false);
 
-        State(long ordinal) {
+        State(long ordinal, ProxyDiagnostics parent) {
             this.ordinal = ordinal;
+            this.parent = parent;
             terminal = ordinal == 0 ? "UNKNOWN" : "ACTIVE";
+        }
+
+        private void markFailed() {
+            if (!countedFailure) {
+                countedFailure = true;
+                parent.recordFailure();
+            }
         }
 
         synchronized void call(String id) {
@@ -57,11 +80,17 @@ final class ProxyDiagnostics {
         synchronized void upstream(int status) {
             if (status < 100 || status > 599) return;
             upstreamStatus = status;
-            if (status < 200 || status >= 300) terminal = "UPSTREAM_HTTP_REJECT";
+            if (status < 200 || status >= 300) {
+                terminal = "UPSTREAM_HTTP_REJECT";
+                markFailed();
+            }
         }
 
         synchronized void local(int status) {
-            if (status >= 100 && status <= 599) localStatus = status;
+            if (status >= 100 && status <= 599) {
+                localStatus = status;
+                if (status >= 400) markFailed();
+            }
         }
 
         synchronized void observe(ProxyUsageParser.Observation value) {
@@ -89,6 +118,7 @@ final class ProxyDiagnostics {
 
         synchronized void failure(Throwable failure) {
             // Type only: never inspect text, arbitrary codes, stack frames or cause contents.
+            markFailed();
             var unwrapped = reactor.core.Exceptions.unwrap(failure);
             if (unwrapped instanceof java.util.concurrent.TimeoutException)
                 terminal = "TIMEOUT_EXCEPTION";

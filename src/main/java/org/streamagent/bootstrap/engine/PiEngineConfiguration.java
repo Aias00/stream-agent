@@ -10,6 +10,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.streamagent.bootstrap.deployment.EnabledRole;
 import org.streamagent.domain.accounting.CostPolicy;
+import org.streamagent.domain.execution.EngineToolPolicy;
 import org.streamagent.domain.execution.ExecutionEngine;
 import org.streamagent.domain.model.ModelSettings;
 import org.streamagent.domain.security.TokenBudgetPolicy;
@@ -138,9 +139,12 @@ public class PiEngineConfiguration {
             ModelCapacity capacity,
             TokenBudgetPolicy tokens,
             ModelUsageRetries retries,
-            CostPolicy costs) {
+            CostPolicy costs,
+            EngineToolPolicy toolPolicy) {
         return new RunModelProxy(
-                json, new ProxyModelAccounting(db, store, capacity, tokens, retries, costs));
+                json,
+                new ProxyModelAccounting(db, store, capacity, tokens, retries, costs),
+                toolPolicy);
     }
 
     @Bean
@@ -149,6 +153,7 @@ public class PiEngineConfiguration {
             ModelSettings models,
             ObjectMapper json,
             Environment environment,
+            EngineToolPolicy toolPolicy,
             org.springframework.beans.factory.ObjectProvider<EngineContainerLifecycle> containers,
             DurableStore store,
             org.streamagent.domain.tools.SandboxExecutions journal,
@@ -173,7 +178,7 @@ public class PiEngineConfiguration {
                                                 Boolean.class,
                                                 false))
                         .withStartupTimeout(Duration.ofMillis(settings.getStartupTimeoutMs()));
-        if (settings.isResourceToolsEnabled()) engine = engine.withResourceTools();
+        if (settings.isResourceToolsEnabled()) engine = engine.withToolPolicy(toolPolicy);
         if (environment.getProperty(
                 "agent.execution.pi.container-execution-enabled", Boolean.class, false)) {
             var lifecycle = containers.getIfAvailable();

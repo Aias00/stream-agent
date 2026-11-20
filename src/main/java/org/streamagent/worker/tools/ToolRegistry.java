@@ -585,4 +585,9 @@ public class ToolRegistry implements ToolCatalog {
         requireBounded(allowed);
         return Collections.unmodifiableMap(allowed);
     }
+
+    public synchronized boolean isReadOnly(String name) {
+        var definition = definitions.get(name);
+        return definition != null && !definition.writes();
+    }
 }

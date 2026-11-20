@@ -15,7 +15,10 @@ public final class PiAcpProtocol {
     private boolean prompted, terminal;
     private EngineEvent.Settled settled;
     public PiAcpProtocol(Set<String> tools,Consumer<String> rejected,Consumer<JsonNode> status) {
-        this.nativeProtocol=new PiRpcProtocol(tools,rejected);this.rejected=rejected;this.status=status;
+        this(tools,rejected,status,org.streamagent.domain.execution.EngineToolPolicy.resourceOnly());
+    }
+    public PiAcpProtocol(Set<String> tools,Consumer<String> rejected,Consumer<JsonNode> status,org.streamagent.domain.execution.EngineToolPolicy policy) {
+        this.nativeProtocol=new PiRpcProtocol(tools,rejected,policy);this.rejected=rejected;this.status=status;
     }
     public String sessionId(){return session;}
     public Map<String,Object> initialize() {

@@ -31,7 +31,14 @@ class RunModelProxyTest {
                 RunModelProxy.Target.forBinding(settings, binding)
                         .toString()
                         .contains("private-test-key"));
-        settings.setProtocol("anthropic");
+        for (String supported :
+                java.util.List.of("openai-chat", "openai-responses", "anthropic", "gemini")) {
+            settings.setProtocol(supported);
+            var target = RunModelProxy.Target.forBinding(settings, binding);
+            assertFalse(target.toString().contains("private-test-key"));
+            assertEquals(supported, target.protocol().id());
+        }
+        settings.setProtocol("unsupported-protocol");
         assertThrows(
                 IllegalArgumentException.class,
                 () -> RunModelProxy.Target.forBinding(settings, binding));

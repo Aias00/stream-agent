@@ -29,15 +29,32 @@ public final class PiProcessEngine implements ExecutionEngine {
     private final ProxyAccess proxyAccess;
     private final boolean resourceBridge;
     private final boolean acpProtocol;
+    private final EngineToolPolicy toolPolicy;
 
     /** Operator-owned transport selection, never a task-supplied engine option. */
     public PiProcessEngine withAcpProtocol() {
-        return new PiProcessEngine(command,workingRoot,environment,json,maxRecordBytes,providers,startupTimeoutMs,proxyAccess,resourceBridge,true);
+        return new PiProcessEngine(
+                command,
+                workingRoot,
+                environment,
+                json,
+                maxRecordBytes,
+                providers,
+                startupTimeoutMs,
+                proxyAccess,
+                resourceBridge,
+                true,
+                toolPolicy);
     }
     public String protocolName(){return acpProtocol?"acp-v1":"pi-rpc";}
 
 
     public PiProcessEngine withResourceTools() {
+        return withToolPolicy(EngineToolPolicy.resourceOnly());
+    }
+
+    public PiProcessEngine withToolPolicy(EngineToolPolicy policy) {
+        Objects.requireNonNull(policy, "policy");
         if (proxyAccess == null)
             throw new IllegalArgumentException("resource tools require model proxy");
         return new PiProcessEngine(
@@ -49,13 +66,14 @@ public final class PiProcessEngine implements ExecutionEngine {
                 providers,
                 startupTimeoutMs,
                 proxyAccess,
-                true, acpProtocol);
+                true,
+                acpProtocol,
+                policy);
     }
 
     @Override
     public void validateTools(Set<String> names) {
-        if (!names.isEmpty()
-                && (!resourceBridge || !EngineToolCalls.RESOURCE_READS.containsAll(names)))
+        if (!names.isEmpty() && (!resourceBridge || !toolPolicy.allowsAllNames(names)))
             throw new ExecutionCapabilities.Unavailable();
     }
 
@@ -87,7 +105,9 @@ public final class PiProcessEngine implements ExecutionEngine {
                         java.util.Objects.requireNonNull(targets),
                         null,
                         proxyAccess == null ? null : proxyAccess.transport()),
-                resourceBridge, acpProtocol);
+                resourceBridge,
+                acpProtocol,
+                toolPolicy);
     }
 
     /** An omitted Agent binding inherits the platform default, never Pi's ambient provider. */
@@ -121,7 +141,9 @@ public final class PiProcessEngine implements ExecutionEngine {
                         binding -> RunModelProxy.Target.forBinding(settings, binding, localGateway),
                         fallback,
                         proxyAccess == null ? null : proxyAccess.transport()),
-                resourceBridge, acpProtocol);
+                resourceBridge,
+                acpProtocol,
+                toolPolicy);
     }
 
     public PiProcessEngine withProcessTransport(PiProcessTransport transport) {
@@ -140,7 +162,9 @@ public final class PiProcessEngine implements ExecutionEngine {
                         proxyAccess.targets(),
                         proxyAccess.defaultModel(),
                         Objects.requireNonNull(transport)),
-                resourceBridge, acpProtocol);
+                resourceBridge,
+                acpProtocol,
+                toolPolicy);
     }
 
     public PiProcessEngine withStartupTimeout(java.time.Duration timeout) {
@@ -156,7 +180,9 @@ public final class PiProcessEngine implements ExecutionEngine {
                 providers,
                 millis,
                 proxyAccess,
-                resourceBridge, acpProtocol);
+                resourceBridge,
+                acpProtocol,
+                toolPolicy);
     }
 
     public PiProcessEngine(
@@ -228,11 +254,35 @@ public final class PiProcessEngine implements ExecutionEngine {
             long startupTimeoutMs,
             ProxyAccess proxyAccess,
             boolean resourceBridge) {
-        this(command,workingRoot,environment,json,maxRecordBytes,providers,startupTimeoutMs,proxyAccess,resourceBridge,Boolean.getBoolean("streamagent.pi.acp"));
+        this(
+                command,
+                workingRoot,
+                environment,
+                json,
+                maxRecordBytes,
+                providers,
+                startupTimeoutMs,
+                proxyAccess,
+                resourceBridge,
+                Boolean.getBoolean("streamagent.pi.acp"),
+                EngineToolPolicy.resourceOnly());
     }
-    private PiProcessEngine(List<String> command,Path workingRoot,Map<String,String> environment,ObjectMapper json,int maxRecordBytes,Map<String,String> providers,long startupTimeoutMs,ProxyAccess proxyAccess,boolean resourceBridge,boolean acpProtocol) {
-        this.acpProtocol=acpProtocol;
+
+    private PiProcessEngine(
+            List<String> command,
+            Path workingRoot,
+            Map<String, String> environment,
+            ObjectMapper json,
+            int maxRecordBytes,
+            Map<String, String> providers,
+            long startupTimeoutMs,
+            ProxyAccess proxyAccess,
+            boolean resourceBridge,
+            boolean acpProtocol,
+            EngineToolPolicy toolPolicy) {
+        this.acpProtocol = acpProtocol;
         this.resourceBridge = resourceBridge;
+        this.toolPolicy = Objects.requireNonNull(toolPolicy, "toolPolicy");
         if (command.isEmpty()
                 || !Path.of(command.getFirst()).isAbsolute()
                 || maxRecordBytes < 1024
@@ -480,7 +530,14 @@ public final class PiProcessEngine implements ExecutionEngine {
             this.spec = spec;
             this.context = context;
             this.diagnostics = diagnostics;
-            this.acp=acpProtocol?new PiAcpProtocol(spec.allowedTools(),diagnostics::branch,diagnostics::record):null;
+            this.acp =
+                    acpProtocol
+                            ? new PiAcpProtocol(
+                                    spec.allowedTools(),
+                                    diagnostics::branch,
+                                    diagnostics::record,
+                                    toolPolicy)
+                            : null;
             if (physical != null)
                 physical.beforeClose(
                         () -> captureDiagnostics("external_cleanup", "external_cleanup"));
@@ -516,7 +573,8 @@ public final class PiProcessEngine implements ExecutionEngine {
                                                             var protocol =
                                                                     new PiRpcProtocol(
                                                                             spec.allowedTools(),
-                                                                            diagnostics::branch);
+                                                                            diagnostics::branch,
+                                                                            toolPolicy);
                                                             boolean prompted = false;
                                                             try (var output =
                                                                     process.getInputStream()) {

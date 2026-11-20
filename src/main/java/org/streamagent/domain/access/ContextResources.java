@@ -672,6 +672,125 @@ public final class ContextResources {
         return List.copyOf(result);
     }
 
+    /** Bounded cursor read of an attachment already bound to this active Run. */
+    public Map<String, Object> readPage(
+            DurableStore.Run run, String resourceId, int offset, int maxChars, Runnable guard) {
+        Objects.requireNonNull(run);
+        Objects.requireNonNull(guard);
+        guard.run();
+        if (resourceId == null
+                || !resourceId.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"))
+            throw new ApiProblem(400, "INVALID_CONTEXT_REF");
+        if (offset < 0 || maxChars < 1 || maxChars > 8000)
+            throw new IllegalArgumentException("invalid context read bounds");
+        var attachment = boundForRun(run, resourceId);
+        String text = attachment.text();
+        if (offset > text.length()
+                || offset > 0
+                        && offset < text.length()
+                        && Character.isLowSurrogate(text.charAt(offset)))
+            throw new IllegalArgumentException("invalid context cursor");
+        int end = Math.min(text.length(), offset + maxChars);
+        if (end > offset
+                && end < text.length()
+                && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+        guard.run();
+        var result = new LinkedHashMap<String, Object>();
+        result.put("resource_id", attachment.ref().resource_id());
+        result.put("revision", attachment.ref().revision());
+        result.put("sha256", attachment.ref().sha256());
+        result.put("name", attachment.name());
+        result.put("media_type", attachment.mediaType());
+        result.put("offset", offset);
+        result.put("next_offset", end);
+        result.put("has_more", end < text.length());
+        result.put("total_characters", text.length());
+        result.put("text", text.substring(offset, end));
+        while (access.encode(result).getBytes(StandardCharsets.UTF_8).length > 15000
+                && end > offset) {
+            end = Math.max(offset, end - 500);
+            if (end > offset
+                    && end < text.length()
+                    && Character.isLowSurrogate(text.charAt(end))) end--;
+            result.put("text", text.substring(offset, end));
+            result.put("next_offset", end);
+            result.put("has_more", end < text.length());
+        }
+        return Map.copyOf(result);
+    }
+
+    /** Bounded literal text search within an attachment already bound to this active Run. */
+    public Map<String, Object> searchText(
+            DurableStore.Run run, String resourceId, String query, Runnable guard) {
+        Objects.requireNonNull(run);
+        Objects.requireNonNull(guard);
+        guard.run();
+        if (resourceId == null
+                || !resourceId.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"))
+            throw new ApiProblem(400, "INVALID_CONTEXT_REF");
+        if (query == null || query.isEmpty() || query.length() > 200)
+            throw new IllegalArgumentException("invalid context search query");
+        var attachment = boundForRun(run, resourceId);
+        String text = attachment.text();
+        var matches = new ArrayList<Map<String, Object>>();
+        boolean truncated = false;
+        int line = 1;
+        int lineStart = 0;
+        int length = text.length();
+        while (lineStart <= length) {
+            int nl = text.indexOf('\n', lineStart);
+            int lineEnd = nl < 0 ? length : nl;
+            String segment = text.substring(lineStart, lineEnd);
+            int hit = segment.indexOf(query);
+            if (hit >= 0) {
+                if (matches.size() >= 20) {
+                    truncated = true;
+                    break;
+                }
+                int excerptStart = Math.max(0, hit - 80);
+                int excerptEnd = Math.min(segment.length(), hit + query.length() + 180);
+                if (excerptStart > 0
+                        && excerptStart < segment.length()
+                        && Character.isLowSurrogate(segment.charAt(excerptStart))) excerptStart++;
+                if (excerptEnd > excerptStart
+                        && excerptEnd < segment.length()
+                        && Character.isHighSurrogate(segment.charAt(excerptEnd - 1))) excerptEnd--;
+                matches.add(
+                        Map.of(
+                                "line",
+                                line,
+                                "offset",
+                                lineStart + hit,
+                                "text",
+                                segment.substring(excerptStart, excerptEnd)));
+            }
+            if (nl < 0) break;
+            lineStart = nl + 1;
+            line++;
+        }
+        guard.run();
+        return Map.of(
+                "resource_id",
+                attachment.ref().resource_id(),
+                "revision",
+                attachment.ref().revision(),
+                "sha256",
+                attachment.ref().sha256(),
+                "name",
+                attachment.name(),
+                "matches",
+                List.copyOf(matches),
+                "truncated",
+                truncated);
+    }
+
+    private Attachment boundForRun(DurableStore.Run run, String resourceId) {
+        return forRun(run).stream()
+                .filter(a -> resourceId.equals(a.ref().resource_id()))
+                .findFirst()
+                .orElseThrow(() -> new ApiProblem(404, "CONTEXT_RESOURCE_NOT_FOUND"));
+    }
+
     private Map<String, Object> resource(ApiAccess.Principal caller, String id, boolean lock) {
         if (id == null || !id.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"))
             throw new ApiProblem(404, "CONTEXT_RESOURCE_NOT_FOUND");

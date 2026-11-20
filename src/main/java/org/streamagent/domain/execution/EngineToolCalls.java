@@ -46,7 +46,16 @@ public final class EngineToolCalls implements AutoCloseable {
             Map<String, Definition> definitions,
             ExecutionContext context,
             Function<EngineEvent.ToolRequested, String> executor) {
-        if (!RESOURCE_READS.containsAll(definitions.keySet()))
+        this(definitions, context, executor, EngineToolPolicy.resourceOnly());
+    }
+
+    public EngineToolCalls(
+            Map<String, Definition> definitions,
+            ExecutionContext context,
+            Function<EngineEvent.ToolRequested, String> executor,
+            EngineToolPolicy policy) {
+        Objects.requireNonNull(policy, "policy");
+        if (!policy.allowsAllNames(definitions.keySet()))
             throw new IllegalArgumentException("unsupported external engine tools");
         this.definitions = Map.copyOf(definitions);
         this.context = context;
@@ -104,21 +113,27 @@ public final class EngineToolCalls implements AutoCloseable {
             synchronized (this) {
                 // Retain only actual Worker-executed read receipts, never transport proposals.
                 // Overflow disables prose finalization instead of silently omitting evidence.
-                long size = (long) resultCharacters + request.arguments().length()
-                        + (result == null ? 0 : result.length());
+                long size =
+                        (long) resultCharacters
+                                + request.arguments().length()
+                                + (result == null ? 0 : result.length());
                 if (result == null || size > 65536) {
                     completeResultContext = false;
                     resultMessages.clear();
                 } else if (completeResultContext) {
                     resultCharacters = (int) size;
-                    var call = new org.streamagent.domain.model.Models.ToolCall(
-                            request.id(), "function",
-                            new org.streamagent.domain.model.Models.FunctionCall(
-                                    request.name(), request.arguments()));
-                    resultMessages.add(new org.streamagent.domain.model.Models.Message(
-                            "assistant", "", List.of(call), null));
-                    resultMessages.add(new org.streamagent.domain.model.Models.Message(
-                            "tool", result, null, request.id()));
+                    var call =
+                            new org.streamagent.domain.model.Models.ToolCall(
+                                    request.id(),
+                                    "function",
+                                    new org.streamagent.domain.model.Models.FunctionCall(
+                                            request.name(), request.arguments()));
+                    resultMessages.add(
+                            new org.streamagent.domain.model.Models.Message(
+                                    "assistant", "", List.of(call), null));
+                    resultMessages.add(
+                            new org.streamagent.domain.model.Models.Message(
+                                    "tool", result, null, request.id()));
                 }
             }
             request.reply().complete(result);
@@ -133,8 +148,12 @@ public final class EngineToolCalls implements AutoCloseable {
             List<org.streamagent.domain.model.Models.Message> initial) {
         context.checkActive();
         if (!completeResultContext
-                || calls.values().stream().anyMatch(call -> !call.reply().isDone()
-                        || call.reply().isCompletedExceptionally())) return List.of();
+                || calls.values().stream()
+                        .anyMatch(
+                                call ->
+                                        !call.reply().isDone()
+                                                || call.reply().isCompletedExceptionally()))
+            return List.of();
         var result = new ArrayList<>(initial);
         result.addAll(resultMessages);
         return List.copyOf(result);
