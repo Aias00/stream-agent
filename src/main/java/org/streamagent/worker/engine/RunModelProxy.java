@@ -287,9 +287,16 @@ public final class RunModelProxy implements AutoCloseable {
             return RunModelProxy.this.baseUrl(lease.target.protocol);
         }
 
+        public boolean inFlight() {
+            return lease.inFlight.get();
+        }
+
         public Map<String, Object> diagnostics() {
             return lease.diagnostics.snapshot(
-                    lease.context.runId(), lease.context.epoch(), lease.closed);
+                    lease.context.runId(),
+                    lease.context.epoch(),
+                    lease.closed,
+                    lease.inFlight.get());
         }
 
         @Override

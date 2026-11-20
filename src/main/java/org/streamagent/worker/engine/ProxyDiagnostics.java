@@ -40,9 +40,15 @@ final class ProxyDiagnostics {
     }
 
     synchronized Map<String, Object> snapshot(String run, long epoch, boolean revoked) {
+        return snapshot(run, epoch, revoked, false);
+    }
+
+    synchronized Map<String, Object> snapshot(
+            String run, long epoch, boolean revoked, boolean inFlight) {
         var result = latest == null ? new State(0, this).snapshot() : latest.snapshot();
         result.put("protocol", protocol);
         result.put("failedRequests", failedRequests);
+        result.put("inFlight", inFlight);
         result.put("runId", run.matches("[A-Za-z0-9_-]{1,80}") ? run : "redacted");
         result.put("epoch", epoch);
         result.put("scope", "latest_admitted_proxy_request_not_all_http_attempts");

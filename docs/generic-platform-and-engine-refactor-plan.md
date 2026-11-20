@@ -178,7 +178,7 @@ CREATE INDEX idx_delivery_recon_due
 
 1. **`Aias00/acpx` 上仅补 4 项轻量中立增强**：
    - `createMemorySessionStore()`（导出于 `acpx/runtime`，实现零磁盘会话残留）；
-   - `AcpRuntimeOptions.maxMessageBytes?: number`（运行时显式锁定 1 MiB，保留 `detailCode: "ACP_MESSAGE_LIMIT_EXCEEDED"`）；
+   - `AcpRuntimeOptions.maxMessageBytes?: number`（运行时显式锁定 1 MiB，保留 `detailCode: "ACP_MESSAGE_TOO_LARGE"`）；
    - `createAgentRegistry({ allowPackageExecFallback?: boolean })`（离线容器设为 `false`，杜绝触发 `npx` 联网下载，缺失本地二进制立即 fail-closed）；
    - `AcpRuntimeOptions.processGroupCleanup?: boolean`（仅针对本 runtime `detached: true` 拉起的受控子进程组 PGID 做分阶段清理，区分 `owned_close_settled` 与 `cleanup_timed_out`）。
 

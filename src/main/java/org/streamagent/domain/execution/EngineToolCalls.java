@@ -159,6 +159,25 @@ public final class EngineToolCalls implements AutoCloseable {
         return List.copyOf(result);
     }
 
+    /** Authoritative count of Worker-admitted tool calls for this run. */
+    public synchronized int callCount() {
+        return calls.size();
+    }
+
+    /** True if any admitted tool call is still pending or failed exceptionally. */
+    public synchronized boolean hasDanglingCalls() {
+        return calls.values().stream()
+                .anyMatch(
+                        call -> !call.reply().isDone() || call.reply().isCompletedExceptionally());
+    }
+
+    /** Immutable set of canonical tool names admitted by the Worker for this run. */
+    public synchronized Set<String> calledToolNames() {
+        var names = new LinkedHashSet<String>();
+        for (var call : calls.values()) names.add(canonicalName(call.name()));
+        return Set.copyOf(names);
+    }
+
     @Override
     public synchronized void close() {
         closed = true;
