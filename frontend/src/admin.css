@@ -12,17 +12,6 @@
   background:var(--color-fill-2);
   min-height: 100dvh;
 }
-.admin-workspace *,
-.admin-auth-page * {
-  box-sizing: border-box;
-}
-.admin-workspace button,
-.admin-auth-page button,
-.admin-workspace input,
-.admin-workspace textarea,
-.admin-auth-page input {
-  font: inherit;
-}
 .admin-workspace button,
 .admin-auth-page button {
   cursor: pointer;
