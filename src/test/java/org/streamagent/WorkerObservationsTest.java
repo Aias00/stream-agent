@@ -66,7 +66,13 @@ class WorkerObservationsTest {
             org.mockito.Mockito.verify(telemetry, org.mockito.Mockito.timeout(2000))
                     .event("worker.execution", "error");
             org.mockito.Mockito.verify(store, org.mockito.Mockito.timeout(2000))
-                    .fail(org.mockito.Mockito.eq(run), org.mockito.Mockito.anyString());
+                    .fail(
+                            org.mockito.Mockito.eq(run),
+                            org.mockito.ArgumentMatchers.<Throwable>argThat(
+                                    e ->
+                                            e instanceof IllegalStateException
+                                                    && "private exception text"
+                                                            .equals(e.getMessage())));
             org.mockito.Mockito.verify(store, org.mockito.Mockito.never()).recoverExpired();
         } finally {
             worker.close();

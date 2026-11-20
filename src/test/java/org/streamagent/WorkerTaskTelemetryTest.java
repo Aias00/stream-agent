@@ -176,7 +176,7 @@ class WorkerTaskTelemetryTest {
         try (var f = new Fixture(Flux.error(new IllegalStateException("PRIVATE_MODEL_MESSAGE")))) {
             doThrow(new IllegalStateException("PRIVATE_DATABASE_MESSAGE"))
                     .when(f.store)
-                    .fail(any(), anyString());
+                    .fail(any(), org.mockito.ArgumentMatchers.any(Throwable.class));
             f.execute();
             assertEquals("RUNNING", f.store.run(f.run).status());
             var failure = f.traces.only("agent.task.fail");
@@ -203,7 +203,7 @@ class WorkerTaskTelemetryTest {
                     .completionState(anyString(), anyLong());
             f.execute();
             assertEquals("COMPLETED", f.store.run(f.run).status());
-            verify(f.store, never()).fail(any(), anyString());
+            verify(f.store, never()).fail(any(), org.mockito.ArgumentMatchers.any(Throwable.class));
         }
     }
 
@@ -218,7 +218,7 @@ class WorkerTaskTelemetryTest {
             assertEquals(
                     "true",
                     f.traces.only("agent.task.complete").tags.get("task.persistence.applied"));
-            verify(f.store, never()).fail(any(), anyString());
+            verify(f.store, never()).fail(any(), org.mockito.ArgumentMatchers.any(Throwable.class));
         }
     }
 

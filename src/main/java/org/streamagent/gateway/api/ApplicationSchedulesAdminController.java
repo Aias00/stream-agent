@@ -45,6 +45,16 @@ public final class ApplicationSchedulesAdminController {
                 });
     }
 
+    @GetMapping("/supported-jobs")
+    public Mono<Map<String,Object>> supportedJobs(ServerHttpRequest r, @PathVariable String client) {
+        return database.call(() -> { transport.require(r); admin.authenticate(r, false); return schedules.supportedJobs(client); });
+    }
+
+    @PostMapping("/preview")
+    public Mono<Map<String,Object>> preview(ServerHttpRequest r, @PathVariable String client, @RequestBody ApplicationSchedules.Editable body) {
+        return database.call(() -> { transport.require(r); admin.authenticate(r, false); schedules.list(client); return schedules.preview(body); });
+    }
+
     @GetMapping("/{id}")
     public Mono<Map<String, Object>> view(
             ServerHttpRequest r, @PathVariable String client, @PathVariable String id) {
@@ -61,12 +71,17 @@ public final class ApplicationSchedulesAdminController {
             ServerHttpRequest r,
             @PathVariable String client,
             @PathVariable String id,
-            @RequestBody ApplicationSchedules.Configuration body) {
+            @RequestBody ApplicationSchedules.Editable body) {
         return database.call(
                 () -> {
                     transport.require(r);
-                    return schedules.save(client, id, body, admin.authenticate(r, true).actor());
+                    return schedules.configure(client, id, body, admin.authenticate(r, true).actor());
                 });
+    }
+
+    @DeleteMapping("/{id}")
+    public Mono<Map<String,Object>> delete(ServerHttpRequest r,@PathVariable String client,@PathVariable String id,@RequestParam long revision) {
+        return database.call(() -> { transport.require(r); return schedules.delete(client,id,revision,admin.authenticate(r,true).actor()); });
     }
 
     public record Reconciliation(String run_id, String note) {}

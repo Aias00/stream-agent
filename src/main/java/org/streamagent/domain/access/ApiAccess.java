@@ -16,8 +16,17 @@ import java.util.*;
 @Component
 @ConditionalOnProperty(name = "agent.api.enabled", havingValue = "true")
 public class ApiAccess {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.streamagent.bootstrap.deployment.LocalExecutionGuard localExecutionGuard;
+
     public static final Set<String> SCOPES =
             Set.of(
+                    "reviews:read",
+                    "reviews:write",
+                    "reviews:publish",
+                    "reviews:configure",
+                    "reviews:migrate",
+                    "reviews:control",
                     "schedules:execute",
                     "tools:execute",
                     "tasks:create",
@@ -101,7 +110,33 @@ public class ApiAccess {
             String executionProfileId,
             @com.fasterxml.jackson.annotation.JsonInclude(
                             com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-                    ApplicationKnowledge.Ref retrievalProfile) {
+                    ApplicationKnowledge.Ref retrievalProfile,
+            @com.fasterxml.jackson.annotation.JsonInclude(
+                            com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                    org.streamagent.domain.execution.ExecutionEngineSelection engine) {
+        public Capability(
+                String id,
+                String version,
+                String agentId,
+                JsonNode inputSchema,
+                JsonNode resultSchema,
+                int deadlineSeconds,
+                String modelBindingId,
+                String executionProfileId,
+                ApplicationKnowledge.Ref retrievalProfile) {
+            this(
+                    id,
+                    version,
+                    agentId,
+                    inputSchema,
+                    resultSchema,
+                    deadlineSeconds,
+                    modelBindingId,
+                    executionProfileId,
+                    retrievalProfile,
+                    null);
+        }
+
         public Capability(
                 String id,
                 String version,
@@ -161,7 +196,31 @@ public class ApiAccess {
                     String protocolInstructions,
             @com.fasterxml.jackson.annotation.JsonInclude(
                             com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-                    ApplicationKnowledge.Profile retrievalProfile) {
+                    ApplicationKnowledge.Profile retrievalProfile,
+            @com.fasterxml.jackson.annotation.JsonInclude(
+                            com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                    org.streamagent.domain.execution.ExecutionEngineSelection engine) {
+        public Definition(
+                Capability capability,
+                AgentConfiguration.Configuration agent,
+                String schemaHash,
+                org.streamagent.domain.model.ExecutionSelection.ModelBinding modelBinding,
+                org.streamagent.domain.model.ExecutionSelection.ExecutionProfile executionProfile,
+                AgentTaskPolicy agentTaskPolicy,
+                String protocolInstructions,
+                ApplicationKnowledge.Profile retrievalProfile) {
+            this(
+                    capability,
+                    agent,
+                    schemaHash,
+                    modelBinding,
+                    executionProfile,
+                    agentTaskPolicy,
+                    protocolInstructions,
+                    retrievalProfile,
+                    null);
+        }
+
         public Definition(
                 Capability capability, AgentConfiguration.Configuration agent, String schemaHash) {
             this(capability, agent, schemaHash, null, null, null);
@@ -217,6 +276,9 @@ public class ApiAccess {
         }
 
         public Definition {
+            if (!java.util.Objects.equals(engine, capability == null ? null : capability.engine()))
+                throw new IllegalArgumentException(
+                        "execution engine snapshot does not match capability");
             org.streamagent.domain.model.ExecutionSelection.validateProtocolInstructions(
                     protocolInstructions);
             var reference = capability == null ? null : capability.retrievalProfile();
@@ -415,7 +477,25 @@ public class ApiAccess {
         return service;
     }
 
+    /**
+     * Read-only descriptor/advisory check; admission still rechecks under the existing client gate.
+     */
+    public boolean businessCreationAllowed(Principal caller) {
+        var service = businessTenants(caller);
+        if (service == null) return true;
+        var policy = service.get(caller.clientId());
+        if (caller.businessTenant().isEmpty()) return !policy.required();
+        if (!policy.enabled()) return false;
+        try {
+            service.authenticateControlPlane(caller);
+            return true;
+        } catch (ApiProblem denied) {
+            return false;
+        }
+    }
+
     public void requireBusinessCreation(Principal caller) {
+        if (localExecutionGuard != null) localExecutionGuard.requireAdmission();
         var service = businessTenants(caller);
         if (service != null) service.requireCreation(caller);
     }
@@ -448,6 +528,15 @@ public class ApiAccess {
      */
     public void admitSocketCommand(Principal caller) {
         requireKey(caller, "conversations:write");
+        consumeClientRate(lockedClient(caller.clientId()));
+        var tenants = businessTenants(caller);
+        if (tenants != null) tenants.authenticate(caller);
+    }
+
+    /** Native scheduled admission consumes the same request budgets as authenticated task HTTP. */
+    void admitScheduleCommand(Principal caller) {
+        requireKey(caller, "tasks:create");
+        requireBusinessCreation(caller);
         consumeClientRate(lockedClient(caller.clientId()));
         var tenants = businessTenants(caller);
         if (tenants != null) tenants.authenticate(caller);
@@ -787,6 +876,25 @@ public class ApiAccess {
                 plan == null ? 0 : plan.bindings().size());
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.streamagent.domain.execution.ExecutionEngines executionEngines;
+
+    public org.streamagent.domain.execution.AgentRuntime.Descriptor runtimeDescriptor(
+            Definition definition) {
+        if (definition.engine() == null || !definition.engine().external())
+            return org.streamagent.domain.execution.AgentRuntime.NATIVE_DESCRIPTOR;
+        if (executionEngines == null)
+            throw new org.streamagent.domain.execution.ExecutionCapabilities.Unavailable();
+        return executionEngines
+                .require(
+                        definition.engine(),
+                        definition.agent().processors(),
+                        definition.agentTaskPolicy() == null
+                                ? Set.of()
+                                : Set.copyOf(definition.agentTaskPolicy().toolNames()))
+                .descriptor();
+    }
+
     private Definition preparePublication(
             Capability value, AgentTaskPolicy policy, Long expectedAgentRevision) {
         Objects.requireNonNull(value, "capability required");
@@ -823,6 +931,22 @@ public class ApiAccess {
                 throw new IllegalArgumentException("agent tasks require zero history");
         }
         var names = policy == null ? List.<String>of() : policy.toolNames();
+        var engine = value.engine();
+        org.streamagent.domain.execution.AgentRuntime.Descriptor runtimeDescriptor =
+                org.streamagent.domain.execution.AgentRuntime.NATIVE_DESCRIPTOR;
+        if (engine != null && engine.external()) {
+            try {
+                if (executionEngines == null)
+                    throw new org.streamagent.domain.execution.ExecutionCapabilities.Unavailable();
+                runtimeDescriptor =
+                        executionEngines
+                                .require(engine, source.processors(), Set.copyOf(names))
+                                .descriptor();
+            } catch (org.streamagent.domain.execution.ExecutionCapabilities.Unavailable
+                    | IllegalArgumentException unavailable) {
+                throw new ApiProblem(422, "EXECUTION_ENGINE_UNAVAILABLE");
+            }
+        }
         // Local references remain required at publication; accepted tasks recheck durable authority
         // separately.
         agents.validateProcessors(source.processors());
@@ -830,9 +954,7 @@ public class ApiAccess {
             agents.validateProcessors(
                     source.processors(),
                     new org.streamagent.domain.execution.ProcessorPublication(
-                            value.resultSchema(),
-                            Set.copyOf(names),
-                            org.streamagent.domain.execution.AgentRuntime.NATIVE_DESCRIPTOR));
+                            value.resultSchema(), Set.copyOf(names), runtimeDescriptor));
         } catch (IllegalArgumentException incompatible) {
             throw new ApiProblem(422, "PROCESSOR_PUBLICATION_INCOMPATIBLE");
         }
@@ -905,7 +1027,8 @@ public class ApiAccess {
                 profile,
                 policy,
                 instructions,
-                retrieval);
+                retrieval,
+                engine);
     }
 
     private Definition publish(Definition definition, String actor) {

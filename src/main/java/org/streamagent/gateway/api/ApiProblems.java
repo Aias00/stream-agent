@@ -10,6 +10,8 @@ import java.util.*;
 
 @RestControllerAdvice(
         assignableTypes = {
+            ReviewBusinessController.class,
+            ReviewConsoleController.class,
             ApplicationSchedulesController.class,
             ApplicationSchedulesAdminController.class,
             RoutedIncidentAdminController.class,

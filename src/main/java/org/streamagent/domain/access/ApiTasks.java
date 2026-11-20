@@ -316,6 +316,42 @@ public class ApiTasks {
         }
     }
 
+    /** Trusted schedule slot namespace, disjoint from caller-supplied task/work keys. */
+    Map<String, Object> submitSchedule(
+            ApiAccess.Principal caller, String slot, Request request, int protocol) {
+        var observations = new ArrayList<TaskTelemetry.Observation>();
+        var span =
+                telemetry == null
+                        ? null
+                        : telemetry.start(
+                                "agent.schedule.dispatch",
+                                TaskTelemetry.emptyLink(""),
+                                Map.of("api.client_id", caller.clientId(), "schedule.slot", slot));
+        if (span != null) observations.add(span);
+        try {
+            var result =
+                    submitObserved(
+                            caller,
+                            slot,
+                            request,
+                            protocol,
+                            "",
+                            span,
+                            observations,
+                            "schedule.slot\n",
+                            0);
+            finishAdmission(observations);
+            return result;
+        } catch (RuntimeException | Error failure) {
+            observations.forEach(
+                    o -> {
+                        o.error(failure);
+                        o.close();
+                    });
+            throw failure;
+        }
+    }
+
     private void finishAdmission(List<TaskTelemetry.Observation> observations) {
         // Normally tenant() has committed before returning. An enclosing transaction
         // must decide the outcome instead of a successful return from this method.
@@ -418,6 +454,7 @@ public class ApiTasks {
                         }
                         return view(caller, task, protocol);
                     }
+                    if ("schedule.slot\n".equals(namespace)) access.admitScheduleCommand(caller);
                     // A retry observes the original task even if publication or grants
                     // changed. Current capability authorization gates only new execution.
                     access.requireGrant(
@@ -1110,6 +1147,10 @@ public class ApiTasks {
                 access.decode((String) row.get("business_reference_json"), JsonNode.class));
         result.put("result_status", validation);
         result.put(
+                "recovery_decisions",
+                org.streamagent.infrastructure.persistence.RunRecoveryDecisions.read(
+                        db, (String) row.get("run_id"), 8));
+        result.put(
                 "error",
                 state.equals("EXPIRED")
                         ? "TASK_DEADLINE_EXCEEDED"
@@ -1143,6 +1184,88 @@ public class ApiTasks {
             result.put("idempotency_expires_at", null);
         }
         return result;
+    }
+
+    /**
+     * Trusted consumer policy, evaluated under the same session transaction; never executes a
+     * retry.
+     */
+    public org.streamagent.domain.execution.RecoveryDecisions.Decision recoveryDecision(
+            ApiAccess.Principal caller,
+            String taskId,
+            boolean policyAllows,
+            int attempts,
+            int ceiling,
+            long retryAt) {
+        return recoveryDecision(
+                caller,
+                taskId,
+                policyAllows,
+                attempts,
+                ceiling,
+                retryAt,
+                org.streamagent.domain.execution.RecoveryDecisions.Effects.NONE);
+    }
+
+    public org.streamagent.domain.execution.RecoveryDecisions.Decision recoveryDecision(
+            ApiAccess.Principal caller,
+            String taskId,
+            boolean policyAllows,
+            int attempts,
+            int ceiling,
+            long retryAt,
+            org.streamagent.domain.execution.RecoveryDecisions.Effects providerEffects) {
+        var row = owned(caller, taskId);
+        String id = (String) row.get("run_id");
+        return store.sessionTransaction(
+                (String) row.get("session_id"),
+                () -> {
+                    var run = store.run(id);
+                    var current = viewRow(owned(caller, taskId));
+                    String code = Objects.toString(current.get("error"), "EXECUTION_FAILED");
+                    var failure = org.streamagent.domain.execution.RecoveryDecisions.forCode(code);
+                    // Preserve the terminal classification, root type and location recorded by the
+                    // worker.
+                    for (var prior :
+                            org.streamagent.infrastructure.persistence.RunRecoveryDecisions.read(
+                                    db, id, 8)) {
+                        if (Set.of("TERMINAL", "RESULT_SETTLEMENT").contains(prior.get("stage"))) {
+                            failure =
+                                    new org.streamagent.domain.execution.RecoveryDecisions.Failure(
+                                            (String) prior.get("original_code"),
+                                            org.streamagent.domain.execution.RecoveryDecisions
+                                                    .Category.valueOf(
+                                                    (String) prior.get("category")),
+                                            "",
+                                            (String) prior.get("cause_class"),
+                                            (String) prior.get("code_location"));
+                            break;
+                        }
+                    }
+                    var decision =
+                            org.streamagent.domain.execution.RecoveryDecisions.successor(
+                                    failure,
+                                    policyAllows
+                                            && Set.of("FAILED", "EXPIRED")
+                                                    .contains(current.get("status")),
+                                    attempts,
+                                    ceiling,
+                                    providerEffects
+                                                    == org.streamagent.domain.execution
+                                                            .RecoveryDecisions.Effects.NONE
+                                            ? org.streamagent.infrastructure.persistence
+                                                    .RunRecoveryDecisions.effects(db, id)
+                                            : providerEffects,
+                                    retryAt);
+                    org.streamagent.infrastructure.persistence.RunRecoveryDecisions.record(
+                            db,
+                            run,
+                            org.streamagent.domain.execution.RecoveryDecisions.Stage
+                                    .BUSINESS_RECOVERY,
+                            decision,
+                            store.now());
+                    return decision;
+                });
     }
 
     public List<Map<String, Object>> recent(String clientId) {
@@ -1442,7 +1565,11 @@ public class ApiTasks {
         var rows =
                 db.queryForList(
                         "SELECT t.session_id,t.run_id FROM agent_api_task t JOIN agent_run r ON"
-                                + " t.run_id=r.run_id WHERE t.deadline<=? AND r.status IN"
+                                + " t.run_id=r.run_id WHERE t.deadline<=?"
+                                + (store.executionFloor() > 0
+                                        ? " AND r.created_at>" + store.executionFloor()
+                                        : "")
+                                + " AND r.status IN"
                                 + " ('CREATED','RUNNING') ORDER BY t.deadline,t.task_id LIMIT 32",
                         store.now());
         for (var row : rows)
@@ -1469,6 +1596,16 @@ public class ApiTasks {
                             + " result_status='INVALID',error_code='RESULT_SCHEMA_INVALID' WHERE"
                             + " run_id=?",
                     run.id());
+            org.streamagent.infrastructure.persistence.RunRecoveryDecisions.record(
+                    db,
+                    run,
+                    org.streamagent.domain.execution.RecoveryDecisions.Stage.RESULT_SETTLEMENT,
+                    org.streamagent.domain.execution.RecoveryDecisions.terminal(
+                            org.streamagent.domain.execution.RecoveryDecisions.classify(
+                                    new ApiProblem(422, "RESULT_SCHEMA_INVALID")),
+                            org.streamagent.infrastructure.persistence.RunRecoveryDecisions.effects(
+                                    db, run.id())),
+                    store.now());
             return;
         }
         db.update(

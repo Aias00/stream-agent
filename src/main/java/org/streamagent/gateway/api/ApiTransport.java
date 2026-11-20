@@ -10,6 +10,8 @@ import org.streamagent.domain.access.ApiProblem;
 @org.streamagent.bootstrap.deployment.EnabledRole("gateway")
 public class ApiTransport {
     private final boolean loopback;
+    @Value("${agent.login.trusted-http-origins:}")
+    private String trustedHttpOrigins = "";
 
     public ApiTransport(@Value("${agent.api.allow-insecure-loopback:false}") boolean loopback) {
         this.loopback = loopback;
@@ -62,6 +64,16 @@ public class ApiTransport {
                 && address.getAddress() != null
                 && address.getAddress().isLoopbackAddress()
                 && java.util.Set.of("127.0.0.1", "localhost", "::1", "[::1]").contains(host))
+            return;
+        // Match the already-authorized browser login origin only for the admin console.
+        // The request must arrive from the local ingress; forwarded headers are not trusted.
+        if (address != null && address.getAddress() != null
+                && address.getAddress().isLoopbackAddress()
+                && "http".equalsIgnoreCase(request.getURI().getScheme())
+                && request.getURI().getRawPath().startsWith("/api/admin/console/")
+                && java.util.Arrays.stream(trustedHttpOrigins.split(","))
+                    .map(String::strip).filter(value -> !value.isEmpty())
+                    .anyMatch(value -> value.equals("http://" + request.getURI().getRawAuthority())))
             return;
         throw new ApiProblem(403, "HTTPS_REQUIRED");
     }

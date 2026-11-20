@@ -472,12 +472,30 @@ public class ApiWorkflows {
             value.put("usage", usage);
             value.put(
                     "attempts",
-                    db.queryForList(
-                            "SELECT"
-                                + " node_id,attempt_no,task_id,status,error_code,created_at,finished_at"
-                                + " FROM agent_api_workflow_node_attempt WHERE workflow_id=? ORDER"
-                                + " BY node_id,attempt_no",
-                            id));
+                    db
+                            .queryForList(
+                                    "SELECT"
+                                        + " node_id,attempt_no,task_id,status,error_code,created_at,finished_at"
+                                        + " FROM agent_api_workflow_node_attempt WHERE"
+                                        + " workflow_id=? ORDER BY node_id,attempt_no",
+                                    id)
+                            .stream()
+                            .map(
+                                    attempt -> {
+                                        var projected = new LinkedHashMap<String, Object>();
+                                        for (String field :
+                                                List.of(
+                                                        "node_id",
+                                                        "attempt_no",
+                                                        "task_id",
+                                                        "status",
+                                                        "error_code",
+                                                        "created_at",
+                                                        "finished_at"))
+                                            projected.put(field, attempt.get(field));
+                                        return projected;
+                                    })
+                            .toList());
         }
         value.put("nodes", List.copyOf(items));
         String path = "/api/v2/workflows/" + id;
@@ -532,6 +550,20 @@ public class ApiWorkflows {
                 task,
                 "data",
                 access.decode((String) row.get("result_json"), JsonNode.class));
+    }
+
+    /** Internal read boundary for business reconciliation of an already accepted batch. */
+    public WorkflowPlan frozenBatchPlan(ApiAccess.Principal caller, String id) {
+        return governance.tenant(
+                ApiAccess.tenant(caller.clientId()),
+                () -> {
+                    access.requireKey(caller, "tasks:read");
+                    access.lockedClient(caller.clientId());
+                    var row = owned(caller, id, true);
+                    requireKind(row, false);
+                    if (!isBatch(row)) throw new ApiProblem(409, "WORKFLOW_NOT_BATCH");
+                    return access.decode((String) row.get("plan_json"), WorkflowPlan.class);
+                });
     }
 
     public Map<String, Object> cancel(
@@ -622,7 +654,9 @@ public class ApiWorkflows {
         var candidates =
                 db.queryForList(
                         "SELECT workflow_id,client_id FROM agent_api_workflow WHERE status IN"
-                            + " ('QUEUED','RUNNING') ORDER BY next_scan_at,created_at,workflow_id"
+                            + " ('QUEUED','RUNNING')"
+                            + (store.executionFloor()>0?" AND created_at>"+store.executionFloor():"")
+                            + " ORDER BY next_scan_at,created_at,workflow_id"
                             + " LIMIT 32");
         for (var row : candidates) {
             String id = (String) row.get("workflow_id"), client = (String) row.get("client_id");

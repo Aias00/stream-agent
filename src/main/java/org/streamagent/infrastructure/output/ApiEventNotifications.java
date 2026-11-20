@@ -326,8 +326,9 @@ public class ApiEventNotifications implements SmartLifecycle, AutoCloseable {
                 waiter = null;
             }
             remove(this);
-            if (current != null)
-                current.tryEmitError(new IllegalStateException("API event observer closed"));
+            // Closing an SSE subscription is normal cancellation, not a failed notification.
+            // An error here races Flux.using cleanup and can become onErrorDropped.
+            if (current != null) current.tryEmitValue(false);
         }
     }
 

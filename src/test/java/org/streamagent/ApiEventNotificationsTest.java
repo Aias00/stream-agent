@@ -18,6 +18,27 @@ import java.util.*;
 import java.util.concurrent.*;
 
 class ApiEventNotificationsTest {
+    @Test
+    void cancellingAnSseWatchDoesNotDropAnErrorDuringResourceCleanup() {
+        try (var notifications = new ApiEventNotifications()) {
+            var watch = notifications.watch(UUID.randomUUID().toString());
+            StepVerifier.create(
+                            reactor.core.publisher.Flux.using(
+                                    () -> watch,
+                                    resource ->
+                                            resource.awaitChange(
+                                                            resource.version(),
+                                                            Duration.ofSeconds(30))
+                                                    .flux(),
+                                    ApiEventNotifications.Watch::close))
+                    .thenAwait(Duration.ofMillis(10))
+                    .thenCancel()
+                    .verifyThenAssertThat()
+                    .hasNotDroppedErrors();
+            assertEquals(0, notifications.subscribers());
+        }
+    }
+
     private static final class TestMeters extends SimpleMeterRegistry implements AutoCloseable {}
 
     @Test

@@ -104,7 +104,7 @@ public class TaskApiV2Controller {
         description.put("version", capability.version());
         description.put("task_protocol_versions", List.of("2"));
         description.put("execution_kind", "agent_task");
-        var runtime = org.streamagent.domain.execution.AgentRuntime.NATIVE_DESCRIPTOR;
+        var runtime = access.runtimeDescriptor(definition);
         description.put(
                 "runtime",
                 Map.of(
