@@ -1,0 +1,26 @@
+/* Pinned Arco console login geometry; controls use the official Pro theme. */
+body .workspace-auth-layout {display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100dvh;padding:24px;gap:24px;background:var(--color-bg-1);color:var(--color-text-1);box-sizing:border-box;}
+.workspace-auth-layout>.workspace-brand {font-size:24px;}
+.workspace-auth-slot {display:grid;place-items:center;max-width:100%;}
+.workspace-auth-content {width:420px;max-width:100%;padding:28px 32px;background:var(--color-bg-2);box-sizing:border-box;}
+.workspace-auth-content>.workspace-page-heading,.workspace-auth-form .workspace-page-heading {margin:0 0 24px;padding:0;border:0;}
+.workspace-auth-form .login-content {min-width:0;}
+body .workspace-auth-form {width:100%;margin:0;}
+body .workspace-auth-form .account-login-fields {display:grid;gap:16px;margin:0;padding:0;border:0;}
+.workspace-auth-form :is(label,.admin-field) {display:flex;flex-direction:column;gap:8px;min-width:0;}
+.workspace-auth-form .login-input-row {display:grid;gap:16px;margin-top:6px;}
+.workspace-auth-form .primary-button {width:100%;margin-top:4px;}
+.workspace-auth-actions {display:flex;flex-wrap:wrap;gap:12px;margin-top:16px;}
+.workspace-auth-help {margin-top:24px;font-size:12px;color:var(--color-text-3);line-height:1.65;}
+.workspace-auth-help p {margin:8px 0 0;}
+.workspace-auth-footer {font-size:12px;color:var(--color-text-3);text-decoration:none;}
+.account-restore {display:flex;align-items:center;gap:12px;color:var(--color-text-3);}
+@media(max-width:600px){body .workspace-auth-layout {padding:16px;}.workspace-auth-content {width:min(420px,calc(100vw - 32px));padding:24px 20px;}}
+
+.workspace-auth-layout .workspace-brand {display:flex;align-items:center;gap:12px;font-weight:600;color:var(--color-text-1);text-decoration:none;}.workspace-auth-layout .workspace-brand>svg {font-size:28px;color:rgb(var(--primary-6));}
+
+.login-card {width:420px;max-width:100%;padding:12px 16px;}
+
+.conversation-composer .workspace-auth-form {max-width:360px;margin:0 auto 16px;}
+
+.workspace-loading { min-height: 100dvh; width: 100%; display: grid; place-items: center; box-sizing: border-box; padding: 24px; }

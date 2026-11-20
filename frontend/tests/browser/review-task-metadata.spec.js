@@ -1,0 +1,22 @@
+import {test,expect} from '@playwright/test';
+import {spawn} from 'node:child_process';
+import {writeFileSync,rmSync} from 'node:fs';
+import net from 'node:net';
+let server,origin;const fixture='.review-task-metadata.html';
+test.beforeAll(async()=>{
+ const socket=net.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));origin=`http://127.0.0.1:${port}`;
+ writeFileSync(fixture,`<div id="root"></div><script type="module">import React from 'react';import{createRoot}from'react-dom/client';import{AppProviders}from'/src/AppProviders.tsx';import Workspace from '/src/JavaReviewWorkspace.tsx';window.calls=[];const at=1700000000000;const events=[{event_id:'finished',kind:'PR',item_number:12,state:'RUNNING',task_id:'task-finished',created_at:at,execution:{agent_id:'review-agent',agent_name:'代码审阅助手',agent_revision:7,capability_id:'repo.triage',capability_version:'12',task_created_at:at+1000,started_at:at+2000,finished_at:at+65000,run_status:'COMPLETED',run_id:'run-finished'}},{event_id:'pending',kind:'PR',item_number:13,state:'PENDING',task_id:'',created_at:at+2000,execution:{}},{event_id:'legacy',legacy_id:630,kind:'PR',item_number:14,state:'UNKNOWN',task_id:'legacy-task',execution:{}},{event_id:'running',kind:'PR',item_number:15,state:'RUNNING',task_id:'task-running',created_at:at,execution:{agent_id:'review-agent',agent_name:'代码审阅助手',started_at:Date.now()-5000,run_status:'RUNNING'}}];const api=async(path,options)=>{window.calls.push([path,options?.method||'GET']);if(path==='/reviews')return{repositories:[{scope_key:'scope',repository:'apache/shenyu',client_id:'client',business_tenant:'tenant',business_subject:'subject',owner:'JAVA',epoch:1}]};if(path==='/reviews/execution')return{enabled:false};if(path.startsWith('/reviews/events?'))return{items:events,next_before:0};if(path.startsWith('/reviews/events/'))return{...events.find(e=>path.includes('/'+e.event_id+'?')),snapshot_json:'{}',result_json:'{}',deliveries:[],runtime_policy:[],audit:[],work:[],historical_rows:[]};throw Error('unexpected fixture read');};createRoot(document.getElementById('root')).render(React.createElement(AppProviders,null,React.createElement(Workspace,{api})));</script>`);
+ server=spawn(process.execPath,['node_modules/vite/bin/vite.js','--config','vite.config.ts','--port',String(port),'--strictPort'],{stdio:'ignore'});
+ await expect.poll(async()=>{try{return(await fetch(origin+'/'+fixture)).status}catch{return 0}}).toBe(200);
+});
+test.afterAll(()=>{server?.kill();rmSync(fixture,{force:true});});
+for(const width of [1440,390])test(`real review list shows frozen agent, actual times, pending and historical gaps ${width}`,async({page})=>{
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.setViewportSize({width,height:900});await page.goto(origin+'/'+fixture);
+ const row=page.getByRole('row').filter({hasText:'PR #12'});await expect(row).toContainText('待汇总审阅结果');await expect(row).toContainText('任务执行：已完成');await expect(row).toContainText('代码审阅助手');await expect(row).toContainText('review-agent · 版本 7');await expect(row).toContainText('repo.triage @12');await expect(row).toContainText('1分3秒');expect(await row.locator('time').count()).toBe(4);
+ const pending=page.getByRole('row').filter({hasText:'PR #13'});await expect(pending).toContainText('尚未分派');await expect(pending).toContainText('尚未创建');await expect(pending).toContainText('未开始');expect(await pending.locator('time').count()).toBe(1);
+ const history=page.getByRole('row').filter({hasText:'PR #14'});await expect(history).toContainText('历史执行未记录');await expect(history).toContainText('结果待核实');expect(await history.locator('time').count()).toBe(0);
+ await expect(page.getByRole('row').filter({hasText:'PR #15'})).toContainText('（进行中）');
+ await row.getByRole('button',{name:'详情',exact:true}).click();const detail=page.getByRole('dialog');await expect(detail.getByRole('heading',{name:'执行信息'})).toBeVisible();await expect(detail).toContainText('代码审阅助手');await expect(detail).toContainText('任务执行已完成，审阅业务尚未汇总结果。');await expect(detail).toContainText('run-finished');await expect(detail).toContainText('1分3秒');
+ expect((await page.evaluate(()=>window.calls)).every(([,method])=>method==='GET')).toBe(true);expect(errors).toEqual([]);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+});

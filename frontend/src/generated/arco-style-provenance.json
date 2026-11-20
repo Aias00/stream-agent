@@ -1,0 +1,10 @@
+[
+  {
+    "file": "@arco-design/web-react/dist/css/arco.css",
+    "sha256": "d2f16aef03d2f233e0223fc61963c55cd854a967854dea8a26b17ba0c3e9de76"
+  },
+  {
+    "file": "@arco-themes/react-arco-pro/css/arco.css",
+    "sha256": "0823a34954db243fe503e717e46571b3195dbfa807762fdb6c4d9690bc53d71c"
+  }
+]

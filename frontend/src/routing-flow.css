@@ -1,22 +1,22 @@
-.routing-flow{margin:12px 0;color:var(--gray-11,#666);font-size:13px}
+.routing-flow{margin:12px 0;color:var(--color-text-1);font-size:13px}
 .routing-flow>summary{cursor:pointer;display:list-item;width:fit-content;padding:5px 0}
 .routing-flow>summary span{margin-left:12px;font-size:12px}
-.routing-flow-body{margin-top:8px;padding:14px;border:1px solid var(--gray-5,#e5e5e5);border-radius:10px;background:var(--gray-1,#fafafa)}
+.routing-flow-body{margin-top:8px;padding:14px;border:1px solid var(--color-border-2);border-radius:var(--border-radius-small);background:var(--color-fill-2)}
 .routing-calls{list-style:none;padding:0;margin:0;max-height:360px;overflow:auto}
-.routing-calls li{padding:10px 0;border-bottom:1px solid var(--gray-4,#eee);--flow-color:var(--gray-8,#aaa)}
-.routing-calls li[data-state=DISPATCHED]{--flow-color:var(--blue-9,#3b82f6)}
-.routing-calls li[data-state=COMPLETED]{--flow-color:var(--green-9,#30a46c)}
-.routing-calls li[data-state=FAILED]{--flow-color:var(--red-9,#e5484d)}
+.routing-calls li{padding:10px 0;border-bottom:1px solid var(--color-fill-2);--flow-color:var(--color-text-1)}
+.routing-calls li[data-state=DISPATCHED]{--flow-color:var(--color-text-1)}
+.routing-calls li[data-state=COMPLETED]{--flow-color:var(--color-text-1)}
+.routing-calls li[data-state=FAILED]{--flow-color:var(--color-text-1)}
 .routing-call-heading{display:flex;gap:12px;font-size:11px;margin-bottom:8px}
 .routing-call-heading span:nth-child(2){color:var(--flow-color)}
 .routing-stage{display:grid;grid-template-columns:minmax(0,1fr) 36px minmax(0,1fr) 36px minmax(0,1.4fr);align-items:center}
-.routing-node{display:flex;flex-direction:column;gap:3px;padding:9px 11px;min-width:0;border:1px solid var(--flow-color);border-radius:8px;background:var(--color-panel-solid,#fff)}
-.routing-node small{font-size:10px;color:var(--gray-10,#888);overflow-wrap:anywhere}
-.routing-node strong{font-size:12px;font-weight:500;color:var(--gray-12,#222);overflow-wrap:anywhere}
+.routing-node{display:flex;flex-direction:column;gap:3px;padding:9px 11px;min-width:0;border:1px solid var(--flow-color);border-radius:var(--border-radius-small);background:var(--color-panel-solid,var(--color-bg-2))}
+.routing-node small{font-size:10px;color:var(--color-text-3);overflow-wrap:anywhere}
+.routing-node strong{font-size:12px;font-weight:500;color:var(--color-text-1);overflow-wrap:anywhere}
 .routing-wire{width:100%;height:24px;overflow:visible}.routing-wire path{fill:none;stroke:var(--flow-color);stroke-width:1.5}
 [data-state=DISPATCHED] .routing-wire path{stroke-dasharray:3 5;animation:routing-flow-dash .7s linear infinite}
 [data-state=UNKNOWN] .routing-wire path,[data-state=CANCELLED] .routing-wire path{stroke-dasharray:2 6}
-.routing-flow-body p{font-size:12px;line-height:1.6;margin:8px 0}.routing-caveat{color:var(--gray-10,#888)}
+.routing-flow-body p{font-size:12px;line-height:1.6;margin:8px 0}.routing-caveat{color:var(--color-text-3)}
 @keyframes routing-flow-dash{to{stroke-dashoffset:-8}}
 @media(prefers-reduced-motion:reduce){[data-state=DISPATCHED] .routing-wire path{animation:none}}
 @media(max-width:480px){.routing-stage{grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr) 16px minmax(0,1.2fr)}.routing-node{padding:7px 5px}.routing-node strong{font-size:11px}.routing-flow-body{padding:8px}}

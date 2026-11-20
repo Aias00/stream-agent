@@ -1,3 +1,4 @@
+import {WorkspaceState, WorkspaceToolbar} from './WorkspaceContent';
 import {UiSelect,UiButton,UiInput} from "./ui";
 import {useState} from "react";
 import {adminError,type AdminApi} from "./admin-api";
@@ -17,7 +18,7 @@ export function RetrievalProfileBinding({api,value,onChange,prefix=""}:{api:Admi
   const [choosing,setChoosing]=useState(false);
   const required=!!(value.clientId.trim()||value.id.trim());
   return <>
-    <div className="admin-row-actions"><UiButton type="button" className="admin-button secondary" onClick={()=>setChoosing(v=>!v)}>{choosing?"收起策略目录":"选择已发布检索策略"}</UiButton><UiButton type="button" className="admin-button secondary" onClick={()=>onChange({clientId:"",id:"",revision:1})}>清除检索绑定</UiButton></div>
+    <WorkspaceToolbar className="admin-row-actions"><UiButton intent="secondary" type="button" className="admin-button secondary" onClick={()=>setChoosing(v=>!v)}>{choosing?"收起策略目录":"选择已发布检索策略"}</UiButton><UiButton intent="secondary" type="button" className="admin-button secondary" onClick={()=>onChange({clientId:"",id:"",revision:1})}>清除检索绑定</UiButton></WorkspaceToolbar>
     {choosing&&<PublishedRetrievalSelector api={api} value={value} onChange={onChange} prefix={prefix}/>}
     <label className="admin-field"><span>{prefix}检索策略所属应用（可留空）</span><UiInput aria-label={`${prefix}检索策略所属应用`} maxLength={64} required={required} value={value.clientId} onChange={event=>onChange({...value,clientId:event.target.value})}/></label>
     <label className="admin-field"><span>{prefix}检索策略 ID</span><UiInput aria-label={`${prefix}检索策略 ID`} maxLength={64} required={required} pattern="[a-z][a-z0-9_-]*" value={value.id} onChange={event=>onChange({...value,id:event.target.value})}/></label>
@@ -35,12 +36,12 @@ function PublishedRetrievalSelector({api,value,onChange,prefix}:{api:AdminApi;va
  const entries=current&&!profiles.busy&&!profiles.error?profiles.data?.items.filter(entry=>entry.enabled&&entry.profile.clientId===current.id)||[]:[];
  return <div>
  <label className="admin-field">{prefix}选择应用<UiSelect aria-label={`${prefix}选择应用`} value={current?.id||""} onChange={e=>onChange({clientId:e.target.value,id:"",revision:1})}><option value="">请选择应用</option>{clients.data?.items.filter(item=>item.enabled).map(item=><option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</UiSelect></label>
- {clients.error!=null&&<p role="alert">{adminError(clients.error)}</p>}
- <UiButton type="button" className="admin-button secondary" disabled={clients.busy} onClick={clients.reload}>刷新应用目录</UiButton>
- {clients.data?.nextCursor&&<UiButton type="button" className="admin-button secondary" disabled={clients.busy} onClick={()=>void clients.loadMore()}>加载更多检索应用</UiButton>}
+ {clients.error!=null&&<WorkspaceState role="alert">{adminError(clients.error)}</WorkspaceState>}
+ <UiButton intent="secondary" type="button" className="admin-button secondary" disabled={clients.busy} onClick={clients.reload}>刷新应用目录</UiButton>
+ {clients.data?.nextCursor&&<UiButton intent="secondary" type="button" className="admin-button secondary" disabled={clients.busy} onClick={()=>void clients.loadMore()}>加载更多检索应用</UiButton>}
  {value.clientId&&<><label className="admin-field">{prefix}选择策略版本<UiSelect aria-label={`${prefix}选择策略版本`} disabled={!current||profiles.busy||profiles.error!=null} value={entries.some(e=>e.profile.id===value.id&&e.profile.revision===value.revision)?`${value.id}@${value.revision}`:""} onChange={e=>{const item=entries.find(item=>`${item.profile.id}@${item.profile.revision}`===e.target.value);onChange(item?{clientId:item.profile.clientId,id:item.profile.id,revision:item.profile.revision}:{clientId:value.clientId,id:"",revision:1});}}><option value="">请选择已启用策略</option>{entries.map(entry=><option key={`${entry.profile.id}@${entry.profile.revision}`} value={`${entry.profile.id}@${entry.profile.revision}`}>{entry.profile.id}@{entry.profile.revision} · {entry.profile.libraries.join(", ")} · Top {entry.profile.topK}</option>)}</UiSelect></label>
- {profiles.error!=null&&<p role="alert">{adminError(profiles.error)}</p>}
- {!profiles.busy&&current&&!profiles.error&&entries.length===0&&<p role="status">该应用暂无已启用检索策略，请先在应用知识管理中发布。</p>}
- <UiButton type="button" className="admin-button secondary" disabled={profiles.busy} onClick={profiles.reload}>刷新策略版本</UiButton></>}
+ {profiles.error!=null&&<WorkspaceState role="alert">{adminError(profiles.error)}</WorkspaceState>}
+ {!profiles.busy&&current&&!profiles.error&&entries.length===0&&<WorkspaceState role="status">该应用暂无已启用检索策略，请先在应用知识管理中发布。</WorkspaceState>}
+ <UiButton intent="secondary" type="button" className="admin-button secondary" disabled={profiles.busy} onClick={profiles.reload}>刷新策略版本</UiButton></>}
  </div>;
 }

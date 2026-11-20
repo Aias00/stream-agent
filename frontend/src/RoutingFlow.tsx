@@ -1,3 +1,4 @@
+import {WorkspaceList, WorkspaceState} from './WorkspaceContent';
 import {useEffect,useState} from "react";
 import type {ChatController,ChatRun,RouteCall,RunRouting} from "/chat-controller.js";
 import "./routing-flow.css";
@@ -23,8 +24,8 @@ export function RoutingFlow({controller,run,ready}:{controller:ChatController;ru
   return <details className="routing-flow" open={open} onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>路由流转{data&&<span>{data.total} 次调用</span>}</summary>
     <div className="routing-flow-body">
-      {!ready?<p>连接恢复后读取路由记录</p>:result?.id===run.id&&result.error?<p role="status">{result.error}</p>:!data?<p>正在读取路由记录…</p>:!calls.length?<p>暂无路由记录。历史任务不会按当前配置补绘。</p>:<>
-        <ol className="routing-calls">{calls.map((call,index)=>{
+      {!ready?<p>连接恢复后读取路由记录</p>:result?.id===run.id&&result.error?<WorkspaceState role="status">{result.error}</WorkspaceState>:!data?<p>正在读取路由记录…</p>:!calls.length?<WorkspaceState kind="empty">暂无路由记录。历史任务不会按当前配置补绘。</WorkspaceState>:<>
+        <WorkspaceList ordered className="routing-calls">{calls.map((call,index)=>{
           const state=call.state==="DISPATCHED"&&!running(run)?"UNKNOWN":call.state;
           return <li key={call.call_id} data-state={state}>
             <div className="routing-call-heading"><span>调用 {data.total-index}</span><span>{labels[state]}</span>{call.finished_at>0&&<span>{Math.max(0,(call.finished_at-call.admitted_at)/1000).toFixed(1)} s</span>}</div>
@@ -36,7 +37,7 @@ export function RoutingFlow({controller,run,ready}:{controller:ChatController;ru
               <div className="routing-node"><small>{call.provider_label||"兼容接口"}</small><strong>{call.model_name||"未记录模型"}</strong><small>{call.protocol}</small></div>
             </div>
           </li>;
-        })}</ol>
+        })}</WorkspaceList>
         {data.truncated&&<p>显示最近 {calls.length} 次，共 {data.total} 次。</p>}
         <p className="routing-caveat">展示中台实际选择的路由和模型；上游网关内部的供应商分派尚未回传。</p>
       </>}

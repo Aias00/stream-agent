@@ -1,3 +1,6 @@
+import { uuid } from './browser/uuid.js';
+import {WorkspaceForm, WorkspaceSection, WorkspaceState, WorkspaceToolbar} from './WorkspaceContent';
+import {WorkspacePageHeader} from './WorkspacePageHeader';
 import {UiSelect,UiButton,UiTextarea} from "./ui";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {AdminApiError,adminError,type AdminApi} from "./admin-api";
@@ -47,23 +50,23 @@ function TrialInteraction({api,base,credential,task,node,canRespond,onTask}:{api
   }
   async function respond(event:FormEvent){event.preventDefault();if(mutation.current||!canRespond||!interaction||(!operation.current&&(terminal(task)||interaction.state!=="PENDING"||conflict)))return;
     setError("");let command=operation.current;
-    if(!command){try{const value:unknown=JSON.parse(answer);if(value===null||typeof value!=="object"||Array.isArray(value))throw new Error("人工回答必须是 JSON 对象。");const encoded=JSON.stringify(value);if(encoded.length>4000||new TextEncoder().encode(encoded).length>16000)throw new Error("人工回答超过 4000 字符或 16000 UTF-8 字节。");command={key:crypto.randomUUID(),body:JSON.stringify({expected_revision:interaction.revision,request_hash:interaction.request_hash,response:value})};operation.current=command;}catch(reason){setError(reason instanceof SyntaxError?"人工回答不是有效 JSON。":reason instanceof Error?reason.message:"回答格式不正确。");return;}}
+    if(!command){try{const value:unknown=JSON.parse(answer);if(value===null||typeof value!=="object"||Array.isArray(value))throw new Error("人工回答必须是 JSON 对象。");const encoded=JSON.stringify(value);if(encoded.length>4000||new TextEncoder().encode(encoded).length>16000)throw new Error("人工回答超过 4000 字符或 16000 UTF-8 字节。");command={key:uuid(),body:JSON.stringify({expected_revision:interaction.revision,request_hash:interaction.request_hash,response:value})};operation.current=command;}catch(reason){setError(reason instanceof SyntaxError?"人工回答不是有效 JSON。":reason instanceof Error?reason.message:"回答格式不正确。");return;}}
     read.current?.abort();const request=new AbortController();write.current=request;mutation.current=true;setBusy(true);setReading(false);
     try{const receipt=await api<InteractionReceipt>(query(`${path}/responses`,credential.id),{method:"POST",body:command.body,headers:{"Idempotency-Key":command.key},signal:request.signal});if(!active.current||request.signal.aborted)return;operation.current=null;setUncertain(false);setConflict(false);apply(receipt.interaction);onTask(receipt.task);setNotice("人工回答已确认，任务将按已发布流程继续。");}
     catch(reason){if(active.current&&!request.signal.aborted){const unknown=unknownOutcome(reason);setUncertain(unknown);if(!unknown){operation.current=null;setConflict(reason instanceof AdminApiError&&reason.status===409);}setError(unknown?"回答结果未知。重试会复用原回答、修订、请求摘要和操作 ID；请勿另建回答来核对结果。":reason instanceof AdminApiError&&reason.status===409?"交互状态或请求版本已变化。请刷新人工输入后核对，再明确提交。":trialError(reason));}}
     finally{if(active.current&&write.current===request){write.current=null;mutation.current=false;setBusy(false);}}
   }
-  return <section aria-label={`人工输入 ${node.id}`}>
+  return <WorkspaceSection aria-label={`人工输入 ${node.id}`}>
     <p>{node.status==="AWAITING_INPUT"?"等待人工输入":"人工输入记录"}{node.interaction_expires_at?` · 截止 ${new Date(node.interaction_expires_at).toLocaleString()}`:""}</p>
-    <UiButton className="admin-button secondary" disabled={reading||busy} onClick={()=>void refresh()}>{interaction?"刷新人工输入":`查看人工输入 ${node.id}`}</UiButton>
+    <UiButton intent="secondary" className="admin-button secondary" disabled={reading||busy} onClick={()=>void refresh()}>{interaction?"刷新人工输入":`查看人工输入 ${node.id}`}</UiButton>
     {interaction&&<><h4>{interaction.title}</h4><p>交互状态：{interaction.state} · revision {interaction.revision}</p><details><summary>人工输入请求</summary><pre>{format(interaction.request)}</pre></details><details><summary>人工回答 Schema</summary><pre>{format(interaction.response_schema)}</pre></details>
       {interaction.response!==undefined&&<details><summary>已确认的人工回答</summary><pre>{format(interaction.response)}</pre></details>}
       {!canRespond&&<p className="admin-footnote">所选应用或凭证没有 tasks:respond，只能查看交互。</p>}
-      <form onSubmit={respond}><label className="admin-field"><span>人工回答 JSON · {node.id}</span><UiTextarea aria-label={`人工回答 JSON · ${node.id}`} rows={6} value={answer} maxLength={16000} disabled={!canRespond||busy||uncertain||conflict||terminal(task)||interaction.state!=="PENDING"} onChange={event=>setAnswer(event.target.value)}/></label><UiButton className="admin-button" disabled={!canRespond||busy||!uncertain&&(conflict||terminal(task)||interaction.state!=="PENDING")}>{busy?"正在提交回答…":uncertain?"重试原人工回答":"提交人工回答"}</UiButton></form>
+      <WorkspaceForm onSubmit={respond}><label className="admin-field"><span>人工回答 JSON · {node.id}</span><UiTextarea aria-label={`人工回答 JSON · ${node.id}`} rows={6} value={answer} maxLength={16000} disabled={!canRespond||busy||uncertain||conflict||terminal(task)||interaction.state!=="PENDING"} onChange={event=>setAnswer(event.target.value)}/></label><UiButton intent="secondary" className="admin-button" disabled={!canRespond||busy||!uncertain&&(conflict||terminal(task)||interaction.state!=="PENDING")}>{busy?"正在提交回答…":uncertain?"重试原人工回答":"提交人工回答"}</UiButton></WorkspaceForm>
       <p className="admin-footnote">以当前应用权限提交此回答。最终用户身份与业务审批权限须由接入方验证；回答不会直接执行外部业务写入。</p>
     </>}
-    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-  </section>;
+    {error&&<WorkspaceState role="alert">{error}</WorkspaceState>}{notice&&<WorkspaceState role="status">{notice}</WorkspaceState>}
+  </WorkspaceSection>;
 }
 
 /** Query-aware pages scoped to one selected key; abandoned requests cannot append to a new page. */
@@ -88,15 +91,15 @@ export function ExecutionPlayground({api,client}:{api:AdminApi;client:Client}){
   useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),10000);return()=>clearInterval(timer);},[]);
   const valid=(key:KeyInfo)=>!key.revoked&&key.expiresAt>now;
   const key=keys.data?.items.find(value=>value.id===selected&&valid(value));
-  return <section className="admin-card"><h2>后台试运行 · {client.name}</h2>
+  return <WorkspaceSection className="admin-card" title={<> 后台试运行 · {client.name} </>}>
     <p className="admin-footnote">试运行会真实调用模型和已授权工具，计入应用请求、任务与 Token 配额。点击“提交试运行”后才执行；无需输入原始 API Key，也不会自动签发凭证。切换应用、凭证或能力不会取消已受理任务，可通过近期试运行找回。</p>
-    {!client.enabled&&<p role="status">当前应用已停用。</p>}
+    {!client.enabled&&<WorkspaceState role="status">当前应用已停用。</WorkspaceState>}
     <label className="admin-field"><span>试运行凭证 Key ID</span><UiSelect aria-label="试运行凭证 Key ID" value={selected} disabled={!client.enabled||keys.busy} onChange={e=>{setSelected(e.target.value);if(selected)setNotice("已切换凭证。之前的请求可能已运行，请在该应用的近期试运行中核对。");}}><option value="">请选择现有有效凭证</option>{keys.data?.items.filter(valid).map(value=><option key={value.id} value={value.id}>{value.id}</option>)}</UiSelect></label>
-    <div className="admin-row-actions"><UiButton className="admin-button secondary" disabled={keys.busy} onClick={keys.reload}>刷新试运行凭证</UiButton>{keys.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={keys.busy} onClick={()=>void keys.loadMore()}>加载更多试运行凭证</UiButton>}</div>
-    {keys.error!=null&&<p role="alert">{trialError(keys.error)}</p>}{notice&&<p role="status">{notice}</p>}
-    {selected&&!key&&!keys.busy&&<p role="status">所选凭证已不可用，请重新选择。</p>}
+    <WorkspaceToolbar className="admin-row-actions"><UiButton intent="secondary" className="admin-button secondary" disabled={keys.busy} onClick={keys.reload}>刷新试运行凭证</UiButton>{keys.data?.nextCursor&&<UiButton intent="secondary" className="admin-button secondary" disabled={keys.busy} onClick={()=>void keys.loadMore()}>加载更多试运行凭证</UiButton>}</WorkspaceToolbar>
+    {keys.error!=null&&<WorkspaceState role="alert">{trialError(keys.error)}</WorkspaceState>}{notice&&<WorkspaceState role="status">{notice}</WorkspaceState>}
+    {selected&&!key&&!keys.busy&&<WorkspaceState role="status">所选凭证已不可用，请重新选择。</WorkspaceState>}
     {key&&client.enabled&&<TrialSession key={`${key.id}:${key.expiresAt}:${key.scopes.join(",")}`} api={api} client={client} credential={key}/>}
-  </section>;
+  </WorkspaceSection>;
 }
 
 function TrialSession({api,client,credential}:{api:AdminApi;client:Client;credential:KeyInfo}){
@@ -131,14 +134,14 @@ function TrialSession({api,client,credential}:{api:AdminApi;client:Client;creden
     document.addEventListener("visibilitychange",visibility);void poll();return()=>{stopped=true;pollSequence++;if(timer)clearTimeout(timer);readRequest.current?.abort();document.removeEventListener("visibilitychange",visibility);};
   },[taskId,viewEpoch]);
   async function submit(event:FormEvent){event.preventDefault();if(mutation.current||!canCreate||!capability||task)return;setError("");let operation=createOperation.current;
-    if(!operation){try{const parsed:unknown=JSON.parse(input);if(parsed===null||typeof parsed!=="object"||Array.isArray(parsed))throw new Error("试运行输入必须是 JSON 对象。");const encoded=JSON.stringify(parsed);if(encoded.length>4000||new TextEncoder().encode(encoded).length>16000)throw new Error("试运行输入超过 4000 字符或 16000 UTF-8 字节。");operation={key:crypto.randomUUID(),body:JSON.stringify({capability_id:capability.id,capability_version:capability.version,input:parsed})};createOperation.current=operation;}catch(reason){setError(reason instanceof SyntaxError?"试运行输入不是有效 JSON。":reason instanceof Error?reason.message:"输入格式不正确。");return;}}
+    if(!operation){try{const parsed:unknown=JSON.parse(input);if(parsed===null||typeof parsed!=="object"||Array.isArray(parsed))throw new Error("试运行输入必须是 JSON 对象。");const encoded=JSON.stringify(parsed);if(encoded.length>4000||new TextEncoder().encode(encoded).length>16000)throw new Error("试运行输入超过 4000 字符或 16000 UTF-8 字节。");operation={key:uuid(),body:JSON.stringify({capability_id:capability.id,capability_version:capability.version,input:parsed})};createOperation.current=operation;}catch(reason){setError(reason instanceof SyntaxError?"试运行输入不是有效 JSON。":reason instanceof Error?reason.message:"输入格式不正确。");return;}}
     const token=generation.current,request=controller();mutation.current=true;setBusy(true);
     try{const snapshot=await api<Task>(query(base,credential.id),{method:"POST",body:operation.body,headers:{"Idempotency-Key":operation.key},signal:request.signal});if(!current(token))return;createOperation.current=null;setUncertain(false);setNotice("试运行已受理，执行和配额按所选应用计算。");apply(snapshot);history.reload();}
     catch(reason){if(current(token)){const unknown=unknownOutcome(reason);setUncertain(unknown);if(!unknown)createOperation.current=null;setError(unknown?"提交结果未知，任务可能已经运行。请重试原请求，复用原输入与操作 ID；也可刷新近期试运行核对。":trialError(reason));}}
     finally{requests.current.delete(request);if(current(token)){mutation.current=false;setBusy(false);}}
   }
   async function cancel(){if(mutation.current||!has("tasks:cancel")||!task||terminal(task)&&!cancelOperation.current)return;setError("");
-    const operation=cancelOperation.current||{key:crypto.randomUUID(),body:JSON.stringify({expected_revision:task.revision}),taskId:task.id};cancelOperation.current=operation;
+    const operation=cancelOperation.current||{key:uuid(),body:JSON.stringify({expected_revision:task.revision}),taskId:task.id};cancelOperation.current=operation;
     const token=generation.current,request=controller();mutation.current=true;setBusy(true);
     try{const receipt=await api<{task:Task}>(query(`${base}/${encodeURIComponent(operation.taskId)}/cancel`,credential.id),{method:"POST",body:operation.body,headers:{"Idempotency-Key":operation.key},signal:request.signal});if(!current(token))return;cancelOperation.current=null;setCancelUncertain(false);apply(receipt.task);setNotice("取消命令已确认，以下状态以持久任务快照为准。");history.reload();}
     catch(reason){if(current(token)){const unknown=unknownOutcome(reason);setCancelUncertain(unknown);if(!unknown)cancelOperation.current=null;setError(unknown?"取消结果未知。重试将复用原 revision 和操作 ID，不会自动发起新取消命令。":trialError(reason));}}
@@ -146,24 +149,24 @@ function TrialSession({api,client,credential}:{api:AdminApi;client:Client;creden
   }
   const selected=capability?`${capability.id}@${capability.version}`:"";
   return <>
-    {!canCreate&&<p role="status">提交试运行需要应用与凭证同时具有 capabilities:read、tasks:create、tasks:read。查询需要 tasks:read，取消另需 tasks:cancel。</p>}
+    {!canCreate&&<WorkspaceState role="status">提交试运行需要应用与凭证同时具有 capabilities:read、tasks:create、tasks:read。查询需要 tasks:read，取消另需 tasks:cancel。</WorkspaceState>}
     <label className="admin-field"><span>试运行能力版本</span><UiSelect aria-label="试运行能力版本" value={selected} disabled={!canDiscover||capabilities.busy} onChange={e=>choose(capabilities.data?.items.find(value=>`${value.id}@${value.version}`===e.target.value)||null)}><option value="">请选择已授权能力</option>{capabilities.data?.items.map(value=><option key={`${value.id}@${value.version}`} value={`${value.id}@${value.version}`}>{value.id}@{value.version} · {value.mode}</option>)}</UiSelect></label>
-    <div className="admin-row-actions"><UiButton className="admin-button secondary" disabled={!canDiscover||capabilities.busy} onClick={()=>{choose(null);capabilities.reload();}}>刷新可试运行能力</UiButton>{capabilities.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={capabilities.busy} onClick={()=>void capabilities.more()}>加载更多可试运行能力</UiButton>}</div>
-    {capabilities.error!=null&&<p role="alert">{trialError(capabilities.error)}</p>}
+    <WorkspaceToolbar className="admin-row-actions"><UiButton intent="secondary" className="admin-button secondary" disabled={!canDiscover||capabilities.busy} onClick={()=>{choose(null);capabilities.reload();}}>刷新可试运行能力</UiButton>{capabilities.data?.nextCursor&&<UiButton intent="secondary" className="admin-button secondary" disabled={capabilities.busy} onClick={()=>void capabilities.more()}>加载更多可试运行能力</UiButton>}</WorkspaceToolbar>
+    {capabilities.error!=null&&<WorkspaceState role="alert">{trialError(capabilities.error)}</WorkspaceState>}
     {capability&&<><p>执行模式：{capability.mode}</p><details><summary>试运行输入 Schema</summary><pre>{format(capability.inputSchema)}</pre></details><details><summary>试运行结果 Schema</summary><pre>{format(capability.resultSchema)}</pre></details></>}
-    <form onSubmit={submit}><label className="admin-field"><span>试运行输入 JSON</span><UiTextarea aria-label="试运行输入 JSON" required rows={8} maxLength={20000} disabled={!capability||busy||uncertain||!!task} value={input} onChange={e=>setInput(e.target.value)}/></label><UiButton className="admin-button" disabled={!canCreate||!capability||busy||!!task}>{busy&&!task?"正在提交…":uncertain?"重试原试运行":"提交试运行"}</UiButton></form>
-    {(task||uncertain)&&<UiButton className="admin-button secondary" onClick={()=>{reset();setNotice("已准备新试运行；此前任务不会自动取消，可在近期记录中找回。");}}>准备新的试运行</UiButton>}
-    {error&&<p role="alert">{error}</p>}{readError&&<p role="alert">{readError}</p>}{notice&&<p role="status">{notice}</p>}
-    {task&&<div><h3>试运行任务</h3><p><code>{task.id}</code> · {task.capability_id}@{task.capability_version} · {task.mode} · <strong>{task.status}</strong> · revision {task.revision}</p>{task.error&&<p role="alert">任务错误：{task.error}</p>}
-      <div className="admin-row-actions"><UiButton className="admin-button secondary" disabled={!canRead||reading} onClick={()=>void refresh(task.id)}>刷新试运行任务</UiButton><UiButton className="admin-button secondary" disabled={busy||!has("tasks:cancel")||terminal(task)&&!cancelUncertain} onClick={()=>void cancel()}>{cancelUncertain?"重试原取消请求":"取消试运行"}</UiButton></div>
+    <WorkspaceForm onSubmit={submit}><label className="admin-field"><span>试运行输入 JSON</span><UiTextarea aria-label="试运行输入 JSON" required rows={8} maxLength={20000} disabled={!capability||busy||uncertain||!!task} value={input} onChange={e=>setInput(e.target.value)}/></label><UiButton intent="secondary" className="admin-button" disabled={!canCreate||!capability||busy||!!task}>{busy&&!task?"正在提交…":uncertain?"重试原试运行":"提交试运行"}</UiButton></WorkspaceForm>
+    {(task||uncertain)&&<UiButton intent="secondary" className="admin-button secondary" onClick={()=>{reset();setNotice("已准备新试运行；此前任务不会自动取消，可在近期记录中找回。");}}>准备新的试运行</UiButton>}
+    {error&&<WorkspaceState role="alert">{error}</WorkspaceState>}{readError&&<WorkspaceState role="alert">{readError}</WorkspaceState>}{notice&&<WorkspaceState role="status">{notice}</WorkspaceState>}
+    {task&&<div><WorkspacePageHeader compact level={3} title={<> 试运行任务 </>}/><p><code>{task.id}</code> · {task.capability_id}@{task.capability_version} · {task.mode} · <strong>{task.status}</strong> · revision {task.revision}</p>{task.error&&<WorkspaceState role="alert">任务错误：{task.error}</WorkspaceState>}
+      <WorkspaceToolbar className="admin-row-actions"><UiButton intent="secondary" className="admin-button secondary" disabled={!canRead||reading} onClick={()=>void refresh(task.id)}>刷新试运行任务</UiButton><UiButton intent="secondary" className="admin-button secondary" disabled={busy||!has("tasks:cancel")||terminal(task)&&!cancelUncertain} onClick={()=>void cancel()}>{cancelUncertain?"重试原取消请求":"取消试运行"}</UiButton></WorkspaceToolbar>
       {!has("tasks:cancel")&&<p className="admin-footnote">所选凭证或应用没有 tasks:cancel，无法取消。</p>}
       {canRead&&<TrialLiveProgress key={`${task.id}:${credential.id}`} base={base} taskId={task.id} keyId={credential.id}/>}
       {task.nodes?.map(node=><div key={node.id}><p>{node.id} · {node.kind} · 第 {node.round} 轮 · {node.status}{node.task_id?` · ${node.task_id}`:""}{node.source_path&&<span> · 来源：{node.source_path}</span>}{node.skip_reason&&<span> · {node.skip_reason==="CONDITION_FALSE"?"条件未满足，已跳过":`跳过原因：${node.skip_reason}`}</span>}</p>{canRead&&node.kind==="HUMAN_INPUT"&&node.interaction_id&&<TrialInteraction key={`${task.id}:${node.interaction_id}:${viewEpoch}`} api={api} base={base} credential={credential} task={task} node={node} canRespond={has("tasks:respond")} onTask={snapshot=>{apply(snapshot);history.reload();}}/>}</div>)}
-      {result&&<div><h3>试运行最终结果</h3><pre>{format(result.data)}</pre></div>}
+      {result&&<div><WorkspacePageHeader compact level={3} title={<> 试运行最终结果 </>}/><pre>{format(result.data)}</pre></div>}
     </div>}
-    <h3>近期试运行</h3><p className="admin-footnote">仅展示该应用通过后台试运行创建的任务。这里只查询状态与最终结果，不订阅父 SSE，不自动访问子任务链接。</p>
-    <UiButton className="admin-button secondary" disabled={!canRead||history.busy} onClick={history.reload}>刷新近期试运行</UiButton>{history.error!=null&&<p role="alert">{trialError(history.error)}</p>}
-    {history.data?.items.map(value=><div className="admin-row-actions" key={value.id}><code>{value.id}</code><span>{value.mode} · {value.status} · {new Date(value.created_at).toLocaleString()}</span><UiButton className="admin-button secondary" onClick={()=>{reset();setTask({...value,capability_id:"待查询",capability_version:""});setNotice("已打开历史试运行，仅查询，不会再次执行。");}}>查看试运行 {value.id}</UiButton></div>)}
-    {history.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={history.busy} onClick={()=>void history.more()}>加载更多近期试运行</UiButton>}
+    <WorkspacePageHeader compact level={3} title={<> 近期试运行 </>}/><p className="admin-footnote">仅展示该应用通过后台试运行创建的任务。这里只查询状态与最终结果，不订阅父 SSE，不自动访问子任务链接。</p>
+    <UiButton intent="secondary" className="admin-button secondary" disabled={!canRead||history.busy} onClick={history.reload}>刷新近期试运行</UiButton>{history.error!=null&&<WorkspaceState role="alert">{trialError(history.error)}</WorkspaceState>}
+    {history.data?.items.map(value=><WorkspaceToolbar className="admin-row-actions" key={value.id}><code>{value.id}</code><span>{value.mode} · {value.status} · {new Date(value.created_at).toLocaleString()}</span><UiButton intent="secondary" className="admin-button secondary" onClick={()=>{reset();setTask({...value,capability_id:"待查询",capability_version:""});setNotice("已打开历史试运行，仅查询，不会再次执行。");}}>查看试运行 {value.id}</UiButton></WorkspaceToolbar>)}
+    {history.data?.nextCursor&&<UiButton intent="secondary" className="admin-button secondary" disabled={history.busy} onClick={()=>void history.more()}>加载更多近期试运行</UiButton>}
   </>;
 }

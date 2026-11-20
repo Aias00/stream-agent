@@ -1,3 +1,5 @@
+import {WorkspaceList, WorkspaceSection, WorkspaceState} from './WorkspaceContent';
+import {WorkspacePageHeader} from './WorkspacePageHeader';
 import {UiButton} from "./ui";
 import { useEffect, useState, type ReactNode } from "react";
 import {
@@ -7,7 +9,7 @@ import {
   LoaderCircle,
   RotateCcw,
   Wrench,
-} from "lucide-react";
+} from "./icons";
 import type {
   ChatController,
   ChatRun,
@@ -67,9 +69,9 @@ function SectionData<T>({
 }) {
   if (section?.error)
     return (
-      <p className="insight-empty" role="status">
+      <WorkspaceState className="insight-empty" role="status">
         {section.error}
-      </p>
+      </WorkspaceState>
     );
   if (!section || section.data === null)
     return (
@@ -130,14 +132,14 @@ export function RunInsights({
     (value) => value.run_id === run.id,
   );
   return (
-    <section
+    <WorkspaceSection
       className="run-insights"
       aria-label="执行详情"
       data-testid="run-insights"
     >
       <div className="insights-header">
         <span>执行详情</span>
-        <UiButton
+        <UiButton intent="ghost"
           className="icon-button"
           aria-label="刷新任务详情"
           disabled={!ready || loading}
@@ -151,24 +153,24 @@ export function RunInsights({
         </UiButton>
       </div>
       {!ready && (
-        <p className="insight-empty" role="status">
+        <WorkspaceState className="insight-empty" role="status">
           连接恢复后可刷新详情，已读取的数据仍保留。
-        </p>
+        </WorkspaceState>
       )}
       {error && (
-        <p className="insight-empty" role="status">
+        <WorkspaceState className="insight-empty" role="status">
           {error}
-        </p>
+        </WorkspaceState>
       )}
-      <section className="insight-section" aria-label="执行步骤">
-        <h3>
+      <WorkspaceSection className="insight-section" aria-label="执行步骤">
+        <WorkspacePageHeader compact level={3} title={<>
           <Activity size={14} />
           执行步骤
-        </h3>
+         </>}/>
         <SectionData section={details?.steps} loading={loading}>
           {(steps) =>
             steps.length ? (
-              <ol className="step-list">
+              <WorkspaceList ordered className="step-list">
                 {steps.map((step) => (
                   <li key={step.step_key}>
                     <span
@@ -186,7 +188,7 @@ export function RunInsights({
                       )}
                   </li>
                 ))}
-              </ol>
+              </WorkspaceList>
             ) : (
               <p className="insight-empty">任务尚未记录执行步骤</p>
             )
@@ -211,16 +213,16 @@ export function RunInsights({
           </div>
         )}
         {details?.metrics.error && (
-          <p className="insight-empty" role="status">
+          <WorkspaceState className="insight-empty" role="status">
             {details.metrics.error}
-          </p>
+          </WorkspaceState>
         )}
-      </section>
-      <section className="insight-section" aria-label="Token 用量">
-        <h3>
+      </WorkspaceSection>
+      <WorkspaceSection className="insight-section" aria-label="Token 用量">
+        <WorkspacePageHeader compact level={3} title={<>
           <Coins size={14} />
           Token 用量
-        </h3>
+         </>}/>
         <SectionData section={details?.context} loading={loading}>
           {(context) => (
             <>
@@ -284,12 +286,12 @@ export function RunInsights({
             </>
           )}
         </SectionData>
-      </section>
-      <section className="insight-section" aria-label="工具调用">
-        <h3>
+      </WorkspaceSection>
+      <WorkspaceSection className="insight-section" aria-label="工具调用">
+        <WorkspacePageHeader compact level={3} title={<>
           <Wrench size={14} />
           工具调用
-        </h3>
+         </>}/>
         <SectionData section={details?.tools} loading={loading}>
           {(tools) =>
             tools.length ? (
@@ -326,17 +328,17 @@ export function RunInsights({
             )
           }
         </SectionData>
-      </section>
-      <section className="insight-section" aria-label="召回来源">
-        <h3>
+      </WorkspaceSection>
+      <WorkspaceSection className="insight-section" aria-label="召回来源">
+        <WorkspacePageHeader compact level={3} title={<>
           <Database size={14} />
           召回来源
-        </h3>
+         </>}/>
         <SectionData section={details?.context} loading={loading}>
           {(context) => (
             <>
               {context.provenance?.knowledge.length ? (
-                <ul className="source-list">
+                <WorkspaceList className="source-list">
                   {context.provenance.knowledge.map((source) => (
                     <li key={source.chunk_id}>
                       <strong title={source.document_id}>
@@ -348,7 +350,7 @@ export function RunInsights({
                       </span>
                     </li>
                   ))}
-                </ul>
+                </WorkspaceList>
               ) : (
                 <p className="insight-empty">本次未引用知识来源</p>
               )}
@@ -366,7 +368,7 @@ export function RunInsights({
             </>
           )}
         </SectionData>
-      </section>
-    </section>
+      </WorkspaceSection>
+    </WorkspaceSection>
   );
 }

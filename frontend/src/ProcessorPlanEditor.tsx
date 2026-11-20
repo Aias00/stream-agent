@@ -1,6 +1,7 @@
+import {WorkspaceList, WorkspaceSection, WorkspaceState} from './WorkspaceContent';
 import {UiSelect,UiButton,UiInput,UiTextarea} from "./ui";
 import { useId, useState } from "react";
-import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2 } from "./icons";
 import type { ExecutionProcessor, ProcessorBinding, ProcessorPlan } from "./admin-api";
 import { defaultProcessorConfig, processorAvailable, processorKey, processorKinds } from "./processor-plan";
 
@@ -49,13 +50,13 @@ export function ProcessorPlanEditor({ value, catalog, loading, catalogError, dis
     if (!item || bindings.length >= 16) return;
     replace([...bindings, { id: item.id, version: item.version, kind: item.kind, config: defaultProcessorConfig(item) }]); setSelected("");
   }
-  return <section className="admin-processors" aria-label="执行处理器配置">
+  return <WorkspaceSection className="admin-processors" aria-label="执行处理器配置">
     <p className="admin-footnote">同一阶段按列表顺序执行，阶段之间的先后顺序由执行引擎决定。保存不会发布能力或执行任务。</p>
-    {loading ? <p role="status" className="admin-muted">正在读取已部署的处理器…</p> : catalogError ? <div className="admin-notice" role="status">
+    {loading ? <WorkspaceState role="status" className="admin-muted" kind="loading">正在读取已部署的处理器…</WorkspaceState> : catalogError ? <div className="admin-notice" role="status">
       <span>处理器目录读取失败。已有配置仍保留；无处理器的 Agent 可继续编辑。</span>
-      <UiButton type="button" className="admin-button secondary" onClick={reload} disabled={disabled}><RefreshCw size={14} />重试读取目录</UiButton>
+      <UiButton intent="secondary" type="button" className="admin-button secondary" onClick={reload} disabled={disabled}><RefreshCw size={14} />重试读取目录</UiButton>
     </div> : null}
-    <ol className="admin-processor-list">
+    <WorkspaceList ordered className="admin-processor-list">
       {bindings.map((binding, index) => {
         const key = processorKey(binding), labelId = `${instance}-${key}`, supported = !loading && !catalogError && processorAvailable(binding, catalog);
         const descriptor = catalog.find(item => processorKey(item) === key && item.kind === binding.kind);
@@ -64,9 +65,9 @@ export function ProcessorPlanEditor({ value, catalog, loading, catalogError, dis
           <div className="admin-processor-heading">
             <div><strong>{index + 1}. {processorKinds[binding.kind] ?? binding.kind}</strong><code>{key}</code></div>
             <div className="admin-processor-actions">
-              <UiButton type="button" className="admin-icon-button" aria-label={`上移 ${key}`} disabled={disabled || index === 0} onClick={() => move(index, -1)}><ArrowUp size={16} /></UiButton>
-              <UiButton type="button" className="admin-icon-button" aria-label={`下移 ${key}`} disabled={disabled || index === bindings.length - 1} onClick={() => move(index, 1)}><ArrowDown size={16} /></UiButton>
-              <UiButton type="button" className="admin-icon-button" aria-label={`删除 ${key}`} disabled={disabled} onClick={() => remove(index)}><Trash2 size={16} /></UiButton>
+              <UiButton intent="ghost" type="button" className="admin-icon-button" aria-label={`上移 ${key}`} disabled={disabled || index === 0} onClick={() => move(index, -1)}><ArrowUp size={16} /></UiButton>
+              <UiButton intent="ghost" type="button" className="admin-icon-button" aria-label={`下移 ${key}`} disabled={disabled || index === bindings.length - 1} onClick={() => move(index, 1)}><ArrowDown size={16} /></UiButton>
+              <UiButton intent="ghost" type="button" className="admin-icon-button" aria-label={`删除 ${key}`} disabled={disabled} onClick={() => remove(index)}><Trash2 size={16} /></UiButton>
             </div>
           </div>
           {descriptor?.description && <p className="admin-footnote">{descriptor.description}</p>}
@@ -92,18 +93,18 @@ export function ProcessorPlanEditor({ value, catalog, loading, catalogError, dis
             {descriptor?.configSchema && <details><summary>查看配置约束</summary><pre>{JSON.stringify(descriptor.configSchema, null, 2)}</pre></details>}
             <p className="admin-field-hint">使用部署方提供的配置格式，保存前由服务端预检。</p>
           </>}
-          {invalid[key] && <p className="admin-processor-warning" role="alert">{invalid[key]}</p>}
+          {invalid[key] && <WorkspaceState className="admin-processor-warning" role="alert">{invalid[key]}</WorkspaceState>}
         </li>;
       })}
-    </ol>
+    </WorkspaceList>
     {!bindings.length && <p className="admin-muted">尚未配置执行处理器，继续使用现有执行流程。</p>}
     <div className="admin-processor-add">
       <label className="admin-field"><span id={`${instance}-add`} className="admin-field-label">添加已部署处理器</span><UiSelect value={selected} aria-labelledby={`${instance}-add`} disabled={disabled || loading || catalogError || bindings.length >= 16} onChange={event => setSelected(event.target.value)}>
         <option value="">选择处理器与版本</option>{available.map(item => <option key={processorKey(item)} value={processorKey(item)}>{processorKinds[item.kind]} · {processorKey(item)}</option>)}
       </UiSelect></label>
-      <UiButton type="button" className="admin-button secondary" disabled={disabled || !selected || loading || catalogError || bindings.length >= 16} onClick={add}><Plus size={16} />添加处理器</UiButton>
-      {!catalogError && <UiButton type="button" className="admin-button secondary" disabled={disabled || loading} onClick={reload}><RefreshCw size={14} />刷新目录</UiButton>}
+      <UiButton intent="secondary" type="button" className="admin-button secondary" disabled={disabled || !selected || loading || catalogError || bindings.length >= 16} onClick={add}><Plus size={16} />添加处理器</UiButton>
+      {!catalogError && <UiButton intent="secondary" type="button" className="admin-button secondary" disabled={disabled || loading} onClick={reload}><RefreshCw size={14} />刷新目录</UiButton>}
     </div>
     {bindings.length >= 16 && <p className="admin-muted">最多配置 16 个处理器。</p>}
-  </section>;
+  </WorkspaceSection>;
 }

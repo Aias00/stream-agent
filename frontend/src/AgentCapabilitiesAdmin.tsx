@@ -1,3 +1,6 @@
+import {WorkspaceFieldGroup} from './WorkspaceContent';
+import {WorkspaceForm, WorkspaceSection, WorkspaceState, WorkspaceToolbar} from './WorkspaceContent';
+import {WorkspacePageHeader} from './WorkspacePageHeader';
 import {UiSelect,UiButton,UiInput,UiTextarea} from "./ui";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {modelToolNames,AdminApiError,adminError,type AdminApi,type AgentConfiguration} from "./admin-api";
@@ -31,14 +34,14 @@ function errorMessage(reason:unknown){
 export function AgentCapabilitiesAdmin({api,onPublished}:{api:AdminApi;onPublished?:()=>void}){
   const catalog=useCatalog<Entry>(api,`${base}/agent-capabilities`,entry=>`${entry.definition.capability.id}@${entry.definition.capability.version}`);
   const [editor,setEditor]=useState(false);
-  return <section className="admin-card"><h2>受控工具基础能力（v2）</h2>
+  return <WorkspaceSection id="integration-agent-capabilities" className="admin-card" title={<> 受控工具基础能力（v2） </>}>
     <p className="admin-footnote">Sandbox 能力使用部署方预置的 Python 沙箱策略。发布后按能力版本授权应用，可用于单 Agent、工作流节点、多 Agent 成员和后台试运行。</p>
-    {unavailable(catalog.error)?<p role="status">应用工具能力接口尚未启用。</p>:catalog.error!=null&&<p role="alert">{errorMessage(catalog.error)}</p>}
-    <div className="admin-row-actions"><UiButton className="admin-button secondary" disabled={catalog.busy} onClick={catalog.reload}>刷新工具能力记录</UiButton><UiButton className="admin-button secondary" disabled={editor||catalog.data===null} onClick={()=>setEditor(true)}>发布 Sandbox 基础能力</UiButton></div>
+    {unavailable(catalog.error)?<WorkspaceState role="status">应用工具能力接口尚未启用。</WorkspaceState>:catalog.error!=null&&<WorkspaceState role="alert">{errorMessage(catalog.error)}</WorkspaceState>}
+    <WorkspaceToolbar className="admin-row-actions"><UiButton intent="secondary" className="admin-button secondary" disabled={catalog.busy} onClick={catalog.reload}>刷新工具能力记录</UiButton><UiButton intent="secondary" className="admin-button secondary" disabled={editor||catalog.data===null} onClick={()=>setEditor(true)}>发布 Sandbox 基础能力</UiButton></WorkspaceToolbar>
     {catalog.data?.items.map(entry=>{const capability=entry.definition.capability,policies=entry.definition.agentTaskPolicy.tools.flatMap(tool=>tool.sandboxPolicy?[tool.sandboxPolicy]:[]);return <div key={`${capability.id}@${capability.version}`}><p><code>{capability.id}@{capability.version}</code> · {capability.agentId} · {entry.enabled?"启用":"停用"} · {policies.length?"Sandbox":"只读工具"}</p>{capability.retrievalProfile&&<p className="admin-footnote">检索：{capability.retrievalProfile.clientId} / {capability.retrievalProfile.id}@{capability.retrievalProfile.revision}</p>}{policies.map(policy=><p className="admin-footnote" key={`${policy.id}@${policy.version}`}>沙箱策略 {policy.id}@{policy.version} · {policy.timeoutMs} 毫秒 · 输出最多 {policy.maxOutputBytes} 字节</p>)}</div>;})}
-    {catalog.data?.nextCursor&&<UiButton className="admin-button secondary" disabled={catalog.busy} onClick={()=>void catalog.loadMore()}>加载更多工具能力记录</UiButton>}
+    {catalog.data?.nextCursor&&<UiButton intent="secondary" className="admin-button secondary" disabled={catalog.busy} onClick={()=>void catalog.loadMore()}>加载更多工具能力记录</UiButton>}
     {editor&&<SandboxCapabilityEditor api={api} published={()=>{catalog.reload();onPublished?.();}}/>}
-  </section>;
+  </WorkspaceSection>;
 }
 
 function SandboxCapabilityEditor({api,published}:{api:AdminApi;published:()=>void}){
@@ -74,12 +77,12 @@ function SandboxCapabilityEditor({api,published}:{api:AdminApi;published:()=>voi
     finally{pending.current=false;if(active.current)setBusy(false);}
   }
   const loadErrors=[policies.error,agents.error,models.error,profiles.error].filter(reason=>reason!=null);
-  return <form onSubmit={submit}><h3>发布 Sandbox 能力版本</h3>
+  return <WorkspaceForm onSubmit={submit}><WorkspacePageHeader compact level={3} title={<> 发布 Sandbox 能力版本 </>}/>
     <p className="admin-footnote">先在 Agent 管理中配置零历史、启用 sandbox_execute 的专用 Agent。镜像、运行时及执行权限由部署方管理；这里选择固定策略，不修改宿主配置或签发 API Key。</p>
-    {loadErrors.map((reason,index)=><p role="alert" key={index}>{unavailable(reason)?"沙箱策略或配置目录尚未启用，请核对部署开关。":errorMessage(reason)}</p>)}
-    <UiButton className="admin-button secondary" type="button" disabled={busy||uncertain} onClick={refresh}>刷新 Sandbox 发布配置</UiButton>
-    {!policies.busy&&policies.data?.items.length===0&&<p role="status">当前没有可发布的沙箱策略，请先由部署方配置并开启应用 Sandbox。</p>}
-    <fieldset className="admin-field-grid" disabled={busy||uncertain}>
+    {loadErrors.map((reason,index)=><WorkspaceState role="alert" key={index}>{unavailable(reason)?"沙箱策略或配置目录尚未启用，请核对部署开关。":errorMessage(reason)}</WorkspaceState>)}
+    <UiButton intent="secondary" className="admin-button secondary" type="button" disabled={busy||uncertain} onClick={refresh}>刷新 Sandbox 发布配置</UiButton>
+    {!policies.busy&&policies.data?.items.length===0&&<WorkspaceState role="status">当前没有可发布的沙箱策略，请先由部署方配置并开启应用 Sandbox。</WorkspaceState>}
+    <WorkspaceFieldGroup className="admin-field-grid" disabled={busy||uncertain}>
       <label className="admin-field"><span>Sandbox 能力 ID</span><UiInput aria-label="Sandbox 能力 ID" required maxLength={100} value={id} onChange={event=>setId(event.target.value)}/></label>
       <label className="admin-field"><span>Sandbox 能力版本</span><UiInput aria-label="Sandbox 能力版本" required maxLength={32} value={version} onChange={event=>setVersion(event.target.value)}/></label>
       <label className="admin-field"><span>Sandbox 专用 Agent</span><UiSelect aria-label="Sandbox 专用 Agent" required value={agentId} onChange={event=>setAgentId(event.target.value)}><option value="">请选择已授权 Agent</option>{eligibleAgents.map(agent=><option key={agent.id} value={agent.id}>{agent.name} · {agent.id}</option>)}</UiSelect></label>
@@ -90,11 +93,11 @@ function SandboxCapabilityEditor({api,published}:{api:AdminApi;published:()=>voi
       <RetrievalProfileBinding api={api} value={retrievalProfile} onChange={setRetrievalProfile} prefix="Sandbox "/>
       <label className="admin-field"><span>Sandbox 输入 JSON Schema</span><UiTextarea aria-label="Sandbox 输入 JSON Schema" required rows={8} maxLength={16000} value={input} onChange={event=>setInput(event.target.value)}/></label>
       <label className="admin-field"><span>Sandbox 结果 JSON Schema</span><UiTextarea aria-label="Sandbox 结果 JSON Schema" required rows={8} maxLength={16000} value={result} onChange={event=>setResult(event.target.value)}/></label>
-    </fieldset>
-    <div className="admin-row-actions">{agents.data?.nextCursor&&<UiButton type="button" className="admin-button secondary" disabled={busy||uncertain||agents.busy} onClick={()=>void agents.loadMore()}>加载更多 Sandbox Agent</UiButton>}{models.data?.nextCursor&&<UiButton type="button" className="admin-button secondary" disabled={busy||uncertain||models.busy} onClick={()=>void models.loadMore()}>加载更多 Sandbox Provider 绑定</UiButton>}{profiles.data?.nextCursor&&<UiButton type="button" className="admin-button secondary" disabled={busy||uncertain||profiles.busy} onClick={()=>void profiles.loadMore()}>加载更多 Sandbox 执行配置</UiButton>}{policies.data?.nextCursor&&<UiButton type="button" className="admin-button secondary" disabled={busy||uncertain||policies.busy} onClick={()=>void policies.loadMore()}>加载更多 Sandbox 策略</UiButton>}</div>
+    </WorkspaceFieldGroup>
+    <WorkspaceToolbar className="admin-row-actions">{agents.data?.nextCursor&&<UiButton intent="secondary" type="button" className="admin-button secondary" disabled={busy||uncertain||agents.busy} onClick={()=>void agents.loadMore()}>加载更多 Sandbox Agent</UiButton>}{models.data?.nextCursor&&<UiButton intent="secondary" type="button" className="admin-button secondary" disabled={busy||uncertain||models.busy} onClick={()=>void models.loadMore()}>加载更多 Sandbox Provider 绑定</UiButton>}{profiles.data?.nextCursor&&<UiButton intent="secondary" type="button" className="admin-button secondary" disabled={busy||uncertain||profiles.busy} onClick={()=>void profiles.loadMore()}>加载更多 Sandbox 执行配置</UiButton>}{policies.data?.nextCursor&&<UiButton intent="secondary" type="button" className="admin-button secondary" disabled={busy||uncertain||policies.busy} onClick={()=>void policies.loadMore()}>加载更多 Sandbox 策略</UiButton>}</WorkspaceToolbar>
     {policy&&<div><p>策略 {policy.policy.id}@{policy.policy.version} · 单次最多 {policy.policy.timeoutMs} 毫秒 · 输出最多 {policy.policy.maxOutputBytes} 字节</p><p className="admin-footnote">Python、无网络、非 root、只读根目录、无宿主挂载；128 MiB 内存、0.5 CPU、64 PID、16 MiB 临时目录。任务与工具总预算仍会进一步收紧单次执行时间。</p><details><summary>查看部署策略与冻结工具契约</summary><pre>{JSON.stringify(policy,null,2)}</pre></details></div>}
-    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-    {uncertain&&<UiButton type="button" className="admin-button secondary" onClick={()=>{setUncertain(false);setError("");setNotice("请依据已核对的发布记录编辑；相同能力版本不能覆盖。发布仍需再次点击确认。");}}>已核对发布记录，继续编辑</UiButton>}
-    <UiButton className="admin-button" disabled={blocked}>{busy?"正在发布 Sandbox 能力…":"发布 Sandbox 能力版本"}</UiButton>
-  </form>;
+    {error&&<WorkspaceState role="alert">{error}</WorkspaceState>}{notice&&<WorkspaceState role="status">{notice}</WorkspaceState>}
+    {uncertain&&<UiButton intent="secondary" type="button" className="admin-button secondary" onClick={()=>{setUncertain(false);setError("");setNotice("请依据已核对的发布记录编辑；相同能力版本不能覆盖。发布仍需再次点击确认。");}}>已核对发布记录，继续编辑</UiButton>}
+    <UiButton intent="secondary" className="admin-button" disabled={blocked}>{busy?"正在发布 Sandbox 能力…":"发布 Sandbox 能力版本"}</UiButton>
+  </WorkspaceForm>;
 }

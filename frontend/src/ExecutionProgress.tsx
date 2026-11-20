@@ -1,12 +1,13 @@
+import {WorkspaceList, WorkspaceSection, WorkspaceState} from './WorkspaceContent';
 import {useEffect,useState} from "react";
 
 export type Processing={type:"PROCESSING";component_type:"ToolCall"|"SubAgentCall"|"Agent"|"Plan";component_id:string;parent_id:string|null;name:string;status:"PENDING"|"EXECUTING"|"FINISHED";state:string;completed?:number;total?:number;tasks?:{id:string;name:string;state:string}[]};
 const labels:Record<string,string>={PENDING:"等待",EXECUTING:"执行中",FINISHED:"已结束",COMPLETED:"已完成",FAILED:"失败",CANCELLED:"已取消",EXPIRED:"已超时",SKIPPED:"已放弃",UNKNOWN:"结果未知",DISPATCHED:"执行中",WAITING:"等待",AWAITING_INPUT:"等待人工输入"};
 export function ProcessingTimeline({messages}:{messages:Processing[]}){
  const children=(parent:string)=>messages.filter(item=>item.parent_id===parent&&item.component_type==="ToolCall");
- return <section aria-label="实时执行过程">{messages.filter(item=>item.component_type!=="ToolCall"||!messages.some(parent=>parent.component_id===item.parent_id)).map(item=><div key={item.component_id}>
- {item.component_type==="Plan"?<><h4>执行计划（{item.completed??0}/{item.total??0} 已完成）</h4><ul>{item.tasks?.map(task=><li key={task.id}>{task.name} · {labels[task.state]||task.state}</li>)}</ul></>:<><p>{item.component_type==="SubAgentCall"?"子 Agent：":item.component_type==="ToolCall"?"工具：":"Agent："}{item.name} · {labels[item.status]} · {labels[item.state]||item.state}</p>{children(item.component_id).map(tool=><p key={tool.component_id} className="admin-muted">工具：{tool.name} · {labels[tool.status]} · {labels[tool.state]||tool.state}</p>)}</>}
- </div>)}</section>;
+ return <WorkspaceSection aria-label="实时执行过程">{messages.filter(item=>item.component_type!=="ToolCall"||!messages.some(parent=>parent.component_id===item.parent_id)).map(item=><div key={item.component_id}>
+ {item.component_type==="Plan"?<><h4>执行计划（{item.completed??0}/{item.total??0} 已完成）</h4><WorkspaceList>{item.tasks?.map(task=><li key={task.id}>{task.name} · {labels[task.state]||task.state}</li>)}</WorkspaceList></>:<><p>{item.component_type==="SubAgentCall"?"子 Agent：":item.component_type==="ToolCall"?"工具：":"Agent："}{item.name} · {labels[item.status]} · {labels[item.state]||item.state}</p>{children(item.component_id).map(tool=><p key={tool.component_id} className="admin-muted">工具：{tool.name} · {labels[tool.status]} · {labels[tool.state]||tool.state}</p>)}</>}
+ </div>)}</WorkspaceSection>;
 }
 export function TrialLiveProgress({base,taskId,keyId}:{base:string;taskId:string;keyId:string}){
  const [messages,setMessages]=useState<Processing[]>([]),[notice,setNotice]=useState(""),[previews,setPreviews]=useState<Record<string,string>>({});
@@ -34,5 +35,5 @@ export function TrialLiveProgress({base,taskId,keyId}:{base:string;taskId:string
   }
   open(`${path}/events`,"parent");return()=>{stopped=true;sources.forEach(source=>source.close());sources.clear();};
  },[base,taskId,keyId]);
- return <><ProcessingTimeline messages={messages}/>{Object.entries(previews).map(([id,text])=><details key={id} open><summary>实时文本 · {id}（未校验）</summary><pre>{text}</pre></details>)}{notice&&<p role="status">{notice}</p>}</>;
+ return <><ProcessingTimeline messages={messages}/>{Object.entries(previews).map(([id,text])=><details key={id} open><summary>实时文本 · {id}（未校验）</summary><pre>{text}</pre></details>)}{notice&&<WorkspaceState role="status">{notice}</WorkspaceState>}</>;
 }

@@ -1,25 +1,4 @@
-/* Preserve main capability-gap presentation while alert records use Semi. */
-.capability-gap-records {color:var(--gray-12);}
-.capability-gap-records .alert-stats strong {display:inline;margin-top:0;}
-.capability-gap-records .alert-page-heading h2 {margin:4px 0 10px;font-size:25px;letter-spacing:-.5px;}
-.capability-gap-records .alert-page-heading p {margin:0;color:var(--gray-11);line-height:1.7;max-width:700px;}
-.capability-gap-records .alert-stats>div {background:var(--gray-2);border:1px solid var(--gray-6);border-radius:var(--radius-3);padding:20px;display:grid;gap:10px;}
-.capability-gap-records .alert-stats span {color:var(--gray-11);font-size:13px;}
-.capability-gap-records .alert-record {display:flex;gap:14px;padding:22px 0;border-top:1px solid var(--gray-6);}
-.capability-gap-records .alert-record-body {flex:1;min-width:0;overflow-wrap:anywhere;}
-.capability-gap-records .alert-record-heading {display:flex;gap:12px;justify-content:space-between;align-items:flex-start;}
-.capability-gap-records .alert-record dl {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:16px 0 0;font-size:12px;}
-.capability-gap-records .alert-record dt {color:var(--gray-11);margin-bottom:5px;}
-.capability-gap-records .alert-record dd {margin:0;line-height:1.7;font-variant-numeric:tabular-nums;}
-.capability-gap-records .alert-pagination {display:flex;justify-content:flex-end;align-items:center;gap:18px;padding-top:14px;color:var(--gray-11);font-size:12px;}
+/* Capability records own row layout; shared content owns headings and summaries. */
+.capability-gap-records {color:var(--ws-ink);}
 @media(max-width:700px) {
- .capability-gap-records .alert-page-heading {flex-wrap:nowrap;}
- .capability-gap-records .alert-page-heading h2 {font-size:21px;}
- .capability-gap-records .alert-page-heading p {font-size:13px;}
- .capability-gap-records .alert-stats>div {padding:13px 10px;}
- .capability-gap-records .alert-stats span {font-size:11px;}
- .capability-gap-records .alert-record {gap:9px;padding:18px 0;}
- .capability-gap-records .alert-record-heading {flex-direction:column;gap:9px;}
- .capability-gap-records .alert-record dl {grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}
- .capability-gap-records .alert-pagination {gap:14px;}
 }

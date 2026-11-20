@@ -1,168 +1,27 @@
-/* Radix owns palette and component styling. This file only adapts existing layouts. */
-:root {color-scheme:light;}
-/* Semi sets a body font; preserve the legacy shell font while both libraries coexist. */
-body.radix-themes {font-family:inherit;margin:0;background:var(--gray-1);color:var(--gray-12);}
-.radix-themes {
- --ink:var(--gray-12);--muted:var(--gray-11);--green:var(--accent-9);--border:var(--gray-6);--paper:var(--gray-1);
- --admin-green:var(--accent-9);--admin-ink:var(--gray-12);--admin-muted:var(--gray-11);--admin-border:var(--gray-6);--admin-paper:var(--gray-2);
- --background:var(--gray-1);--foreground:var(--gray-12);--muted-foreground:var(--gray-11);--card:var(--gray-2);--card-foreground:var(--gray-12);
+/* Compatibility names for existing business layout files; all values are official Arco tokens. */
+body {
+ --ink:var(--color-text-1);--muted:var(--color-text-3);--green:rgb(var(--primary-6));--border:var(--color-border-2);--paper:var(--color-bg-2);
+ --admin-green:rgb(var(--primary-6));--admin-ink:var(--color-text-1);--admin-muted:var(--color-text-3);--admin-border:var(--color-border-2);--admin-paper:var(--color-bg-2);
+ --ws-surface:var(--color-bg-2);--ws-subtle:var(--color-fill-2);--ws-hover:var(--color-fill-2);--ws-line:var(--color-border-2);--ws-ink:var(--color-text-1);--ws-muted:var(--color-text-3);--ws-radius:var(--border-radius-small);--ws-gap:20px;--ws-padding:20px;--ws-accent:rgb(var(--primary-6));--ws-font-body:14px;--ws-font-reading:14px;--ws-font-section:16px;--ws-font-page:20px;
+ --workspace-rail:220px;--workspace-bg:var(--color-bg-2);--workspace-line:var(--color-border-2);--workspace-ink:var(--color-text-1);--workspace-muted:var(--color-text-3);--workspace-accent:rgb(var(--primary-6));
 }
-body :is(.workspace,.admin-workspace,.admin-auth-page,.account-gate,.mail-settings,.page-fallback) {background:var(--gray-1);color:var(--gray-12);}
-/* Keep the shared rules at their original specificity after removing the old admin selectors. */
-body .sidebar.sidebar {background:var(--gray-2);border-color:var(--gray-6);}
-body :is(.topbar.topbar,.conversation-heading,.main-workspace,.chat-surface,.conversation-viewport) {background:var(--gray-1);border-color:var(--gray-6);}
-body :is(.brand,.breadcrumb strong,.profile strong,.conversation-title,.active .conversation-title,.message-heading>span:first-child,.welcome h1,.welcome h2,.wb-multica-title>span) {color:var(--gray-12);}
-body :is(.brand-mark,.brand-mark.small) {background:var(--accent-9);color:var(--accent-contrast);box-shadow:none;border-radius:var(--radius-3);}
-body .conversation-row.active {background:var(--accent-a3);border-color:var(--accent-a6);color:var(--accent-11);box-shadow:none;}
-
-body :is(.conversation-row:hover:not(.active),.multica-table tbody tr:hover) {background:var(--gray-a3);}
-body .conversation-row,body .prompt-card {border-radius:var(--radius-2);box-shadow:none;}
-body .active .conversation-icon {background:none;color:var(--accent-11);}
-body :is(.conversation-selected,.connection-dot.online,.history-indicator.status-completed) {background:var(--green-9);}
-body :is(.email-reply,.reply-preface,.wb-detail,.admin-card,.rw-summary,.prompt-card,.selected-task,.details-panel,.account-gate-card,.login-panel,.mail-settings section,.gmail-send-dialog,.tenant-admin-dialog,.admin-auth-card) {background:var(--gray-2);color:var(--gray-12);border-color:var(--gray-6);box-shadow:none;}
-body :is(.email-subject,.aui-code-header,.multica-table th) {background:var(--gray-3);border-color:var(--gray-6);color:var(--gray-11);}
-body :is(.email-body,.email-subject>strong,.assistant-content,.reply-preface p) {color:var(--gray-12);}
-body :is(.email-subject.email-subject>span,.email-body-heading>span,.reply-preface,.reply-preface summary,.gmail-more>summary,.mail-compose-alternatives,.mail-settings p,.mail-settings label) {color:var(--gray-11);}
-body :is(.assistant-content a,.mail-settings a,.gmail-send-dialog a) {color:var(--accent-11);}
-body :is(.account-actions,.gmail-more-menu) {background:var(--color-panel-solid);color:var(--gray-12);border-color:var(--gray-6);box-shadow:var(--shadow-4);}
-body :is(.sidebar-footer,.profile,.message-actions:has(.mail-compose),.email-subject,.multica-table,.multica-table td,.admin-table td,.admin-table th,.wb-mode,.rw-insights) {border-color:var(--gray-6);}
-body .composer-area {background:var(--gray-1);}
-body .composer {background:var(--gray-2);border-color:var(--gray-7);border-radius:var(--radius-3);box-shadow:none;}
-body .composer:focus-within {border-color:var(--accent-8);box-shadow:0 0 0 1px var(--accent-8);}
-body .composer textarea {background:transparent;color:var(--gray-12);}
-body .composer textarea::placeholder {color:var(--gray-10);}
-body :is(.markdown-body pre,.markdown-body code,.wb-result) {background:var(--gray-3);color:var(--gray-12);border-color:var(--gray-6);}
-body :is(.gmail-send-dialog .gmail-send-panel,.gmail-send-dialog-heading,.gmail-send-preview,.tenant-admin-dialog header) {background:var(--gray-2);color:var(--gray-12);border-color:var(--gray-6);}
-body :is(.gmail-send-dialog,.tenant-admin-dialog)::backdrop {background:#0009;}
-body :is(.gmail-send-dialog p,.tenant-admin-dialog p) {color:var(--gray-11);}
-body :is(select,input:not(.rt-reset,.semi-input),textarea:not(.rt-reset,.semi-input-textarea)) {background:var(--gray-2);color:var(--gray-12);border-color:var(--gray-7);accent-color:var(--accent-9);}
-body :is(.workspace-label>span,.sidebar-section-label>span,.badge,.mode-badge,.wb-badge,.admin-badge) {background:var(--gray-3);color:var(--gray-11);border-color:var(--gray-6);}
-body :is(.wb-completed,.wb-ended,.wb-done,.wb-merged) {background:var(--green-a3);color:var(--green-11);}
-body :is(.wb-failed,.wb-expired,.run-notice) {color:var(--red-11);border-color:var(--red-7);}
-body :is(.wb-waiting,.wb-blocked,.wb-waiting_input) {background:var(--amber-a3);color:var(--amber-11);}
-body .wb-mode button[aria-pressed=true] {color:var(--accent-11);border-bottom-color:var(--accent-9);}
-body .multica-table tr[data-state=selected] {background:var(--accent-a3);}
-/* Keep slots inside library controls from inheriting legacy input/button geometry. */
-body .rt-TextFieldRoot {width:100%;min-width:0;}
-body .rt-TextAreaRoot {width:100%;}
-body .rt-BaseButton {cursor:pointer;}
-body .rt-BaseButton:disabled {cursor:not-allowed;}
-body .rt-BaseButton.conversation-link {width:100%;justify-content:flex-start;}
-body .rt-BaseButton.conversation-link .new-conversation-arrow {margin-left:auto;}
-body .rt-BaseButton.send-button {width:34px;height:34px;padding:0;flex-shrink:0;}
-body .rt-BaseButton.conversation-rename {padding:0;width:28px;height:28px;}
-
-body .rt-BaseButton.text-action {font-size:12px;}
-body .rt-BaseButton.admin-button {white-space:nowrap;}
-body .rt-BaseButton:focus-visible,body summary:focus-visible,body a:focus-visible {outline:2px solid var(--accent-8);outline-offset:3px;}
-body .profile #account-owner {font-size:11px;}
-
-body .admin-workspace :is(.admin-overview>div,.admin-stat) {background:var(--gray-2);border-color:var(--gray-6);}
-
-/* Visibility is semantic, not a component skin; retain the native hidden contract. */
+body {margin:0;background:var(--color-bg-1);color:var(--color-text-1);}
 [hidden] {display:none!important;}
+.ui-control {display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;}
+.ui-select-field {display:inline-flex;min-width:0;max-width:100%;position:relative;}
+.ui-select {min-width:120px;}
+.select-validation {position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;bottom:0;}
+.workspace-form .arco-input-wrapper,.workspace-form .ui-select-field {width:100%;}
+.workspace-form label:has(.arco-checkbox),.workspace-form label:has(.arco-radio) {flex-direction:row;align-items:center;}
+.arco-checkbox input {width:auto;}
+.work-title {display:block!important;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start;}
+.work-title+span {display:block;font-size:12px;overflow:hidden;text-overflow:ellipsis;}
+.admin-footer {display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:20px;color:var(--color-text-3);}
+.workspace-dialog .arco-modal-body {max-height:calc(100dvh - 160px);overflow:auto;}
+.workspace-state {margin:12px 0;}
+.workspace-section>.arco-card>.arco-card-body {padding:20px;}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important;}}
 
-/* Responsive visibility and navigation geometry are layout, not button variants. */
-body .rt-BaseButton:is(.sidebar-close,.mobile-menu,.sidebar-scrim) {display:none;}
-body .rt-BaseButton:is(.conversation-select,.task-history-item) {box-sizing:border-box;margin:0;width:100%;height:auto;justify-content:flex-start;text-align:left;padding:10px 8px;}
-body .rt-BaseButton.conversation-select {min-height:56px;}
-@media(max-width:760px) {
- body .rt-BaseButton:is(.sidebar-close,.mobile-menu) {display:inline-flex;margin:0;}
- body .rt-BaseButton.sidebar-scrim {display:block;width:100vw;height:100dvh;margin:0;padding:0;border-radius:0;}
- body .rt-BaseButton.conversation-select {min-height:64px;}
-}
+.record-ellipsis {display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}.workspace-detail pre,.workspace-section pre {max-height:360px;overflow:auto;}
 
-/* Disclosure and link actions follow the same compact ghost treatment. */
-body :is(.gmail-more>summary,.mail-compose-alternatives>summary,.account-menu>summary,.connection-details>summary,.voice-options>summary) {box-sizing:border-box;min-height:32px;display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;color:var(--gray-11);font-size:12px;line-height:20px;cursor:pointer;}
-body :is(.gmail-more>summary,.mail-compose-alternatives>summary,.account-menu>summary,.connection-details>summary,.voice-options>summary):hover {background:var(--gray-a3);color:var(--gray-12);}
-body :is(.gmail-more-menu>a,.account-actions>a,.gmail-send-dialog a) {display:inline-flex;align-items:center;min-height:32px;padding:6px 8px;border-radius:6px;font-size:12px;line-height:20px;}
-
-/* A single control box model avoids ghost-link negative-margin differences. */
-body .rt-Button.ui-control {box-sizing:border-box;margin:0;min-height:32px;}
-body :is(.account-actions,.gmail-more-menu) .rt-Button.ui-control {width:100%;justify-content:flex-start;font-size:12px;}
-body .sidebar-product-links .rt-Button.ui-control {height:40px;min-height:40px;font-size:13px;}
-@media(pointer:coarse){body .rt-Button.ui-control {min-height:40px;}}
-
-@media(pointer:coarse){body .ui-control:is(.send-button,.icon-button,.conversation-scroll-latest){width:40px;height:40px;min-width:40px;min-height:40px;}}
-
-/* Shared Doubao-inspired light surfaces across chat, administration and mail. */
-.radix-themes.light {
- --surface:var(--gray-1);--page-canvas:var(--gray-2);--input:var(--gray-7);
- --primary:var(--gray-12);--primary-foreground:var(--gray-1);
- --destructive:var(--red-11);--ring:var(--gray-8);
-}
-body .admin-workspace {--admin-green:var(--gray-12);background:var(--gray-1);color:var(--gray-12);}
-
-body .admin-workspace :is(.workbench,.wb-panel,.wb-recent-tasks,.wb-task-list,.wb-detail,.wb-result,.wb-stat,.wb-stats,.wb-recent,.wb-card) {color:var(--gray-12);}
-body .admin-workspace :is(.admin-card,.wb-detail,.wb-recent,.wb-recent-tasks,.wb-task-list,.wb-card,.wb-stat,.wb-stats) {background:var(--gray-1);border-color:var(--gray-6);}
-body .admin-workspace :is(h1,h2,h3,h4,strong,.wb-task-title) {color:var(--gray-12);}
-body .admin-workspace :is(.admin-brand-mark,.brand-mark) {background:var(--gray-12);color:var(--gray-1);}
-
-body .admin-workspace .wb-mode button[aria-pressed=true] {color:var(--gray-12);border-bottom-color:var(--gray-12);}
-
-body .admin-tenant-current {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:13px;}
-
-/* Scoped repairs from the console UI audit. */
-.radix-themes {--ui-focus:var(--blue-11);--ui-control-height:32px;--ui-field-gap:8px;}
-@media(pointer:coarse){.radix-themes {--ui-control-height:40px;}}
-body .ui-select {box-sizing:border-box;height:var(--ui-control-height);min-height:var(--ui-control-height);max-width:100%;padding:0 10px;border:1px solid var(--gray-7);border-radius:var(--radius-2);background:var(--gray-2);color:var(--gray-12);font-family:inherit;font-size:14px;line-height:normal;}
-body .rt-TextFieldRoot {height:var(--ui-control-height);min-height:var(--ui-control-height);}
-body .rt-TextFieldInput {min-height:0;padding-block:0;}
-body .admin-field {gap:var(--ui-field-gap);}
-body .ui-check {box-sizing:border-box;flex:none;width:16px;height:16px;min-height:0;margin:0;padding:0;accent-color:var(--gray-12);}
-body label:has(>.ui-check) {min-height:var(--ui-control-height);justify-content:flex-start;gap:var(--ui-field-gap);cursor:pointer;}
-body .admin-field:has(>.ui-check) {flex-direction:row;align-items:center;}
-body .admin-field:has(>.ui-check) .admin-field-label {flex:1;}
-body .alert-filters :is(.ui-select,.rt-TextFieldRoot,.rt-Button) {height:var(--ui-control-height);min-height:var(--ui-control-height);font-size:14px;}
-body .alert-filters label {gap:var(--ui-field-gap);}
-
-body .rt-Button.admin-agent-card {display:grid;grid-template-columns:34px minmax(0,1fr) auto;align-items:start;justify-content:start;height:auto;min-height:110px;padding:17px;text-align:left;white-space:normal;line-height:1.5;}
-body .admin-agent-card :is(code,small,.admin-status-pill) {font-size:12px;}
-body .admin-agent-card>.admin-status-pill {font-size:12px;}
-body .admin-agent-card-text {overflow-wrap:anywhere;}
-
-body .rt-Button.wb-multica-title {display:block;width:100%;height:auto;min-height:var(--ui-control-height);white-space:normal;text-align:left;padding:4px 0;line-height:1.45;background:transparent;box-shadow:none;}
-body .wb-multica-title>span {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal;overflow-wrap:anywhere;}
-body .wb-multica-title small {display:block;margin-top:6px;color:var(--gray-11);white-space:normal;overflow-wrap:anywhere;}
-body .multica-credit {opacity:1;color:var(--gray-11);}
-body .multica-credit a {color:var(--gray-11);}
-@media(max-width:480px){
- body .wb-multica-list .multica-table table {min-width:0!important;}
- body .wb-multica-list .multica-table :is(th,td)[data-column-id=goal] {width:calc(100% - 112px)!important;}
- body .wb-multica-list .multica-table :is(th,td)[data-column-id=phaseLabel] {width:112px!important;}
- body .wb-multica-list .multica-table :is(th,td)[data-column-id=createdAt] {display:none;}
-}
-
-body :is(button,input,select,textarea,a,summary,[tabindex]):focus-visible {outline:2px solid var(--ui-focus);outline-offset:3px;}
-body :is(.rt-TextFieldRoot,.rt-TextAreaRoot):has(:focus-visible) {outline:2px solid var(--ui-focus);outline-offset:3px;}
-body .rt-TextFieldInput:focus-visible,body .rt-TextAreaInput:focus-visible {outline:none;}
-body .multica-table :is(button,[role=separator]):focus-visible {outline-offset:-2px;}
-body .conversation-page .composer:has(textarea:focus-visible) {outline:2px solid var(--ui-focus);outline-offset:3px;border-color:var(--ui-focus);}
-body .conversation-page .composer textarea:focus-visible {outline:none;}
-body .conversation-page :is(.sidebar-section-label,.chat-header-status,#status,.conversation-title-block>span,.agent-picker,.chat-run-history,.composer-utilities,.composer-utilities summary) {color:var(--gray-11);}
-body .conversation-page .composer textarea::placeholder,body .rt-TextFieldInput::placeholder {color:var(--gray-11);}
-
-body .ui-status-badge {display:inline-flex;align-items:center;align-self:flex-start;gap:5px;white-space:nowrap;border:1px solid var(--gray-a6);border-radius:var(--radius-2);padding:2px 7px;font-size:11px;font-weight:500;line-height:1.6;color:var(--gray-11);background:var(--gray-3);}
-body .ui-status-badge[data-ui-tone=running] {color:var(--blue-12);background:var(--blue-3);border-color:var(--blue-6);}
-body .ui-status-badge[data-ui-tone=waiting] {color:var(--amber-12);background:var(--amber-3);border-color:var(--amber-6);}
-body .ui-status-badge[data-ui-tone=success] {color:var(--green-12);background:var(--green-3);border-color:var(--green-6);}
-body .ui-status-badge[data-ui-tone=blocked] {color:var(--red-12);background:var(--red-3);border-color:var(--red-6);}
-body .wb-recent-grid .task-error {color:var(--red-11);}
-body .wb-recent-grid [role=note] {color:var(--amber-12);}
-body .ui-list-state {min-height:120px;padding:16px;}
-body .wb-list {min-height:120px;}
-body .wb-detail {scroll-margin-top:16px;}
-
-body .ui-tabs {display:flex;flex-wrap:nowrap;gap:16px;overflow-x:auto;padding:4px;margin:0 0 12px;border-bottom:1px solid var(--gray-6);}
-body .ui-tabs .rt-Button {flex:none;height:auto;min-height:var(--ui-control-height);padding:6px 2px;margin:0;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;box-shadow:none;color:var(--gray-11);}
-body .ui-tabs .rt-Button[aria-selected=true] {color:var(--gray-12);border-bottom-color:var(--gray-12);font-weight:600;}
-@media(max-width:480px){
-
- body .workbench .wb-home {flex-wrap:nowrap;gap:6px;padding:8px 0;}
- body .workbench .wb-home h2 {font-size:14px;white-space:nowrap;}
- body .workbench .wb-home-links {gap:4px;flex-wrap:nowrap;min-width:0;}
- body .workbench .wb-home-links .rt-Button {font-size:11px;padding:4px;}
- body .workbench .wb-mode {gap:14px;flex-wrap:nowrap;margin-bottom:8px;}
- body .workbench .wb-mode .rt-Button {font-size:12px;}
-}
+.ui-tabs {display:block;min-width:0;}

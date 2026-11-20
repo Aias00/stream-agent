@@ -1,0 +1,45 @@
+/* Arco Pro layout spacing adapted from the pinned Apache-2.0 Nacos reference. */
+.console-layout {min-height:100dvh;}
+.console-navbar {height:60px;position:fixed;inset:0 0 auto;z-index:100;display:flex;align-items:center;justify-content:space-between;padding:0 20px;background:var(--color-bg-2);border-bottom:1px solid var(--color-border-2);gap:16px;}
+.workspace-brand {display:flex;align-items:center;gap:10px;font-weight:600;font-size:18px;white-space:nowrap;text-decoration:none;color:var(--color-text-1);}
+.workspace-brand>svg {color:rgb(var(--primary-6));font-size:28px;}
+.console-sider {position:fixed!important;left:0;top:60px;bottom:0;z-index:90;background:var(--color-bg-2);border-right:1px solid var(--color-border-2);}
+.console-sider .arco-layout-sider-children {display:flex;flex-direction:column;overflow-y:auto;}
+.console-sider .arco-menu {padding-top:12px;}
+.console-sider nav {flex-shrink:0;}
+.console-sider .arco-menu a {color:inherit;text-decoration:none;flex:1;min-width:0;}
+.console-sider .arco-menu-item {display:flex;align-items:center;}
+.sider-toggle {margin:8px;flex-shrink:0;}
+.console-body {min-width:0;padding-top:60px;margin-left:220px;background:var(--color-fill-2);}
+.console-layout[data-collapsed=true]>.console-body {margin-left:48px;}
+.console-layout[data-collapsed=true] .chat-sidebar-extra {display:none;}
+.console-content {padding:20px;min-width:0;}
+.workspace-menu-toggle {display:none!important;}
+.workspace-skip {position:fixed;top:-100px;z-index:200;background:var(--color-bg-2);padding:10px;}
+.workspace-skip:focus {top:4px;}
+.console-chat .console-content {padding:0;height:calc(100dvh - 60px);overflow:hidden;}
+body .console-chat .conversation-page {display:grid;grid-template-columns:minmax(0,1fr);height:100%;min-height:0;}
+body .console-chat .conversation-page[data-details=true] {grid-template-columns:minmax(0,1fr) 320px;}
+.console-navbar .topbar {height:auto!important;min-height:0!important;border:0!important;padding:0!important;display:flex;gap:12px;}
+.console-navbar .conversation-header-left,.console-navbar .conversation-title-block {display:none;}
+.chat-sidebar-extra {display:flex;flex-direction:column;padding:12px;min-height:0;gap:12px;}
+.chat-sidebar-extra .workspace-label {display:none;}
+.chat-sidebar-extra #new-conversation {width:100%;}
+.chat-sidebar-extra .sidebar-middle {overflow:auto;min-height:120px;padding:0;}
+.chat-sidebar-extra .sidebar-footer {padding:12px 0;}
+.chat-sidebar-extra .persistence-note {display:none;}
+.chat-sidebar-extra .conversation-select {height:auto;min-height:48px;width:100%;text-align:start;justify-content:flex-start;white-space:normal;}
+.chat-sidebar-extra .conversation-copy {min-width:0;overflow:hidden;}
+.chat-sidebar-extra .conversation-title {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:120px;}
+.chat-sidebar-extra .conversation-row {display:flex;align-items:center;position:relative;}
+.chat-sidebar-extra .conversation-rename {position:absolute;right:0;}
+.chat-sidebar-extra .profile {display:flex;gap:8px;align-items:center;}
+.chat-sidebar-extra .profile>div {min-width:0;flex:1;}
+.chat-sidebar-extra .profile strong,.chat-sidebar-extra .profile #account-owner {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chat-sidebar-extra .account-actions {display:flex;flex-direction:column;gap:4px;}
+.chat-sidebar-extra .workspace-section {padding:0!important;border:0!important;}
+.chat-sidebar-extra .arco-card-body {padding:0!important;}
+.console-content>.admin-workspace {min-height:0;}
+.workspace-task-content {flex:1;min-height:0;overflow:auto;padding:20px;}
+@media(max-width:1100px){body .console-chat .conversation-page[data-details=true] {grid-template-columns:minmax(0,1fr);}body .details-panel {position:fixed;right:0;top:60px;bottom:0;z-index:80;width:min(320px,100vw);background:var(--color-bg-2);}}
+@media(max-width:760px){.console-sider {display:none!important;}.console-body,.console-layout[data-collapsed=true]>.console-body {margin-left:0;}.workspace-menu-toggle {display:inline-flex!important;}.console-navbar {padding:0 12px;gap:8px;}.shell-breadcrumb,.navbar-identity,.chat-header-status,.console-navbar .workspace-brand span {display:none;}.navbar-actions {gap:6px!important;}.console-content {padding:12px;}.workspace-task-content {padding:12px;}}

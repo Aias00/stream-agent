@@ -13,7 +13,7 @@
     "resolveJsonModule": true,
     "paths": {
       "/chat-controller.js": [
-        "../src/main/resources/static/chat-controller.d.ts"
+        "./src/browser/chat-controller.d.ts"
       ]
     },
     "types": ["vite/client", "node"]

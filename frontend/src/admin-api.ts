@@ -213,14 +213,31 @@ export function adminError(error: unknown): string {
     return "浏览器未能收到管理服务响应，请检查代理、VPN 或浏览器网络拦截后重试（network）。";
   }
   if (error instanceof AdminApiError) {
-    if (error.status === 401) return "管理会话已过期，请重新登录。";
+    const scheduleErrors: Record<string,string> = {
+      UNSUPPORTED_SCHEDULE_JOB: "此任务类型尚未由部署登记，请刷新可用任务。",
+      UNSUPPORTED_SCHEDULE_SCHEMA: "此任务配置版本不受支持，请刷新页面后重试。",
+      SCHEDULE_INPUT_INVALID: "任务输入不符合所选能力的输入定义，请检查 JSON 字段与取值。",
+      SCHEDULE_JOB_NOT_AUTHORIZED: "此应用或业务范围当前未获授权使用所选任务。",
+      SCHEDULE_AUTHORITY_REVOKED: "此任务的原有权限或部署登记已撤销。",
+      SCHEDULE_IDENTITY_IMMUTABLE: "已有任务的类型和业务范围不可修改，请新建任务。",
+      SCHEDULE_JOB_ALREADY_CONFIGURED: "所选业务任务已有周期配置，请编辑现有任务。",
+      NEW_SCHEDULE_MUST_BE_DISABLED: "新任务须先暂停保存，再单独启用。",
+    };
+    if (scheduleErrors[error.code]) return scheduleErrors[error.code];
+    if (error.status === 401) {
+      if (error.code === "admin_session_expired") return "管理员会话已过期（HTTP 401），请重新登录 Stream Agent。";
+      if (error.code === "admin_session_required") return "当前请求没有有效的管理员会话（HTTP 401），请重新登录 Stream Agent。";
+      return "当前请求未通过身份验证（HTTP 401），请重试或重新验证管理员会话。";
+    }
+    if ((error.code === "repository_mapping_required" || error.code === "REVIEW_REPOSITORY_ACCESS_DENIED")) return "当前账号没有该仓库的业务权限。";
     if (error.code === "secure_admin_transport_required")
       return "管理后台要求 HTTPS 连接，请通过部署配置的 HTTPS 地址访问。";
     if (error.code === "invalid_admin_origin")
       return "访问地址与管理后台部署地址不一致，请使用管理员配置的地址访问。";
     if (error.code === "invalid_admin_csrf")
-      return "管理会话验证已失效，请退出后重新登录。";
-    if (error.status === 403) return "当前操作未获授权，请重新登录后再试。";
+      return "管理请求校验失败（HTTP 403）。请刷新身份状态后重试；当前编辑会保留。";
+    if (error.code === "HTTPS_REQUIRED") return "此接口要求安全访问，请使用 HTTPS 或管理员已配置的安全登录地址。";
+    if (error.status === 403) return "当前账号无权使用此功能或访问此资源（HTTP 403）。请检查管理角色和应用访问范围后重试。";
     if (error.code === "user_authentication_disabled")
       return "请先在部署配置中启用用户身份认证。";
     if (error.code === "invitation_unavailable") return "当前账号状态不允许生成邀请，请重新加载并核对成员、密码或企业身份绑定。";
@@ -236,7 +253,7 @@ export function adminError(error: unknown): string {
   return "无法连接管理服务，请检查网络后重试。";
 }
 
-export function createAdminApi(csrfToken = "", onExpired?: () => void) {
+export function createAdminApi(csrfToken = "", onExpired?: () => void, basePath = "/api/admin/console") {
   return async function request<T>(
     path: string,
     options: RequestInit = {},
@@ -249,7 +266,7 @@ export function createAdminApi(csrfToken = "", onExpired?: () => void) {
       headers.set("X-CSRF-Token", csrfToken);
     let response: Response;
     try {
-      response = await fetch(`/api/admin/console${path}`, {
+      response = await fetch(`${basePath}${path}`, {
         ...options,
         headers,
         credentials: "same-origin",
@@ -268,10 +285,12 @@ export function createAdminApi(csrfToken = "", onExpired?: () => void) {
       throw new AdminConnectionError(response.ok ? "invalid_response" : "proxy_response", response.status, ray);
     }
     if (!response.ok) {
-      if (response.status === 401 && onExpired) onExpired();
       const problem = body as { error?: string; code?: string } | null;
       const code = problem && typeof problem === "object" ? problem.code || problem.error : undefined;
-      throw new AdminApiError(response.status, typeof code === "string" ? code : "request_failed");
+      const normalizedCode = typeof code === "string" ? code : "request_failed";
+      // Only the server's explicit admin-session failures invalidate the console identity.
+      if (response.status === 401 && onExpired && ["admin_session_required", "admin_session_expired"].includes(normalizedCode)) onExpired();
+      throw new AdminApiError(response.status, normalizedCode);
     }
     return body as T;
   };
@@ -307,12 +326,23 @@ export interface ApplicationSchedule {
   schedule_id: string; revision: number; job_key: string; business_tenant: string;
   business_subject: string; enabled: boolean; interval_seconds: number; next_run_at: number;
   active_run: string | null; failures: number; on_unknown: ScheduleUnknownPolicy;
+  schedule_type: "FIXED_INTERVAL" | "CRON"; cron_expression: string | null; timezone: string;
+  job_type?: string; job_schema_version?: number; job_input_json?: string | null;
 }
 export interface ApplicationScheduleRun {
   run_id: string; status: string; code: string | null; created_at: number;
   finished_at: number; completed_late_at: number;
 }
+export interface ApplicationScheduleJob {
+  job_key: string; job_type: string; schema_version: number; label: string;
+  business_tenant: string; business_subject: string; input_schema: Record<string, unknown>;
+  capability_id?: string; capability_version?: string;
+  /** Older PR clients retain the original repository field. */
+  repository?: string;
+}
 export interface ApplicationScheduleConfiguration {
   revision: number; jobKey: string; businessTenant: string; businessSubject: string;
-  enabled: boolean; intervalSeconds: number; nextRunAt: number; onUnknown: ScheduleUnknownPolicy;
+  enabled: boolean; scheduleType: "FIXED_INTERVAL" | "CRON"; intervalSeconds: number;
+  cronExpression: string | null; timezone: string; onUnknown: ScheduleUnknownPolicy;
+  jobType?: string; schemaVersion?: number; input?: Record<string, unknown>;
 }

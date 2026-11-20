@@ -1,3 +1,11 @@
+import {PlatformAccessAdmin} from './PlatformAccessAdmin';
+import {logoutUnified,accountLoginHref} from './unified-session';
+import {confirmAction} from './confirm-actions';
+import {WorkspaceFieldGroup, WorkspaceRecord} from './WorkspaceContent';
+import {WorkspaceForm, WorkspaceList, WorkspacePage, WorkspaceSection, WorkspaceState, WorkspaceToolbar} from './WorkspaceContent';
+import {WorkspacePageHeader} from './WorkspacePageHeader';
+import {WorkspaceBrand,WorkspaceNavigation,WorkspaceShell} from "./WorkspaceShell";
+import {adminSection} from "./workspace-modules";
 import {AdminTenantScope,useAdminTenant} from "./AdminTenantScope";
 import {UiButton,UiInput,UiTextarea} from "./ui";
 import { AgentPresetCatalog } from "./AgentPresetCatalog";
@@ -8,14 +16,10 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type FormEvent,
   type ReactNode,
 } from "react";
 import {
-  Activity,
-  Lightbulb,
-  Menu,
   MessageSquare,
   Moon,
   Settings,
@@ -41,7 +45,7 @@ import {
   SlidersHorizontal,
   Users,
   Waves,
-} from "lucide-react";
+} from "./icons";
 import {
   agentTools,
   modelToolNames,
@@ -65,98 +69,54 @@ import {
   type TenantResources,
   type UserPolicy,
 } from "./admin-api";
-import {Button, Layout, Nav, SideSheet, Typography} from "@douyinfe/semi-ui";
-import {useAppearance} from "./AppProviders";
+import {Alert,Button,Result,Spin} from "@arco-design/web-react";
+import {platformAllowed,useBrowserSession,refreshBrowserSession,clearBrowserSession} from "./browser-session";
 import "./admin.css";
-import "./admin-shell.scss";
+
 import { AgentAclEditor } from "./AgentAclEditor";
 import { AgentToolsEditor } from "./AgentToolsEditor";
 import { useResource } from "./admin-resource";
 import { OrganizationAdmin } from "./OrganizationAdmin";
 import { AccountAdmin } from "./AccountAdmin";
+import type {GapConfiguration} from "./CapabilityGapProcessing";
 import { CapabilityGapRecords } from "./CapabilityGapRecords";
 import { AlertRecords } from "./AlertRecords";
-import { WorkBench } from "./WorkBench";
+import { ExecutionMonitor } from "./WorkBench";
+import { IncidentBoard } from "./IncidentBoard";
+import { SchedulesBoard } from "./SchedulesBoard";
+import { ChatRoutingSettings } from "./ChatRoutingSettings";
 import { IntegrationsAdmin } from "./IntegrationsAdmin";
 import { ProcessorPlanEditor } from "./ProcessorPlanEditor";
 import { onlyDisablesAgent, processorAvailable, processorKey } from "./processor-plan";
+import { canonicalWorkspaceUrl } from "./workspace-modules";
 
-type Tab = "capability-gaps" | "alerts" | "workbench" | "integrations" | "agent" | "organization" | "accounts" | "users" | "quota" | "audit";
+type Tab = "monitor" | "incidents" | "schedules" | "capability-gaps" | "alerts" | "integrations" | "agent" | "organization" | "accounts" | "users" | "quota" | "audit";
 const navigation = [
-  {id:"capability-gaps" as const,label:"能力需求",subtitle:"需求记录与待处理数",icon:Lightbulb},
-  {id:"alerts" as const,label:"告警与自愈记录",subtitle:"人工关注与自动处理留痕",icon:Activity},
-  {id:"workbench" as const,label:"工作台",subtitle:"事项、执行与人工待办",icon:Bot},
-  {id:"integrations" as const,label:"应用接入",subtitle:"API Key 与能力授权",icon:KeyRound},
-  { id: "organization" as const, label: "组织与角色", subtitle: "成员与角色授权", icon: ShieldCheck },
-  { id: "accounts" as const, label: "登录账号", subtitle: "内置账号与凭据", icon: UserRoundKey },
+  {id:"monitor" as const,label:"执行监控",subtitle:"持续事项与执行追踪"},
+  {id:"incidents" as const,label:"问题处理",subtitle:"问题记录与人工处理"},
+  {id:"schedules" as const,label:"周期任务",subtitle:"周期配置与运行记录"},
+  {id:"agent" as const,label:"Agent 定义",subtitle:"指令、工具、模型与角色路由"},
+  {id:"capability-gaps" as const,label:"能力需求",subtitle:"需求记录与待处理数"},
+  {id:"alerts" as const,label:"告警与自愈记录",subtitle:"人工关注与自动处理留痕"},
+  {id:"integrations" as const,label:"应用接入",subtitle:"API Key 与能力授权"},
+  { id: "organization" as const, label: "组织与权限组", subtitle: "成员与角色授权" },
+  { id: "accounts" as const, label: "登录账号", subtitle: "内置账号与凭据" },
   {
     id: "users" as const,
     label: "用户权限",
     subtitle: "租户与访问策略",
-    icon: UserRoundCog,
   },
   {
     id: "quota" as const,
     label: "资源与配额",
     subtitle: "并发与 Token 预算",
-    icon: Gauge,
   },
   {
     id: "audit" as const,
     label: "操作审计",
     subtitle: "配置变更记录",
-    icon: ScrollText,
   },
 ];
-
-const settingsTabs = new Set<string>(["organization", "accounts", "users", "quota"]);
-const collapsedStorageKey = "stream-agent.admin.nav.collapsed";
-const mobileQuery = "(max-width: 768px)";
-function subscribeMobile(onChange: () => void) {
-  const query = window.matchMedia(mobileQuery);
-  query.addEventListener("change", onChange);
-  return () => query.removeEventListener("change", onChange);
-}
-function readCollapsed() {
-  try { return localStorage.getItem(collapsedStorageKey) === "true"; }
-  catch { return false; }
-}
-
-// Nav.Sub supplies Semi string sizes to its icon; keep Lucide dimensions numeric.
-function SettingsNavIcon() { return <Settings size={20} aria-hidden="true"/>; }
-
-function AdminNavigation({tab, onSelect, collapsed, onCollapseChange}: {
-  tab: Tab;
-  onSelect: (tab: Tab) => void;
-  collapsed: boolean;
-  onCollapseChange?: (collapsed: boolean) => void;
-}) {
-  const [openKeys, setOpenKeys] = useState<(string | number)[]>(settingsTabs.has(tab) ? ["settings"] : []);
-  useEffect(() => {
-    if (settingsTabs.has(tab)) setOpenKeys(keys => keys.includes("settings") ? keys : [...keys, "settings"]);
-  }, [tab]);
-  const item = (entry: typeof navigation[number]) => <Nav.Item key={entry.id} itemKey={entry.id}
-    text={entry.label} icon={<entry.icon size={20} aria-hidden="true"/>}
-    link={`#admin-${entry.id}`} linkOptions={{id: `admin-nav-${entry.id}`,
-      "aria-current": tab === entry.id ? "page" : undefined,
-      onClick: event => event.preventDefault()}}/>;
-  return <nav className="semi-admin-navigation" aria-label="管理导航"><Nav className="semi-admin-nav" isCollapsed={collapsed}
-    selectedKeys={[tab]} openKeys={openKeys} onOpenChange={({openKeys}) => setOpenKeys(openKeys || [])}
-    onCollapseChange={onCollapseChange}
-    onClick={({itemKey}) => { if (navigation.some(entry => entry.id === itemKey)) onSelect(itemKey as Tab); }}
-    >
-    <Nav.Header logo={<Waves size={24} aria-hidden="true"/>} text={<span className="semi-admin-brand">streamagent<small>管理工作台 · ADMIN</small></span>}
-      link="/" linkOptions={{"aria-label": "streamagent 返回对话"}}/>
-    <Nav.Footer><ul role="menu" aria-label="对话入口" className="semi-admin-return">
-      <Nav.Item itemKey="return-chat" text="返回对话" icon={<ArrowLeft size={20} aria-hidden="true"/>} link="/"/>
-    </ul></Nav.Footer>
-    {onCollapseChange && <Nav.Footer collapseButton/>}
-    {navigation.filter(entry => !settingsTabs.has(entry.id)).map(item)}
-    <Nav.Sub itemKey="settings" text="设置" icon={<SettingsNavIcon/>}>
-      {navigation.filter(entry => settingsTabs.has(entry.id)).map(item)}
-    </Nav.Sub>
-  </Nav></nav>;
-}
 
 function date(value: string | number | undefined) {
   if (!value) return "尚无记录";
@@ -173,24 +133,11 @@ function Notice({
   children: ReactNode;
   tone?: "info" | "error" | "success";
 }) {
-  return (
-    <div
-      className={`admin-notice ${tone}`}
-      role={tone === "error" ? "alert" : "status"}
-    >
-      {tone === "success" ? <Check size={16} /> : <CircleHelp size={16} />}
-      <span>{children}</span>
-    </div>
-  );
+  return <Alert className="admin-notice" type={tone} role={tone==='error'?'alert':'status'} content={children}/>;
 }
 
 function Busy({ children = "正在加载…" }: { children?: ReactNode }) {
-  return (
-    <div className="admin-loading" role="status">
-      <LoaderCircle size={19} className="spin" />
-      {children}
-    </div>
-  );
+  return <div className="admin-loading" role="status"><Spin/>{children}</div>;
 }
 
 function Field({
@@ -225,14 +172,9 @@ function Card({
   className?: string;
 }) {
   return (
-    <section className={`admin-card ${className}`}>
-      <div className="admin-card-heading">
-        {eyebrow && <p className="admin-eyebrow">{eyebrow}</p>}
-        <h2>{title}</h2>
-        {description && <p>{description}</p>}
-      </div>
+    <WorkspaceSection className={className} title={title} description={description}>
       {children}
-    </section>
+    </WorkspaceSection>
   );
 }
 
@@ -250,7 +192,7 @@ function Pager({
   return (
     <div className="admin-pager">
       <span>第 {Math.floor(offset / 50) + 1} 页</span>
-      <UiButton
+      <UiButton intent="secondary"
         className="admin-button subtle"
         disabled={busy || offset === 0}
         onClick={() => onChange(Math.max(0, offset - 50))}
@@ -258,7 +200,7 @@ function Pager({
         <ChevronLeft size={15} />
         上一页
       </UiButton>
-      <UiButton
+      <UiButton intent="secondary"
         className="admin-button subtle"
         disabled={busy || !hasMore}
         onClick={() => onChange(offset + 50)}
@@ -289,7 +231,7 @@ function ResourceError({
   return (
     <div className="admin-resource-error">
       <Notice tone="error">{adminError(error)}</Notice>
-      <UiButton className="admin-button secondary" onClick={reload}>
+      <UiButton intent="secondary" className="admin-button secondary" onClick={reload}>
         <RefreshCw size={15} />
         重新加载
       </UiButton>
@@ -430,7 +372,7 @@ export function AgentEditor({
   }
   async function checkCreation() {
     if (!attempted.current || submitLock.current) return;
-    if (!window.confirm("核对创建结果会读取服务端配置；如已创建，将打开已保存配置。当前草稿可能被替换，确定继续？")) return;
+    if (!await confirmAction("核对创建结果会读取服务端配置；如已创建，将打开已保存配置。当前草稿可能被替换，确定继续？")) return;
     submitLock.current = true; setSaving(true);
     try {
       const result = await api<AgentConfiguration>(`/agents/${encodeURIComponent(attempted.current.id)}`);
@@ -466,13 +408,13 @@ export function AgentEditor({
     </Field>
   );
   return (
-    <form onSubmit={save} className="admin-form" aria-label="Agent 配置">
-      <fieldset className="admin-agent-fields" disabled={saving}>
+    <WorkspaceForm onSubmit={save} className="admin-form" aria-label="Agent 配置">
+      <WorkspaceFieldGroup className="admin-agent-fields" disabled={saving}>
       <Card title="AI 辅助配置" description="描述业务目标，AI 自动填写名称、ID、指令、工具与预算；填写完成后检查并保存。不会自动创建或发布。">
         <Field label="你希望助手做什么？" hint="例如：只查询订单，回答简短，不执行退款。请勿输入密钥或用户隐私。">
           <UiTextarea aria-label="你希望助手做什么？" value={requirements} maxLength={4000} rows={3} onChange={event=>setRequirements(event.target.value)} />
         </Field>
-        <UiButton type="button" className="admin-button secondary" disabled={!requirements.trim() || assisting || Boolean(blocked)} onClick={suggest}>{assisting?"正在生成草稿…":"AI 填写表单"}</UiButton>
+        <UiButton intent="secondary" type="button" className="admin-button secondary" disabled={!requirements.trim() || assisting || Boolean(blocked)} onClick={suggest}>{assisting?"正在生成草稿…":"AI 填写表单"}</UiButton>
         {suggestion && <Notice tone="success">{suggestion.summary} 你可以继续手动修改，点击“保存配置”才会创建或更新。</Notice>}
       </Card>
       <Card
@@ -543,76 +485,10 @@ export function AgentEditor({
           <span>上次更新：{date(form.updatedAt)}</span>
         </div>
       </Card>
-      <details className="admin-advanced"><summary>高级设置 · 实际生效限制</summary>
-      <Card title="实际生效限制" description="Agent 设置与部署上限取较小值；用户权限和租户配额还可能进一步限制。">
-        {limits.data ? <><dl className="admin-definition">{Object.entries({contextMaxCharacters:"上下文字符",ragTopK:"知识召回条数",maxInputTokens:"单次输入 Token",maxOutputTokens:"单次输出 Token",maxRunTokens:"任务 Token",maxToolCalls:"工具调用次数",maxToolRetries:"工具重试次数"}).map(([key,label])=><div key={key}><dt>{label}</dt><dd>{Math.min(Number(form[key as keyof AgentConfiguration]),limits.data![key])} <small>（设置 {String(form[key as keyof AgentConfiguration])} / 部署 {limits.data![key]}）</small></dd></div>)}</dl>
-          <UiButton type="button" className="admin-button secondary" onClick={()=>{if(window.confirm("将高级预算恢复为部署默认值，保留名称、提示词及工具选择？")){setForm({...form,...limits.data,historyTurns:10});setSaved(false);}}}>使用部署默认预算</UiButton></>
-          : <Notice>部署上限{limits.busy?"加载中":"读取失败，暂时无法展示生效值"}。<UiButton type="button" onClick={limits.reload}>重新读取</UiButton></Notice>}
-        <p className="admin-footnote">当前可用模型工具：{overview.deploymentTools.enabled?modelToolNames(form).filter(tool=>overview.deploymentTools.allowed.includes(tool)).join("、") || "无":"工具执行已关闭"}。写操作仍受部署开关与用户权限限制。</p>
-      </Card>
-      </details>
-      <details className="admin-advanced"><summary>高级设置 · 上下文与费用预算</summary><Card
-        title="上下文与 Token 预算"
-        description="用明确的上限控制召回规模、历史长度与单次执行成本。"
-      >
-        <div className="admin-field-grid">
-          {numeric("contextMaxCharacters", "上下文字符上限", 4000, 64000,"包含指令、历史和检索资料；越大通常消耗越多。")}
-          {numeric("historyTurns", "保留历史轮数", 0, 10,"0 表示不带历史；每轮包含一次提问和回答。")}
-          {numeric("ragTopK", "RAG 召回条数", 1, 10,"每次最多检索多少条相关资料，仍受上下文总量限制。")}
-          {numeric("maxInputTokens", "单次输入 Token 上限", 64, 1000000)}
-          {numeric(
-            "maxOutputTokens",
-            "单次输出 Token 上限",
-            1,
-            Math.min(128000, form.maxRunTokens),
-          )}
-          {numeric(
-            "maxRunTokens",
-            "任务总 Token 上限",
-            form.maxOutputTokens,
-            10000000,
-          )}
-        </div>
-      </Card>
-      </details>
-      <Card title="Provider 选择" description="为当前 Agent 指定 Provider 与模型，或继承部署默认配置。">
+
+      <Card title="模型配置" description="选择助手使用的 Provider 和模型。保存后用于新执行；已有会话或能力的冻结绑定可能优先。">
         <AgentProviderBinding api={api} value={form.providerBindingId??form.modelBindingId} onChange={value=>{update("providerBindingId",value);update("modelBindingId",null);}} />
-      </Card>
-      <Card
-        title="可用工具"
-        description="选择 Agent 可使用的工具。资源和动作权限在下方独立授权。"
-      >
-        {!overview.deploymentTools.enabled && (
-          <Notice>
-            当前部署已关闭模型工具执行；这不影响单独授权的适配器工具。
-          </Notice>
-        )}
-        <AgentToolsEditor api={api} value={agentTools(form)} fallback={overview.deploymentTools.allowed} onChange={tools=>{setForm(previous=>previous?{...previous,tools,allowedTools:undefined}:previous);setSaved(false);}} />
-        {!creation && <AgentAclEditor key={agentId} api={api} agentId={agentId} />}
-        <details className="admin-advanced"><summary>高级设置 · 工具调用与重试</summary><div className="admin-field-grid two">
-          {numeric("maxToolCalls", "模型循环工具调用上限", 1, 256)}
-          {numeric("maxToolRetries", "模型工具最大重试次数", 0, 5)}
-        </div></details>
-        <p className="admin-footnote">
-          模型写入型工具：
-          {overview.deploymentTools.allowWrites
-            ? "部署已允许，仍受用户权限限制"
-            : "部署已禁止"}
-          。工具结果校验和用户权限检查始终生效。
-        </p>
-      </Card>
-      <details className="admin-advanced"><summary>高级设置 · 执行处理器</summary><Card title="执行处理器" description="选择部署中已启用的规则，补充上下文、限制模型输出与工具调用，并验收结果。保存前会预检配置。">
-        <ProcessorPlanEditor key={editorVersion} value={form.processors} catalog={processors.data?.items ?? []}
-          loading={processors.busy} catalogError={Boolean(processors.error)} disabled={saving}
-          onChange={plan => update("processors", plan)} onInvalid={setProcessorError} reload={processors.reload} />
-      </Card>
-      </details>
-      <Card
-        title="模型连接"
-        description="部署配置只读。模型地址和 API Key 通过服务端环境变量管理。"
-        className="admin-provider-card"
-      >
-        <dl className="admin-definition">
+        {!(form.providerBindingId??form.modelBindingId)&&<section aria-label="继承的平台默认模型"><p className="admin-footnote">当前助手继承以下平台默认配置。这里只反映配置状态，不代表实时连通性检测结果。</p>        <dl className="admin-definition">
           <div>
             <dt>运行模式</dt>
             <dd>
@@ -634,8 +510,54 @@ export function AgentEditor({
             <dd>{overview.provider.ttsEnabled ? "已启用" : "已关闭"}</dd>
           </div>
         </dl>
+</section>}
       </Card>
-      </fieldset>
+      <Card
+        title="工具选择"
+        description="选择助手可调用的工具，随底部“保存配置”提交；不自动授予资源访问权限。"
+      >
+        {!overview.deploymentTools.enabled && (
+          <Notice>
+            当前部署已关闭模型工具执行；这不影响单独授权的适配器工具。
+          </Notice>
+        )}
+        <AgentToolsEditor api={api} value={agentTools(form)} fallback={overview.deploymentTools.allowed} onChange={tools=>{setForm(previous=>previous?{...previous,tools,allowedTools:undefined}:previous);setSaved(false);}} />
+        <p className="admin-footnote">
+          模型写入型工具：
+          {overview.deploymentTools.allowWrites
+            ? "部署已允许，仍受用户权限限制"
+            : "部署已禁止"}
+          。工具结果校验和用户权限检查始终生效。
+        </p>
+      </Card>
+
+
+      {!creation&&<Card title="访问授权" description="独立读取和保存，不随底部“保存配置”提交。空授权列表表示拒绝访问。"><AgentAclEditor key={agentId} api={api} agentId={agentId}/></Card>}
+      <section className="admin-advanced-static" aria-label="高级设置"><h3>高级设置</h3>
+
+      <Card title="助手与平台限制" description="统一编辑上下文、Token 和工具预算。参考上限仅取助手配置与已读取部署上限的较小值，不包含租户配额、用户权限和执行处理器的进一步约束。">
+        {Boolean(limits.error)&&<Notice>平台上限读取失败，参考上限暂不可确认。<UiButton intent="secondary" type="button" onClick={limits.reload}>重新读取</UiButton></Notice>}
+        <div className="agent-limit-scroll"><table className="agent-limit-table"><thead><tr><th scope="col">配置项</th><th scope="col">助手配置</th><th scope="col">平台上限</th><th scope="col">参考上限</th></tr></thead><tbody>{([
+          ["contextMaxCharacters","上下文字符上限",4000,64000],
+          ["historyTurns","保留历史轮数",0,10],
+          ["ragTopK","RAG 召回条数",1,10],
+          ["maxInputTokens","单次输入 Token",64,1000000],
+          ["maxOutputTokens","单次输出 Token",1,Math.min(128000,form.maxRunTokens)],
+          ["maxRunTokens","任务总 Token",form.maxOutputTokens,10000000],
+          ["maxToolCalls","模型循环工具调用次数",1,256],
+          ["maxToolRetries","模型工具重试次数",0,5],
+        ] as const).map(([key,label,min,max])=>{const cap=limits.data?.[key];const known=typeof cap==="number"&&Number.isFinite(cap);return <tr key={key}><th scope="row">{label}</th><td>{numeric(key,label,min,max)}</td><td>{known?cap: key==="historyTurns"?"未提供":"暂未读取"}</td><td>{known?Math.min(Number(form[key]),cap):"—"}</td></tr>;})}</tbody></table></div>
+        <p className="admin-footnote">历史轮数 0 表示不带历史；RAG 条数控制每次检索数量，检索资料与历史仍受上下文总量限制。表中修改随底部“保存配置”提交。</p>
+        <UiButton intent="secondary" type="button" disabled={!limits.data} onClick={async()=>{if(limits.data&&await confirmAction("将预算恢复为部署默认值，保留名称、指令、模型、工具和权限？")){const defaults=limits.data;setForm(previous=>{if(!previous)return previous;const next={...previous};for(const key of ["contextMaxCharacters","ragTopK","maxInputTokens","maxOutputTokens","maxRunTokens","maxToolCalls","maxToolRetries"] as const){if(typeof defaults[key]==="number"&&Number.isFinite(defaults[key]))next[key]=defaults[key];}return next;});setSaved(false);}}}>使用部署默认预算</UiButton>
+      </Card>
+      <Card title="执行处理器" description="选择部署中已启用的规则。这些规则可能进一步限制上方预算、模型输出和工具调用；保存前会预检配置。">
+        <ProcessorPlanEditor key={editorVersion} value={form.processors} catalog={processors.data?.items ?? []}
+          loading={processors.busy} catalogError={Boolean(processors.error)} disabled={saving}
+          onChange={plan => update("processors", plan)} onInvalid={setProcessorError} reload={processors.reload} />
+      </Card>
+      
+      </section>
+      </WorkspaceFieldGroup>
       <div className="admin-save-bar">
         {error || saveDetail ? (
           <Notice tone="error">
@@ -647,18 +569,18 @@ export function AgentEditor({
           <div><Notice tone="success">Agent 配置已保存。</Notice><p className="admin-footnote">已有能力版本保持冻结；需要更新业务接入时，请在“应用接入”发布新的能力版本。</p></div>
         ) : (
           <span className="admin-muted">
-            配置会保存到服务端，重启后仍然有效。
+            此处保存基本信息、模型、工具选择、预算和处理器；不包含上方独立保存的访问授权。
           </span>
         )}
         <div className="admin-save-actions">
           {!creation && blocked && (
-              <UiButton
+              <UiButton intent="secondary"
                 type="button"
                 className="admin-button secondary"
                 disabled={saving}
-                onClick={() => {
+                onClick={async () => {
                   if (
-                    window.confirm("重新加载会替换尚未保存的修改，确定继续？")
+                    await confirmAction("重新加载会替换尚未保存的修改，确定继续？")
                   )
                     resource.reload();
                 }}
@@ -666,8 +588,8 @@ export function AgentEditor({
                 重新加载配置
               </UiButton>
             )}
-          {creation && blocked === "unknown" && <UiButton type="button" className="admin-button secondary" disabled={saving} onClick={checkCreation}>核对创建结果</UiButton>}
-          <UiButton
+          {creation && blocked === "unknown" && <UiButton intent="secondary" type="button" className="admin-button secondary" disabled={saving} onClick={checkCreation}>核对创建结果</UiButton>}
+          <UiButton intent="primary"
             id="admin-agent-save"
             className="admin-button primary"
             disabled={saving || Boolean(blocked)}
@@ -681,21 +603,35 @@ export function AgentEditor({
           </UiButton>
         </div>
       </div>
-    </form>
+    </WorkspaceForm>
   );
 }
 
-function AgentSettings({
+export function AgentSettings({
   api,
   overview,
+  gap,
+  onGapConfigured,
 }: {
   api: AdminApi;
   overview: Overview;
+  gap?:GapConfiguration;
+  onGapConfigured?:(agent:AgentConfiguration)=>void;
 }) {
   const resource = useResource<{ items: AgentConfiguration[] }>(api, "/agents");
-  const [selected, setSelected] = useState("default");
+  const presets = useResource<{items:import("./AgentPresetCatalog").Preset[]}>(api,"/agent-presets");
+  const [selected, setSelected] = useState(gap?.agentId||"default");
   const [creation, setCreation] = useState<AgentConfiguration>();
   const [message, setMessage] = useState("");
+  const gapInitialized=useRef(false);
+  useEffect(()=>{
+    const seed=resource.data?.items.find(a=>a.id==="default")||resource.data?.items[0];
+    if(!gap||gap.agentId||!seed||gapInitialized.current)return;
+    gapInitialized.current=true;
+    setCreation({...seed,id:"",name:gap.capability.slice(0,60),systemPrompt:gap.capability,revision:0,updatedAt:0,
+      enabled:true,tools:gap.tools.map(name=>({ref:`${name}@1`})),allowedTools:undefined,
+      modelBindingId:null,providerBindingId:gap.modelBindingId==="@deployment"?null:gap.modelBindingId});
+  },[resource.data,gap]);
   if (resource.busy) return <Busy>正在读取 Agent 目录…</Busy>;
   if (resource.error)
     return <ResourceError error={resource.error} reload={resource.reload} />;
@@ -717,6 +653,7 @@ function AgentSettings({
     setMessage("");
   }
   function saved(configuration: AgentConfiguration) {
+    onGapConfigured?.(configuration);
     resource.setData((current) => ({
       items: [
         ...(current?.items || []).filter(
@@ -733,25 +670,27 @@ function AgentSettings({
   }
   return (
     <div className="admin-form">
-      <AgentPresetCatalog api={api} installed={items.map(agent=>agent.id)} onSelect={id=>{if(creation&&!window.confirm("Discard unsaved Agent draft?"))return;setCreation(undefined);setSelected(id);setMessage("");}} onChoose={draft=>{if(creation&&!window.confirm("Discard unsaved Agent draft?"))return;setCreation(draft);setMessage("");}}/>
 
+
+      <div className="admin-agent-master-detail">
+      <aside className="admin-agent-master" aria-label="Agent 列表">
       <Card
-        title="为不同任务准备不同的助手"
+        title="助手列表"
         eyebrow="AGENT DIRECTORY"
-        description="每个 Agent 拥有独立指令、工具与执行配置。用户只能创建有权访问的 Agent 会话。"
+        description="已创建的助手与未创建的模板统一展示。模板需保存配置后才能使用。"
       >
         <div className="admin-agent-directory">
           {items.map((agent) => (
-            <UiButton
+            <UiButton intent="secondary"
               type="button"
               key={agent.id}
               data-admin-agent-id={agent.id}
               aria-pressed={!creation && selected === agent.id}
               className={`admin-agent-card${!creation && selected === agent.id ? " selected" : ""}`}
-              onClick={() => {
+              onClick={async () => {
                 if (
                   creation &&
-                  !window.confirm("离开将丢弃尚未创建的 Agent 配置，确定继续？")
+                  !await confirmAction("离开将丢弃尚未创建的 Agent 配置，确定继续？")
                 )
                   return;
                 setCreation(undefined);
@@ -776,9 +715,11 @@ function AgentSettings({
               </span>
             </UiButton>
           ))}
+          {presets.data?.items.filter(preset=>!items.some(agent=>agent.id===preset.id)).map(preset=><UiButton intent="secondary" type="button" key={preset.id} data-agent-template-id={preset.id} aria-pressed={creation?.id===preset.id} className={`admin-agent-card${creation?.id===preset.id?" selected":""}`} onClick={async()=>{if(creation&&!await confirmAction("放弃尚未保存的助手配置？"))return;setCreation({...preset.configuration});setMessage("模板尚未创建。检查右侧配置并保存后才会成为可用助手。");}}><span className="admin-agent-symbol"><Bot size={21}/></span><span className="admin-agent-card-text"><strong>{preset.name}</strong><code>{preset.id}</code><small>从模板创建 · 尚未启用</small></span><span className="admin-status-pill">模板</span></UiButton>)}
         </div>
-        <div className="admin-row-actions">
-          <UiButton
+        {presets.error!=null&&<Notice>助手模板暂时无法读取，已创建的助手仍可使用。</Notice>}
+        <WorkspaceToolbar className="admin-row-actions">
+          <UiButton intent="secondary"
             type="button"
             id="admin-new-agent"
             className="admin-button secondary"
@@ -789,19 +730,21 @@ function AgentSettings({
             新建 Agent
           </UiButton>
           {creation && (
-            <UiButton
+            <UiButton intent="secondary"
               type="button"
               className="admin-button subtle"
-              onClick={() => {
-                if (window.confirm("放弃尚未保存的新 Agent？"))
+              onClick={async () => {
+                if (await confirmAction("放弃尚未保存的新 Agent？"))
                   setCreation(undefined);
               }}
             >
               取消新建
             </UiButton>
           )}
-        </div>
+        </WorkspaceToolbar>
       </Card>
+      </aside>
+      <section className="admin-agent-detail-pane" aria-label="Agent 详情">
       {message && <Notice tone="success">{message}</Notice>}
       {(creation || items.some((agent) => agent.id === selected)) && (
         <AgentEditor
@@ -813,6 +756,8 @@ function AgentSettings({
           onSaved={saved}
         />
       )}
+      </section>
+      </div>
     </div>
   );
 }
@@ -842,7 +787,7 @@ function TenantChooser({
   return (
     <div className="admin-tenant-chooser">
       <label className="admin-check"><UiInput type="checkbox" checked={includeService} onChange={e=>{setIncludeService(e.target.checked);setOffset(0);}}/>显示应用与系统资源租户</label>
-      <form
+      <WorkspaceForm
         onSubmit={(event) => {
           event.preventDefault();
           if (input.trim()) onChange(input.trim());
@@ -860,11 +805,11 @@ function TenantChooser({
             onChange={(event) => setInput(event.target.value)}
           />
         </Field>
-        <UiButton className="admin-button secondary">
+        <UiButton intent="secondary" className="admin-button secondary">
           打开
           <ArrowRight size={15} />
         </UiButton>
-      </form>
+      </WorkspaceForm>
       {resource.busy ? (
         <Busy>正在读取租户…</Busy>
       ) : resource.error ? (
@@ -874,7 +819,7 @@ function TenantChooser({
           <div className="admin-tenant-chips">
             {resource.data?.items.length ? (
               resource.data.items.map((tenant) => (
-                <UiButton
+                <UiButton intent="secondary"
                   key={tenant.tenantId}
                   type="button"
                   aria-pressed={value === tenant.tenantId}
@@ -1007,7 +952,7 @@ function UserEditor({
       <Notice>
         有效权限是身份令牌（JWT）权限与此处策略的交集。勾选权限不会扩大身份提供方授予的权限。
       </Notice>
-      <form onSubmit={save}>
+      <WorkspaceForm onSubmit={save}>
         <div className="admin-policy-status">
           {policy?.permissions === null ? (
             <span className="admin-status-pill">继承 JWT 权限</span>
@@ -1017,7 +962,7 @@ function UserEditor({
           <span className="admin-muted">版本 {policy?.revision ?? 0}</span>
           {blocked && <span className="admin-status-pill danger">已禁用</span>}
         </div>
-        <fieldset
+        <WorkspaceFieldGroup
           className="admin-permissions"
           disabled={!overview.authenticationEnabled || busy}
         >
@@ -1045,14 +990,14 @@ function UserEditor({
               </span>
             </label>
           ))}
-        </fieldset>
+        </WorkspaceFieldGroup>
         {policy?.permissions === null && (
           <p className="admin-footnote">
             保存后会改为自定义上限。未勾选任何权限会拒绝该用户所有受管操作。当前版本不提供恢复继承入口。
           </p>
         )}
         <div className="admin-agent-access">
-          <h3>允许访问的 Agent</h3>
+          <WorkspacePageHeader compact level={3} title={<> 允许访问的 Agent </>}/>
           <p className="admin-footnote">
             此处只限制可使用的 Agent，不改变 JWT
             授予的操作权限。已经创建的会话仍绑定原
@@ -1079,7 +1024,7 @@ function UserEditor({
           ) : agents.error ? (
             <ResourceError error={agents.error} reload={agents.reload} />
           ) : (
-            <fieldset
+            <WorkspaceFieldGroup
               className="admin-permissions"
               disabled={
                 !overview.authenticationEnabled ||
@@ -1115,7 +1060,7 @@ function UserEditor({
                   </span>
                 </label>
               ))}
-            </fieldset>
+            </WorkspaceFieldGroup>
           )}
           {allowedAgents?.length === 0 && (
             <p className="admin-footnote">
@@ -1123,8 +1068,8 @@ function UserEditor({
             </p>
           )}
         </div>
-        <div className="admin-row-actions">
-          <UiButton
+        <WorkspaceToolbar className="admin-row-actions">
+          <UiButton intent="primary"
             id="admin-user-save"
             className="admin-button primary"
             disabled={!overview.authenticationEnabled || busy}
@@ -1136,7 +1081,7 @@ function UserEditor({
             )}
             保存权限
           </UiButton>
-          <UiButton
+          <UiButton intent="secondary"
             type="button"
             className={`admin-button ${blocked ? "secondary" : "danger"}`}
             disabled={!overview.authenticationEnabled || busy}
@@ -1146,20 +1091,20 @@ function UserEditor({
           >
             {blocked ? "恢复用户" : "禁用用户"}
           </UiButton>
-        </div>
-      </form>
+        </WorkspaceToolbar>
+      </WorkspaceForm>
       {confirmBlock && (
         <div className="admin-confirm" role="group" aria-label="确认禁用用户">
           <p>确认禁用用户「{userId}」？该用户的后续请求将被拒绝。</p>
           <div>
-            <UiButton
+            <UiButton intent="danger"
               className="admin-button danger"
               disabled={busy}
               onClick={() => void block(true)}
             >
               确认禁用
             </UiButton>
-            <UiButton
+            <UiButton intent="secondary"
               className="admin-button secondary"
               disabled={busy}
               onClick={() => setConfirmBlock(false)}
@@ -1173,11 +1118,11 @@ function UserEditor({
         <div className="admin-result">
           <Notice tone="error">{adminError(error)}</Notice>
           {error instanceof AdminApiError && error.status === 409 && (
-            <UiButton
+            <UiButton intent="secondary"
               className="admin-button secondary"
-              onClick={() => {
+              onClick={async () => {
                 if (
-                  window.confirm("重新加载将替换尚未保存的权限选择，确定继续？")
+                  await confirmAction("重新加载将替换尚未保存的权限选择，确定继续？")
                 )
                   resource.reload();
               }}
@@ -1218,7 +1163,7 @@ function TenantUsers({
         title="租户用户"
         description="选择已有用户，或通过用户 ID 预先设置访问策略。"
       >
-        <form
+        <WorkspaceForm
           className="admin-id-form"
           onSubmit={(event) => {
             event.preventDefault();
@@ -1236,11 +1181,11 @@ function TenantUsers({
               onChange={(event) => setInput(event.target.value)}
             />
           </Field>
-          <UiButton className="admin-button secondary">
+          <UiButton intent="secondary" className="admin-button secondary">
             查看权限
             <ArrowRight size={15} />
           </UiButton>
-        </form>
+        </WorkspaceForm>
         {resource.busy ? (
           <Busy />
         ) : resource.error ? (
@@ -1250,12 +1195,12 @@ function TenantUsers({
             <div className="admin-user-list">
               {resource.data?.items.length ? (
                 resource.data.items.map((user) => (
-                  <UiButton
+                  <UiButton intent="secondary"
                     type="button"
                     key={user.userId}
                     aria-pressed={selected === user.userId}
                     className={`admin-user-row${selected === user.userId ? " selected" : ""}`}
-                    onClick={() => {
+                    onClick={async () => {
                       setSelected(user.userId);
                       setInput(user.userId);
                     }}
@@ -1278,7 +1223,7 @@ function TenantUsers({
                   </UiButton>
                 ))
               ) : (
-                <p className="admin-empty">该租户还没有用户记录。</p>
+                <WorkspaceState className="admin-empty">该租户还没有用户记录。</WorkspaceState>
               )}
             </div>
             <Pager
@@ -1348,6 +1293,7 @@ function AccountsPage({ api, overview }: { api: AdminApi; overview: Overview }) 
       <TenantChooser api={api} value={tenant} onChange={setTenant} />
     </Card>
     {!overview.userLoginEnabled && <p className="admin-footnote">当前部署未开放账号密码登录；可以先配置账号，启用登录后生效。</p>}
+    {tenant && <PlatformAccessAdmin api={api} tenant={tenant}/>}
     {tenant && <AccountAdmin key={tenant} api={api} tenant={tenant} enabled={overview.authenticationEnabled} oidcConfigured={Boolean(overview.oidcConfigured)} loginEnabled={Boolean(overview.userLoginEnabled)} />}
   </div>;
 }
@@ -1394,8 +1340,8 @@ function QuotaEditor({
   return (
     form && (
       <Card title="执行与用量上限" description={`租户：${tenant}`}>
-        <form onSubmit={save}>
-          <fieldset className="admin-field-grid" disabled={!enabled || busy}>
+        <WorkspaceForm onSubmit={save}>
+          <WorkspaceFieldGroup className="admin-field-grid" disabled={!enabled || busy}>
             <legend className="admin-sr-only">租户配额</legend>
             <Field label="最大活动任务数（含排队）">
               <UiInput
@@ -1448,12 +1394,12 @@ function QuotaEditor({
                 }}
               />
             </Field>
-          </fieldset>
+          </WorkspaceFieldGroup>
           <p className="admin-footnote">
             达到活动任务总量或 Token 预算上限时会拒绝新任务；仅执行名额用满时，已接受的任务继续排队。
           </p>
-          <div className="admin-row-actions">
-            <UiButton
+          <WorkspaceToolbar className="admin-row-actions">
+            <UiButton intent="primary"
               id="admin-quota-save"
               className="admin-button primary"
               disabled={!enabled || busy}
@@ -1465,7 +1411,7 @@ function QuotaEditor({
               )}
               保存配额
             </UiButton>
-          </div>
+          </WorkspaceToolbar>
           {error != null && (
             <div className="admin-result">
               <Notice tone="error">{adminError(error)}</Notice>
@@ -1476,7 +1422,7 @@ function QuotaEditor({
               <Notice tone="success">租户配额已保存。</Notice>
             </div>
           )}
-        </form>
+        </WorkspaceForm>
       </Card>
     )
   );
@@ -1528,8 +1474,8 @@ function ResourceLimitsEditor({ api, tenant, enabled }: { api: AdminApi; tenant:
   if (resource.error) return <ResourceError error={resource.error} reload={resource.reload} />;
   return form && (
     <Card title="在线连接与执行并发" description={`租户：${tenant}`}>
-      <form onSubmit={save}>
-        <fieldset className="admin-field-grid" disabled={!enabled || busy}>
+      <WorkspaceForm onSubmit={save}>
+        <WorkspaceFieldGroup className="admin-field-grid" disabled={!enabled || busy}>
           <legend className="admin-sr-only">租户资源上限</legend>
           <Field label="最大在线连接数">
             <UiInput name="maxConnections" type="number" min={1} max={100000} step={1} required value={form.maxConnections}
@@ -1539,16 +1485,16 @@ function ResourceLimitsEditor({ api, tenant, enabled }: { api: AdminApi; tenant:
             <UiInput name="maxRunningRuns" type="number" min={1} max={10000} step={1} required value={form.maxRunningRuns}
               onChange={event => { setForm({ ...form, maxRunningRuns: event.target.valueAsNumber });setSuccess(false); }} />
           </Field>
-        </fieldset>
+        </WorkspaceFieldGroup>
         <p className="admin-footnote">上限在所有实例间共享。执行名额用满时任务继续排队；降低上限不会中断已有连接或任务，新名额会等待占用降到上限以内。</p>
-        <div className="admin-row-actions">
-          <UiButton id="admin-resources-save" className="admin-button primary" disabled={!enabled || busy}>
+        <WorkspaceToolbar className="admin-row-actions">
+          <UiButton intent="primary" id="admin-resources-save" className="admin-button primary" disabled={!enabled || busy}>
             {busy ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}保存资源上限
           </UiButton>
-        </div>
+        </WorkspaceToolbar>
         {error != null && <div className="admin-result"><Notice tone="error">{adminError(error)}</Notice></div>}
         {success && <div className="admin-result"><Notice tone="success">租户资源上限已保存。</Notice></div>}
-      </form>
+      </WorkspaceForm>
     </Card>
   );
 }
@@ -1588,7 +1534,7 @@ function AuditPage({ api }: { api: AdminApi }) {
       eyebrow="AUDIT LOG"
       description="查看配置与权限操作记录，帮助排查谁在何时做了什么。"
     >
-      <form
+      <WorkspaceForm
         className="admin-id-form"
         onSubmit={(event) => {
           event.preventDefault();
@@ -1605,16 +1551,16 @@ function AuditPage({ api }: { api: AdminApi }) {
             onChange={(event) => setInput(event.target.value)}
           />
         </Field>
-        <UiButton className="admin-button secondary">筛选</UiButton>
-        <UiButton
+        <UiButton intent="secondary" className="admin-button secondary">筛选</UiButton>
+        <UiButton intent="secondary"
           type="button"
           className="admin-button subtle"
           aria-label="刷新审计记录"
-          onClick={()=>{setCursors([""]);resource.reload();}}
+          onClick={async ()=>{setCursors([""]);resource.reload();}}
         >
           <RefreshCw size={16} />
         </UiButton>
-      </form>
+      </WorkspaceForm>
       {resource.busy ? (
         <Busy />
       ) : resource.error ? (
@@ -1624,13 +1570,13 @@ function AuditPage({ api }: { api: AdminApi }) {
           <div className="admin-audit-list">
             {resource.data?.items.length ? (
               resource.data.items.map((entry) => (
-                <article className="admin-audit-entry" key={entry.auditId}>
+                <WorkspaceRecord className="admin-audit-entry" key={entry.auditId}>
                   <span className="admin-audit-icon">
                     <ScrollText size={16} />
                   </span>
                   <div className="admin-audit-body">
                     <div className="admin-audit-title">
-                      <h3>{auditLabels[entry.action] || entry.action}</h3>
+                      <WorkspacePageHeader compact level={3} title={<> {auditLabels[entry.action] || entry.action} </>}/>
                       <time dateTime={new Date(entry.createdAt).toISOString()}>
                         {date(entry.createdAt)}
                       </time>
@@ -1645,10 +1591,10 @@ function AuditPage({ api }: { api: AdminApi }) {
                       <pre>{JSON.stringify(entry.details, null, 2)}</pre>
                     </details>
                   </div>
-                </article>
+                </WorkspaceRecord>
               ))
             ) : (
-              <p className="admin-empty">尚无符合条件的操作记录。</p>
+              <WorkspaceState className="admin-empty">尚无符合条件的操作记录。</WorkspaceState>
             )}
           </div>
           <Pager
@@ -1665,12 +1611,15 @@ function AuditPage({ api }: { api: AdminApi }) {
 
 function Dashboard({
   session,
-  onExpired,
+  onExpired,identityError,
 }: {
   session: AdminSession;
+  identityError?:unknown;
   onExpired: () => void;
 }) {
-  const [tab, setTab] = useState<Tab>("workbench");
+  const [tab, setTab] = useState<Tab>(()=>adminSection(new URL(location.href)));
+  useEffect(()=>{const restore=()=>{const url=canonicalWorkspaceUrl(new URL(location.href));if(url.href!==location.href)history.replaceState(null,"",url);setTab(adminSection(url));};window.addEventListener("popstate",restore);return()=>window.removeEventListener("popstate",restore);},[]);
+  const [gapDraft,setGapDraft]=useState<GapConfiguration>();
   const api = useMemo(
     () => createAdminApi(session.csrfToken, onExpired),
     [session.csrfToken, onExpired],
@@ -1679,23 +1628,12 @@ function Dashboard({
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState<unknown>(null);
   const current = navigation.find((item) => item.id === tab)!;
-  const {appearance, setAppearance} = useAppearance();
-  const mobile = useSyncExternalStore(subscribeMobile, () => window.matchMedia(mobileQuery).matches, () => false);
-  const [collapsed, setCollapsed] = useState(readCollapsed);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuButton = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (!mobile) setMenuOpen(false); }, [mobile]);
-  function selectTab(next: Tab) { setTab(next); setMenuOpen(false); }
-  function collapseNav(next: boolean) {
-    setCollapsed(next);
-    try { localStorage.setItem(collapsedStorageKey, String(next)); } catch { /* Navigation also works without storage. */ }
-  }
+  function selectTab(next: Tab) { const url=new URL(location.href);url.searchParams.set("section",next);url.searchParams.delete("view");url.hash="";history.pushState(null,"",url);setTab(next); }
   async function logout() {
     setLogoutBusy(true);
     setLogoutError(null);
     try {
-      await api("/logout", { method: "POST" });
-      onExpired();
+      await logoutUnified();onExpired();location.assign('/');
     } catch (error) {
       setLogoutError(error);
     } finally {
@@ -1703,90 +1641,33 @@ function Dashboard({
     }
   }
   return (
-    <AdminTenantScope><Layout className="admin-workspace semi-admin-layout">
-      {!mobile && <Layout.Sider className="semi-admin-sider" style={{width: collapsed ? 60 : 240, flex: `0 0 ${collapsed ? 60 : 240}px`}}>
-        <AdminNavigation tab={tab} onSelect={selectTab} collapsed={collapsed} onCollapseChange={collapseNav}/>
-      </Layout.Sider>}
-      {mobile && <SideSheet title="管理菜单" aria-label="管理菜单" placement="left" width="min(320px, 90vw)"
-        className="semi-admin-sheet" closeOnEsc visible={menuOpen} onCancel={() => setMenuOpen(false)}
-        afterVisibleChange={visible => { if (!visible) menuButton.current?.querySelector("button")?.focus(); }}>
-        <AdminNavigation tab={tab} onSelect={selectTab} collapsed={false}/>
-      </SideSheet>}
-      <Layout className="semi-admin-main">
-        <Layout.Header className="semi-admin-header">
-          <div className="semi-admin-heading" ref={menuButton}>
-            {mobile && <Button icon={<Menu size={18}/>} theme="borderless" type="tertiary"
-              aria-expanded={menuOpen} aria-haspopup="dialog" onClick={() => setMenuOpen(true)}>菜单</Button>}
-            <Typography.Title heading={5}>{current.label}</Typography.Title>
-          </div>
-          <div className="semi-admin-actions">
-            <Button theme="borderless" type="tertiary" icon={appearance === "light" ? <Moon size={18}/> : <Sun size={18}/>}
-              aria-label={appearance === "light" ? "切换暗色模式" : "切换亮色模式"}
-              onClick={() => setAppearance(appearance === "light" ? "dark" : "light")}/>
-            <Button tag="a" href="/" theme="borderless" type="tertiary" icon={<MessageSquare size={18}/>}>对话</Button>
-            <Button id="admin-logout" type="tertiary" icon={<LogOut size={18}/>} onClick={() => void logout()}
-              loading={logoutBusy} disabled={logoutBusy}>退出管理</Button>
-          </div>
-        </Layout.Header>
-        <Layout.Content className="semi-admin-content">
+    <AdminTenantScope><WorkspaceShell title={current.label} active="admin" headerExtra={<Button id="admin-logout" type="text" loading={logoutBusy} onClick={()=>void logout()}>退出登录</Button>}><div className="admin-workspace">
+          {identityError!=null&&<Notice tone="error">身份状态重新验证暂不可用，当前编辑仍保留。{adminError(identityError)}<UiButton type="button" intent="secondary" onClick={()=>void refreshBrowserSession()}>重新验证身份</UiButton></Notice>}
           {logoutError != null && (
             <Notice tone="error">{adminError(logoutError)}</Notice>
           )}
           {overview.busy ? (
-            <Busy>正在载入工作台…</Busy>
+            <Busy>正在载入管理概览…</Busy>
           ) : overview.error ? (
             <ResourceError error={overview.error} reload={overview.reload} />
           ) : (
             overview.data && (
               <>
-                <div className="admin-overview" aria-label="工作区概况" hidden={tab==="workbench" || tab==="alerts" || tab==="capability-gaps"}>
-                  {[
-                    {
-                      label: "租户",
-                      value: overview.data.counts.tenants,
-                      icon: ShieldCheck,
-                    },
-                    {
-                      label: "用户",
-                      value: overview.data.counts.users,
-                      icon: Users,
-                    },
-                    {
-                      label: "会话",
-                      value: overview.data.counts.sessions,
-                      icon: Bot,
-                    },
-                    {
-                      label: "执行中",
-                      value: overview.data.counts.activeRuns,
-                      icon: SlidersHorizontal,
-                    },
-                  ].map((item) => (
-                    <div key={item.label}>
-                      <span className="admin-stat-icon">
-                        <item.icon size={18} />
-                      </span>
-                      <span>
-                        <strong>{item.value.toLocaleString()}</strong>
-                        <small>{item.label}</small>
-                      </span>
-                      {item.label === "执行中" && (
-                        <span className="admin-live-dot" />
-                      )}
-                    </div>
-                  ))}
-                </div>
-                <div key={tab}>
-                  {tab === "workbench" ? (
-                    <WorkBench api={api} roles={<AgentSettings api={api} overview={overview.data}/>}/>
+                <WorkspacePage key={tab}>
+                  {tab === "monitor" ? (
+                    <ExecutionMonitor api={api}/>
+                  ) : tab === "incidents" ? (
+                    <IncidentBoard api={api}/>
+                  ) : tab === "schedules" ? (
+                    <SchedulesBoard api={api}/>
                   ) : tab === "capability-gaps" ? (
-                    <CapabilityGapRecords api={api}/>
+                    <CapabilityGapRecords api={api} initialDraft={gapDraft} initialGap={gapDraft?.gapId} onConfigure={draft=>{setGapDraft(draft);selectTab("agent");}}/>
                   ) : tab === "alerts" ? (
                     <AlertRecords api={api}/>
                   ) : tab === "integrations" ? (
                     <IntegrationsAdmin api={api}/>
                   ) : tab === "agent" ? (
-                    <AgentSettings api={api} overview={overview.data} />
+                    <>{gapDraft&&<div className="admin-notice"><p>正在配置能力需求。所需模型：{gapDraft.modelBindingId}；工具：{gapDraft.tools.join(", ")||"无"}。保存配置后返回需求，重新关联并验证。</p><UiButton intent="secondary" type="button" onClick={()=>selectTab("capability-gaps")}>返回能力需求</UiButton></div>}<AgentSettings api={api} overview={overview.data} gap={gapDraft} onGapConfigured={agent=>setGapDraft(old=>old?{...old,agentId:agent.id}:old)}/><ChatRoutingSettings api={api}/></>
                   ) : tab === "organization" ? (
                     <OrganizationPage api={api} overview={overview.data} />
                   ) : tab === "accounts" ? (
@@ -1798,167 +1679,27 @@ function Dashboard({
                   ) : (
                     <AuditPage api={api} />
                   )}
-                </div>
+                </WorkspacePage>
               </>
             )
           )}
-          <Layout.Footer className="semi-admin-footer">
+          <footer className="admin-footer">
             <span>
               <ShieldCheck size={13} />
               Agent 与权限变更均留有审计记录
             </span>
             <span>会话有效至 {date(session.expiresAt)}</span>
-          </Layout.Footer>
-        </Layout.Content>
-      </Layout>
-    </Layout></AdminTenantScope>
+          </footer>
+        </div></WorkspaceShell></AdminTenantScope>
   );
 }
 
-export default function Admin() {
-  const [session, setSession] = useState<AdminSession | null>(null);
-  const [state, setState] = useState<
-    "loading" | "login" | "disabled" | "error"
-  >("loading");
-  const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  const expired = useCallback(() => {
-    setSession(null);
-    setKey("");
-    setState("login");
-    setError("管理会话已结束，请重新登录。");
-  }, []);
-  useEffect(() => {
-    document.title = "管理工作台 · Stream Agent";
-    const controller = new AbortController();
-    setState("loading");
-    setError("");
-    createAdminApi()<AdminSession | {authenticated:false}>("/session/status", { signal: controller.signal })
-      .then((value) => {
-        if (!controller.signal.aborted) {
-          if (value.authenticated) setSession(value);
-          else setState("login");
-        }
-      })
-      .catch((reason) => {
-        if (controller.signal.aborted) return;
-        if (reason instanceof AdminApiError && reason.status === 401)
-          setState("login");
-        else if (reason instanceof AdminApiError && reason.status === 404)
-          setState("disabled");
-        else {
-          setState("error");
-          setError(adminError(reason));
-        }
-      });
-    return () => {
-      controller.abort();
-      document.title = "Stream Agent";
-    };
-  }, [attempt]);
-  async function login(event: FormEvent) {
-    event.preventDefault();
-    if (!key || busy) return;
-    const submitted = key;
-    setKey("");
-    setBusy(true);
-    setError("");
-    try {
-      const value = await loginAdmin(submitted);
-      setSession(value);
-    } catch (reason) {
-      setError(
-        reason instanceof AdminApiError && reason.status === 401
-          ? "管理密码不正确，请重新输入。"
-          : adminError(reason),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-  if (session) return <Dashboard session={session} onExpired={expired} />;
-  return (
-    <div className="admin-auth-page">
-      <a href="/" className="admin-auth-back">
-        <ArrowLeft size={17} />
-        返回对话
-      </a>
-      <div className="admin-auth-card">
-        <div className="admin-auth-mark">
-          <ShieldCheck size={30} />
-        </div>
-        <p className="admin-eyebrow">STREAM AGENT / ADMIN</p>
-        <h1>管理你的 Agent</h1>
-        <p className="admin-auth-description">
-          统一配置助手行为、用户权限与资源预算。
-        </p>
-        {state === "loading" ? (
-          <Busy>正在验证管理会话…</Busy>
-        ) : state === "disabled" ? (
-          <Notice>
-            管理后台尚未启用。请在部署环境中配置管理密码并启用 Admin
-            API，然后重启服务。
-          </Notice>
-        ) : state === "error" ? (
-          <>
-            <Notice tone="error">{error}</Notice>
-            <UiButton
-              className="admin-button secondary"
-              onClick={() => setAttempt((value) => value + 1)}
-            >
-              <RefreshCw size={16} />
-              重新连接
-            </UiButton>
-          </>
-        ) : (
-          <form onSubmit={login}>
-            <Field
-              label="管理密码"
-              hint="使用部署管理员设置的密码。密码不保存在页面存储中。"
-            >
-              <div className="admin-secret-input">
-                <KeyRound size={17} />
-                <UiInput
-                  id="admin-login-key"
-                  name="adminKey"
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  autoCapitalize="none"
-                  required
-                  value={key}
-                  placeholder="输入管理密码"
-                  disabled={busy}
-                  onChange={(event) => setKey(event.target.value)}
-                />
-              </div>
-            </Field>
-            {error && <Notice tone="error">{error}</Notice>}
-            <UiButton
-              id="admin-login-submit"
-              className="admin-button primary"
-              disabled={busy || !key}
-            >
-              {busy ? (
-                <LoaderCircle size={17} className="spin" />
-              ) : (
-                <ShieldCheck size={17} />
-              )}
-              {busy ? "正在验证…" : "进入管理工作台"}
-              <ArrowRight size={17} />
-            </UiButton>
-          </form>
-        )}
-        <div className="admin-auth-footnote">
-          <ShieldCheck size={14} />
-          管理访问与聊天用户的身份认证独立
-        </div>
-      </div>
-      <div className="admin-auth-decoration" aria-hidden="true">
-        <Waves size={250} />
-      </div>
-    </div>
-  );
+export default function Admin(){
+ const {session:account,status}=useBrowserSession();
+ const [session,setSession]=useState<{value:AdminSession;ownerKey:string|undefined}|null>(null),[error,setError]=useState<unknown>(null);
+ const expired=useCallback(()=>{setSession(null);setError(new AdminApiError(401,"admin_session_expired"));},[]);
+ useEffect(()=>{setSession(current=>current?.ownerKey===account?.accountKey&&platformAllowed(account)?current:null);setError(null);if(status!=='ready'||!platformAllowed(account))return;const action=new AbortController();createAdminApi()<AdminSession>('/session/status',{signal:action.signal}).then(value=>{if(action.signal.aborted)return;if(value.authenticated)setSession({value,ownerKey:account?.accountKey});else setError(new AdminApiError(401,"admin_session_required"));}).catch(e=>{if(!action.signal.aborted){setError(e);if(e instanceof AdminApiError&&(e.status===401||e.status===403)){setSession(null);}}});return()=>action.abort();},[account,status]);
+ if(session&&session.ownerKey===account?.accountKey&&status==='ready'&&platformAllowed(account))return <Dashboard key={account?.accountKey} session={session.value} onExpired={expired} identityError={error}/>;
+ const loginRequired=error instanceof AdminApiError&&error.status===401&&["admin_session_required","admin_session_expired"].includes(error.code);
+ return <WorkspaceShell title="平台管理" active="admin">{status==='loading'?<Spin tip="正在验证账号权限…"/>:status==='error'?<Result status="error" title="身份服务暂不可用" extra={<Button onClick={()=>void refreshBrowserSession()}>重试</Button>}/>:!account?.authenticated?<Result status="403" title="请先登录 Stream Agent" extra={<Button type="primary" href={accountLoginHref()}>前往登录</Button>}/>:(!account?.uiRole||!account.capabilities)?<Result status="info" title="账号权限尚未就绪" subTitle="请刷新身份信息后重试。" extra={<Button onClick={()=>void refreshBrowserSession()}>重新验证</Button>}/>:!platformAllowed(account)?<Result status="403" title="暂无平台管理权限" subTitle="管理员使用同一个账号登录。权限由服务端核验。"/>:loginRequired?<Result status="error" title="管理员会话已失效" subTitle={adminError(error)} extra={<Button type="primary" href={accountLoginHref()}>重新登录 Stream Agent</Button>}/>:error?<Result status="error" title="无法读取管理会话" subTitle={adminError(error)} extra={<Button onClick={()=>void refreshBrowserSession()}>重新验证身份</Button>}/>:<Spin tip="正在验证管理权限…"/>}</WorkspaceShell>;
 }

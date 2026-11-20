@@ -1,0 +1,130 @@
+{
+  "OPEN": {
+    "state": "PENDING",
+    "terminal": false
+  },
+  "IDLE": {
+    "state": "PENDING",
+    "terminal": false
+  },
+  "PENDING": {
+    "state": "PENDING",
+    "terminal": false
+  },
+  "QUEUED": {
+    "state": "PENDING",
+    "terminal": false
+  },
+  "CREATED": {
+    "state": "PENDING",
+    "terminal": false
+  },
+  "ANSWERED": {
+    "state": "PENDING",
+    "terminal": false
+  },
+  "WORKING": {
+    "state": "ACTIVE",
+    "terminal": false
+  },
+  "RUNNING": {
+    "state": "ACTIVE",
+    "terminal": false
+  },
+  "DISPATCHING": {
+    "state": "ACTIVE",
+    "terminal": false
+  },
+  "ROUTING": {
+    "state": "ACTIVE",
+    "terminal": false
+  },
+  "RECOVERING": {
+    "state": "ACTIVE",
+    "terminal": false
+  },
+  "STOPPING": {
+    "state": "ACTIVE",
+    "terminal": false
+  },
+  "WAITING": {
+    "state": "WAITING",
+    "terminal": false,
+    "waiting_reason": "INPUT"
+  },
+  "WAITING_INPUT": {
+    "state": "WAITING",
+    "terminal": false,
+    "waiting_reason": "INPUT"
+  },
+  "WAITING_EVENT": {
+    "state": "WAITING",
+    "terminal": false,
+    "waiting_reason": "EVENT"
+  },
+  "BLOCKED": {
+    "state": "WAITING",
+    "terminal": false,
+    "waiting_reason": "REPAIR"
+  },
+  "RECOVERY_BLOCKED": {
+    "state": "WAITING",
+    "terminal": false,
+    "waiting_reason": "REPAIR"
+  },
+  "RETRY_REQUIRED": {
+    "state": "WAITING",
+    "terminal": false,
+    "waiting_reason": "RETRY"
+  },
+  "OPERATOR_REQUIRED": {
+    "state": "WAITING",
+    "terminal": false,
+    "waiting_reason": "REPAIR"
+  },
+  "WAITING_CAPACITY": {
+    "state": "WAITING",
+    "terminal": false,
+    "waiting_reason": "RESOURCE"
+  },
+  "COMPLETED": {
+    "state": "COMPLETED",
+    "terminal": true
+  },
+  "ENDED": {
+    "state": "COMPLETED",
+    "terminal": true
+  },
+  "DONE": {
+    "state": "COMPLETED",
+    "terminal": true
+  },
+  "MERGED": {
+    "state": "COMPLETED",
+    "terminal": true
+  },
+  "SKIPPED": {
+    "state": "COMPLETED",
+    "terminal": true
+  },
+  "FAILED": {
+    "state": "FAILED",
+    "terminal": true
+  },
+  "EXPIRED": {
+    "state": "FAILED",
+    "terminal": true
+  },
+  "CANCELLED": {
+    "state": "CANCELLED",
+    "terminal": true
+  },
+  "STOPPED": {
+    "state": "CANCELLED",
+    "terminal": true
+  },
+  "SUPERSEDED": {
+    "state": "CANCELLED",
+    "terminal": true
+  }
+}
