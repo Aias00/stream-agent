@@ -19,7 +19,8 @@ import java.util.concurrent.TimeUnit;
 @Component("sharedModelCapacity")
 @EnabledRole("worker")
 public final class ModelCapacity {
-    public static final class Limited extends IllegalStateException {
+    public static final class Limited extends IllegalStateException
+            implements org.streamagent.domain.execution.RecoveryDecisions.CodedFailure {
         private final String code;
         private final long retryAt;
 
@@ -33,6 +34,19 @@ public final class ModelCapacity {
                 throw new IllegalArgumentException("invalid model capacity retry");
             this.code = code;
             this.retryAt = retryAt;
+        }
+
+        @Override
+        public String recoveryCode() {
+            return code.toUpperCase(java.util.Locale.ROOT);
+        }
+
+        @Override
+        public org.streamagent.domain.execution.RecoveryDecisions.Category recoveryCategory() {
+            return temporary()
+                    ? org.streamagent.domain.execution.RecoveryDecisions.Category.CAPACITY_DEFERRED
+                    : org.streamagent.domain.execution.RecoveryDecisions.Category
+                            .OPERATOR_ATTENTION;
         }
 
         public String code() {

@@ -458,6 +458,16 @@ public final class ScimUsers {
     }
 
     private void guard(ScimAccess.Grant grant, Owned owned) {
+        db.queryForObject(
+                "SELECT revision FROM agent_platform_authority_gate WHERE id=1 FOR UPDATE",
+                Long.class);
+        if (db.queryForObject(
+                        "SELECT COUNT(*) FROM agent_platform_administrator WHERE tenant_id=? AND"
+                                + " user_id=? AND enabled=TRUE",
+                        Integer.class,
+                        grant.tenant(),
+                        owned.user())
+                > 0) throw new Rejected(409, "ownership_changed");
         if (owned.deleted()) throw new Rejected(404, "not_found");
         var account = logins.account(grant.tenant(), owned.user());
         var member = organizations.member(grant.tenant(), owned.user());

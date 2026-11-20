@@ -17,6 +17,64 @@ import java.util.*;
 import java.util.concurrent.*;
 
 class ResourceSnapshotsTest {
+    @Test
+    void unicodeDiffPagesRespectUtf8BudgetWithoutLosingEvidence() throws Exception {
+        var cache = cache();
+        Path work = temporary.resolve("unicode-work");
+        git(cache.path(), "worktree", "add", "--detach", work.toString(), cache.after());
+        Files.writeString(work.resolve("sample.txt"), "汉".repeat(18000) + "\n");
+        git(work, "add", "sample.txt");
+        git(work, "commit", "-m", "unicode");
+        String head = git(work, "rev-parse", "HEAD");
+        try (var f = new ApiPlatformTest.Fixture("h2")) {
+            f.client("alpha");
+            var caller = f.access.authenticate(f.key("alpha").apiKey(), "tasks:create");
+            var service = service(f, env(cache));
+            var base =
+                    ref(
+                            service.create(
+                                    caller,
+                                    "unicode-base",
+                                    new ResourceSnapshots.Request(
+                                            "code", cache.after(), List.of("sample.txt"))));
+            var target =
+                    ref(
+                            service.create(
+                                    caller,
+                                    "unicode-head",
+                                    new ResourceSnapshots.Request(
+                                            "code", head, List.of("sample.txt"))));
+            String task =
+                    (String)
+                            f.tasks
+                                    .submit(
+                                            caller,
+                                            "unicode-diff",
+                                            ContextResourcesTest.request(f, base, target))
+                                    .get("id");
+            var run = ContextResourcesTest.run(f, task);
+            int offset = 0;
+            var combined = new StringBuilder();
+            while (true) {
+                var page =
+                        service.diff(
+                                run,
+                                base.resource_id(),
+                                target.resource_id(),
+                                "sample.txt",
+                                offset,
+                                () -> {});
+                assertTrue(ApiPlatformTest.JSON.writeValueAsBytes(page).length <= 15000);
+                combined.append(page.get("text"));
+                int next = ((Number) page.get("next_offset")).intValue();
+                assertTrue(next > offset);
+                if (!Boolean.TRUE.equals(page.get("has_more"))) break;
+                offset = next;
+            }
+            assertTrue(combined.toString().contains("汉".repeat(18000)));
+        }
+    }
+
     @TempDir Path temporary;
 
     String git(Path path, String... args) throws Exception {

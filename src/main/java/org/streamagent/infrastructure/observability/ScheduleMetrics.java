@@ -21,9 +21,9 @@ public final class ScheduleMetrics {
     // MAX_CLIENTS clients (lexicographically) are exported; additional clients are omitted.
     // Both the result and the number of registered client labels are bounded.
     private static final String QUERY =
-            "SELECT s.client_id, SUM(CASE WHEN s.on_unknown='BLOCK' AND (r.status='UNKNOWN' OR"
+            "SELECT s.client_id, SUM(CASE WHEN s.deleted_at=0 AND s.on_unknown='BLOCK' AND (r.status='UNKNOWN' OR"
                 + " (r.status='RUNNING' AND r.lease_until<=?)) THEN 1 ELSE 0 END) AS blocked,"
-                + " MAX(CASE WHEN s.on_unknown='BLOCK' AND (r.status='UNKNOWN' OR"
+                + " MAX(CASE WHEN s.deleted_at=0 AND s.on_unknown='BLOCK' AND (r.status='UNKNOWN' OR"
                 + " (r.status='RUNNING' AND r.lease_until<=?)) THEN"
                 + " GREATEST(0,?-r.created_at)/1000.0 ELSE 0 END) AS oldest, MAX(CASE WHEN"
                 + " s.enabled=TRUE AND s.active_run IS NULL THEN"
@@ -31,7 +31,7 @@ public final class ScheduleMetrics {
                 + " SUM(CASE WHEN s.enabled=TRUE THEN 1 ELSE 0 END) AS enabled,"
                 + " MAX(COALESCE(e.last_seen_at,0)) AS last_seen, (SELECT COUNT(*) FROM"
                 + " agent_application_schedule_run u WHERE u.client_id=s.client_id AND"
-                + " u.status='UNKNOWN') AS unreconciled FROM agent_application_schedule s LEFT JOIN"
+                + " u.status='UNKNOWN' AND EXISTS (SELECT 1 FROM agent_application_schedule live WHERE live.client_id=u.client_id AND live.schedule_id=u.schedule_id AND live.deleted_at=0)) AS unreconciled, (SELECT COUNT(*) FROM agent_application_schedule_run u JOIN agent_application_schedule archived ON archived.client_id=u.client_id AND archived.schedule_id=u.schedule_id WHERE u.client_id=s.client_id AND u.status='UNKNOWN' AND archived.deleted_at>0) AS archived_unknown FROM agent_application_schedule s LEFT JOIN"
                 + " agent_application_schedule_executor e ON e.client_id=s.client_id LEFT JOIN"
                 + " agent_application_schedule_run r ON r.run_id=s.active_run GROUP BY s.client_id"
                 + " ORDER BY s.client_id LIMIT "
@@ -43,7 +43,8 @@ public final class ScheduleMetrics {
             double overdue,
             long unreconciled,
             long enabled,
-            double lastSeenAge) {}
+            double lastSeenAge,
+            long archivedUnknown) {}
 
     private final JdbcTemplate db;
     private final MeterRegistry meters;
@@ -75,7 +76,7 @@ public final class ScheduleMetrics {
                                     r.getDouble("overdue"),
                                     r.getLong("unreconciled"),
                                     r.getLong("enabled"),
-                                    Math.max(0, now - r.getLong("last_seen")) / 1000.0));
+                                    Math.max(0, now - r.getLong("last_seen")) / 1000.0,r.getLong("archived_unknown")));
                 },
                 now,
                 now,
@@ -113,6 +114,7 @@ public final class ScheduleMetrics {
                                                     v -> v.health(key).unreconciled())
                                             .tag("client_id", key)
                                             .register(meters),
+                                    Gauge.builder("agent.schedule.archived.unreconciled.runs",this,v -> v.health(key).archivedUnknown()).tag("client_id",key).register(meters),
                                     Gauge.builder(
                                                     "agent.schedule.enabled",
                                                     this,
@@ -135,6 +137,6 @@ public final class ScheduleMetrics {
     }
 
     private Health health(String client) {
-        return snapshot.getOrDefault(client, new Health(0, 0, 0, 0, 0, 0));
+        return snapshot.getOrDefault(client, new Health(0, 0, 0, 0, 0, 0, 0));
     }
 }

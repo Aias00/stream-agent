@@ -44,6 +44,13 @@ public final class ContextResourceRetention {
     private final long unusedRetentionMs, terminalRetentionMs, cleanupDelayMs;
     private final boolean dryRun;
     private final int cleanupBatch;
+
+    @Value("${agent.local-execution.enabled:false}")
+    private boolean localExecution;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ContextRetentionPolicies policies = new ContextRetentionPolicies(List.of(), List.of());
+
     private Cursor cursor = START;
     private long sweepAt = Long.MIN_VALUE;
 
@@ -84,7 +91,28 @@ public final class ContextResourceRetention {
     }
 
     public boolean enabled() {
-        return unusedRetentionMs > 0 || terminalRetentionMs > 0;
+        return (!localExecution || store.executionFloor() > 0)
+                && (policies.enabled()
+                        || (!localExecution && (unusedRetentionMs > 0 || terminalRetentionMs > 0)));
+    }
+
+    /** Compatibility API: explicit deployment policies cannot bypass the historical floor. */
+    public boolean localNativeEnabled() {
+        return localExecution && store.executionFloor() > 0 && policies.enabled();
+    }
+
+    private ContextRetentionPolicy policy(String client) {
+        var registered = policies.policy(client);
+        if (registered != null) return registered;
+        if (localExecution) return null;
+        return new ContextRetentionPolicy(
+                client,
+                0,
+                unusedRetentionMs,
+                terminalRetentionMs,
+                terminalRetentionMs,
+                terminalRetentionMs,
+                java.util.Set.of());
     }
 
     public boolean dryRun() {
@@ -131,19 +159,34 @@ public final class ContextResourceRetention {
     }
 
     private List<Map<String, Object>> page(long cutoff) {
+        var args = new java.util.ArrayList<Object>();
+        String scope = "";
+        if (localExecution) {
+            // Historical safety remains explicit and global; no policy opts old resources in.
+            if (store.executionFloor() <= 0) return List.of();
+            scope = " AND created_at>?";
+            args.add(store.executionFloor());
+        }
+        args.addAll(
+                List.of(
+                        cutoff,
+                        cutoff,
+                        cursor.nextCheck(),
+                        cursor.nextCheck(),
+                        cursor.id(),
+                        cleanupBatch));
         return db.queryForList(
                 """
                 SELECT resource_id,client_id,next_cleanup_at FROM agent_api_context_resource
-                WHERE body IS NOT NULL AND next_cleanup_at<=? AND created_at<=?
-                    AND (next_cleanup_at>? OR (next_cleanup_at=? AND resource_id>?))
-                ORDER BY next_cleanup_at,resource_id LIMIT ?
-                """,
-                cutoff,
-                cutoff,
-                cursor.nextCheck(),
-                cursor.nextCheck(),
-                cursor.id(),
-                cleanupBatch);
+                WHERE body IS NOT NULL
+                """
+                        + scope
+                        + """
+                            AND next_cleanup_at<=? AND created_at<=?
+                            AND (next_cleanup_at>? OR (next_cleanup_at=? AND resource_id>?))
+                        ORDER BY next_cleanup_at,resource_id LIMIT ?
+                        """,
+                args.toArray());
     }
 
     private Result inspect(String id, String client) {
@@ -156,16 +199,15 @@ public final class ContextResourceRetention {
                         ApiAccess.tenant(client))
                 .isEmpty()) return skipped();
         if (db.queryForList(
-                        "SELECT client_id FROM agent_api_client WHERE client_id=? FOR UPDATE SKIP"
-                                + " LOCKED",
+                        "SELECT client_id FROM agent_api_client WHERE client_id=? AND enabled=TRUE"
+                                + " FOR UPDATE SKIP LOCKED",
                         String.class,
                         client)
                 .isEmpty()) return skipped();
         var rows =
                 db.queryForList(
                         """
-                        SELECT resource_id,client_id,revision,sha256,
-                            created_at,byte_count,next_cleanup_at,CASE WHEN body IS NULL THEN 0 ELSE 1 END AS has_body
+                        SELECT *,CASE WHEN body IS NULL THEN 0 ELSE 1 END AS has_body
                         FROM agent_api_context_resource WHERE resource_id=? AND client_id=? FOR UPDATE SKIP LOCKED
                         """,
                         id,
@@ -175,10 +217,13 @@ public final class ContextResourceRetention {
         long at = store.now();
         if (number(resource, "has_body") == 0 || number(resource, "next_cleanup_at") > at)
             return skipped();
-
-        var bindings = bindings(db, resource, client, at, id);
-        boolean unused = bindings.refs() == 0;
-        long window = unused ? unusedRetentionMs : terminalRetentionMs;
+        var policy = policy(client);
+        if (policy == null || !policy.enabled()) return skipped();
+        long floor = Math.max(policy.createdAfter(), localExecution ? store.executionFloor() : 0);
+        if (number(resource, "created_at") <= floor) return skipped();
+        var bindings =
+                ContextResourceUsageInspection.inspect(db, resource, at, floor, policies, policy);
+        long window = policy.window(bindings);
         long anchor = Math.max(number(resource, "created_at"), bindings.latest());
         boolean eligible =
                 window > 0
@@ -190,10 +235,12 @@ public final class ContextResourceRetention {
         // cursor forward forever and hide earlier rows that were busy during this sweep.
         long next = Math.addExact(Math.max(at, sweepAt), cleanupDelayMs);
         if (!eligible || dryRun) {
-            db.update(
-                    "UPDATE agent_api_context_resource SET next_cleanup_at=? WHERE resource_id=?",
-                    next,
-                    id);
+            if (!dryRun)
+                db.update(
+                        "UPDATE agent_api_context_resource SET next_cleanup_at=? WHERE"
+                                + " resource_id=?",
+                        next,
+                        id);
             return new Result(1, eligible ? 1 : 0, 0, 0, 0, 0);
         }
         int changed =
@@ -207,6 +254,34 @@ public final class ContextResourceRetention {
                         NEVER,
                         at,
                         id);
+        if (changed == 1)
+            db.update(
+                    "INSERT INTO"
+                        + " agent_context_retirement(resource_id,revision,sha256,policy_hash,proof_hash,retired_bytes,retired_at)"
+                        + " VALUES(?,?,?,?,?,?,?)",
+                    id,
+                    resource.get("revision"),
+                    resource.get("sha256"),
+                    ApiAccess.hash(
+                            store.json(
+                                    java.util.Map.of(
+                                            "client",
+                                            policy.client(),
+                                            "floor",
+                                            floor,
+                                            "orphan",
+                                            policy.orphanMs(),
+                                            "success",
+                                            policy.successMs(),
+                                            "failure",
+                                            policy.failureMs(),
+                                            "cancel",
+                                            policy.cancelMs(),
+                                            "providers",
+                                            new java.util.TreeSet<>(policy.usageProviders())))),
+                    ApiAccess.hash(store.json(bindings)),
+                    number(resource, "byte_count"),
+                    at);
         return new Result(1, 1, changed, changed == 0 ? 0 : number(resource, "byte_count"), 0, 0);
     }
 
@@ -215,42 +290,25 @@ public final class ContextResourceRetention {
     /** Caller holds the same application admission gate and resource lock as binding. */
     static Bindings bindings(
             JdbcTemplate db, Map<String, Object> resource, String client, long at, String id) {
-        var tasks =
-                db.queryForMap(
-                        """
-                        SELECT COUNT(*) AS refs,COALESCE(MAX(r.finished_at),0) AS latest,
-                            COALESCE(SUM(CASE WHEN t.task_id IS NULL OR t.client_id<>? OR r.run_id IS NULL
-                                OR r.session_id<>t.session_id OR b.revision<>? OR b.sha256<>?
-                                OR r.status IS NULL OR r.status NOT IN ('COMPLETED','FAILED','CANCELLED')
-                                OR r.finished_at IS NULL OR r.finished_at<=0
-                                OR r.lease_until IS NULL OR r.lease_until>? THEN 1 ELSE 0 END),0) AS blocked
-                        FROM agent_api_task_context b LEFT JOIN agent_api_task t ON t.task_id=b.task_id
-                            LEFT JOIN agent_run r ON r.run_id=t.run_id WHERE b.resource_id=?
-                        """,
-                        client,
-                        number(resource, "revision"),
-                        resource.get("sha256"),
+        return bindings(db, resource, at, 0, new ContextRetentionPolicies(List.of(), List.of()));
+    }
+
+    static Bindings bindings(
+            JdbcTemplate db,
+            Map<String, Object> resource,
+            long at,
+            long floor,
+            ContextRetentionPolicies policies) {
+        var policy = policies.policy((String) resource.get("client_id"));
+        var proof =
+                ContextResourceUsageInspection.inspect(
+                        db,
+                        resource,
                         at,
-                        id);
-        var workflows =
-                db.queryForMap(
-                        """
-                        SELECT COUNT(*) AS refs,COALESCE(MAX(w.finished_at),0) AS latest,
-                            COALESCE(SUM(CASE WHEN w.workflow_id IS NULL OR w.client_id<>?
-                                OR b.revision<>? OR b.sha256<>? OR w.status IS NULL
-                                OR w.status NOT IN ('COMPLETED','FAILED','CANCELLED','EXPIRED')
-                                OR w.finished_at IS NULL OR w.finished_at<=0 THEN 1 ELSE 0 END),0) AS blocked
-                        FROM agent_api_workflow_context b LEFT JOIN agent_api_workflow w ON w.workflow_id=b.workflow_id
-                        WHERE b.resource_id=?
-                        """,
-                        client,
-                        number(resource, "revision"),
-                        resource.get("sha256"),
-                        id);
-        return new Bindings(
-                number(tasks, "refs") + number(workflows, "refs"),
-                number(tasks, "blocked") + number(workflows, "blocked"),
-                Math.max(number(tasks, "latest"), number(workflows, "latest")));
+                        Math.max(floor, policy == null ? 0 : policy.createdAfter()),
+                        policies,
+                        policy);
+        return new Bindings(proof.refs(), proof.blocked(), proof.latest());
     }
 
     private static Result skipped() {

@@ -22,6 +22,17 @@ public class GovernanceController {
     private final SessionSecurity security;
     private final DurableStore store;
     private final DatabaseTasks tasks;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.streamagent.domain.security.UnifiedBrowserSecurity browser;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.streamagent.domain.admin.AdminSecurity browserAdmin;
+
+    private boolean unifiedEnabled() {
+        return browser != null && browser.enabled();
+    }
+
     private final String adminKey;
 
     public GovernanceController(
@@ -48,13 +59,18 @@ public class GovernanceController {
 
     @PutMapping("/api/admin/tenants/{tenant}/quota")
     public Mono<Map<String, Boolean>> quota(
+            org.springframework.http.server.reactive.ServerHttpRequest request,
             @PathVariable String tenant,
             @RequestHeader(value = "X-Admin-Key", defaultValue = "") String key,
             @RequestBody TenantGovernance.Policy policy) {
-        admin(key);
+        if (!unifiedEnabled()) admin(key);
         return tasks.call(
                 () -> {
-                    governance.update(tenant, policy);
+                    String actor =
+                            unifiedEnabled()
+                                    ? browserAdmin.authenticate(request, true).actor()
+                                    : "legacy-ops";
+                    governance.update(tenant, policy, actor);
                     return Map.of("updated", true);
                 });
     }
@@ -63,14 +79,19 @@ public class GovernanceController {
 
     @PutMapping("/api/admin/tenants/{tenant}/identity-block")
     public Mono<Map<String, Boolean>> block(
+            org.springframework.http.server.reactive.ServerHttpRequest request,
             @PathVariable String tenant,
             @RequestHeader(value = "X-Admin-Key", defaultValue = "") String key,
             @RequestBody Block block) {
-        admin(key);
+        if (!unifiedEnabled()) admin(key);
         if (block.user_id() == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         return tasks.call(
                 () -> {
-                    governance.block(tenant, block.user_id(), block.blocked());
+                    String actor =
+                            unifiedEnabled()
+                                    ? browserAdmin.authenticate(request, true).actor()
+                                    : "legacy-ops";
+                    governance.block(tenant, block.user_id(), block.blocked(), actor);
                     return Map.of("updated", true);
                 });
     }
@@ -101,6 +122,13 @@ public class GovernanceController {
                         throw new ResponseStatusException(HttpStatus.FORBIDDEN);
                     }
                 });
+    }
+
+    @ExceptionHandler(org.streamagent.domain.admin.AdminSecurity.Rejected.class)
+    public org.springframework.http.ResponseEntity<Map<String, String>> rejected(
+            org.streamagent.domain.admin.AdminSecurity.Rejected e) {
+        return org.springframework.http.ResponseEntity.status(e.status)
+                .body(Map.of("error", e.code));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

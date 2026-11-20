@@ -19,6 +19,11 @@ public final class ContextHistoryRetention {
 
     private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
             new com.fasterxml.jackson.databind.ObjectMapper();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ContextRetentionPolicies retentionPolicies =
+            new ContextRetentionPolicies(List.of(), List.of());
+
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final DurableStore store;
@@ -143,7 +148,22 @@ public final class ContextHistoryRetention {
                 || row.get("purged_at") == null
                 || number(row, "purged_at") <= 0
                 || number(row, "purged_at") > cutoff) return false;
-        var refs = ContextResourceRetention.bindings(db, row, client, at, id);
+        // Generic lifecycle receipts and their identities are immutable. The legacy opt-in
+        // history expiry path must not erase their metadata or deduplication identities.
+        if (retentionPolicies.policy(client) != null
+                || db.queryForObject(
+                                "SELECT COUNT(*) FROM agent_context_reference WHERE resource_id=?",
+                                Integer.class,
+                                id)
+                        > 0
+                || db.queryForObject(
+                                "SELECT COUNT(*) FROM agent_context_retirement WHERE resource_id=?",
+                                Integer.class,
+                                id)
+                        > 0) return false;
+        var refs =
+                ContextResourceRetention.bindings(
+                        db, row, at, store.executionFloor(), retentionPolicies);
         if (refs.blocked() > 0 || Math.max(number(row, "created_at"), refs.latest()) > cutoff)
             return false;
         // A terminal model Task may still belong to an unresolved WorkItem question/recovery.

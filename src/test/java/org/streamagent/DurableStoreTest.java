@@ -37,8 +37,11 @@ class DurableStoreTest {
                 mysqlName = "agent_test_" + UUID.randomUUID().toString().replace("-", "");
                 var admin = new DriverManagerDataSource(backend, "root", "test-password");
                 new JdbcTemplate(admin).execute("CREATE DATABASE " + mysqlName);
-                int slash = backend.lastIndexOf('/');
-                source.setUrl(backend.substring(0, slash + 1) + mysqlName);
+                int query = backend.indexOf('?');
+                String baseUrl = query < 0 ? backend : backend.substring(0, query);
+                String options = query < 0 ? "" : backend.substring(query);
+                int slash = baseUrl.lastIndexOf('/');
+                source.setUrl(baseUrl.substring(0, slash + 1) + mysqlName + options);
                 source.setUsername("root");
                 source.setPassword("test-password");
             }

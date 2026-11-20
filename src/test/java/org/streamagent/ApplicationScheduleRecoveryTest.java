@@ -321,57 +321,23 @@ class ApplicationScheduleRecoveryTest {
                             .configureClient()
                             .baseUrl("https://example.test")
                             .build();
+            f.base.db.update("INSERT INTO agent_review_repository(scope_key,repository,client_id,business_tenant,business_subject,capability_id,capability_version,policy_hash,publication,enabled,resource_source) VALUES('scope','apache/shenyu','alpha','','','generate.text','1','hash','DISABLED',TRUE,'test')");
+            f.base.db.update("INSERT INTO agent_review_consumer VALUES('apache/shenyu','JAVA','scope',1,'test',0)");
             String path = "/api/admin/console/integrations/clients/alpha/schedules/job";
-            var body =
-                    new HashMap<String, Object>(
-                            Map.of(
-                                    "revision",
-                                    0,
-                                    "jobKey",
-                                    "process",
-                                    "businessTenant",
-                                    "",
-                                    "businessSubject",
-                                    "",
-                                    "enabled",
-                                    true,
-                                    "intervalSeconds",
-                                    30,
-                                    "nextRunAt",
-                                    0));
-            http.put()
-                    .uri(path)
-                    .bodyValue(body)
-                    .exchange()
-                    .expectStatus()
-                    .isOk()
-                    .expectBody()
-                    .jsonPath("$.on_unknown")
-                    .isEqualTo("BLOCK");
-            body.put("revision", 1);
-            body.put("onUnknown", "IGNORE");
+            var body = new HashMap<String,Object>(Map.of(
+                    "revision",0,"jobKey","reviews:apache/shenyu","businessTenant","",
+                    "businessSubject","","enabled",false,"intervalSeconds",30,
+                    "scheduleType","FIXED_INTERVAL","timezone","UTC"));
+            http.put().uri(path).bodyValue(body).exchange().expectStatus().isOk()
+                    .expectBody().jsonPath("$.on_unknown").isEqualTo("BLOCK");
+            body.put("revision",1);
+            body.put("onUnknown","IGNORE");
             http.put().uri(path).bodyValue(body).exchange().expectStatus().isBadRequest();
-            body.put("onUnknown", "ADVANCE");
-            http.put()
-                    .uri(path)
-                    .bodyValue(body)
-                    .exchange()
-                    .expectStatus()
-                    .isOk()
-                    .expectBody()
-                    .jsonPath("$.revision")
-                    .isEqualTo(2)
-                    .jsonPath("$.on_unknown")
-                    .isEqualTo("ADVANCE");
-            http.put()
-                    .uri(path)
-                    .bodyValue(body)
-                    .exchange()
-                    .expectStatus()
-                    .isEqualTo(409)
-                    .expectBody()
-                    .jsonPath("$.code")
-                    .isEqualTo("REVISION_CONFLICT");
+            body.put("onUnknown","ADVANCE");
+            http.put().uri(path).bodyValue(body).exchange().expectStatus().isOk()
+                    .expectBody().jsonPath("$.revision").isEqualTo(2).jsonPath("$.on_unknown").isEqualTo("ADVANCE");
+            http.put().uri(path).bodyValue(body).exchange().expectStatus().isEqualTo(409)
+                    .expectBody().jsonPath("$.code").isEqualTo("REVISION_CONFLICT");
             http.get()
                     .uri(path)
                     .exchange()

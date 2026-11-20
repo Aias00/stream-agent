@@ -765,6 +765,9 @@ public final class WorkItems {
                                 tasks.viewWorkInput(
                                         caller, (String) prior.getFirst().get("task_id")));
                     }
+                    if (store.executionFloor() > 0
+                            && number(item, "created_at") <= store.executionFloor())
+                        throw new ApiProblem(409, "HISTORICAL_INPUT_HELD");
                     revision(parent, expected);
                     open(parent);
                     if (!"PENDING".equals(item.get("state")))
@@ -831,23 +834,8 @@ public final class WorkItems {
             long retryAt,
             int attempts) {
         if (!Set.of("RECOVERING", "BLOCKED", "RESOLVED").contains(status)
-                || !Set.of(
-                                "NONE",
-                                "EXECUTION_FAILED",
-                                "MODEL_UPSTREAM_ERROR",
-                                "MODEL_RATE_LIMITED",
-                                "MODEL_UPSTREAM_UNAVAILABLE",
-                                "MODEL_OUTPUT_LIMIT",
-                                "MODEL_AUTH_REJECTED",
-                                "MODEL_REQUEST_REJECTED",
-                                "MODEL_CONTENT_FILTERED",
-                                "RESULT_SCHEMA_INVALID",
-                                "TASK_DEADLINE_EXCEEDED",
-                                "CONTEXT_RESOURCE_DELETED",
-                                "MODEL_FIRST_RESPONSE_TIMEOUT",
-                                "MODEL_IDLE_TIMEOUT",
-                                "MODEL_GENERATION_TIMEOUT")
-                        .contains(code)
+                || code == null
+                || !code.matches("[A-Z][A-Z0-9_]{0,63}")
                 || attempts < 0
                 || attempts > 32
                 || retryAt < 0
@@ -866,6 +854,39 @@ public final class WorkItems {
                             () -> {
                                 revision(parent, expected);
                                 open(parent);
+                                boolean knownCode =
+                                        Set.of(
+                                                        "NONE",
+                                                        "EXECUTION_FAILED",
+                                                        "MODEL_UPSTREAM_ERROR",
+                                                        "MODEL_RATE_LIMITED",
+                                                        "MODEL_UPSTREAM_UNAVAILABLE",
+                                                        "MODEL_OUTPUT_LIMIT",
+                                                        "MODEL_AUTH_REJECTED",
+                                                        "MODEL_REQUEST_REJECTED",
+                                                        "MODEL_CONTENT_FILTERED",
+                                                        "RESULT_SCHEMA_INVALID",
+                                                        "TASK_DEADLINE_EXCEEDED",
+                                                        "CONTEXT_RESOURCE_DELETED",
+                                                        "MODEL_FIRST_RESPONSE_TIMEOUT",
+                                                        "MODEL_IDLE_TIMEOUT",
+                                                        "MODEL_GENERATION_TIMEOUT")
+                                                .contains(code);
+
+                                // An unfamiliar adapter code must be the exact durable root of
+                                // this Work's latest owned failed Task, never free-form metadata.
+                                if (!knownCode) {
+                                    var prior = executions(work);
+                                    if (prior.isEmpty())
+                                        throw new ApiProblem(400, "INVALID_WORK_RECOVERY");
+                                    var task =
+                                            tasks.viewWorkInput(
+                                                    caller,
+                                                    (String) prior.getLast().get("task_id"));
+                                    if (!Set.of("FAILED", "EXPIRED").contains(task.get("status"))
+                                            || !code.equals(task.get("error")))
+                                        throw new ApiProblem(400, "INVALID_WORK_RECOVERY");
+                                }
                                 if (status.equals("RECOVERING")
                                         && (retryAt <= store.now()
                                                 || retryAt >= number(parent, "deadline")))
@@ -929,6 +950,14 @@ public final class WorkItems {
                                                                 .equals(task.get("error"));
                                 if (!technicalFailure || active(work))
                                     throw new ApiProblem(409, "WORK_RETRY_STATE_MISMATCH");
+                                String failedRun =
+                                        db.queryForObject(
+                                                "SELECT run_id FROM agent_api_task WHERE task_id=?",
+                                                String.class,
+                                                last.get("task_id"));
+                                if (org.streamagent.infrastructure.persistence.RunRecoveryDecisions
+                                        .requiresReconciliation(db, failedRun))
+                                    throw new ApiProblem(409, "WORK_RETRY_OUTCOME_UNKNOWN");
                                 if (db.queryForObject(
                                                 "SELECT COUNT(*) FROM agent_tool_call c JOIN"
                                                     + " agent_api_task t ON c.run_id=t.run_id WHERE"

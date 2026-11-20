@@ -61,6 +61,15 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
     private final org.streamagent.domain.execution.AgentRuntime runtime;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.streamagent.domain.execution.ExecutionEngines executionEngines;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.streamagent.worker.engine.WorkerEngineTools engineTools;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ExternalEngineExecutor externalEngineExecutor;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.streamagent.domain.execution.ExecutionProcessors processors;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -548,84 +557,18 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                 try {
                     if (closed || work.cancelled || ex instanceof CancellationException)
                         execution.cancelled();
-                    else execution.error("execution_failed", ex);
+                    else {
+                        var engine = org.streamagent.domain.execution.EngineEvent.Failure.find(ex);
+                        if (engine != null)
+                            execution.tag("engine.failure.code", engine.publicCode());
+                        execution.error("execution_failed", ex);
+                    }
                 } catch (RuntimeException observationFailure) {
                     report("worker.telemetry", run, observationFailure);
                 }
             if (!closed && !work.cancelled && !Thread.currentThread().isInterrupted())
                 try {
-                    persist(
-                            work,
-                            "agent.task.fail",
-                            () -> {
-                                if (ex
-                                        instanceof
-                                        org.streamagent.worker.model.ModelCapacity.Limited limited)
-                                    store.fail(
-                                            run,
-                                            limited.code().toUpperCase(Locale.ROOT),
-                                            limited.code()
-                                                    + ": shared model capacity rejected or expired;"
-                                                    + " inspect model route limits.");
-                                else if (org.streamagent.domain.model.ModelFailure.find(ex)
-                                        != null) {
-                                    var model = org.streamagent.domain.model.ModelFailure.find(ex);
-                                    store.fail(
-                                            run,
-                                            model.code(),
-                                            model.code()
-                                                    + ": the model provider failed; check provider"
-                                                    + " availability, quota and the error code; no"
-                                                    + " partial result was accepted.");
-                                } else
-                                    store.fail(
-                                            run,
-                                            ex
-                                                            instanceof
-                                                            org.streamagent.domain.security
-                                                                    .TenantGovernance.Limited
-                                                    ? "Tenant token quota exceeded; inspect tenant"
-                                                            + " usage and limits."
-                                                    : ex instanceof ModelBudget.Exceeded
-                                                            ? "Token budget exceeded; reduce"
-                                                                  + " context or adjust model token"
-                                                                  + " limits."
-                                                            : ex
-                                                                            instanceof
-                                                                            org.streamagent.domain
-                                                                                    .context
-                                                                                    .ContextBudget
-                                                                                    .Exceeded
-                                                                    ? "Context budget exceeded;"
-                                                                          + " shorten the input or"
-                                                                          + " increase the"
-                                                                          + " configured context"
-                                                                          + " limit."
-                                                                    : ex
-                                                                                    instanceof
-                                                                                    org.streamagent
-                                                                                            .infrastructure
-                                                                                            .persistence
-                                                                                            .ToolLedger
-                                                                                            .UncertainOutcome
-                                                                            ? "A tool outcome is"
-                                                                                    + " uncertain."
-                                                                                    + " Check tool"
-                                                                                    + " history"
-                                                                                    + " before"
-                                                                                    + " retrying to"
-                                                                                    + " avoid"
-                                                                                    + " duplicate"
-                                                                                    + " external"
-                                                                                    + " effects."
-                                                                            : "Model or tool"
-                                                                                  + " execution"
-                                                                                  + " failed or"
-                                                                                  + " timed out;"
-                                                                                  + " inspect task"
-                                                                                  + " history and"
-                                                                                  + " configuration.");
-                            });
+                    persist(work, "agent.task.fail", () -> store.fail(run, ex));
                 } catch (RuntimeException persistenceFailure) {
                     report("worker.failure_persistence", run, persistenceFailure);
                 }
@@ -663,7 +606,7 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
         try {
             var result =
                     store.deferModelCapacity(
-                            work.run, limited.retryAt(), work.generationDeadlineAt);
+                            work.run, limited.retryAt(), work.generationDeadlineAt, limited);
             observationTag(
                     observation, "capacity_wait.outcome", result.name().toLowerCase(Locale.ROOT));
             try {
@@ -903,7 +846,8 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                             : publishedCapabilities.published(run.sessionId());
             requireRuntime(processorPlan, published);
             work.capacityWaitSafe =
-                    runtime instanceof NativeAgentRuntime nativeRuntime
+                    !external(published)
+                            && runtime instanceof NativeAgentRuntime nativeRuntime
                             && nativeRuntime.replaySafeBeforeModelAdmission()
                             && context.replaySafeBeforeModelAdmission()
                             && modelBudget.replaySafeBeforeModelAdmission()
@@ -915,6 +859,27 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             if (work.capacityWaitSafe && !store.allowAutomaticReplay(run)) {
                 work.persistenceRejected = true;
                 return;
+            }
+            if (external(published)
+                    && context.replaySafeBeforeModelAdmission()
+                    && modelBudget.replaySafeBeforeModelAdmission()
+                    && org.streamagent.domain.execution.ExecutionProcessors
+                            .replaySafeBeforeModelAdmission(processorPlan)
+                    && run.text() != null
+                    && !run.text().isBlank()
+                    && (run.audio() == null || run.audio().length == 0)) {
+                var engine =
+                        executionEngines.require(
+                                published.engine(),
+                                processorPlan,
+                                published.agentTaskPolicy() == null
+                                        ? java.util.Set.of()
+                                        : java.util.Set.copyOf(
+                                                published.agentTaskPolicy().toolNames()));
+                if (engine.supportsModelOnlyReplay() && !store.allowModelOnlyReplay(run)) {
+                    work.persistenceRejected = true;
+                    return;
+                }
             }
             if (agentPolicy != null) {
                 execution.tag("agent.id", agentPolicy.id());
@@ -1024,251 +989,342 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                 generationRemaining(generationDeadline);
                 requireRuntime(processorPlan, published);
                 executionContext.checkActive();
-                var conversation = runtime.open(executionContext, messages);
-                var pipeline = new ModelPipeline(models);
-                StringBuilder answer = new StringBuilder();
-                boolean more;
-                do {
-                    if (work.cancelled || closed || !store.active(run)) return;
-                    // v2 result is the final, no-tool-call turn. Earlier text remains a preview,
-                    // never JSON input.
-                    if (conversation.finalTextMode()
-                            == org.streamagent.domain.execution.AgentRuntime.FinalTextMode
-                                    .LAST_TURN) answer.setLength(0);
-                    generationRemaining(generationDeadline);
-                    int turnRetry = 0;
-                    while (true) {
-                        var emitted = new java.util.concurrent.atomic.AtomicBoolean();
-                        var calls =
-                                new java.util.concurrent.atomic.AtomicReference<
-                                        List<Models.ToolCall>>();
-                        var turnOutput =
-                                (turnRetry == 0 ? conversation.next() : conversation.retryNext())
-                                        .<String>handle(
-                                                (chunk, sink) -> {
-                                                    if (!chunk.content().isEmpty()
-                                                            || !chunk.calls().isEmpty())
-                                                        emitted.set(true);
-                                                    if (!chunk.calls().isEmpty()) {
-                                                        if (!calls.compareAndSet(
-                                                                null, List.copyOf(chunk.calls())))
-                                                            throw new IllegalStateException(
-                                                                    "duplicate tool-call"
-                                                                            + " completion");
-                                                    }
-                                                    if (!chunk.content().isEmpty()) {
-                                                        if (work.firstOutput != null)
-                                                            work.firstOutput.text();
-                                                        sink.next(chunk.content());
-                                                    }
-                                                });
+                String finalCandidate;
+                if (external(published)) {
+                    var names =
+                            published.agentTaskPolicy() == null
+                                    ? java.util.Set.<String>of()
+                                    : java.util.Set.copyOf(published.agentTaskPolicy().toolNames());
+                    var engine = executionEngines.require(published.engine(), processorPlan, names);
+                    if (!names.isEmpty() && engineTools == null)
+                        throw new org.streamagent.domain.execution.ExecutionCapabilities
+                                .Unavailable();
+                    try (var toolSession =
+                            names.isEmpty()
+                                    ? null
+                                    : engineTools.open(run, names, executionContext)) {
+                        execution.tag("engine.id", published.engine().id());
+                        execution.tag("engine.version", published.engine().version());
                         store.step(run, "LLM", "RUNNING");
-                        work.steps.add(
-                                new String[] {
-                                    "LLM", "RUNNING", String.valueOf(System.currentTimeMillis())
-                                });
-                        var output =
-                                work.cancellation
-                                        .guard(
-                                                OutputBatching.apply(
-                                                        pipeline.output(
-                                                                turnOutput,
-                                                                (step, state) ->
-                                                                        work.steps.add(
-                                                                                new String[] {
-                                                                                    step,
-                                                                                    state,
-                                                                                    String.valueOf(
-                                                                                            System
-                                                                                                    .currentTimeMillis())
-                                                                                })),
-                                                        outcome ->
-                                                                telemetry.event(
-                                                                        "worker.text_fragment",
-                                                                        outcome)))
-                                        // First-response and idle clocks belong to the model's SSE
-                                        // transport. Text output omits heartbeat/role/tool frames,
-                                        // and also passes through TTS and batching; timing it here
-                                        // would incorrectly shorten those independently configured
-                                        // budgets. The whole pipeline still has this run deadline.
-                                        .takeUntilOther(
-                                                reactor.core.publisher.Mono.delay(
-                                                                Duration.ofNanos(
-                                                                        generationRemaining(
-                                                                                generationDeadline)))
-                                                        .flatMap(
-                                                                t ->
-                                                                        reactor.core.publisher.Mono
-                                                                                .error(
-                                                                                        new org
-                                                                                                .streamagent
-                                                                                                .domain
-                                                                                                .model
-                                                                                                .ModelFailure(
-                                                                                                org
-                                                                                                        .streamagent
-                                                                                                        .domain
-                                                                                                        .model
-                                                                                                        .ModelFailure
-                                                                                                        .Kind
-                                                                                                        .MODEL_GENERATION_TIMEOUT))))
-                                        .contextWrite(
-                                                c ->
-                                                        c.put(
-                                                                org.streamagent.worker.model
-                                                                        .ModelObservations.Context
-                                                                        .class,
-                                                                org.streamagent.worker.model
-                                                                        .ModelObservations.context(
-                                                                        run,
-                                                                        execution.parent(),
-                                                                        work.firstOutput)));
-                        var turnText = new StringBuilder();
-                        // Resource order closes the upstream before JDBC cleanup and preserves
-                        // a stream failure as the primary exception if permit cleanup also fails.
-                        try (var turn = budget.turn();
-                                Stream<ServerEvent> stream = output.toStream(1)) {
-                            work.stream = stream;
-                            if (work.cancelled || closed) return;
-                            var iterator = stream.iterator();
-                            while (iterator.hasNext()) {
-                                ServerEvent event = iterator.next();
-                                flushSteps(work);
-                                // Text has no external blob side effects. Its output transaction
-                                // checks live authorization, owner, epoch and lease under lock.
-                                // Audio still needs preflight checks before pacing/blob storage.
-                                boolean plainText =
-                                        event.getType().equals("text.delta")
-                                                && event.getAudio().isEmpty();
-                                if (work.cancelled
-                                        || closed
-                                        || Thread.currentThread().isInterrupted()
-                                        || (!plainText && !store.active(run))) return;
-                                if (event.getType().equals("text.delta")) {
-                                    if ((long) answer.length() + event.getText().length() > 65536
-                                            || (long) turnText.length() + event.getText().length()
-                                                    > 65536)
-                                        throw new IllegalStateException(
-                                                "model final candidate exceeds limit");
-                                    answer.append(event.getText());
-                                    turnText.append(event.getText());
-                                }
-                                if (!event.getAudio().isEmpty())
-                                    Thread.sleep(
-                                            Math.max(1, event.getAudio().size() * 1000L / 48000));
-                                if (work.cancelled
-                                        || closed
-                                        || Thread.currentThread().isInterrupted()
-                                        || (!plainText && !store.active(run))) return;
-                                if (!measure(observations, OUTPUT, () -> output(work, event)))
-                                    return;
-                                if (event.getType().equals("text.delta")
-                                        && work.firstOutput != null) work.firstOutput.committed();
-                                if (event.getType().equals("text.delta"))
-                                    telemetry.event("worker.text_fragment", "persisted");
-                            }
-                        } catch (RuntimeException failure) {
-                            if (!emitted.get()
-                                    && calls.get() == null
-                                    && conversation.recoverFinalAnswer(failure)) {
-                                executionContext.checkActive();
-                                generationRemaining(generationDeadline);
-                                telemetry.event(
-                                        "agent.model.turn.retry", "final_answer_correction");
-                                turnRetry++;
-                                continue;
-                            }
-                            if (runtime instanceof NativeAgentRuntime
-                                    && (published == null || published.protocolVersion() == 2)
-                                    && !emitted.get()
-                                    && calls.get() == null
-                                    && turnRetry < modelTurnRetries
-                                    && retryableModelTurn(failure)) {
-                                executionContext.checkActive();
-                                generationRemaining(generationDeadline);
-                                long delay =
-                                        org.streamagent.domain.model.ModelRecovery.delayMillis(
-                                                failure,
-                                                turnRetry,
-                                                modelRetryBaseMs,
-                                                modelRetryMaxWaitMs,
-                                                java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
-                                                        generationRemaining(generationDeadline)),
-                                                java.util.concurrent.ThreadLocalRandom.current()
-                                                        .nextDouble());
-                                if (delay < 0) throw failure;
-                                telemetry.event("agent.model.turn.retry", "transient_upstream");
-                                turnRetry++;
-                                try (var waiting =
-                                        telemetry.detached(
-                                                "agent.model.retry_wait",
-                                                work.traceParent,
-                                                Map.of(
-                                                        "run.id",
-                                                        run.id(),
-                                                        "retry.attempt",
-                                                        String.valueOf(turnRetry),
-                                                        "retry.delay_ms",
-                                                        String.valueOf(delay),
-                                                        "error.model_code",
-                                                        org.streamagent.domain.model.ModelFailure
-                                                                .find(failure)
-                                                                .code()))) {
-                                    try {
-                                        long until =
-                                                System.nanoTime()
-                                                        + java.util.concurrent.TimeUnit.MILLISECONDS
-                                                                .toNanos(delay);
-                                        while (System.nanoTime() < until) {
-                                            executionContext.checkActive();
-                                            generationRemaining(generationDeadline);
-                                            Thread.sleep(
-                                                    Math.max(
-                                                            1,
-                                                            Math.min(
-                                                                    100,
-                                                                    java.util.concurrent.TimeUnit
-                                                                            .NANOSECONDS
-                                                                            .toMillis(
-                                                                                    until
-                                                                                            - System
-                                                                                                    .nanoTime()))));
-                                        }
-                                    } catch (java.util.concurrent.CancellationException
-                                            | InterruptedException stopped) {
-                                        waiting.cancelled();
-                                        throw stopped;
-                                    } catch (RuntimeException stopped) {
-                                        waiting.error("retry_wait_stopped", stopped);
-                                        throw stopped;
-                                    }
-                                }
-                                executionContext.checkActive();
-                                continue;
-                            }
-                            throw failure;
-                        }
-                        flushSteps(work);
-                        generationRemaining(generationDeadline);
-                        more =
-                                conversation.continueWith(
-                                        turnText.toString(),
-                                        calls.get() == null ? List.of() : calls.get());
-                        generationRemaining(generationDeadline);
-                        break;
+                        finalCandidate =
+                                externalEngineExecutor.execute(
+                                        engine,
+                                        new org.streamagent.domain.execution.ExecutionEngine
+                                                .StartSpec(
+                                                published.engine(),
+                                                published.modelBinding(),
+                                                messages,
+                                                names,
+                                                toolSession),
+                                        executionContext,
+                                        OutputBatching.preview(
+                                                delta -> {
+                                                    executionContext.checkActive();
+                                                    if (work.firstOutput != null)
+                                                        work.firstOutput.text();
+                                                    var event =
+                                                            org.streamagent.proto.ServerEvent
+                                                                    .newBuilder()
+                                                                    .setType("text.delta")
+                                                                    .setText(delta)
+                                                                    .build();
+                                                    if (!output(work, event))
+                                                        throw new java.util.concurrent
+                                                                .CancellationException(
+                                                                "execution fenced");
+                                                    if (work.firstOutput != null)
+                                                        work.firstOutput.committed();
+                                                }),
+                                        event ->
+                                                budget.engineEvent(
+                                                        event, published.modelBinding()));
+                        store.step(run, "LLM", "COMPLETED");
+                        // Apply the same bounded published-result repair as native execution.
+                        // Only a successfully settled engine reaches here. Failed RPC/provider
+                        // execution never becomes a formatting candidate or a successful task.
+                        if (resultRepair != null)
+                            finalCandidate =
+                                    resultRepair.repair(
+                                            run,
+                                            executionContext,
+                                            published,
+                                            finalCandidate,
+                                            budget,
+                                            toolSession == null
+                                                    ? messages
+                                                    : toolSession.resultContext(messages));
                     }
-                } while (more);
-                if (answer.isEmpty()) throw new IllegalStateException("empty answer");
-                String finalCandidate = answer.toString();
-                if (resultRepair != null && runtime instanceof NativeAgentRuntime)
-                    finalCandidate =
-                            resultRepair.repair(
-                                    run,
-                                    executionContext,
-                                    published,
-                                    finalCandidate,
-                                    budget,
-                                    conversation.resultContext());
+                } else {
+                    var conversation = runtime.open(executionContext, messages);
+                    var pipeline = new ModelPipeline(models);
+                    StringBuilder answer = new StringBuilder();
+                    boolean more;
+                    do {
+                        if (work.cancelled || closed || !store.active(run)) return;
+                        // v2 result is the final, no-tool-call turn. Earlier text remains a
+                        // preview,
+                        // never JSON input.
+                        if (conversation.finalTextMode()
+                                == org.streamagent.domain.execution.AgentRuntime.FinalTextMode
+                                        .LAST_TURN) answer.setLength(0);
+                        generationRemaining(generationDeadline);
+                        int turnRetry = 0;
+                        while (true) {
+                            var emitted = new java.util.concurrent.atomic.AtomicBoolean();
+                            var calls =
+                                    new java.util.concurrent.atomic.AtomicReference<
+                                            List<Models.ToolCall>>();
+                            var turnOutput =
+                                    (turnRetry == 0
+                                                    ? conversation.next()
+                                                    : conversation.retryNext())
+                                            .<String>handle(
+                                                    (chunk, sink) -> {
+                                                        if (!chunk.content().isEmpty()
+                                                                || !chunk.calls().isEmpty())
+                                                            emitted.set(true);
+                                                        if (!chunk.calls().isEmpty()) {
+                                                            if (!calls.compareAndSet(
+                                                                    null,
+                                                                    List.copyOf(chunk.calls())))
+                                                                throw new IllegalStateException(
+                                                                        "duplicate tool-call"
+                                                                                + " completion");
+                                                        }
+                                                        if (!chunk.content().isEmpty()) {
+                                                            if (work.firstOutput != null)
+                                                                work.firstOutput.text();
+                                                            sink.next(chunk.content());
+                                                        }
+                                                    });
+                            store.step(run, "LLM", "RUNNING");
+                            work.steps.add(
+                                    new String[] {
+                                        "LLM", "RUNNING", String.valueOf(System.currentTimeMillis())
+                                    });
+                            var output =
+                                    work.cancellation
+                                            .guard(
+                                                    OutputBatching.apply(
+                                                            pipeline.output(
+                                                                    turnOutput,
+                                                                    (step, state) ->
+                                                                            work.steps.add(
+                                                                                    new String[] {
+                                                                                        step,
+                                                                                        state,
+                                                                                        String
+                                                                                                .valueOf(
+                                                                                                        System
+                                                                                                                .currentTimeMillis())
+                                                                                    })),
+                                                            outcome ->
+                                                                    telemetry.event(
+                                                                            "worker.text_fragment",
+                                                                            outcome)))
+                                            // First-response and idle clocks belong to the model's
+                                            // SSE
+                                            // transport. Text output omits heartbeat/role/tool
+                                            // frames,
+                                            // and also passes through TTS and batching; timing it
+                                            // here
+                                            // would incorrectly shorten those independently
+                                            // configured
+                                            // budgets. The whole pipeline still has this run
+                                            // deadline.
+                                            .takeUntilOther(
+                                                    reactor.core.publisher.Mono.delay(
+                                                                    Duration.ofNanos(
+                                                                            generationRemaining(
+                                                                                    generationDeadline)))
+                                                            .flatMap(
+                                                                    t ->
+                                                                            reactor.core.publisher
+                                                                                    .Mono.error(
+                                                                                    new org
+                                                                                            .streamagent
+                                                                                            .domain
+                                                                                            .model
+                                                                                            .ModelFailure(
+                                                                                            org
+                                                                                                    .streamagent
+                                                                                                    .domain
+                                                                                                    .model
+                                                                                                    .ModelFailure
+                                                                                                    .Kind
+                                                                                                    .MODEL_GENERATION_TIMEOUT))))
+                                            .contextWrite(
+                                                    c ->
+                                                            c.put(
+                                                                    org.streamagent.worker.model
+                                                                            .ModelObservations
+                                                                            .Context.class,
+                                                                    org.streamagent.worker.model
+                                                                            .ModelObservations
+                                                                            .context(
+                                                                                    run,
+                                                                                    execution
+                                                                                            .parent(),
+                                                                                    work.firstOutput)));
+                            var turnText = new StringBuilder();
+                            // Resource order closes the upstream before JDBC cleanup and preserves
+                            // a stream failure as the primary exception if permit cleanup also
+                            // fails.
+                            try (var turn = budget.turn();
+                                    Stream<ServerEvent> stream = output.toStream(1)) {
+                                work.stream = stream;
+                                if (work.cancelled || closed) return;
+                                var iterator = stream.iterator();
+                                while (iterator.hasNext()) {
+                                    ServerEvent event = iterator.next();
+                                    flushSteps(work);
+                                    // Text has no external blob side effects. Its output
+                                    // transaction
+                                    // checks live authorization, owner, epoch and lease under lock.
+                                    // Audio still needs preflight checks before pacing/blob
+                                    // storage.
+                                    boolean plainText =
+                                            event.getType().equals("text.delta")
+                                                    && event.getAudio().isEmpty();
+                                    if (work.cancelled
+                                            || closed
+                                            || Thread.currentThread().isInterrupted()
+                                            || (!plainText && !store.active(run))) return;
+                                    if (event.getType().equals("text.delta")) {
+                                        if ((long) answer.length() + event.getText().length()
+                                                        > 65536
+                                                || (long) turnText.length()
+                                                                + event.getText().length()
+                                                        > 65536)
+                                            throw new IllegalStateException(
+                                                    "model final candidate exceeds limit");
+                                        answer.append(event.getText());
+                                        turnText.append(event.getText());
+                                    }
+                                    if (!event.getAudio().isEmpty())
+                                        Thread.sleep(
+                                                Math.max(
+                                                        1,
+                                                        event.getAudio().size() * 1000L / 48000));
+                                    if (work.cancelled
+                                            || closed
+                                            || Thread.currentThread().isInterrupted()
+                                            || (!plainText && !store.active(run))) return;
+                                    if (!measure(observations, OUTPUT, () -> output(work, event)))
+                                        return;
+                                    if (event.getType().equals("text.delta")
+                                            && work.firstOutput != null)
+                                        work.firstOutput.committed();
+                                    if (event.getType().equals("text.delta"))
+                                        telemetry.event("worker.text_fragment", "persisted");
+                                }
+                            } catch (RuntimeException failure) {
+                                if (!emitted.get()
+                                        && calls.get() == null
+                                        && conversation.recoverFinalAnswer(failure)) {
+                                    executionContext.checkActive();
+                                    generationRemaining(generationDeadline);
+                                    telemetry.event(
+                                            "agent.model.turn.retry", "final_answer_correction");
+                                    turnRetry++;
+                                    continue;
+                                }
+                                if (runtime instanceof NativeAgentRuntime
+                                        && (published == null || published.protocolVersion() == 2)
+                                        && !emitted.get()
+                                        && calls.get() == null
+                                        && turnRetry < modelTurnRetries
+                                        && retryableModelTurn(failure)) {
+                                    executionContext.checkActive();
+                                    generationRemaining(generationDeadline);
+                                    long delay =
+                                            org.streamagent.domain.model.ModelRecovery.delayMillis(
+                                                    failure,
+                                                    turnRetry,
+                                                    modelRetryBaseMs,
+                                                    modelRetryMaxWaitMs,
+                                                    java.util.concurrent.TimeUnit.NANOSECONDS
+                                                            .toMillis(
+                                                                    generationRemaining(
+                                                                            generationDeadline)),
+                                                    java.util.concurrent.ThreadLocalRandom.current()
+                                                            .nextDouble());
+                                    if (delay < 0) throw failure;
+                                    telemetry.event("agent.model.turn.retry", "transient_upstream");
+                                    turnRetry++;
+                                    try (var waiting =
+                                            telemetry.detached(
+                                                    "agent.model.retry_wait",
+                                                    work.traceParent,
+                                                    Map.of(
+                                                            "run.id",
+                                                            run.id(),
+                                                            "retry.attempt",
+                                                            String.valueOf(turnRetry),
+                                                            "retry.delay_ms",
+                                                            String.valueOf(delay),
+                                                            "error.model_code",
+                                                            org.streamagent.domain.model
+                                                                    .ModelFailure.find(failure)
+                                                                    .code()))) {
+                                        try {
+                                            long until =
+                                                    System.nanoTime()
+                                                            + java.util.concurrent.TimeUnit
+                                                                    .MILLISECONDS
+                                                                    .toNanos(delay);
+                                            while (System.nanoTime() < until) {
+                                                executionContext.checkActive();
+                                                generationRemaining(generationDeadline);
+                                                Thread.sleep(
+                                                        Math.max(
+                                                                1,
+                                                                Math.min(
+                                                                        100,
+                                                                        java.util.concurrent
+                                                                                .TimeUnit
+                                                                                .NANOSECONDS
+                                                                                .toMillis(
+                                                                                        until
+                                                                                                - System
+                                                                                                        .nanoTime()))));
+                                            }
+                                        } catch (java.util.concurrent.CancellationException
+                                                | InterruptedException stopped) {
+                                            waiting.cancelled();
+                                            throw stopped;
+                                        } catch (RuntimeException stopped) {
+                                            waiting.error("retry_wait_stopped", stopped);
+                                            throw stopped;
+                                        }
+                                    }
+                                    executionContext.checkActive();
+                                    continue;
+                                }
+                                throw failure;
+                            }
+                            flushSteps(work);
+                            generationRemaining(generationDeadline);
+                            more =
+                                    conversation.continueWith(
+                                            turnText.toString(),
+                                            calls.get() == null ? List.of() : calls.get());
+                            generationRemaining(generationDeadline);
+                            break;
+                        }
+                    } while (more);
+                    if (answer.isEmpty()) throw new IllegalStateException("empty answer");
+                    finalCandidate = answer.toString();
+                    if (resultRepair != null && runtime instanceof NativeAgentRuntime)
+                        finalCandidate =
+                                resultRepair.repair(
+                                        run,
+                                        executionContext,
+                                        published,
+                                        finalCandidate,
+                                        budget,
+                                        conversation.resultContext());
+                }
                 final String finalAnswer = finalCandidate;
                 if (processorScope != null) processorScope.accept(finalAnswer);
                 executionContext.checkActive();
@@ -1298,9 +1354,26 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
         }
     }
 
+    private static boolean external(org.streamagent.domain.access.ApiAccess.Definition definition) {
+        return definition != null && definition.engine() != null && definition.engine().external();
+    }
+
     private void requireRuntime(
             org.streamagent.domain.execution.ProcessorPlan plan,
             org.streamagent.domain.access.ApiAccess.Definition published) {
+        if (external(published)) {
+            if (executionEngines == null
+                    || externalEngineExecutor == null
+                    || plan != null && (processors == null || !processors.supports(plan)))
+                throw new org.streamagent.domain.execution.ExecutionCapabilities.Unavailable();
+            executionEngines.require(
+                    published.engine(),
+                    plan,
+                    published.agentTaskPolicy() == null
+                            ? java.util.Set.of()
+                            : java.util.Set.copyOf(published.agentTaskPolicy().toolNames()));
+            return;
+        }
         if (plan != null && (processors == null || !processors.supports(plan))
                 || !org.streamagent.domain.execution.AgentRuntime.supportsProcessorPlan(
                         runtime, plan)

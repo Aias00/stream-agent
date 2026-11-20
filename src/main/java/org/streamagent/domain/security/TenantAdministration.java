@@ -297,6 +297,10 @@ public class TenantAdministration {
         return governance.tenant(
                 observed.tenant(),
                 () -> {
+                    db.queryForObject(
+                            "SELECT revision FROM agent_platform_authority_gate WHERE id=1 FOR"
+                                    + " UPDATE",
+                            Long.class);
                     var identity = security.currentIdentity(bearer);
                     var grant = grant(identity.tenant(), identity.user());
                     var org = organizations.organization(identity.tenant());
@@ -732,6 +736,13 @@ public class TenantAdministration {
     }
 
     private boolean protectedUser(String tenant, String user) {
+        if (db.queryForObject(
+                        "SELECT COUNT(*) FROM agent_platform_administrator WHERE tenant_id=? AND"
+                                + " user_id=? AND enabled=TRUE",
+                        Integer.class,
+                        tenant,
+                        user)
+                > 0) return true;
         return db.queryForObject(
                         "SELECT COUNT(*) FROM agent_tenant_admin WHERE tenant_id=? AND user_id=?",
                         Integer.class,
@@ -741,6 +752,15 @@ public class TenantAdministration {
     }
 
     private boolean protectedRole(String tenant, String role) {
+        if (db.queryForObject(
+                        "SELECT COUNT(*) FROM agent_org_member_role m JOIN"
+                                + " agent_platform_administrator p ON p.tenant_id=m.tenant_id AND"
+                                + " p.user_id=m.user_id WHERE m.tenant_id=? AND m.role_id=? AND"
+                                + " p.enabled=TRUE",
+                        Integer.class,
+                        tenant,
+                        role)
+                > 0) return true;
         return db.queryForObject(
                         "SELECT COUNT(*) FROM agent_org_member_role m JOIN agent_tenant_admin d ON"
                             + " d.tenant_id=m.tenant_id AND d.user_id=m.user_id WHERE m.tenant_id=?"

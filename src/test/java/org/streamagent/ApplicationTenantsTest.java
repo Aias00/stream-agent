@@ -349,7 +349,12 @@ class ApplicationTenantsTest {
             // All scopes share the app's four slots; the released subject can be claimed again.
             assertTrue(
                     f.tenants.canExecute(f.base.store.run(next).sessionId(), f.base.store.now()));
-            assertNotNull(second.claim(next, "replacement", 60000));
+            // Durable capacity deferral deliberately retains its not-before time across nodes.
+            org.awaitility.Awaitility.await()
+                    .atMost(java.time.Duration.ofSeconds(3))
+                    .until(
+                            () -> second.claim(next, "replacement", 60000),
+                            java.util.Objects::nonNull);
         }
     }
 

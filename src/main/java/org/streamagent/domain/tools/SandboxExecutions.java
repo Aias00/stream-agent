@@ -123,6 +123,204 @@ public class SandboxExecutions {
         return result.get();
     }
 
+    /**
+     * Physical engine ownership uses the same cleanup leases and backend fencing as tools. No
+     * synthetic tool call/permit is created. call_id is a unique internal attempt identity for
+     * compatibility with the physical journal; engine_key identifies the Run/epoch. This method is
+     * an internal Worker boundary, not an application authorization API.
+     */
+    public Execution beginEngine(DurableStore.Run run, String backendId, long deadlineNanos) {
+        noTransaction();
+        if (backendId == null || backendId.isBlank() || backendId.length() > 128)
+            throw new IllegalArgumentException("invalid engine backend identity");
+        var result = new AtomicReference<Execution>();
+        if (!store.fenced(
+                run,
+                () -> {
+                    long at = store.now();
+                    long remaining =
+                            TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                    if (remaining <= 0 || Thread.currentThread().isInterrupted())
+                        throw new CancellationException("engine start expired");
+                    if (remaining > TimeUnit.DAYS.toMillis(1))
+                        throw new IllegalArgumentException("invalid engine execution budget");
+                    String key = run.id() + ":" + run.epoch();
+                    var existing =
+                            db.query(
+                                    "SELECT "
+                                            + COLUMNS
+                                            + " FROM agent_sandbox_execution e WHERE"
+                                            + " e.engine_key=?",
+                                    SandboxExecutions::map,
+                                    key);
+                    // Replaying begin never permits a second launch under the same epoch.
+                    if (!existing.isEmpty())
+                        throw new IllegalStateException("engine attempt already registered");
+                    String id = UUID.randomUUID().toString();
+                    String name = "stream-agent-" + id.replace("-", "");
+                    db.update(
+                            "INSERT INTO agent_sandbox_execution"
+                                + "(execution_id,call_id,run_id,session_id,execution_epoch,owner_id,backend_id,container_name,status,deadline_at,created_at,updated_at,engine_key,engine_create_state)"
+                                + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'PREPARED')",
+                            id,
+                            id,
+                            run.id(),
+                            run.sessionId(),
+                            run.epoch(),
+                            run.owner(),
+                            backendId,
+                            name,
+                            "STARTING",
+                            at + remaining,
+                            at,
+                            at,
+                            key);
+                    result.set(
+                            new Execution(
+                                    id,
+                                    id,
+                                    run.id(),
+                                    run.sessionId(),
+                                    run.epoch(),
+                                    run.owner(),
+                                    backendId,
+                                    name,
+                                    "",
+                                    "STARTING",
+                                    at + remaining));
+                })) throw new CancellationException("engine start fenced");
+        return result.get();
+    }
+
+    /** The only engine create admission point. Cleanup of PREPARED fences out a late creator. */
+    public void requestEngineCreate(DurableStore.Run run, String id) {
+        noTransaction();
+        if (!store.fenced(
+                run,
+                () -> {
+                    if (db.update(
+                                    "UPDATE agent_sandbox_execution SET"
+                                        + " engine_create_state='REQUESTED',updated_at=? WHERE"
+                                        + " execution_id=? AND run_id=? AND session_id=? AND"
+                                        + " execution_epoch=? AND owner_id=? AND engine_key IS NOT"
+                                        + " NULL AND engine_create_state='PREPARED' AND"
+                                        + " status='STARTING' AND cleanup_token=''",
+                                    store.now(),
+                                    id,
+                                    run.id(),
+                                    run.sessionId(),
+                                    run.epoch(),
+                                    run.owner())
+                            != 1) throw new CancellationException("engine create fenced");
+                })) throw new CancellationException("engine create owner fenced");
+    }
+
+    /**
+     * A durable PREPARED row proves the creator never obtained permission to issue Docker create.
+     */
+    public boolean cleanupPreparedEngine(String id, String token) {
+        long at = store.now();
+        return db.update(
+                        "UPDATE agent_sandbox_execution SET"
+                                + " status='CLEANED',updated_at=?,cleanup_token='',"
+                                + " cleanup_lease_until=0,cleanup_actor='reconciler',"
+                                + " cleanup_reason='engine create not requested; durable admission"
+                                + " fenced' WHERE execution_id=? AND engine_key IS NOT NULL AND"
+                                + " engine_create_state='PREPARED' AND container_id='' AND"
+                                + " status<>'CLEANED' AND cleanup_token=? AND (cleanup_token='' OR"
+                                + " cleanup_lease_until>?)",
+                        at,
+                        id,
+                        token,
+                        at)
+                == 1;
+    }
+
+    /**
+     * Operator evidence must establish creator quiescence, including outstanding daemon requests.
+     * Run state alone cannot establish that fact. Bind the evidence to the exact physical attempt.
+     */
+    public record EngineCreatorFence(Execution execution, String actor, String evidence) {
+        public EngineCreatorFence {
+            if (execution == null
+                    || actor == null
+                    || !actor.matches("[A-Za-z0-9_.@-]{1,128}")
+                    || evidence == null
+                    || evidence.isBlank()
+                    || evidence.length() > 256
+                    || evidence.chars().anyMatch(Character::isISOControl))
+                throw new IllegalArgumentException(
+                        "engine recovery requires bounded creator fence evidence");
+        }
+    }
+
+    /** Stronger than lease expiry: the original run must exist and its execution be fenced. */
+    private boolean engineOwnerFenced(Execution execution) {
+        return db.queryForObject(
+                        "SELECT COUNT(*) FROM agent_run WHERE run_id=? AND session_id=? AND"
+                            + " (execution_epoch>? OR (execution_epoch=? AND owner_id=? AND status"
+                            + " IN ('COMPLETED','FAILED','CANCELLED','RECOVERY_REQUIRED')))",
+                        Integer.class,
+                        execution.runId(),
+                        execution.sessionId(),
+                        execution.epoch(),
+                        execution.epoch(),
+                        execution.owner())
+                == 1;
+    }
+
+    /** Recheck the exact attempt and the cleanup lease both before I/O and at confirmation. */
+    public boolean engineAbsenceEligible(EngineCreatorFence fence, String token) {
+        var execution = fence.execution();
+        var current = find(execution.id());
+        if (current == null
+                || !current.containerId().isBlank()
+                || !current.runId().equals(execution.runId())
+                || !current.sessionId().equals(execution.sessionId())
+                || current.epoch() != execution.epoch()
+                || !current.owner().equals(execution.owner())
+                || !current.backendId().equals(execution.backendId())
+                || !current.containerName().equals(execution.containerName())) return false;
+        return db.queryForObject(
+                                "SELECT COUNT(*) FROM agent_sandbox_execution WHERE execution_id=?"
+                                        + " AND engine_key=? AND status='CLEANUP_PENDING' AND"
+                                        + " container_id='' AND cleanup_token=? AND"
+                                        + " cleanup_lease_until>?",
+                                Integer.class,
+                                execution.id(),
+                                execution.runId() + ":" + execution.epoch(),
+                                token,
+                                store.now())
+                        == 1
+                && engineOwnerFenced(execution);
+    }
+
+    /** Called only after an authoritative empty execution-label lookup on the recorded daemon. */
+    public boolean confirmEngineAbsent(EngineCreatorFence fence, String token) {
+        noTransaction();
+        if (token == null || !token.matches("[0-9a-f-]{36}")) return false;
+        return store.sessionTransaction(
+                fence.execution().sessionId(),
+                () -> {
+                    if (!engineAbsenceEligible(fence, token)) return false;
+                    return db.update(
+                                    "UPDATE agent_sandbox_execution SET"
+                                        + " status='CLEANED',updated_at=?,cleanup_token='',"
+                                        + " cleanup_lease_until=0,cleanup_actor=?,cleanup_reason=?"
+                                        + " WHERE execution_id=? AND cleanup_token=? AND"
+                                        + " cleanup_lease_until>? AND container_id=''",
+                                    store.now(),
+                                    fence.actor(),
+                                    "same daemon; all-container execution-label lookup empty; run"
+                                            + " fenced; creator evidence: "
+                                            + fence.evidence(),
+                                    fence.execution().id(),
+                                    token,
+                                    store.now())
+                            == 1;
+                });
+    }
+
     public void running(String id) {
         db.update(
                 "UPDATE agent_sandbox_execution SET status='RUNNING',updated_at=? WHERE"
@@ -171,6 +369,19 @@ public class SandboxExecutions {
                 at);
     }
 
+    /** First owner-requested stop is due now; subsequent failures keep normal retry backoff. */
+    public void requestEngineCleanup(String id) {
+        long at = store.now();
+        db.update(
+                "UPDATE agent_sandbox_execution SET"
+                    + " status='CLEANUP_PENDING',updated_at=?,next_cleanup_at=?,cleanup_error='engine_stop'"
+                    + " WHERE execution_id=? AND engine_key IS NOT NULL AND status IN"
+                    + " ('STARTING','RUNNING') AND cleanup_token=''",
+                at,
+                at,
+                id);
+    }
+
     public void pending(String id, String reason) {
         pending(id, "", reason);
     }
@@ -213,13 +424,23 @@ public class SandboxExecutions {
     }
 
     public List<Execution> reconcileCandidates(String backendId, int limit) {
+        return reconcileCandidates(backendId, limit, false);
+    }
+
+    public List<Execution> engineReconcileCandidates(String backendId, int limit) {
+        return reconcileCandidates(backendId, limit, true);
+    }
+
+    private List<Execution> reconcileCandidates(String backendId, int limit, boolean enginesOnly) {
         if (limit < 1 || limit > 64)
             throw new IllegalArgumentException("invalid sandbox cleanup batch");
         long at = store.now();
         return db.query(
                 "SELECT "
                         + COLUMNS
-                        + " FROM agent_sandbox_execution e WHERE e.backend_id=? AND"
+                        + " FROM agent_sandbox_execution e WHERE "
+                        + (enginesOnly ? "e.engine_key IS NOT NULL AND " : "")
+                        + "e.backend_id=? AND"
                         + " e.status<>'CLEANED' AND e.next_cleanup_at<=? AND"
                         + " e.cleanup_lease_until<=? AND (e.status='CLEANUP_PENDING' OR NOT "
                         + LIVE

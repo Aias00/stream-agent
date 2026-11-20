@@ -513,6 +513,96 @@ public class ModelBudget {
             }
         }
 
+        /**
+         * POC observations only: never reserve/admit after the engine already invoked its model.
+         */
+        public void engineEvent(
+                org.streamagent.domain.execution.EngineEvent event,
+                org.streamagent.domain.model.ExecutionSelection.ModelBinding model) {
+            if (CURRENT.get() != this)
+                throw new IllegalStateException("engine accounting requires owning worker scope");
+            if (closed || finished)
+                throw new IllegalStateException("model budget already finalized");
+            int attempt;
+            String purpose;
+            if (event instanceof org.streamagent.domain.execution.EngineEvent.ModelStarted call) {
+                attempt = call.attempt();
+                purpose = call.purpose();
+            } else if (event
+                    instanceof org.streamagent.domain.execution.EngineEvent.ModelCompleted call) {
+                attempt = call.attempt();
+                purpose = call.purpose();
+            } else throw new IllegalArgumentException("not an engine accounting event");
+            String id =
+                    UUID.nameUUIDFromBytes(
+                                    (run.id() + ":" + run.epoch() + ":engine:" + attempt)
+                                            .getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                            .toString();
+            boolean written =
+                    store.fenced(
+                            run,
+                            () -> {
+                                if (event
+                                        instanceof
+                                        org.streamagent.domain.execution.EngineEvent.ModelStarted) {
+                                    db.update(
+                                            "INSERT INTO"
+                                                + " agent_model_usage(call_id,run_id,session_id,execution_epoch,kind,estimated_input_tokens,reserved_tokens,created_at,route_id,model_name)"
+                                                + " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                            id,
+                                            run.id(),
+                                            run.sessionId(),
+                                            run.epoch(),
+                                            purpose.equals("chat")
+                                                    ? "ENGINE_REPORTED"
+                                                    : "ENGINE_COMPACT",
+                                            0,
+                                            0,
+                                            store.now(),
+                                            model == null ? null : model.route(),
+                                            model == null ? null : model.model());
+                                } else if (event
+                                        instanceof
+                                        org.streamagent.domain.execution.EngineEvent.ModelCompleted
+                                                call) {
+                                    // Pi input excludes cache reads/writes. Our total input
+                                    // includes both.
+                                    Long total = null;
+                                    if (call.input() != null
+                                            && call.cacheRead() != null
+                                            && call.cacheWrite() != null)
+                                        try {
+                                            total =
+                                                    Math.addExact(
+                                                            Math.addExact(
+                                                                    call.input(), call.cacheRead()),
+                                                            call.cacheWrite());
+                                        } catch (ArithmeticException ignored) {
+                                            /* unknown, never wrap */
+                                        }
+                                    int changed =
+                                            db.update(
+                                                    "UPDATE agent_model_usage SET"
+                                                        + " actual_input_tokens=?,actual_output_tokens=?,cached_input_tokens=?,cache_write_input_tokens=?,cache_usage_status=?"
+                                                        + " WHERE call_id=? AND run_id=? AND"
+                                                        + " execution_epoch=?",
+                                                    total,
+                                                    call.output(),
+                                                    call.cacheRead(),
+                                                    call.cacheWrite(),
+                                                    total == null ? "UNKNOWN" : "COMPLETE",
+                                                    id,
+                                                    run.id(),
+                                                    run.epoch());
+                                    if (changed != 1)
+                                        throw new IllegalStateException(
+                                                "engine model attempt missing");
+                                }
+                            });
+            if (!written)
+                throw new java.util.concurrent.CancellationException("engine usage fenced");
+        }
+
         public void finish() {
             finished = true;
             for (var ticket : tickets) ticket.seal();

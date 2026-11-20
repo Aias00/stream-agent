@@ -104,6 +104,10 @@ public class UserLogins {
             long revision) {}
 
     private static final SecureRandom RANDOM = new SecureRandom();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PlatformAuthorities platformAuthorities;
+
     private final JdbcTemplate db;
     private final DurableStore store;
     private final TenantGovernance governance;
@@ -362,6 +366,8 @@ public class UserLogins {
                 tenant,
                 () -> {
                     var old = account(tenant, user);
+                    if (!enabled && platformAuthorities != null)
+                        platformAuthorities.protect(tenant, user);
                     if (old.revision() != revision) throw new Conflict();
                     db.update(
                             "UPDATE agent_user_account SET"
@@ -488,6 +494,10 @@ public class UserLogins {
                 tenant,
                 () -> {
                     var account = account(tenant, user);
+                    if (update.subject().isEmpty()
+                            && !account.hasPassword()
+                            && platformAuthorities != null)
+                        platformAuthorities.protect(tenant, user);
                     if (account.revision() != update.revision()) throw new Conflict();
                     if (!update.subject().isEmpty()
                             && !db.queryForList(
@@ -814,6 +824,15 @@ public class UserLogins {
                     permissions(current);
                     return open(current);
                 });
+    }
+
+    public LoginSession browserToken(String token) {
+        var identity = identity(token);
+        return live(identity.loginSession(), false);
+    }
+
+    public void requireBrowserAccess(LoginSession session) {
+        permissions(stored(session.tenant(), session.user(), true).getFirst());
     }
 
     public LoginSession cookie(String raw) {

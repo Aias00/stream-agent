@@ -717,6 +717,14 @@ public class AgentConfiguration {
             models.validateStreaming();
     }
 
+    /** Read-only recovery check against the same deployment ceilings as execution. */
+    public void validateCapabilityRequirements(Configuration input, List<String> requiredTools) {
+        preflight(input);
+        if (!input.allowedTools().containsAll(requiredTools)
+                || !requiredTools.isEmpty() && !tools.enabled())
+            throw new IllegalArgumentException("required tools unavailable");
+    }
+
     private void validateAllowed(Configuration input) {
         if (input.enabled()) model(input);
         if (input.tools() != null)

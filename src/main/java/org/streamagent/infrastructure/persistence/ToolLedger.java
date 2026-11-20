@@ -11,7 +11,17 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @Component
 public class ToolLedger {
-    public static class UncertainOutcome extends RuntimeException {
+    public static class UncertainOutcome extends RuntimeException
+            implements org.streamagent.domain.execution.RecoveryDecisions.CodedFailure {
+        public String recoveryCode() {
+            return "EXTERNAL_EFFECT_UNKNOWN";
+        }
+
+        public org.streamagent.domain.execution.RecoveryDecisions.Category recoveryCategory() {
+            return org.streamagent.domain.execution.RecoveryDecisions.Category
+                    .UNKNOWN_EXTERNAL_EFFECT;
+        }
+
         public UncertainOutcome() {
             super("tool outcome uncertain; reconcile before retrying");
         }

@@ -213,6 +213,10 @@ public class AccountInvitations {
         return governance.tenant(
                 owner[0],
                 () -> {
+                    db.queryForObject(
+                            "SELECT revision FROM agent_platform_authority_gate WHERE id=1 FOR"
+                                    + " UPDATE",
+                            Long.class);
                     var account = logins.account(owner[0], owner[1]);
                     var row = row(owner[0], owner[1]);
                     requireValid(token, owner, account, row);
@@ -232,6 +236,10 @@ public class AccountInvitations {
         return governance.tenant(
                 owner[0],
                 () -> {
+                    db.queryForObject(
+                            "SELECT revision FROM agent_platform_authority_gate WHERE id=1 FOR"
+                                    + " UPDATE",
+                            Long.class);
                     var account = logins.account(owner[0], owner[1]);
                     var row = row(owner[0], owner[1]);
                     requireValid(token, owner, account, row);
@@ -310,7 +318,14 @@ public class AccountInvitations {
             boolean initial) {
         var org = organizations.organization(tenant);
         var member = organizations.member(tenant, user);
-        return (initial || number(row, "invitation_revision") > 0)
+        return db.queryForObject(
+                                "SELECT COUNT(*) FROM agent_platform_administrator WHERE"
+                                        + " tenant_id=? AND user_id=? AND enabled=TRUE",
+                                Integer.class,
+                                tenant,
+                                user)
+                        == 0
+                && (initial || number(row, "invitation_revision") > 0)
                 && !account.hasPassword()
                 && account.enabled()
                 && org.managed()

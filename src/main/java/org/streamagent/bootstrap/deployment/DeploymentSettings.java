@@ -8,12 +8,13 @@ import java.util.Set;
 @ConfigurationProperties("agent.deployment")
 public record DeploymentSettings(@DefaultValue("all") String role) {
     public DeploymentSettings {
-        if (!Set.of("all", "gateway", "runtime", "worker").contains(role))
+        if (!Set.of("all", "gateway", "runtime", "worker", "runtime-worker").contains(role))
             throw new IllegalArgumentException(
-                    "agent.deployment.role must be all, gateway, runtime or worker");
+                    "agent.deployment.role must be all, gateway, runtime, worker or runtime-worker");
     }
 
     public boolean enabled(String component) {
-        return role.equals("all") || role.equals(component);
+        return role.equals("all") || role.equals(component)
+                || role.equals("runtime-worker") && Set.of("runtime", "worker").contains(component);
     }
 }

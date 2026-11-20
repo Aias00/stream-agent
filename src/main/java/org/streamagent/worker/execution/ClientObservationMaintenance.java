@@ -17,8 +17,12 @@ public final class ClientObservationMaintenance {
         this.db = db;
     }
 
+    @org.springframework.beans.factory.annotation.Value("${agent.local-execution.enabled:false}")
+    private boolean preserveImportedHistory;
+
     @Scheduled(fixedDelay = 60000)
     public void cleanup() {
+        if(preserveImportedHistory)return;
         long cutoff =
                 org.streamagent.infrastructure.persistence.DatabaseClock.now(db)
                         - ClientObservations.RETENTION;

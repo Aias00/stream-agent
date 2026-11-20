@@ -89,10 +89,18 @@ final class TaskExecutionReport {
                             + " FROM agent_model_usage WHERE run_id=? ORDER BY created_at"
                             + " DESC,call_id DESC LIMIT 101",
                         runId);
-        for (var c : calls)
+        for (var c : calls) {
+            c.put(
+                    "usage_source",
+                    String.valueOf(c.get("kind")).startsWith("PROXY_")
+                            ? "proxy_observed"
+                            : String.valueOf(c.get("kind")).startsWith("ENGINE_")
+                                    ? "engine_reported"
+                                    : "provider_reported");
             c.put(
                     "usage_complete",
                     c.get("actual_input_tokens") != null && c.get("actual_output_tokens") != null);
+        }
         var totals =
                 db.queryForMap(
                         "SELECT COUNT(*) AS model_calls,COALESCE(SUM(actual_input_tokens),0) AS"
@@ -136,7 +144,16 @@ final class TaskExecutionReport {
         result.put("model_calls", page(calls));
         result.put("model_calls_truncated", calls.size() > LIMIT);
         result.put("usage", totals);
+        result.put(
+                "pi_observations",
+                org.streamagent.infrastructure.persistence.PiObservationQueries.readOwned(
+                        db, runId, (String) task.get("session_id"), epoch, now));
         result.put("resource_diff_coverage", ResourceDiffCoverage.read(db, runId));
+        var decisions =
+                org.streamagent.infrastructure.persistence.RunRecoveryDecisions.read(
+                        db, runId, LIMIT + 1);
+        result.put("recovery_decisions", page(decisions));
+        result.put("recovery_decisions_truncated", decisions.size() > LIMIT);
         result.put(
                 "limitations",
                 List.of(

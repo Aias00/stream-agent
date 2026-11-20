@@ -119,12 +119,29 @@ public class AdminSecurity {
         fingerprint = hash("admin-console-password:" + hash(password) + ":" + key);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.streamagent.domain.security.UnifiedBrowserSecurity unified;
+
+    @Value("${agent.admin.legacy-login-enabled:false}")
+    private boolean legacyLoginEnabled;
+
+    @Value("${agent.admin.legacy-authority-source:}")
+    private String legacyAuthoritySource = "";
+
+    private void legacyMode() {
+        if (!legacyLoginEnabled || legacyAuthoritySource.isBlank())
+            throw new Rejected(HttpStatus.GONE, "legacy_admin_login_disabled");
+    }
+
     public void available() {
         if (!enabled) throw new Rejected(HttpStatus.NOT_FOUND, "admin_console_disabled");
     }
 
     public Login login(ServerHttpRequest request, String supplied) {
         available();
+        if (unified != null && unified.enabled())
+            throw new Rejected(HttpStatus.GONE, "use_account_login");
+        legacyMode();
         requireOrigin(request);
         requireSecureTransport(request);
         consumeAttempt(request);
@@ -156,13 +173,20 @@ public class AdminSecurity {
                             fingerprint,
                             expires,
                             now);
-                    audit.record(actor, "", "", "admin_login", Map.of());
+                    audit.record(
+                            actor,
+                            "",
+                            "",
+                            "admin_login",
+                            Map.of("legacy_authority_source", legacyAuthoritySource));
                     return new Login(new Session(actor, csrf, expires), cookie(request, raw, TTL));
                 });
     }
 
     public Session authenticate(ServerHttpRequest request, boolean mutation) {
         available();
+        if (unified != null && unified.enabled()) return unified.administrator(request, mutation);
+        legacyMode();
         if (mutation) {
             requireOrigin(request);
             requireSecureTransport(request);
@@ -195,6 +219,8 @@ public class AdminSecurity {
     }
 
     public ResponseCookie logout(ServerHttpRequest request) {
+        if (unified != null && unified.enabled())
+            throw new Rejected(HttpStatus.GONE, "use_account_logout");
         var session = authenticate(request, true);
         String raw = token(request);
         tx.executeWithoutResult(

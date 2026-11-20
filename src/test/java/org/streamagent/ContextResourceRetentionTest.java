@@ -317,7 +317,7 @@ class ContextResourceRetentionTest {
                     f.base.store.now() - 30000,
                     workflow);
             due(f);
-            assertEquals(1, cleaner(f, 1000, 1000, false, 32).cleanup().purged());
+            assertEquals(1, agedCleaner(f).cleanup().purged());
             assertEquals(
                     "done",
                     ((com.fasterxml.jackson.databind.JsonNode)
@@ -363,9 +363,15 @@ class ContextResourceRetentionTest {
                     f.base.store.now() - 30000,
                     workflow);
             due(f);
-            assertEquals(1, cleaner(f, 1000, 1000, false, 32).cleanup().purged());
+            assertEquals(1, agedCleaner(f).cleanup().purged());
             assertEquals(1, f.count("agent_api_workflow_context"));
         }
+    }
+
+    private static ContextResourceRetention agedCleaner(ApiPlatformTest.Fixture f) {
+        var clock = org.mockito.Mockito.spy(f.base.store);
+        org.mockito.Mockito.doReturn(f.base.store.now() + 120000).when(clock).now();
+        return new ContextResourceRetention(f.base.db, tx(f), clock, 1000, 1000, false, 32, 1000);
     }
 
     @ParameterizedTest

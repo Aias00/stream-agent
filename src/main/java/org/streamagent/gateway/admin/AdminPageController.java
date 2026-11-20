@@ -12,7 +12,16 @@ import org.springframework.web.bind.annotation.RestController;
 @org.streamagent.bootstrap.deployment.EnabledRole("gateway")
 public class AdminPageController {
     @GetMapping(
-            value = {"/admin", "/admin/", "/settings/mail", "/settings/mail/"},
+            value = {
+                "/admin",
+                "/admin/",
+                "/settings/mail",
+                "/settings/mail/",
+                "/business/reviews",
+                "/business/reviews/",
+                "/reviews",
+                "/reviews/"
+            },
             produces = MediaType.TEXT_HTML_VALUE)
     public ResponseEntity<Resource> page() {
         return ResponseEntity.ok()

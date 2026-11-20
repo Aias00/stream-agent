@@ -76,6 +76,9 @@ public class OrganizationAccess {
         }
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PlatformAuthorities platformAuthorities;
+
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final TenantGovernance governance;
@@ -230,6 +233,9 @@ public class OrganizationAccess {
         return mutate(
                 requested.tenantId(),
                 () -> {
+                    if ((!requested.enabled() || !requested.managed())
+                            && platformAuthorities != null)
+                        platformAuthorities.protect(requested.tenantId(), "");
                     var old = organization(requested.tenantId());
                     if (old.revision() != requested.revision()) throw new Conflict();
                     long revision = old.revision() + 1, at = store.now();
@@ -371,6 +377,8 @@ public class OrganizationAccess {
                 tenant,
                 () -> {
                     var organization = requireOrganization(tenant);
+                    if (!requested.enabled() && platformAuthorities != null)
+                        platformAuthorities.protect(tenant, requested.userId());
                     var old = member(tenant, requested.userId());
                     if (old.revision() != requested.revision()) throw new Conflict();
                     var known = new HashSet<>(roles(tenant).stream().map(Role::id).toList());

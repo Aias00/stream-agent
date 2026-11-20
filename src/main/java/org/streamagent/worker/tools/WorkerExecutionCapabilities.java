@@ -17,6 +17,9 @@ public class WorkerExecutionCapabilities implements ExecutionCapabilities {
     private final AgentRuntime runtime;
     private final ModelSettings models;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.streamagent.domain.execution.ExecutionEngines engines;
+
     public WorkerExecutionCapabilities(ToolRegistry tools, SandboxBackend sandbox) {
         this(tools, sandbox, null);
     }
@@ -64,6 +67,14 @@ public class WorkerExecutionCapabilities implements ExecutionCapabilities {
         }
         var plan = frozen.agent() == null ? null : frozen.agent().processors();
         if (plan != null && (processors == null || !processors.supports(plan))) return false;
+        if (frozen.engine() != null && frozen.engine().external())
+            return engines != null
+                    && engines.supports(
+                            frozen.engine(),
+                            plan,
+                            frozen.agentTaskPolicy() == null
+                                    ? java.util.Set.of()
+                                    : java.util.Set.copyOf(frozen.agentTaskPolicy().toolNames()));
         if (!AgentRuntime.supportsProcessorPlan(runtime, plan)
                 || !AgentRuntime.supportsNativeProtocol(
                         runtime,

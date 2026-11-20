@@ -874,14 +874,16 @@ public class ExecutionDefinitions {
                         c.deadlineSeconds(),
                         c.modelBindingId(),
                         c.executionProfileId(),
-                        c.retrievalProfile()),
+                        c.retrievalProfile(),
+                        c.engine()),
                 definition.agent(),
                 definition.schemaHash(),
                 definition.modelBinding(),
                 definition.executionProfile(),
                 definition.agentTaskPolicy(),
                 definition.protocolInstructions(),
-                definition.retrievalProfile());
+                definition.retrievalProfile(),
+                definition.engine());
     }
 
     private static JsonNode canonical(JsonNode node) {

@@ -38,6 +38,9 @@ public final class BusinessWorkspaceProxy {
                     .build();
     private final String publicOrigin;
 
+    @Value("${agent.review.replacement.enabled:false}")
+    private boolean javaReplacement;
+
     public BusinessWorkspaceProxy(
             @Value("${agent.workbench.business-apps-file:}") String file,
             @Value("${agent.login.public-origin:}") String publicOrigin,
@@ -75,6 +78,17 @@ public final class BusinessWorkspaceProxy {
 
     @RequestMapping("/business-apps/{app}/**")
     public Mono<Void> proxy(@PathVariable String app, ServerWebExchange exchange) {
+        // Replaced deployment route is terminal: never fall through to the old Python target.
+        if (javaReplacement && "repo-triage".equals(app)) {
+            if (exchange.getRequest().getMethod() == HttpMethod.GET
+                    && Set.of("/business-apps/repo-triage/", "/business-apps/repo-triage")
+                            .contains(exchange.getRequest().getURI().getPath())) {
+                exchange.getResponse().setStatusCode(HttpStatus.SEE_OTHER);
+                exchange.getResponse().getHeaders().setLocation(URI.create("/business/reviews"));
+                return exchange.getResponse().setComplete();
+            }
+            throw new ResponseStatusException(HttpStatus.GONE, "python_review_entry_retired");
+        }
         var target = targets.get(app);
         if (target == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         var incoming = exchange.getRequest();

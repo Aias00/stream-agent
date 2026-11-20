@@ -260,6 +260,66 @@ public final class ResourceSnapshots {
             throw new ApiProblem(410, "RESOURCE_SOURCE_REVOKED");
     }
 
+    /**
+     * Owner-side immutable comparison manifest; execution coverage is recorded by resource_diff.
+     */
+    public Map<String, Object> comparison(
+            ApiAccess.Principal caller,
+            ContextResources.Ref baseRef,
+            ContextResources.Ref headRef) {
+        var refs = List.of(baseRef, headRef);
+        var bindings = new ArrayList<Map<String, Object>>();
+        for (var ref : refs) {
+            var metadata = contexts.metadata(caller, ref.resource_id());
+            if (!ref.sha256().equals(metadata.get("sha256"))
+                    || ref.revision() != ((Number) metadata.get("revision")).longValue()
+                    || Boolean.TRUE.equals(metadata.get("deleted")))
+                throw new ApiProblem(409, "CONTEXT_RESOURCE_CHANGED");
+            authorizeBinding(caller, ref.resource_id());
+            var rows =
+                    db.queryForList(
+                            "SELECT * FROM agent_resource_snapshot WHERE resource_id=?",
+                            ref.resource_id());
+            if (rows.isEmpty()) throw new ApiProblem(404, "RESOURCE_SNAPSHOT_NOT_FOUND");
+            bindings.add(rows.getFirst());
+        }
+        var base = bindings.getFirst();
+        var head = bindings.getLast();
+        if (!base.get("source_fingerprint").equals(head.get("source_fingerprint")))
+            throw new ApiProblem(403, "RESOURCE_SOURCE_MISMATCH");
+        var source =
+                source(
+                        (String) head.get("source_id"),
+                        caller.clientId(),
+                        caller.businessTenant(),
+                        caller.businessSubject());
+        long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+        Runnable guard =
+                () -> {
+                    if (Thread.currentThread().isInterrupted() || System.nanoTime() >= until)
+                        throw new java.util.concurrent.CancellationException(
+                                "resource comparison cancelled");
+                };
+        var manifest=source.provider().diffPage(source.location(),(String)base.get("source_version"),(String)head.get("source_version"),"",0,0,guard);
+        String text=manifest.boundedFullText();
+        guard.run();authorizeBinding(caller,baseRef.resource_id());authorizeBinding(caller,headRef.resource_id());
+        return Map.of(
+                "base_resource_id",
+                baseRef.resource_id(),
+                "resource_id",
+                headRef.resource_id(),
+                "base_version",
+                base.get("source_version"),
+                "version",
+                head.get("source_version"),
+                "sha256",
+                manifest.sha256(),
+                "total_characters",
+                manifest.totalCharacters(),
+                "text",
+                text==null?"":text);
+    }
+
     private Bound bound(DurableStore.Run run, String id) {
         if (contexts.forRun(run).stream().noneMatch(a -> a.ref().resource_id().equals(id)))
             throw new ApiProblem(404, "RESOURCE_SNAPSHOT_NOT_BOUND");
@@ -354,35 +414,29 @@ public final class ResourceSnapshots {
             String path,
             int offset,
             Runnable guard) {
-        if (offset < 0 || offset > 4 * 1024 * 1024)
+        if (offset < 0 || offset > 64 * 1024 * 1024)
             throw new IllegalArgumentException("invalid diff cursor");
         guard.run();
         var base = bound(run, baseId);
         var head = bound(run, headId);
         if (!base.source().fingerprint().equals(head.source().fingerprint()))
             throw new ApiProblem(403, "RESOURCE_SOURCE_MISMATCH");
-        String text =
-                head.source()
-                        .provider()
-                        .diff(
-                                head.source().location(),
-                                base.version(),
-                                head.version(),
-                                path,
-                                guard);
-        if (offset > text.length()
-                || offset > 0
-                        && offset < text.length()
-                        && Character.isLowSurrogate(text.charAt(offset)))
-            throw new IllegalArgumentException("invalid diff cursor");
-        int end = Math.min(text.length(), offset + 7000);
-        if (end < text.length() && end > offset && Character.isHighSurrogate(text.charAt(end - 1)))
-            end--;
-        guard.run();
-        bound(run, baseId);
-        bound(run, headId);
+        org.streamagent.domain.resources.VersionedResourceProvider.DiffPage page;
+        if("review-discussion".equals(path)) {
+            var rows=db.queryForList("SELECT e.snapshot_json,v.comparison_json FROM agent_review_evidence v JOIN agent_review_event e ON e.event_id=v.event_id WHERE JSON_UNQUOTE(JSON_EXTRACT(v.comparison_json,'$.resource_id'))=? AND JSON_UNQUOTE(JSON_EXTRACT(v.comparison_json,'$.base_resource_id'))=? LIMIT 2",headId,baseId);
+            if(rows.size()!=1)throw new ApiProblem(404,"REVIEW_DISCUSSION_NOT_BOUND");
+            var frozen=access.decode((String)rows.getFirst().get("snapshot_json"),com.fasterxml.jackson.databind.JsonNode.class);
+            var expected=access.decode((String)rows.getFirst().get("comparison_json"),com.fasterxml.jackson.databind.JsonNode.class);
+            String all=org.streamagent.domain.review.ReviewDiscussion.text(frozen);
+            if(!ApiAccess.hash(all).equals(expected.path("discussion_sha256").asText()))throw new ApiProblem(409,"REVIEW_DISCUSSION_CHANGED");
+            if(offset>all.length() || offset>0 && offset<all.length() && Character.isLowSurrogate(all.charAt(offset)))throw new IllegalArgumentException("invalid diff cursor");
+            int next=Math.min(all.length(),offset+7000);if(next>offset && next<all.length() && Character.isHighSurrogate(all.charAt(next-1)))next--;
+            page=new org.streamagent.domain.resources.VersionedResourceProvider.DiffPage(all.substring(offset,next),ApiAccess.hash(all),all.length(),next,null);
+        } else page=head.source().provider().diffPage(head.source().location(),base.version(),head.version(),path,offset,7000,guard);
+        String text=page.text();int end=page.nextOffset();
+        guard.run();bound(run,baseId);bound(run,headId);
         var result = new LinkedHashMap<String, Object>();
-        result.put("total_characters", text.length());
+        result.put("total_characters", page.totalCharacters());
         result.putAll(
                 Map.of(
                         "base_resource_id",
@@ -400,18 +454,20 @@ public final class ResourceSnapshots {
                         "next_offset",
                         end,
                         "has_more",
-                        end < text.length(),
+                        end < page.totalCharacters(),
                         "text",
-                        text.substring(offset, end),
+                        text.substring(0, end-offset),
                         "sha256",
-                        ApiAccess.hash(text)));
-        while (access.encode(result).length() > 15000 && end > offset) {
+                        page.sha256()));
+        while (access.encode(result).getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                        > 15000
+                && end > offset) {
             end = Math.max(offset, end - 500);
-            if (end > offset && end < text.length() && Character.isLowSurrogate(text.charAt(end)))
+            if (end > offset && end < page.totalCharacters() && Character.isLowSurrogate(text.charAt(end-offset)))
                 end--;
-            result.put("text", text.substring(offset, end));
+            result.put("text", text.substring(0, end-offset));
             result.put("next_offset", end);
-            result.put("has_more", end < text.length());
+            result.put("has_more", end < page.totalCharacters());
         }
         return result;
     }

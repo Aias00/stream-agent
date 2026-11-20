@@ -143,7 +143,9 @@ public final class AlertEvents {
         events.sort(Comparator.comparing(Event::fingerprint).thenComparingLong(Event::startsAt));
         tx.executeWithoutResult(
                 ignored -> {
-                    for (var e : events)
+                    for (var e : events) {
+                        // Operator archives only this fingerprint/start episode, never future alerts.
+                        if (!db.queryForList("SELECT id FROM agent_alert_archive WHERE fingerprint=? AND starts_at=? FOR UPDATE",e.fingerprint(),e.startsAt()).isEmpty()) continue;
                         db.update(
                                 "INSERT INTO"
                                     + " agent_alert_event(id,fingerprint,alertname,status,severity,notify,summary,summary_zh,description,labels_json,starts_at,ends_at,received_at,group_key)"
@@ -168,6 +170,7 @@ public final class AlertEvents {
                                 e.status(),
                                 e.endsAt(),
                                 e.status());
+                    }
                 });
         return events.size();
     }

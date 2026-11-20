@@ -15,8 +15,12 @@ public final class AlertEventMaintenance {
         this.events = events;
     }
 
+    @org.springframework.beans.factory.annotation.Value("${agent.local-execution.enabled:false}")
+    private boolean preserveImportedHistory;
+
     @Scheduled(fixedDelayString = "${agent.alerts.cleanup-delay-ms:60000}")
     public void cleanup() {
+        if(preserveImportedHistory)return;
         events.cleanup();
     }
 }

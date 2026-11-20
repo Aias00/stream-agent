@@ -423,6 +423,18 @@ class ApplicationSchedulesTest {
                         f.access,
                         new AdminAudit(f.base.db, ApiPlatformTest.JSON));
         org.springframework.test.util.ReflectionTestUtils.setField(service, "wheelEnabled", false);
+        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory();
+        var jobs =
+                new ApplicationScheduleJobs(
+                        List.of(
+                                new org.streamagent.domain.review.ReviewScheduleJobs(
+                                        f.base.db,
+                                        f.access,
+                                        ApiPlatformTest.JSON,
+                                        beans.getBeanProvider(
+                                                org.streamagent.domain.review.ReviewNativeExecution
+                                                        .class))));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "jobs", jobs);
         return service;
     }
 

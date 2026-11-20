@@ -116,6 +116,10 @@ public final class ContextResources {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ContextHistoryRetention historyRetention;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ContextRetentionPolicies retentionPolicies =
+            new ContextRetentionPolicies(List.of(), List.of());
+
     private final JdbcTemplate db;
     private final ApiAccess access;
     private final DurableStore store;
@@ -278,8 +282,8 @@ public final class ContextResources {
         var usage =
                 db.queryForMap(
                         "SELECT COUNT(*) AS bodies,COALESCE(SUM(byte_count),0) AS bytes FROM"
-                            + " agent_api_context_resource WHERE online_retained=TRUE AND body IS"
-                            + " NOT NULL AND "
+                                + " agent_api_context_resource WHERE body IS"
+                                + " NOT NULL AND "
                                 + where,
                         args);
         int bodies =
@@ -318,7 +322,8 @@ public final class ContextResources {
                     var row = resource(caller, id, true);
                     if (row.get("body") == null) return metadata(row);
                     long at = store.now();
-                    if (ContextResourceRetention.bindings(db, row, caller.clientId(), at, id)
+                    if (ContextResourceRetention.bindings(
+                                            db, row, at, store.executionFloor(), retentionPolicies)
                                     .blocked()
                             > 0) throw new ApiProblem(409, "CONTEXT_RESOURCE_IN_USE");
                     db.update(
@@ -401,18 +406,17 @@ public final class ContextResources {
                     access.requireKey(caller, "context:write");
                     var row = resource(caller, id, true);
                     if (number(row, "deleted_at") == 0) {
-                        int bound =
-                                db.queryForObject(
-                                                "SELECT COUNT(*) FROM agent_api_task_context WHERE"
-                                                        + " resource_id=?",
-                                                Integer.class,
-                                                id)
-                                        + db.queryForObject(
-                                                "SELECT COUNT(*) FROM agent_api_workflow_context"
-                                                        + " WHERE resource_id=?",
-                                                Integer.class,
-                                                id);
                         long at = store.now();
+                        long bound = 1;
+                        try {
+                            var proof =
+                                    ContextResourceRetention.bindings(
+                                            db, row, at, store.executionFloor(), retentionPolicies);
+                            bound = proof.refs() > 0 || proof.blocked() > 0 ? 1 : 0;
+                        } catch (RuntimeException unproven) {
+                            // Deletion still hides the resource from new admissions. Missing or
+                            // failing proof providers cannot physically retire an unknown owner.
+                        }
                         db.update(
                                 "UPDATE agent_api_context_resource SET"
                                     + " deleted_at=?,online_retained=CASE WHEN ?=0 THEN FALSE ELSE"
@@ -479,7 +483,11 @@ public final class ContextResources {
                 caller, (String) rows.getFirst().get("session_id"), "TASK_NOT_FOUND");
         for (int i = 0; i < values.size(); i++) {
             var ref = values.get(i);
-            owned(caller, resource(caller, ref.resource_id(), false));
+            var frozen = resource(caller, ref.resource_id(), true);
+            if (number(frozen, "revision") != ref.revision()
+                    || !ref.sha256().equals(frozen.get("sha256"))
+                    || frozen.get("body") == null)
+                throw new ApiProblem(409, "CONTEXT_RESOURCE_CHANGED");
             if (versionedResources != null) {
                 var snapshots = versionedResources.getIfAvailable();
                 if (snapshots != null) snapshots.authorizeBinding(caller, ref.resource_id());
@@ -587,13 +595,18 @@ public final class ContextResources {
                 db.queryForList(
                         "SELECT t.task_id,t.client_id,COALESCE(s.business_tenant,'') AS"
                             + " business_tenant,COALESCE(s.business_subject,'') AS"
-                            + " business_subject,t.context_history_expired_at FROM agent_api_task t"
+                            + " business_subject,s.client_id AS"
+                            + " scope_client,t.context_history_expired_at FROM agent_api_task t"
                             + " LEFT JOIN agent_api_session_scope s ON s.session_id=t.session_id"
                             + " WHERE t.run_id=? AND t.session_id=?",
                         run.id(),
                         run.sessionId());
         if (owners.isEmpty()) return List.of();
+        if (owners.size() != 1) throw new IllegalStateException("context run owner ambiguous");
         var owner = owners.getFirst();
+        if (owner.get("scope_client") != null
+                && !owner.get("client_id").equals(owner.get("scope_client")))
+            throw new IllegalStateException("context scope owner mismatch");
         if (number(owner, "context_history_expired_at") > 0)
             throw new ApiProblem(410, "CONTEXT_HISTORY_EXPIRED");
         var caller =
@@ -626,6 +639,10 @@ public final class ContextResources {
                             if (body == null
                                     || ref.revision() != r.getLong("revision")
                                     || !ref.sha256().equals(r.getString("sha256"))
+                                    || !ApiAccess.hash(caller.businessTenant())
+                                            .equals(r.getString("tenant_hash"))
+                                    || !ApiAccess.hash(caller.businessSubject())
+                                            .equals(r.getString("subject_hash"))
                                     || !ref.sha256().equals(ApiAccess.hash(body))
                                     || TextTerms.characters(body) != r.getInt("character_count")
                                     || body.getBytes(StandardCharsets.UTF_8).length
@@ -641,6 +658,13 @@ public final class ContextResources {
                                     r.getInt("byte_count"));
                         },
                         owner.get("task_id"));
+        long bound =
+                db.queryForObject(
+                        "SELECT COUNT(*) FROM agent_api_task_context WHERE task_id=?",
+                        Long.class,
+                        owner.get("task_id"));
+        if (bound != result.size())
+            throw new IllegalStateException("context resource binding missing");
         if (result.size() > MAX_REFS
                 || result.stream().mapToLong(Attachment::characters).sum() > MAX_CHARACTERS
                 || result.stream().mapToLong(Attachment::bytes).sum() > MAX_BYTES)

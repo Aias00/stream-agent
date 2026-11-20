@@ -38,7 +38,30 @@ public class RouterAdvisor {
             String question,
             String source,
             String callId,
-            String sessionId) {}
+            String sessionId) {
+        @com.fasterxml.jackson.annotation.JsonProperty("reasonCode")
+        public String reasonCode() {
+            if (!"CLARIFY".equals(action)) return "SELECTED";
+            return switch (source) {
+                case "NONE" -> "NO_AUTHORIZED_TARGET";
+                case "MODEL_UNAVAILABLE" -> "MODEL_TRANSIENT";
+                case "MODEL_TIMEOUT" -> "MODEL_TIMEOUT";
+                case "MODEL_CONFIG" -> "MODEL_CONFIG";
+                case "MODEL_RATE_LIMIT" -> "MODEL_RATE_LIMIT";
+                case "MODEL_INVALID" -> "MODEL_INVALID_RESPONSE";
+                case "GOAL_STATE" -> "GOAL_CLOSED";
+                default -> "AMBIGUOUS";
+            };
+        }
+    }
+
+    private static final class RouterFailure extends RuntimeException {
+        final String code;
+
+        RouterFailure(String code) {
+            this.code = code;
+        }
+    }
 
     private record Candidates(
             SessionSecurity.Identity owner,
@@ -48,6 +71,7 @@ public class RouterAdvisor {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.streamagent.infrastructure.observability.ExecutionTelemetry telemetry;
 
+    private WebClient.Builder http = WebClient.builder();
     private final AccountTasks tasks;
     private final SessionSecurity security;
     private final AgentConfiguration agents;
@@ -88,7 +112,7 @@ public class RouterAdvisor {
         return new Candidates(
                 caller,
                 agents.list().stream()
-                        .filter(a -> a.enabled() && security.allowsAgent(caller, a.id()))
+                        .filter(a -> a.enabled() && security.canExecuteAgent(caller, a.id()))
                         .limit(64)
                         .toList(),
                 (List<Map<String, Object>>) tasks.list(bearer, 30, "", "ALL").get("items"));
@@ -252,17 +276,33 @@ public class RouterAdvisor {
                             var selected = models;
                             if (settings.router().modelBindingId() != null) {
                                 var c = catalog.getIfAvailable();
-                                if (c == null)
-                                    throw new IllegalArgumentException(
-                                            "router model catalog unavailable");
-                                var binding = c.model(settings.router().modelBindingId());
-                                c.requireEnabled(binding, null);
-                                selected = models.forBinding(binding);
+                                if (c == null) throw new RouterFailure("MODEL_CONFIG");
+                                try {
+                                    var binding = c.model(settings.router().modelBindingId());
+                                    c.requireEnabled(binding, null);
+                                    selected = models.forBinding(binding);
+                                } catch (RuntimeException invalid) {
+                                    throw new RouterFailure("MODEL_CONFIG");
+                                }
                             }
                             if (!"compatible".equals(selected.getMode())
                                     || !"openai-chat".equals(selected.getProtocol()))
-                                throw new IllegalArgumentException(
-                                        "router requires an OpenAI-compatible chat route");
+                                throw new RouterFailure("MODEL_CONFIG");
+                            try {
+                                selected.validateStreaming();
+                                var endpoint = java.net.URI.create(selected.getBaseUrl());
+                                if (!("http".equals(endpoint.getScheme())
+                                                || "https".equals(endpoint.getScheme()))
+                                        || endpoint.getHost() == null
+                                        || endpoint.getUserInfo() != null
+                                        || endpoint.getQuery() != null
+                                        || endpoint.getFragment() != null
+                                        || selected.getChatModel() == null
+                                        || selected.getChatModel().isBlank())
+                                    throw new IllegalArgumentException();
+                            } catch (RuntimeException invalid) {
+                                throw new RouterFailure("MODEL_CONFIG");
+                            }
                             return new Prepared(candidates, settings, selected, null);
                         })
                 .flatMap(
@@ -377,7 +417,7 @@ public class RouterAdvisor {
                                                 }
                                                 var selected = prepared.selected();
                                                 var builder =
-                                                        WebClient.builder()
+                                                        http.clone()
                                                                 .baseUrl(
                                                                         selected.getBaseUrl()
                                                                                 .replaceAll(
@@ -422,8 +462,22 @@ public class RouterAdvisor {
                                                                 r ->
                                                                         r.releaseBody()
                                                                                 .thenReturn(
-                                                                                        new IllegalStateException(
-                                                                                                "router_upstream_failed")))
+                                                                                        new RouterFailure(
+                                                                                                r.statusCode()
+                                                                                                                        .value()
+                                                                                                                == 429
+                                                                                                        ? "MODEL_RATE_LIMIT"
+                                                                                                        : (r.statusCode()
+                                                                                                                                        .value()
+                                                                                                                                == 401
+                                                                                                                        || r.statusCode()
+                                                                                                                                        .value()
+                                                                                                                                == 403
+                                                                                                                        || r.statusCode()
+                                                                                                                                        .value()
+                                                                                                                                == 404)
+                                                                                                                ? "MODEL_CONFIG"
+                                                                                                                : "MODEL_UNAVAILABLE")))
                                                         .bodyToMono(JsonNode.class)
                                                         .timeout(
                                                                 java.time.Duration.ofSeconds(
@@ -432,8 +486,8 @@ public class RouterAdvisor {
                                                                                 .timeoutSeconds()))
                                                         .switchIfEmpty(
                                                                 Mono.error(
-                                                                        new IllegalStateException(
-                                                                                "router_empty_response")))
+                                                                        new RouterFailure(
+                                                                                "MODEL_INVALID")))
                                                         .doOnNext(
                                                                 response ->
                                                                         reported.set(
@@ -486,11 +540,8 @@ public class RouterAdvisor {
                                                                                                 .tag(
                                                                                                         "router.outcome",
                                                                                                         "FAILED");
-                                                                                    return clarify(
-                                                                                            "暂时无法判断任务归属，请明确选择"
-                                                                                                + " Agent"
-                                                                                                + " 或具体任务后重试。",
-                                                                                            "MODEL_UNAVAILABLE",
+                                                                                    return failureAdvice(
+                                                                                            failure,
                                                                                             call);
                                                                                 }))
                                                         .doOnNext(
@@ -530,7 +581,52 @@ public class RouterAdvisor {
                                                                     }
                                                                 });
                                             });
-                        });
+                        })
+                .onErrorResume(
+                        RouterFailure.class, failure -> Mono.just(failureAdvice(failure, "")))
+                .onErrorResume(
+                        org.springframework.web.server.ResponseStatusException.class,
+                        failure ->
+                                failure.getStatusCode().value() == 429
+                                        ? Mono.just(
+                                                failureAdvice(
+                                                        new RouterFailure("MODEL_RATE_LIMIT"), ""))
+                                        : Mono.error(failure));
+    }
+
+    private static Advice failureAdvice(Throwable failure, String call) {
+        String source =
+                failure instanceof RouterFailure f
+                        ? f.code
+                        : failure instanceof java.util.concurrent.TimeoutException
+                                ? "MODEL_TIMEOUT"
+                                : failure instanceof IllegalArgumentException
+                                                || failure
+                                                        instanceof
+                                                        org.streamagent.infrastructure.persistence
+                                                                .DurableStore.ProtocolException
+                                                || failure
+                                                        instanceof
+                                                        org.springframework.core.codec
+                                                                .DecodingException
+                                        ? "MODEL_INVALID"
+                                        : "MODEL_UNAVAILABLE";
+        // Upstream bodies, exception messages and deployment details never reach clients.
+        return new Advice(
+                "CLARIFY",
+                "",
+                "",
+                0,
+                switch (source) {
+                    case "MODEL_CONFIG" -> "自动分派配置不可用，请选择已授权 Agent 或联系管理员检查模型配置。";
+                    case "MODEL_TIMEOUT" -> "自动分派超时，请手动选择 Agent 或具体任务，输入已保留。";
+                    case "MODEL_RATE_LIMIT" -> "自动分派暂时限流，请手动选择 Agent 或稍后重试。";
+                    case "MODEL_INVALID" -> "自动分派响应无效，请手动选择 Agent 或具体任务。";
+                    default -> "暂时无法判断任务归属，请明确选择 Agent 或具体任务后重试。";
+                },
+                source,
+                call,
+                "");
     }
 
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 3600000)

@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.streamagent.domain.execution.RecoveryDecisions;
+import org.streamagent.domain.execution.RecoveryDecisions.*;
 import org.streamagent.domain.model.Models;
 import org.streamagent.proto.ServerEvent;
 
@@ -15,6 +17,22 @@ import java.util.function.Supplier;
 
 @Component
 public class DurableStore {
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.streamagent.domain.execution.ExecutionAdmissions businessAdmissions;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.streamagent.bootstrap.deployment.LocalExecutionGuard localExecutionGuard;
+
+    public long executionFloor() {
+        return localExecutionGuard == null ? 0 : localExecutionGuard.floor();
+    }
+
+    private String executionBoundary(String alias) {
+        return executionFloor() == 0
+                ? ""
+                : " AND " + alias + "created_at>" + executionFloor() + " ";
+    }
+
     public record Credentials(
             String session_id, String resume_token, String client_stream_id, String agent_id) {
         public Credentials(String session, String token, String stream) {
@@ -867,6 +885,8 @@ public class DurableStore {
             Command submitted,
             org.streamagent.domain.security.SessionSecurity.Identity caller,
             boolean channelInput) {
+        if (localExecutionGuard != null && !"interrupt".equals(submitted.type()))
+            localExecutionGuard.requireAdmission();
         if (submitted.id() == null
                 || !submitted.id().matches("[A-Za-z0-9_-]{1,64}")
                 || submitted.seq() < 1) throw new ProtocolException("invalid_command", 0);
@@ -954,6 +974,9 @@ public class DurableStore {
                                         // Native capability checks happen after canonical input
                                         // validation and before execution.
 
+                                        if (businessAdmissions != null)
+                                            businessAdmissions.requireNewRun(b.sessionId());
+
                                         String text = c.text();
                                         byte[] audio = c.audio();
                                         if (c.type().equals("run.retry")) {
@@ -967,6 +990,10 @@ public class DurableStore {
                                                             .contains(old.status()))
                                                 throw new ProtocolException(
                                                         "run_not_retryable", expected);
+                                            if (RunRecoveryDecisions.requiresReconciliation(
+                                                    db, old.id()))
+                                                throw new ProtocolException(
+                                                        "run_reconciliation_required", expected);
                                             text = old.text();
                                             audio = text.isEmpty() ? old.audio() : null;
                                         } else if (!Set.of("text.submit", "audio.end")
@@ -1206,6 +1233,9 @@ public class DurableStore {
     }
 
     private boolean expireApiTaskLocked(String session, String id) {
+        Run held = run(id);
+        if (held != null && executionFloor() > 0 && held.createdAt() <= executionFloor())
+            return false;
         var expired =
                 db.queryForList(
                         "SELECT t.task_id FROM agent_api_task t JOIN agent_run r ON"
@@ -1246,6 +1276,29 @@ public class DurableStore {
                     toolError,
                     now(),
                     id);
+            var taskCodes =
+                    db.queryForList(
+                            "SELECT error_code FROM agent_api_task WHERE run_id=?",
+                            String.class,
+                            id);
+            String originalCode =
+                    taskCodes.isEmpty() || taskCodes.getFirst() == null
+                            ? reason
+                            : taskCodes.getFirst();
+            var failure = RecoveryDecisions.forCode(originalCode);
+            if (failure.category() == Category.OPERATOR_ATTENTION)
+                failure =
+                        RecoveryDecisions.code(
+                                originalCode,
+                                reason.contains("revoked")
+                                        ? Category.PERMISSION_REVOKED
+                                        : Category.CANCELLED_DEADLINE);
+            RunRecoveryDecisions.record(
+                    db,
+                    previous,
+                    Stage.TERMINAL,
+                    RecoveryDecisions.terminal(failure, RunRecoveryDecisions.effects(db, id)),
+                    now());
             finishStages(previous, "CANCELLED", reason);
             transition(id, previous.status(), "CANCELLED", reason);
             append(
@@ -1676,6 +1729,11 @@ public class DurableStore {
         var tenants = new HashSet<String>();
         for (int page = 0; page < 8; page++) {
             var rows = candidatePage(api, governed, candidateCursor);
+            var admitted =
+                    businessAdmissions == null
+                            ? Set.<String>of()
+                            : businessAdmissions.eligibleRuns(
+                                    rows.stream().map(Candidate::run).toList());
             var executable =
                     governed
                             ? governance.executableBusinessSessions(
@@ -1690,6 +1748,9 @@ public class DurableStore {
                             : Set.<String>of();
             for (var row : rows) {
                 candidateCursor = row.cursor();
+                // A held business must not consume its tenant's only candidate slot and hide
+                // an unrelated capability. This is advisory; claim performs the locked check.
+                if (businessAdmissions != null && !admitted.contains(row.run())) continue;
                 if (governed && tenants.contains(row.tenant())) continue;
                 if ("CONVERSATION".equals(row.kind()) && !conversationAvailable(row.session()))
                     continue;
@@ -1764,7 +1825,9 @@ public class DurableStore {
                         + " s.session_id=r.session_id LEFT JOIN agent_api_task t ON"
                         + " t.run_id=r.run_id"
                         + joins
-                        + " WHERE r.status='CREATED' AND r.model_not_before<=? AND "
+                        + " WHERE r.status='CREATED'"
+                        + executionBoundary("r.")
+                        + " AND r.model_not_before<=? AND "
                         + protocols
                         + (governed ? " AND COALESCE(e.running,0)<p.max_running_runs" : "")
                         + " AND ("
@@ -1787,15 +1850,47 @@ public class DurableStore {
 
     public Run claim(String id, String owner, long lease) {
         Run initial = run(id);
-        if (initial == null) return null;
+        if (initial == null || executionFloor() > 0 && initial.createdAt() <= executionFloor())
+            return null;
+        if (localExecutionGuard != null) {
+            try {
+                localExecutionGuard.requireAdmission();
+            } catch (RuntimeException unavailable) {
+                // If the shared ledger itself is unavailable the original exception still wins;
+                // no lease, epoch or attempt may be consumed to report an infrastructure refusal.
+                try {
+                    sessionTransaction(
+                            initial.sessionId(),
+                            () -> {
+                                var current = run(id);
+                                if (current != null && "CREATED".equals(current.status()))
+                                    recordDispatchHold(
+                                            current, RecoveryDecisions.classify(unavailable));
+                                return null;
+                            });
+                } catch (RuntimeException ledgerUnavailable) {
+                    /* original structural error wins */
+                }
+                throw unavailable;
+            }
+        }
         java.util.function.Supplier<Run> claim =
                 () ->
                         transaction(
                                 () -> {
+                                    // Preserve tenant/client -> business -> session lock order.
+                                    Failure denial =
+                                            businessAdmissions == null
+                                                    ? null
+                                                    : businessAdmissions.claimFailure(id);
                                     var sessionRow = lock(initial.sessionId());
                                     Run current = run(id);
                                     if (current == null || !current.status().equals("CREATED"))
                                         return null;
+                                    if (denial != null) {
+                                        recordDispatchHold(current, denial);
+                                        return null;
+                                    }
                                     if (db.queryForObject(
                                                             "SELECT COUNT(*) FROM"
                                                                 + " agent_conversation_channel_input"
@@ -1836,8 +1931,9 @@ public class DurableStore {
                                                             + " run_id=?",
                                                     String.class,
                                                     id);
-                                    if (!Set.of("UNSTARTED", "REPLAYABLE").contains(mode)
-                                            || "REPLAYABLE".equals(mode)
+                                    if (!Set.of("UNSTARTED", "REPLAYABLE", "MODEL_RETRYABLE")
+                                                    .contains(mode)
+                                            || !"UNSTARTED".equals(mode)
                                                     && current.audio() != null
                                                     && current.audio().length > 0) {
                                         long at = now();
@@ -1848,6 +1944,20 @@ public class DurableStore {
                                                 at,
                                                 at,
                                                 id);
+                                        RunRecoveryDecisions.record(
+                                                db,
+                                                current,
+                                                Stage.CLAIM,
+                                                new Decision(
+                                                        RecoveryDecisions.code(
+                                                                "PREPARATION_UNKNOWN",
+                                                                Category.OPERATOR_ATTENTION),
+                                                        Action.ATTENTION,
+                                                        false,
+                                                        0,
+                                                        true,
+                                                        true),
+                                                at);
                                         finishStages(
                                                 current,
                                                 "RECOVERY_REQUIRED",
@@ -1888,19 +1998,32 @@ public class DurableStore {
                                     }
                                     long at = now();
                                     if (governance != null
-                                            && !governance.canExecute(current.sessionId(), at))
+                                            && !governance.canExecute(current.sessionId(), at)) {
+                                        recordDispatchHold(
+                                                current,
+                                                RecoveryDecisions.forCode(
+                                                        "TENANT_EXECUTION_CAPACITY"));
                                         return null;
+                                    }
                                     at = now(); // Sample the execution lease after potentially
                                     // slow quota checks.
-                                    db.update(
-                                            "UPDATE agent_run SET"
-                                                + " status='RUNNING',owner_id=?,execution_epoch=execution_epoch+1,lease_until=?,started_at=?,updated_at=?,model_not_before=0,recovery_mode='UNSTARTED'"
-                                                + " WHERE run_id=?",
-                                            owner,
-                                            at + lease,
-                                            at,
-                                            at,
-                                            id);
+                                    // A provider read may have opened an older database snapshot
+                                    // before this session lock. The current-write predicate, not
+                                    // that snapshot, must decide whether ownership can change.
+                                    if (db.update(
+                                                    "UPDATE agent_run SET"
+                                                        + " status='RUNNING',owner_id=?,execution_epoch=execution_epoch+1,lease_until=?,started_at=?,updated_at=?,model_not_before=0,recovery_mode='UNSTARTED'"
+                                                        + " WHERE run_id=? AND status='CREATED' AND"
+                                                        + " execution_epoch=? AND"
+                                                        + " model_not_before<=?",
+                                                    owner,
+                                                    at + lease,
+                                                    at,
+                                                    at,
+                                                    id,
+                                                    current.epoch(),
+                                                    at)
+                                            != 1) return null;
                                     transition(id, "CREATED", "RUNNING", "worker_claimed");
                                     if (governance != null)
                                         governance.dispatched(current.sessionId(), at);
@@ -1920,6 +2043,21 @@ public class DurableStore {
                     java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
                             Math.max(0, claimed.startedAt() - claimed.createdAt())));
         return claimed;
+    }
+
+    private void recordDispatchHold(Run current, Failure failure) {
+        long at = now();
+        var decision =
+                failure.category() == Category.CAPACITY_DEFERRED
+                                || failure.category() == Category.TRANSIENT_INFRASTRUCTURE
+                        ? new Decision(failure, Action.WAIT, true, at + 1000, false, false)
+                        : new Decision(failure, Action.ATTENTION, false, 0, false, true);
+        RunRecoveryDecisions.record(db, current, Stage.CLAIM, decision, at);
+        if (decision.action() == Action.WAIT)
+            db.update(
+                    "UPDATE agent_run SET model_not_before=? WHERE run_id=? AND status='CREATED'",
+                    decision.nextRetryAt(),
+                    current.id());
     }
 
     private boolean apiMaintenanceAvailable() {
@@ -1974,6 +2112,31 @@ public class DurableStore {
                 });
     }
 
+    /**
+     * Narrow engine retry proof; tools and committed output still block recovery at decision time.
+     */
+    public boolean allowModelOnlyReplay(Run run) {
+        Objects.requireNonNull(run);
+        return sessionTransaction(
+                run.sessionId(),
+                () -> {
+                    if (!active(run)
+                            || run.text() == null
+                            || run.text().isBlank()
+                            || run.audio() != null && run.audio().length > 0) return false;
+                    return db.update(
+                                    "UPDATE agent_run SET recovery_mode='MODEL_RETRYABLE' WHERE"
+                                        + " run_id=? AND status='RUNNING' AND execution_epoch=? AND"
+                                        + " owner_id=? AND lease_until>? AND"
+                                        + " recovery_mode='PREPARING'",
+                                    run.id(),
+                                    run.epoch(),
+                                    run.owner(),
+                                    now())
+                            == 1;
+                });
+    }
+
     /** Zero means this run has never entered persistent model-capacity waiting. */
     public long modelCapacityDeadline(String runId) {
         var values =
@@ -1989,6 +2152,23 @@ public class DurableStore {
      * and extensions can safely prepare context again. No model is invoked here.
      */
     public CapacityWaitResult deferModelCapacity(Run run, long retryAt, long generationDeadlineAt) {
+        return deferModelCapacity(
+                run,
+                retryAt,
+                generationDeadlineAt,
+                RecoveryDecisions.forCode("MODEL_CAPACITY_EXCEEDED"));
+    }
+
+    public CapacityWaitResult deferModelCapacity(
+            Run run, long retryAt, long generationDeadlineAt, Throwable error) {
+        return deferModelCapacity(
+                run, retryAt, generationDeadlineAt, RecoveryDecisions.classify(error));
+    }
+
+    private CapacityWaitResult deferModelCapacity(
+            Run run, long retryAt, long generationDeadlineAt, Failure failure) {
+        if (failure.category() != Category.CAPACITY_DEFERRED)
+            throw new IllegalArgumentException("capacity deferral requires a capacity failure");
         if (run == null || retryAt <= 0 || generationDeadlineAt <= 0)
             throw new IllegalArgumentException("invalid model capacity wait");
         Supplier<CapacityWaitResult> defer =
@@ -2079,7 +2259,16 @@ public class DurableStore {
                                         expireModelCapacityWaitLocked(current, at);
                                         return CapacityWaitResult.EXPIRED;
                                     }
-                                    long ready = Math.min(Math.max(at + 1000L, retryAt), deadline);
+                                    var decision =
+                                            RecoveryDecisions.waitForCapacity(
+                                                    failure,
+                                                    true,
+                                                    Math.min(
+                                                            Math.max(at + 1000L, retryAt),
+                                                            deadline));
+                                    long ready = decision.nextRetryAt();
+                                    RunRecoveryDecisions.record(
+                                            db, current, Stage.CAPACITY, decision, at);
                                     db.update(
                                             "UPDATE agent_run SET"
                                                 + " status='CREATED',execution_epoch=execution_epoch+1,owner_id=NULL,lease_until=0,finished_at=0,updated_at=?,model_not_before=?,model_wait_attempts=model_wait_attempts+1,recovery_mode='UNSTARTED'"
@@ -2156,9 +2345,10 @@ public class DurableStore {
             CapacityWaitCursor cursor, long at, int limit) {
         return db.queryForList(
                 "SELECT run_id,session_id,model_wait_deadline FROM agent_run WHERE status='CREATED'"
-                    + " AND model_wait_deadline>0 AND model_wait_deadline<=? AND"
-                    + " (model_wait_deadline>? OR (model_wait_deadline=? AND run_id>?)) ORDER BY"
-                    + " model_wait_deadline,run_id LIMIT ?",
+                        + executionBoundary("")
+                        + " AND model_wait_deadline>0 AND model_wait_deadline<=? AND"
+                        + " (model_wait_deadline>? OR (model_wait_deadline=? AND run_id>?)) ORDER"
+                        + " BY model_wait_deadline,run_id LIMIT ?",
                 at,
                 cursor.deadline(),
                 cursor.deadline(),
@@ -2192,6 +2382,14 @@ public class DurableStore {
                 at,
                 at,
                 current.id());
+        RunRecoveryDecisions.record(
+                db,
+                current,
+                Stage.TERMINAL,
+                RecoveryDecisions.terminal(
+                        RecoveryDecisions.forCode("MODEL_CAPACITY_WAIT_EXPIRED"),
+                        RunRecoveryDecisions.effects(db, current.id())),
+                at);
         finishStages(current, "FAILED", "model_capacity_wait_expired");
         transition(current.id(), current.status(), "FAILED", "model_capacity_wait_expired");
         append(
@@ -2204,6 +2402,7 @@ public class DurableStore {
     }
 
     public boolean active(Run run) {
+        if (businessAdmissions != null && !businessAdmissions.active(run.id())) return false;
         if (security != null && security.enabled()) {
             try {
                 security.executionIdentity(run);
@@ -2344,10 +2543,35 @@ public class DurableStore {
     public void fail(Run run, String code, String reason) {
         if (code != null && !code.isEmpty() && !code.matches("[A-Z][A-Z0-9_]{0,63}"))
             throw new IllegalArgumentException("invalid public task error code");
+        fail(
+                run,
+                RecoveryDecisions.forCode(
+                        code == null || code.isEmpty() ? "EXECUTION_FAILED" : code),
+                reason,
+                code != null && !code.isEmpty());
+    }
+
+    /** Native and external engines share classification and the same live terminal fence. */
+    public void fail(Run run, Throwable error) {
+        var failure = RecoveryDecisions.classify(error);
+        fail(run, failure, failure.code() + ": " + failure.reason(), true);
+    }
+
+    private void fail(Run run, Failure failure, String reason, boolean persistPublicCode) {
+        String code = failure.code();
         fenced(
                 run,
                 () -> {
-                    if (code != null && !code.isEmpty())
+                    var previousCodes =
+                            db.queryForList(
+                                    "SELECT error_code FROM agent_api_task WHERE run_id=?",
+                                    String.class,
+                                    run.id());
+                    Failure terminalFailure =
+                            previousCodes.isEmpty() || previousCodes.getFirst() == null
+                                    ? failure
+                                    : RecoveryDecisions.forCode(previousCodes.getFirst());
+                    if (persistPublicCode)
                         db.update(
                                 "UPDATE agent_api_task SET error_code=? WHERE run_id=? AND"
                                         + " error_code IS NULL",
@@ -2365,6 +2589,13 @@ public class DurableStore {
                             now(),
                             now(),
                             run.id());
+                    RunRecoveryDecisions.record(
+                            db,
+                            run,
+                            Stage.TERMINAL,
+                            RecoveryDecisions.terminal(
+                                    terminalFailure, RunRecoveryDecisions.effects(db, run.id())),
+                            now());
                     finishStages(run, "FAILED", "execution_failed");
                     transition(run.id(), "RUNNING", "FAILED", "execution_failed");
                     boolean writes =
@@ -2424,6 +2655,11 @@ public class DurableStore {
                         });
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.beans.factory.ObjectProvider<
+                    org.streamagent.infrastructure.execution.TerminalRunHints>
+            terminalRunHints;
+
     private void transition(String id, String from, String to, String reason) {
         Run current = run(id);
         long at = now();
@@ -2447,6 +2683,26 @@ public class DurableStore {
                     reason,
                     at,
                     id);
+        // Independent advisory notification: it cannot undo the transaction, and never invokes
+        // settlement on the writer thread. No synchronization means no trustworthy commit signal.
+        if (terminalRunHints != null
+                && Set.of("COMPLETED", "FAILED", "CANCELLED").contains(to)
+                && org.springframework.transaction.support.TransactionSynchronizationManager
+                        .isSynchronizationActive())
+            org.springframework.transaction.support.TransactionSynchronizationManager
+                    .registerSynchronization(
+                            new org.springframework.transaction.support
+                                    .TransactionSynchronization() {
+                                @Override
+                                public void afterCommit() {
+                                    try {
+                                        var hints = terminalRunHints.getIfAvailable();
+                                        if (hints != null) hints.committed();
+                                    } catch (RuntimeException ignored) {
+                                        // A lost hint is repaired by the independent SQL sweep.
+                                    }
+                                }
+                            });
         // A hint only: never lock/update parent workflows while holding a child session lock.
         if (workflowNotifications != null
                 && Set.of("COMPLETED", "FAILED", "CANCELLED", "RECOVERY_REQUIRED").contains(to))
@@ -2593,7 +2849,10 @@ public class DurableStore {
                                 case "RUNNING" -> "WAIT_FOR_EXECUTION_OR_LEASE_RECOVERY";
                                 case "COMPLETED" -> "REPLAY_COMMITTED_OUTPUT";
                                 default ->
-                                        uncertain > 0 || completed > 0
+                                        uncertain > 0
+                                                        || completed > 0
+                                                        || RunRecoveryDecisions
+                                                                .requiresReconciliation(db, id)
                                                 ? "RECONCILE_BUSINESS_EFFECTS_BEFORE_RETRY"
                                                 : "EXPLICIT_RETRY_NEW_RUN";
                             };
@@ -2686,15 +2945,24 @@ public class DurableStore {
                                 Object mode = state.getFirst().get("recovery_mode");
                                 boolean preparation =
                                         "UNSTARTED".equals(mode)
-                                                || "REPLAYABLE".equals(mode)
+                                                || Set.of("REPLAYABLE", "MODEL_RETRYABLE")
+                                                                .contains(mode)
                                                         && (previous.audio() == null
                                                                 || previous.audio().length == 0);
-                                boolean restart =
-                                        number(state.getFirst(), "recovery_attempts") < maxRestarts
-                                                && number(state.getFirst(), "output_seq") == 0
+                                boolean replaySafe =
+                                        number(state.getFirst(), "output_seq") == 0
                                                 && !tools
-                                                && !model
+                                                && (!model || "MODEL_RETRYABLE".equals(mode))
                                                 && preparation;
+                                var recoveryDecision =
+                                        RecoveryDecisions.lease(
+                                                replaySafe,
+                                                (int) number(state.getFirst(), "recovery_attempts"),
+                                                maxRestarts,
+                                                RunRecoveryDecisions.effects(db, id),
+                                                checkedAt);
+                                boolean restart =
+                                        recoveryDecision.action() == Action.RETRY_SAME_RUN;
                                 String decision =
                                         restart
                                                 ? "requeued"
@@ -2727,6 +2995,12 @@ public class DurableStore {
                                                 id,
                                                 checkedAt);
                                 if (n > 0) {
+                                    RunRecoveryDecisions.record(
+                                            db,
+                                            previous,
+                                            Stage.LEASE_RECOVERY,
+                                            recoveryDecision,
+                                            checkedAt);
                                     db.update(
                                             "UPDATE agent_tool_call SET"
                                                 + " status='UNKNOWN',error_code='execution_lost',finished_at=?"
@@ -2806,9 +3080,10 @@ public class DurableStore {
 
     private List<Map<String, Object>> expiredPage(RecoveryCursor cursor, long at, int batch) {
         return db.queryForList(
-                "SELECT run_id,session_id,lease_until FROM agent_run WHERE status='RUNNING' AND"
-                    + " lease_until<=? AND (lease_until>? OR (lease_until=? AND run_id>?)) ORDER BY"
-                    + " lease_until,run_id LIMIT ?",
+                "SELECT run_id,session_id,lease_until FROM agent_run WHERE status='RUNNING'"
+                        + executionBoundary("")
+                        + " AND lease_until<=? AND (lease_until>? OR (lease_until=? AND run_id>?))"
+                        + " ORDER BY lease_until,run_id LIMIT ?",
                 at,
                 cursor.leaseUntil(),
                 cursor.leaseUntil(),

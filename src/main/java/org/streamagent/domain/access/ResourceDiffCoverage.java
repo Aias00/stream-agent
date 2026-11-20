@@ -23,7 +23,7 @@ final class ResourceDiffCoverage {
                 if (!envelope.path("ok").asBoolean(false) || !envelope.path("value").isObject())
                     continue;
                 var n = envelope.path("value");
-                if (!n.path("path").asText("missing").isEmpty()
+                if (!Set.of("", "review-discussion").contains(n.path("path").asText("missing"))
                         || !n.path("sha256").asText().matches("[a-f0-9]{64}")
                         || !n.path("total_characters").canConvertToInt()) continue;
                 String key =
@@ -31,7 +31,7 @@ final class ResourceDiffCoverage {
                                 + ":"
                                 + n.path("resource_id").asText()
                                 + ":"
-                                + n.path("sha256").asText();
+                                + n.path("sha256").asText()+":"+n.path("path").asText();
                 groups.computeIfAbsent(key, k -> new ArrayList<>()).add(n);
             } catch (Exception ignored) {
             }
@@ -40,7 +40,7 @@ final class ResourceDiffCoverage {
             pages.sort(Comparator.comparingInt(n -> n.path("offset").asInt()));
             var first = pages.getFirst();
             int total = first.path("total_characters").asInt(), end = 0;
-            if (total < 0 || total > 4194304) continue;
+            if (total < 0 || total > 64*1024*1024) continue;
             for (var page : pages) {
                 int start = page.path("offset").asInt(-1),
                         next = page.path("next_offset").asInt(-1);
@@ -53,6 +53,7 @@ final class ResourceDiffCoverage {
             }
             result.add(
                     Map.of(
+                            "path", first.path("path").asText(),
                             "base_resource_id",
                             first.path("base_resource_id").asText(),
                             "resource_id",

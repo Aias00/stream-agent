@@ -17,6 +17,9 @@ import java.util.Map;
 public class AccountTasksController {
     private final org.streamagent.domain.routing.RouterAdvisor router;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.streamagent.domain.routing.CapabilityGapResolution resolution;
+
     private final CapabilityGaps gaps;
 
     private final AccountTasks tasks;
@@ -47,6 +50,13 @@ public class AccountTasksController {
             @RequestParam(defaultValue = "") String cursor,
             @RequestParam(defaultValue = "30") int limit) {
         return database.call(() -> gaps.listForAccount(bearer, cursor, limit));
+    }
+
+    @GetMapping("/gaps/{id}/recovery")
+    public Mono<org.streamagent.domain.routing.CapabilityGapResolution.View> recovery(
+            @RequestHeader(value = "Authorization", required = false) String bearer,
+            @PathVariable("id") String id) {
+        return database.call(() -> resolution.accountView(bearer, id));
     }
 
     @ExceptionHandler(CapabilityGaps.Disabled.class)

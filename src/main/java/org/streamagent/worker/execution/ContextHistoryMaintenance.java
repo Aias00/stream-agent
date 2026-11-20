@@ -20,8 +20,12 @@ public final class ContextHistoryMaintenance {
         this.meters = meters;
     }
 
+    @org.springframework.beans.factory.annotation.Value("${agent.local-execution.enabled:false}")
+    private boolean preserveImportedHistory;
+
     @Scheduled(fixedDelayString = "${agent.api.context.cleanup-delay-ms:60000}")
     public void cleanup() {
+        if(preserveImportedHistory)return;
         try {
             var result = retention.cleanup();
             meters.counter("agent.api.context.history.deleted").increment(result.deleted());

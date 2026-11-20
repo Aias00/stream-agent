@@ -73,6 +73,23 @@ public class CapabilityGaps {
         this.maxOpen = maxOpen;
     }
 
+    private static String identityJson(SessionSecurity.Identity owner) {
+        // Keep the verified ceiling for validation only; never persist the bearer or profile.
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper()
+                    .writeValueAsString(
+                            new SessionSecurity.Identity(
+                                    owner.tenant(),
+                                    owner.user(),
+                                    owner.permissions(),
+                                    Map.of(),
+                                    owner.expiresAt(),
+                                    owner.loginSession()));
+        } catch (Exception invalid) {
+            throw new IllegalStateException("identity snapshot failed");
+        }
+    }
+
     public boolean enabled() {
         return enabled;
     }
@@ -119,8 +136,8 @@ public class CapabilityGaps {
                     var existing =
                             db.query(
                                     "SELECT * FROM agent_capability_gap WHERE account_hash=? AND"
-                                        + " request_hash=? AND status='OPEN' AND expires_at>? FOR"
-                                        + " UPDATE",
+                                        + " request_hash=? AND status IN ('OPEN','CONFIGURING') AND"
+                                        + " expires_at>? FOR UPDATE",
                                     (rs, n) -> row(rs, now),
                                     account,
                                     hash,
@@ -128,15 +145,17 @@ public class CapabilityGaps {
                     if (!existing.isEmpty()) {
                         var gap = existing.getFirst();
                         db.update(
-                                "UPDATE agent_capability_gap SET occurrences=occurrences+1,"
-                                        + "revision=revision+1,updated_at=? WHERE gap_id=?",
+                                "UPDATE agent_capability_gap SET"
+                                    + " occurrences=occurrences+1,revision=revision+1,updated_at=?,owner_identity_json=?"
+                                    + " WHERE gap_id=?",
                                 now,
+                                identityJson(owner),
                                 gap.gapId());
-                        return new Created(gap.gapId(), "OPEN", gap.occurrences() + 1);
+                        return new Created(gap.gapId(), gap.status(), gap.occurrences() + 1);
                     }
                     if (db.queryForObject(
                                     "SELECT COUNT(*) FROM agent_capability_gap WHERE account_hash=?"
-                                            + " AND status='OPEN' AND expires_at>?",
+                                        + " AND status IN ('OPEN','CONFIGURING') AND expires_at>?",
                                     Integer.class,
                                     account,
                                     now)
@@ -145,8 +164,8 @@ public class CapabilityGaps {
                     db.update(
                             "INSERT INTO"
                                 + " agent_capability_gap(gap_id,account_hash,session_id,source,"
-                                + "request_hash,requirement_text,status,created_at,updated_at,expires_at)"
-                                + " VALUES(?,?,?,?,?,?,'OPEN',?,?,?)",
+                                + "request_hash,requirement_text,status,created_at,updated_at,expires_at,owner_identity_json)"
+                                + " VALUES(?,?,?,?,?,?,'OPEN',?,?,?,?)",
                             id,
                             account,
                             sessionId,
@@ -155,7 +174,8 @@ public class CapabilityGaps {
                             requirement,
                             now,
                             now,
-                            now + retention);
+                            now + retention,
+                            identityJson(owner));
                     return new Created(id, "OPEN", 1);
                 });
     }
@@ -176,7 +196,7 @@ public class CapabilityGaps {
         requireEnabled();
         return db.queryForObject(
                 "SELECT COUNT(*) FROM agent_capability_gap"
-                        + " WHERE status='OPEN' AND expires_at>?",
+                        + " WHERE status IN ('OPEN','CONFIGURING') AND expires_at>?",
                 Long.class,
                 System.currentTimeMillis());
     }
@@ -215,7 +235,7 @@ public class CapabilityGaps {
     }
 
     private static Gap row(ResultSet rs, long now) throws SQLException {
-        boolean expired = rs.getString("status").equals("OPEN") && rs.getLong("expires_at") <= now;
+        boolean expired = rs.getLong("expires_at") <= now;
         return new Gap(
                 rs.getString("gap_id"),
                 rs.getString("account_hash"),
@@ -234,11 +254,23 @@ public class CapabilityGaps {
     public int cleanup() {
         // Retention continues to apply even after the feature has been switched off.
         long now = System.currentTimeMillis();
-        return db.update(
-                "UPDATE agent_capability_gap SET"
-                        + " status='EXPIRED',requirement_text=NULL,revision=revision+1,updated_at=?"
-                        + " WHERE status='OPEN' AND expires_at<=? LIMIT 1000",
-                now,
-                now);
+        return tx.execute(
+                status -> {
+                    int changed =
+                            db.update(
+                                    "UPDATE agent_capability_gap SET"
+                                        + " status='EXPIRED',requirement_text=NULL,owner_identity_json=NULL,revision=revision+1,updated_at=?"
+                                        + " WHERE status<>'EXPIRED' AND expires_at<=? LIMIT 1000",
+                                    now,
+                                    now);
+                    // The admin-authored capability may repeat the original requirement. Retain
+                    // neither.
+                    db.update(
+                            "DELETE FROM agent_capability_gap_resolution WHERE gap_id IN (SELECT"
+                                    + " gap_id FROM agent_capability_gap WHERE expires_at<=?) LIMIT"
+                                    + " 1000",
+                            now);
+                    return changed;
+                });
     }
 }

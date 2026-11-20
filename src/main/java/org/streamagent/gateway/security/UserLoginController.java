@@ -22,6 +22,10 @@ import java.util.*;
 @RequestMapping("/api/login")
 public class UserLoginController {
     @org.springframework.beans.factory.annotation.Autowired private LocalLoginOrigins localOrigins;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.streamagent.domain.security.UnifiedBrowserSecurity unified;
+
     private static final String COOKIE = "stream_user_login";
     private final UserLogins logins;
     private final DatabaseTasks tasks;
@@ -209,6 +213,13 @@ public class UserLoginController {
                                                             logins.settings().sessionTtlMs())
                                                     .toString(),
                                             flowCookie("", 0).toString())
+                                    .headers(
+                                            headers -> {
+                                                if (unifiedEnabled())
+                                                    headers.add(
+                                                            HttpHeaders.SET_COOKIE,
+                                                            legacyCookie(request).toString());
+                                            })
                                     .<Void>build();
                         })
                 .onErrorResume(
@@ -281,31 +292,35 @@ public class UserLoginController {
                 () -> {
                     try {
                         var session = logins.cookie(cookie(request));
-                        return Map.<String, Object>of(
-                                "authenticated",
-                                true,
-                                "tenant",
-                                session.tenant(),
-                                "user",
-                                session.user(),
-                                "displayName",
-                                session.displayName(),
-                                "csrfToken",
-                                session.csrf(),
-                                "expiresAt",
-                                session.expiresAt(),
-                                "passwordChangeRequired",
-                                session.passwordChangeRequired(),
-                                "hasPassword",
-                                session.hasPassword(),
-                                "accountKey",
-                                SessionSecurity.accountKey(
-                                        new SessionSecurity.Identity(
+                        var result =
+                                new LinkedHashMap<String, Object>(
+                                        Map.<String, Object>of(
+                                                "authenticated",
+                                                true,
+                                                "tenant",
                                                 session.tenant(),
+                                                "user",
                                                 session.user(),
-                                                Set.of(),
-                                                Map.of(),
-                                                0)));
+                                                "displayName",
+                                                session.displayName(),
+                                                "csrfToken",
+                                                session.csrf(),
+                                                "expiresAt",
+                                                session.expiresAt(),
+                                                "passwordChangeRequired",
+                                                session.passwordChangeRequired(),
+                                                "hasPassword",
+                                                session.hasPassword(),
+                                                "accountKey",
+                                                SessionSecurity.accountKey(
+                                                        new SessionSecurity.Identity(
+                                                                session.tenant(),
+                                                                session.user(),
+                                                                Set.of(),
+                                                                Map.of(),
+                                                                0))));
+                        if (unified != null) result.putAll(unified.presentation(session));
+                        return result;
                     } catch (UserLogins.Rejected ex) {
                         if (ex.status == 401) return Map.<String, Object>of("authenticated", false);
                         throw ex;
@@ -361,16 +376,48 @@ public class UserLoginController {
     private ResponseEntity<Map<String, Object>> issued(
             UserLogins.Issued issued, ServerHttpRequest request) {
         var response = ResponseEntity.ok();
-        if (issued.cookie() != null)
+        if (issued.cookie() != null && !unifiedEnabled())
             response.header(
                     HttpHeaders.SET_COOKIE,
                     cookie(request, issued.cookie(), logins.settings().sessionTtlMs()).toString());
-        return response.body(issued.body());
+        var body = new LinkedHashMap<String, Object>(issued.body());
+        if (unifiedEnabled() && body.containsKey("accessToken")) {
+            var session = logins.browserToken((String) body.get("accessToken"));
+            body.putAll(unified.presentation(session));
+            body.put("tenant", session.tenant());
+            body.put("user", session.user());
+            body.put("displayName", session.displayName());
+            body.put("authenticated", true);
+        }
+        if (unifiedEnabled()) {
+            String raw = issued.cookie() != null ? issued.cookie() : cookie(request);
+            if (raw != null)
+                response.header(
+                        HttpHeaders.SET_COOKIE,
+                        cookie(request, raw, logins.settings().sessionTtlMs()).toString());
+        }
+        if (unifiedEnabled())
+            response.header(HttpHeaders.SET_COOKIE, legacyCookie(request).toString());
+        return response.body(body);
+    }
+
+    private boolean unifiedEnabled() {
+        return unified != null && unified.enabled();
+    }
+
+    private ResponseCookie legacyCookie(ServerHttpRequest request) {
+        return ResponseCookie.from(COOKIE, "")
+                .path("/api/login")
+                .httpOnly(true)
+                .secure(logins.settings().cookieSecure() && !localOrigins.allows(request))
+                .sameSite("Lax")
+                .maxAge(Duration.ZERO)
+                .build();
     }
 
     private ResponseCookie cookie(ServerHttpRequest request, String value, long ttl) {
         return ResponseCookie.from(COOKIE, value)
-                .path("/api/login")
+                .path(unifiedEnabled() ? "/api" : "/api/login")
                 .httpOnly(true)
                 .secure(logins.settings().cookieSecure() && !localOrigins.allows(request))
                 .sameSite("Lax")
@@ -380,7 +427,7 @@ public class UserLoginController {
 
     private ResponseCookie cookie(String value, long ttl) {
         return ResponseCookie.from(COOKIE, value)
-                .path("/api/login")
+                .path(unifiedEnabled() ? "/api" : "/api/login")
                 .httpOnly(true)
                 .secure(logins.settings().cookieSecure())
                 .sameSite("Lax")

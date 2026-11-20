@@ -35,7 +35,7 @@ class ContextHistoryRetentionTest {
     }
 
     @Test
-    void expiredEvidenceHashBindingsAndUploadReceiptDisappearButResultsAndUsageRemain()
+    void unaccountedVersionedReceiptPinsHistoryAndPreservesBindingsResultsAndUsage()
             throws Exception {
         try (var f = new ApplicationTenantsTest.Fixture()) {
             var caller = f.caller("", "");
@@ -79,42 +79,21 @@ class ContextHistoryRetentionTest {
                             + "\"}],\"model_mode\":\"compatible\"}",
                     1,
                     1);
-            assertEquals(1, cleaner(f, "alpha").cleanup().deleted());
-            String provenance =
-                    f.base.db.queryForObject(
-                            "SELECT provenance FROM agent_run_context WHERE run_id=?",
-                            String.class,
-                            run.id());
-            assertFalse(provenance.contains(ref.sha256()));
-            assertTrue(provenance.contains("model_mode"));
+            assertEquals(0, cleaner(f, "alpha").cleanup().deleted());
             assertEquals(
-                    404,
-                    assertThrows(
-                                    ApiProblem.class,
-                                    () -> resources.metadata(caller, ref.resource_id()))
-                            .status);
-            assertEquals(
-                    0,
+                    1,
                     f.base.db.queryForObject(
                             "SELECT COUNT(*) FROM agent_api_task_context WHERE task_id=?",
                             Integer.class,
                             task));
             assertEquals(
-                    0,
+                    1,
                     f.base.db.queryForObject(
                             "SELECT COUNT(*) FROM agent_resource_snapshot", Integer.class));
-            assertEquals(true, f.tasks.view(caller, task).get("context_history_expired"));
+            assertNotNull(resources.metadata(caller, ref.resource_id()));
             assertEquals("VALIDATED", f.tasks.result(caller, task).get("validation"));
             assertNotNull(f.tasks.taskUsage(caller, task, 1));
             assertEquals(
-                    "CONTEXT_HISTORY_EXPIRED",
-                    assertThrows(ApiProblem.class, () -> resources.forRun(run)).code);
-            assertEquals(
-                    task,
-                    f.tasks.submit(caller, "task", ContextResourcesTest.request(f, ref)).get("id"));
-            // After the documented evidence-idempotency window, old upload keys are no longer
-            // reserved.
-            assertNotEquals(
                     ref.resource_id(),
                     resources
                             .upload(
@@ -122,6 +101,9 @@ class ContextHistoryRetentionTest {
                                     "original",
                                     ContextResourcesTest.text("historical evidence"))
                             .get("resource_id"));
+            assertEquals(
+                    task,
+                    f.tasks.submit(caller, "task", ContextResourcesTest.request(f, ref)).get("id"));
         }
     }
 
@@ -149,8 +131,12 @@ class ContextHistoryRetentionTest {
                             String.class,
                             task);
             f.base.db.update("UPDATE agent_run SET lease_until=0 WHERE run_id=?", run);
-            resources.release(f.caller, ref.resource_id());
-            age(f, ref.resource_id(), task);
+            assertEquals(
+                    "CONTEXT_RESOURCE_IN_USE",
+                    assertThrows(
+                                    ApiProblem.class,
+                                    () -> resources.release(f.caller, ref.resource_id()))
+                            .code);
             assertEquals(0, cleaner(f, "alpha").cleanup().deleted());
             f.work.report(
                     f.caller,
@@ -161,9 +147,22 @@ class ContextHistoryRetentionTest {
                     "WAITING_INPUT",
                     "Need confirmation");
             assertEquals(0, cleaner(f, "alpha").cleanup().deleted());
+            assertEquals(
+                    "CONTEXT_RESOURCE_IN_USE",
+                    assertThrows(
+                                    ApiProblem.class,
+                                    () -> resources.release(f.caller, ref.resource_id()))
+                            .code);
             f.base.db.update(
                     "UPDATE agent_work_attention SET state='RESOLVED' WHERE work_id=?", work);
-            assertEquals(1, cleaner(f, "alpha").cleanup().deleted());
+            resources.release(f.caller, ref.resource_id());
+            age(f, ref.resource_id(), task);
+            var clock = org.mockito.Mockito.spy(f.base.store);
+            org.mockito.Mockito.doReturn(f.base.store.now() + 120000).when(clock).now();
+            var history =
+                    new ContextHistoryRetention(
+                            f.base.db, ContextResourceRetentionTest.tx(f), clock, "alpha", 1000, 8);
+            assertEquals(1, history.cleanup().deleted());
         }
     }
 
@@ -208,7 +207,7 @@ class ContextHistoryRetentionTest {
     }
 
     @Test
-    void explicitStoppedBusinessWorkAllowsCleanupWithoutAReviewReport() throws Exception {
+    void stoppedBusinessWorkWithoutReportDoesNotManufactureRetirementProof() throws Exception {
         try (var f = new WorkItemsTest.Fixture("h2")) {
             var resources = ContextResourcesTest.resources(f);
             org.springframework.test.util.ReflectionTestUtils.setField(
@@ -231,9 +230,14 @@ class ContextHistoryRetentionTest {
                     "UPDATE agent_run SET lease_until=0 WHERE run_id=(SELECT run_id FROM"
                             + " agent_api_task WHERE task_id=?)",
                     task);
-            resources.release(f.caller, ref.resource_id());
             assertEquals(
                     "CONTEXT_RESOURCE_IN_USE",
+                    assertThrows(
+                                    ApiProblem.class,
+                                    () -> resources.release(f.caller, ref.resource_id()))
+                            .code);
+            assertEquals(
+                    "CONTEXT_RESOURCE_BODY_RETAINED",
                     assertThrows(
                                     ApiProblem.class,
                                     () -> resources.forget(f.caller, ref.resource_id()))
@@ -246,7 +250,18 @@ class ContextHistoryRetentionTest {
                     "STOP",
                     "Business completed externally");
             assertEquals(
-                    true, resources.forget(f.caller, ref.resource_id()).get("history_expired"));
+                    "CONTEXT_RESOURCE_IN_USE",
+                    assertThrows(
+                                    ApiProblem.class,
+                                    () -> resources.release(f.caller, ref.resource_id()))
+                            .code);
+            assertEquals(
+                    "CONTEXT_RESOURCE_BODY_RETAINED",
+                    assertThrows(
+                                    ApiProblem.class,
+                                    () -> resources.forget(f.caller, ref.resource_id()))
+                            .code);
+            assertNotNull(resources.content(f.caller, ref.resource_id()).get("text"));
         }
     }
 

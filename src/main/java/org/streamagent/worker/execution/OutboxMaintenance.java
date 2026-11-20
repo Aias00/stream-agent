@@ -26,8 +26,12 @@ public final class OutboxMaintenance {
                 .register(meters);
     }
 
+    @org.springframework.beans.factory.annotation.Value("${agent.local-execution.enabled:false}")
+    private boolean preserveImportedHistory;
+
     @Scheduled(fixedDelay = 60000)
     public void cleanup() {
+        if(preserveImportedHistory)return;
         int count = store.discardUnpublishedOutbox();
         if (count > 0) {
             discarded.increment(count);

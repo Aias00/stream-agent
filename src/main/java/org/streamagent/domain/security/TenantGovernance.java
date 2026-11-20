@@ -42,6 +42,9 @@ public class TenantGovernance {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private TokenBudgetPolicy tokenBudgetPolicy;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PlatformAuthorities platformAuthorities;
+
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final String renewalLock;
@@ -539,6 +542,8 @@ public class TenantGovernance {
         tenant(
                 tenant,
                 () -> {
+                    if (blocked && platformAuthorities != null)
+                        platformAuthorities.protect(tenant, user);
                     db.update(
                             "DELETE FROM agent_identity_block WHERE tenant_id=? AND user_id=?",
                             tenant,

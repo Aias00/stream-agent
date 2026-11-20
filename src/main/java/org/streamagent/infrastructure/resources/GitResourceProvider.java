@@ -14,6 +14,27 @@ import java.util.concurrent.*;
 public final class GitResourceProvider implements VersionedResourceProvider {
     private final Semaphore processes = new Semaphore(4);
 
+    /** Fixed metadata only. Never carries stderr, commands, paths or resource content. */
+    public static final class ReadFailure extends IllegalArgumentException {
+        public final boolean overBudget;
+        public final long observedBytesAtLeast;
+        public final int byteLimit, exitCode;
+        public ReadFailure(boolean overBudget, long observedBytesAtLeast, int byteLimit, int exitCode) {
+            super(overBudget ? "resource output exceeds byte budget" : "resource command exited unsuccessfully");
+            this.overBudget=overBudget;this.observedBytesAtLeast=observedBytesAtLeast;
+            this.byteLimit=byteLimit;this.exitCode=exitCode;
+        }
+    }
+
+
+    private static final class BoundedDiffInput extends FilterInputStream {
+        private long seen;
+        BoundedDiffInput(InputStream in){super(in);}
+        private void account(int n){if(n>0 && (seen+=n)>64L*1024*1024)throw new ReadFailure(true,seen,64*1024*1024,-1);}
+        @Override public int read()throws IOException {int n=in.read();account(n<0?0:1);return n;}
+        @Override public int read(byte[] b,int off,int len)throws IOException {int n=in.read(b,off,len);account(n);return n;}
+    }
+
     private record Output(byte[] bytes, boolean truncated, int exit) {}
 
     public String kind() {
@@ -115,11 +136,11 @@ public final class GitResourceProvider implements VersionedResourceProvider {
             }
             guard.run();
             var result = bytes.get(Math.max(1, until - System.nanoTime()), TimeUnit.NANOSECONDS);
-            if (result.truncated() && !partial
-                    || !result.truncated()
-                            && running.exitValue() != 0
-                            && !(partial && running.exitValue() == 1))
-                throw new IllegalArgumentException("resource content unavailable or over budget");
+            if (result.truncated() && !partial)
+                throw new ReadFailure(true, (long) max + 1, max, running.exitValue());
+            if (!result.truncated() && running.exitValue() != 0
+                    && !(partial && running.exitValue() == 1))
+                throw new ReadFailure(false, result.bytes().length, max, running.exitValue());
             return new Output(result.bytes(), result.truncated(), running.exitValue());
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -235,6 +256,58 @@ public final class GitResourceProvider implements VersionedResourceProvider {
         return text(
                 command(location, guard, 4 * 1024 * 1024, false, args.toArray(String[]::new))
                         .bytes());
+    }
+
+    /** Streams the immutable diff through a bounded decoder; never materializes an unbounded diff. */
+    public DiffPage diffPage(Path location,String base,String head,String name,int offset,int count,Runnable guard) {
+        version(base);version(head);
+        if(name==null || offset<0 || count<0 || count>7000)throw new IllegalArgumentException("invalid diff cursor");
+        if(!name.isEmpty())path(name);
+        if(!processes.tryAcquire())throw new IllegalStateException("resource reader busy");
+        Process process=null;
+        try {
+            var args=new ArrayList<>(List.of("/usr/bin/git","--no-replace-objects","--git-dir="+location.toRealPath(),
+                "-c","core.hooksPath=/dev/null","-c","submodule.recurse=false","diff","--no-ext-diff","--no-textconv","--no-color","--no-renames","--unified=3",base,head,"--"));
+            if(!name.isEmpty())args.add(":(literal)"+name);
+            var builder=new ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD);
+            var env=builder.environment();env.clear();env.put("PATH","/usr/bin:/bin");env.put("LC_ALL","C");env.put("GIT_CONFIG_NOSYSTEM","1");env.put("GIT_CONFIG_GLOBAL","/dev/null");env.put("GIT_NO_LAZY_FETCH","1");env.put("GIT_TERMINAL_PROMPT","0");
+            guard.run();process=builder.start();process.getOutputStream().close();var child=process;
+            var future=new CompletableFuture<DiffPage>();
+            Thread.ofVirtual().start(()->{
+                try {
+                    var digest=java.security.MessageDigest.getInstance("SHA-256");
+                    var input=new java.security.DigestInputStream(new BoundedDiffInput(child.getInputStream()),digest);
+                    var decoder=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT);
+                    var page=new StringBuilder();var full=new StringBuilder();int total=0;
+                    // UTF-16 cursor convention matches the existing coverage ledger and tool protocol.
+                    try(var reader=new InputStreamReader(input,decoder)) {
+                        char[] chunk=new char[4096];int n;
+                        while((n=reader.read(chunk))!=-1) {
+                            guard.run();
+                            if((long)total+n>64L*1024*1024)throw new ReadFailure(true,(long)total+n,64*1024*1024,-1);
+                            for(int i=0;i<n;i++) {
+                                char c=chunk[i];int at=total+i;
+                                if(at==offset && Character.isLowSurrogate(c))throw new IllegalArgumentException("invalid diff cursor");
+                                if(at>=offset && at<offset+count)page.append(c);
+                            }
+                            if(full!=null){if(total+n<=4*1024*1024)full.append(chunk,0,n);else full=null;}
+                            total+=n;
+                        }
+                    }
+                    if(offset>total)throw new IllegalArgumentException("invalid diff cursor");
+                    if(!page.isEmpty() && Character.isHighSurrogate(page.charAt(page.length()-1)))page.setLength(page.length()-1);
+                    future.complete(new DiffPage(page.toString(),java.util.HexFormat.of().formatHex(digest.digest()),total,offset+page.length(),full==null?null:full.toString()));
+                } catch(Exception failure){future.completeExceptionally(failure);}
+            });
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);
+            while(!process.waitFor(20,TimeUnit.MILLISECONDS)){guard.run();if(System.nanoTime()>=deadline)throw new IllegalStateException("resource read timed out");}
+            var result=future.get(Math.max(1,deadline-System.nanoTime()),TimeUnit.NANOSECONDS);
+            if(process.exitValue()!=0)throw new ReadFailure(false,0,0,process.exitValue());
+            guard.run();return result;
+        } catch(InterruptedException e){Thread.currentThread().interrupt();throw new java.util.concurrent.CancellationException("resource read interrupted");}
+        catch(ExecutionException e){if(e.getCause() instanceof RuntimeException r)throw r;throw new IllegalArgumentException("resource is not UTF-8 text");}
+        catch(IOException|TimeoutException e){throw new IllegalStateException("resource read unavailable");}
+        finally {if(process!=null && process.isAlive()){process.destroyForcibly();try{process.waitFor(3,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}}processes.release();}
     }
 
     public Search search(Path location, String revision, String query, Runnable guard) {

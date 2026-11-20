@@ -32,6 +32,50 @@ public final class OutputBatching {
                         });
     }
 
+    /** Bounded synchronous equivalent for external engines; first text is immediate. */
+    public static Preview preview(Consumer<String> downstream) {
+        return new Preview(downstream);
+    }
+
+    public static final class Preview implements Consumer<String> {
+        private final Consumer<String> downstream;
+        private final StringBuilder pending = new StringBuilder();
+        private boolean first = true;
+        private int chunks;
+        private long since;
+
+        private Preview(Consumer<String> downstream) {
+            this.downstream = Objects.requireNonNull(downstream);
+        }
+
+        @Override
+        public void accept(String text) {
+            if (first) {
+                first = false;
+                downstream.accept(text);
+                return;
+            }
+            if (pending.length() + text.length() > 4096) flush();
+            if (chunks == 0) since = System.nanoTime();
+            pending.append(text);
+            chunks++;
+            if (chunks >= 16 || pending.length() >= 4096
+                    || System.nanoTime() - since >= Duration.ofMillis(25).toNanos()) flush();
+        }
+
+        public void flush() {
+            if (chunks == 0) return;
+            String text = pending.toString();
+            discard();
+            downstream.accept(text);
+        }
+
+        public void discard() {
+            pending.setLength(0);
+            chunks = 0;
+        }
+    }
+
     static List<ServerEvent> merge(List<ServerEvent> events) {
         var result = new ArrayList<ServerEvent>();
         ServerEvent.Builder pending = null;

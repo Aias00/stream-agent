@@ -19,8 +19,19 @@ public final class ApplicationSchedules {
     @org.springframework.beans.factory.annotation.Value("${agent.schedules.wheel.enabled:true}")
     private boolean wheelEnabled = true;
 
+    @org.springframework.beans.factory.annotation.Value("${agent.local-execution.admit-after:0}")
+    private long executionFloor;
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.beans.factory.ObjectProvider<ApplicationScheduleWheel> timingWheel;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApplicationScheduleJobs jobs;
+
+    private ApplicationScheduleJobs jobs() {
+        if (jobs == null) throw new ApiProblem(503, "SCHEDULE_REGISTRY_UNAVAILABLE");
+        return jobs;
+    }
 
     static final long LEASE_MS = 90000;
 
@@ -110,6 +121,9 @@ public final class ApplicationSchedules {
                             rows.isEmpty()
                                     ? 0
                                     : ((Number) rows.getFirst().get("revision")).longValue();
+                    if (!rows.isEmpty()
+                            && ((Number) rows.getFirst().get("deleted_at")).longValue() > 0)
+                        throw new ApiProblem(409, "SCHEDULE_DELETED");
                     if (revision != c.revision()) throw new ApiProblem(409, "REVISION_CONFLICT");
                     if (rows.isEmpty()) {
                         if (db.queryForObject(
@@ -177,14 +191,71 @@ public final class ApplicationSchedules {
                 });
     }
 
+    /**
+     * Retain foreign-key parents and immutable execution receipts; remove only configuration
+     * visibility.
+     */
+    public Map<String, Object> delete(String client, String id, long revision, String actor) {
+        id(id);
+        return tx.execute(
+                t -> {
+                    lock(client);
+                    var rows =
+                            db.queryForList(
+                                    "SELECT * FROM agent_application_schedule WHERE client_id=? AND"
+                                            + " schedule_id=? FOR UPDATE",
+                                    client,
+                                    id);
+                    if (rows.isEmpty()) throw new ApiProblem(404, "SCHEDULE_NOT_FOUND");
+                    var row = rows.getFirst();
+                    if (((Number) row.get("deleted_at")).longValue() > 0)
+                        return Map.of(
+                                "deleted", true, "schedule_id", id, "history_preserved", true);
+                    if (((Number) row.get("revision")).longValue() != revision)
+                        throw new ApiProblem(409, "REVISION_CONFLICT");
+                    if (db.queryForObject(
+                                    "SELECT COUNT(*) FROM agent_application_schedule_run WHERE"
+                                            + " client_id=? AND schedule_id=? AND status IN"
+                                            + " ('CREATED','RUNNING') AND lease_until>?",
+                                    Integer.class,
+                                    client,
+                                    id,
+                                    now())
+                            > 0) throw new ApiProblem(409, "SCHEDULE_RUN_ACTIVE");
+                    db.update(
+                            "UPDATE agent_application_schedule SET"
+                                    + " enabled=FALSE,deleted_at=?,revision=revision+1 WHERE"
+                                    + " client_id=? AND schedule_id=?",
+                            now(),
+                            client,
+                            id);
+                    audit.record(
+                            actor,
+                            ApiAccess.tenant(client),
+                            "",
+                            "schedule_deleted",
+                            Map.of(
+                                    "schedule_id",
+                                    id,
+                                    "job_key",
+                                    row.get("job_key"),
+                                    "history_preserved",
+                                    true,
+                                    "revision",
+                                    revision + 1));
+                    wakeWheel();
+                    return Map.of("deleted", true, "schedule_id", id, "history_preserved", true);
+                });
+    }
+
     public Map<String, Object> list(String client) {
         access.client(client);
         return Map.of(
                 "items",
                 db
                         .queryForList(
-                                "SELECT * FROM agent_application_schedule WHERE client_id=? ORDER"
-                                        + " BY schedule_id",
+                                "SELECT * FROM agent_application_schedule WHERE client_id=? AND"
+                                        + " deleted_at=0 ORDER BY schedule_id",
                                 client)
                         .stream()
                         .map(ApplicationSchedules::lower)
@@ -221,6 +292,16 @@ public final class ApplicationSchedules {
     }
 
     public Map<String, Object> claim(ApiAccess.Principal caller, List<String> jobs, String token) {
+        return claim(caller, jobs, token, false);
+    }
+
+    Map<String, Object> claimInvocation(
+            ApiAccess.Principal caller, List<String> jobs, String token) {
+        return claim(caller, jobs, token, true);
+    }
+
+    private Map<String, Object> claim(
+            ApiAccess.Principal caller, List<String> jobs, String token, boolean invocation) {
         if (token == null || !token.matches("[a-f0-9-]{36}"))
             throw new ApiProblem(400, "INVALID_CLAIM_TOKEN");
         if (jobs == null
@@ -275,10 +356,16 @@ public final class ApplicationSchedules {
                     db.update(
                             "DELETE FROM agent_application_schedule_run WHERE client_id=? AND"
                                     + " status IN ('COMPLETED','FAILED','RECONCILED') AND"
-                                    + " finished_at<?",
+                                    + " finished_at<?"
+                                    + (executionFloor > 0
+                                            ? " AND created_at>" + executionFloor
+                                            : ""),
                             caller.clientId(),
                             now - 7L * 86400000);
                     for (var s : schedules) {
+                        boolean durable = Boolean.TRUE.equals(s.get("durable_invocation"));
+                        if (durable != invocation || ((Number) s.get("deleted_at")).longValue() > 0)
+                            continue;
                         if (!Objects.equals(caller.businessTenant(), s.get("business_tenant"))
                                 || !Objects.equals(
                                         caller.businessSubject(), s.get("business_subject")))
@@ -328,6 +415,15 @@ public final class ApplicationSchedules {
                                 until,
                                 "RUNNING",
                                 now);
+                        if (invocation)
+                            db.update(
+                                    "UPDATE agent_application_schedule_run SET"
+                                        + " schedule_revision=?,scheduled_at=?,job_authority_json=?"
+                                        + " WHERE run_id=?",
+                                    s.get("revision"),
+                                    s.get("next_run_at"),
+                                    s.get("job_authority_json"),
+                                    run);
                         db.update(
                                 "UPDATE agent_application_schedule SET active_run=? WHERE"
                                         + " client_id=? AND schedule_id=?",
@@ -502,6 +598,13 @@ public final class ApplicationSchedules {
         if (!Objects.equals(run, s.get("active_run"))) return null;
         int failures = success ? 0 : Math.min(30, ((Number) s.get("failures")).intValue() + 1);
         long delay = ((Number) s.get("interval_seconds")).longValue() * 1000;
+        if ("CRON".equals(s.get("schedule_type"))) {
+            long floor =
+                    success
+                            ? now
+                            : now + Math.min(1800000L, 30000L * (1L << Math.min(6, failures - 1)));
+            return releaseActive(s, run, nextCron(s, floor), failures);
+        }
         if (!success)
             delay = Math.max(delay, Math.min(1800000L, 30000L * (1L << Math.min(6, failures - 1))));
         return releaseActive(s, run, now + delay, failures);
@@ -512,8 +615,264 @@ public final class ApplicationSchedules {
             releaseActive(
                     s,
                     run,
-                    now + ((Number) s.get("interval_seconds")).longValue() * 1000,
+                    "CRON".equals(s.get("schedule_type"))
+                            ? nextCron(s, now)
+                            : now + ((Number) s.get("interval_seconds")).longValue() * 1000,
                     ((Number) s.get("failures")).intValue());
+    }
+
+    private long nextCron(Map<String, Object> row, long after) {
+        return ScheduleTiming.next(
+                        new ScheduleTiming.Specification(
+                                "CRON",
+                                ((Number) row.get("interval_seconds")).intValue(),
+                                (String) row.get("cron_expression"),
+                                (String) row.get("timezone")),
+                        after,
+                        1)
+                .getFirst();
+    }
+
+    /** Deployment descriptors are filtered by handler, current grants and exact business scope. */
+    public Map<String, Object> supportedJobs(String client) {
+        access.client(client);
+        return Map.of("items", jobs().views(client));
+    }
+
+    public record Editable(
+            long revision,
+            String jobKey,
+            String businessTenant,
+            String businessSubject,
+            boolean enabled,
+            String scheduleType,
+            int intervalSeconds,
+            String cronExpression,
+            String timezone,
+            String onUnknown,
+            String jobType,
+            Integer schemaVersion,
+            com.fasterxml.jackson.databind.JsonNode input) {
+        public Editable(
+                long revision,
+                String jobKey,
+                String businessTenant,
+                String businessSubject,
+                boolean enabled,
+                String scheduleType,
+                int intervalSeconds,
+                String cronExpression,
+                String timezone) {
+            this(
+                    revision,
+                    jobKey,
+                    businessTenant,
+                    businessSubject,
+                    enabled,
+                    scheduleType,
+                    intervalSeconds,
+                    cronExpression,
+                    timezone,
+                    null);
+        }
+
+        public Editable(
+                long revision,
+                String jobKey,
+                String businessTenant,
+                String businessSubject,
+                boolean enabled,
+                String scheduleType,
+                int intervalSeconds,
+                String cronExpression,
+                String timezone,
+                String onUnknown) {
+            this(
+                    revision,
+                    jobKey,
+                    businessTenant,
+                    businessSubject,
+                    enabled,
+                    scheduleType,
+                    intervalSeconds,
+                    cronExpression,
+                    timezone,
+                    onUnknown,
+                    null,
+                    null,
+                    null);
+        }
+    }
+
+    public Map<String, Object> preview(Editable c) {
+        var timing = timing(c);
+        return Map.of(
+                "timezone",
+                timing.timezone(),
+                "dialect",
+                "SPRING_SIX_FIELD",
+                "next_runs",
+                ScheduleTiming.next(timing, now(), 5));
+    }
+
+    private ScheduleTiming.Specification timing(Editable c) {
+        return new ScheduleTiming.Specification(
+                c.scheduleType(), c.intervalSeconds(), c.cronExpression(), c.timezone());
+    }
+
+    public Map<String, Object> configure(String client, String id, Editable c, String actor) {
+        id(id);
+        var timing = timing(c);
+        // Validate future availability at write time as well as in preview.
+        ScheduleTiming.next(timing, now(), 5);
+        return tx.execute(
+                t -> {
+                    lock(client);
+                    var rows =
+                            db.queryForList(
+                                    "SELECT * FROM agent_application_schedule WHERE client_id=? AND"
+                                            + " schedule_id=? FOR UPDATE",
+                                    client,
+                                    id);
+                    if (rows.isEmpty() && c.enabled())
+                        throw new ApiProblem(400, "NEW_SCHEDULE_MUST_BE_DISABLED");
+                    boolean pausing = false;
+                    if (!rows.isEmpty() && !c.enabled()) {
+                        var old = rows.getFirst();
+                        boolean enabledBefore =
+                                Boolean.TRUE.equals(old.get("enabled"))
+                                        || old.get("enabled") instanceof Number n
+                                                && n.intValue() == 1;
+                        pausing =
+                                enabledBefore
+                                        && Objects.equals(
+                                                old.get("schedule_type"), c.scheduleType())
+                                        && ((Number) old.get("interval_seconds")).intValue()
+                                                == c.intervalSeconds()
+                                        && Objects.equals(
+                                                old.get("cron_expression"), c.cronExpression())
+                                        && Objects.equals(old.get("timezone"), c.timezone())
+                                        && (c.onUnknown() == null
+                                                || Objects.equals(
+                                                        old.get("on_unknown"), c.onUnknown()))
+                                        && (c.jobType() == null
+                                                || Objects.equals(old.get("job_type"), c.jobType()))
+                                        && (c.schemaVersion() == null
+                                                || ((Number) old.get("job_schema_version"))
+                                                                .intValue()
+                                                        == c.schemaVersion())
+                                        && (c.input() == null
+                                                || Objects.equals(
+                                                        old.get("job_input_json") == null
+                                                                ? "{}"
+                                                                : old.get("job_input_json"),
+                                                        c.input().toString()));
+                    }
+                    ApplicationScheduleJobs.Frozen frozen = null;
+                    if (!pausing) {
+                        frozen = jobs().freeze(client, c);
+                        if (db.queryForObject(
+                                        "SELECT COUNT(*) FROM agent_application_schedule WHERE"
+                                            + " client_id=? AND schedule_id<>? AND job_key=? AND"
+                                            + " business_tenant=? AND business_subject=? AND"
+                                            + " deleted_at=0",
+                                        Integer.class,
+                                        client,
+                                        id,
+                                        c.jobKey(),
+                                        c.businessTenant(),
+                                        c.businessSubject())
+                                > 0) throw new ApiProblem(409, "SCHEDULE_JOB_ALREADY_CONFIGURED");
+                        var owner = access.client(client);
+                        if (!owner.enabled() || !owner.scopes().contains("schedules:execute"))
+                            throw new ApiProblem(403, "SCHEDULE_JOB_NOT_AUTHORIZED");
+                        var scope =
+                                new ApiAccess.Principal(
+                                        client,
+                                        "",
+                                        Set.of(),
+                                        c.businessTenant(),
+                                        c.businessSubject());
+                        access.requireBusinessCreation(scope);
+                    }
+                    long next;
+                    if (rows.isEmpty()) next = ScheduleTiming.next(timing, now(), 1).getFirst();
+                    else {
+                        var old = rows.getFirst();
+                        boolean changed =
+                                !Objects.equals(old.get("schedule_type"), c.scheduleType())
+                                        || ((Number) old.get("interval_seconds")).intValue()
+                                                != c.intervalSeconds()
+                                        || !Objects.equals(
+                                                old.get("cron_expression"), c.cronExpression())
+                                        || !Objects.equals(old.get("timezone"), c.timezone());
+                        if (changed && old.get("active_run") != null)
+                            throw new ApiProblem(409, "SCHEDULE_RUN_ACTIVE");
+                        boolean wasEnabled =
+                                Boolean.TRUE.equals(old.get("enabled"))
+                                        || old.get("enabled") instanceof Number n
+                                                && n.intValue() == 1;
+                        next =
+                                changed || (!wasEnabled && c.enabled())
+                                        ? ScheduleTiming.next(timing, now(), 1).getFirst()
+                                        : ((Number) old.get("next_run_at")).longValue();
+                    }
+                    String unknown =
+                            c.onUnknown() != null
+                                    ? c.onUnknown()
+                                    : rows.isEmpty()
+                                            ? "BLOCK"
+                                            : (String) rows.getFirst().get("on_unknown");
+                    save(
+                            client,
+                            id,
+                            new Configuration(
+                                    c.revision(),
+                                    c.jobKey(),
+                                    c.businessTenant(),
+                                    c.businessSubject(),
+                                    c.enabled(),
+                                    c.intervalSeconds(),
+                                    next,
+                                    unknown),
+                            actor);
+                    db.update(
+                            "UPDATE agent_application_schedule SET"
+                                + " schedule_type=?,cron_expression=?,timezone=? WHERE client_id=?"
+                                + " AND schedule_id=?",
+                            c.scheduleType(),
+                            c.cronExpression(),
+                            c.timezone(),
+                            client,
+                            id);
+                    if (frozen != null) {
+                        var d = frozen.descriptor();
+                        if (!rows.isEmpty()
+                                && !Objects.equals(rows.getFirst().get("job_type"), d.jobType()))
+                            throw new ApiProblem(409, "SCHEDULE_IDENTITY_IMMUTABLE");
+                        if (!rows.isEmpty()
+                                && rows.getFirst().get("active_run") != null
+                                && (!Objects.equals(
+                                                rows.getFirst().get("job_input_json"),
+                                                frozen.input().toString())
+                                        || !Objects.equals(
+                                                rows.getFirst().get("job_authority_json"),
+                                                frozen.authority().toString())))
+                            throw new ApiProblem(409, "SCHEDULE_RUN_ACTIVE");
+                        db.update(
+                                "UPDATE agent_application_schedule SET"
+                                    + " job_type=?,job_schema_version=?,job_input_json=?,job_authority_json=?,durable_invocation=?"
+                                    + " WHERE client_id=? AND schedule_id=?",
+                                d.jobType(),
+                                d.schemaVersion(),
+                                frozen.input().toString(),
+                                frozen.authority().toString(),
+                                d.durableInvocation(),
+                                client,
+                                id);
+                    }
+                    return view(client, id);
+                });
     }
 
     private long releaseActive(Map<String, Object> s, String run, long next, int failures) {
@@ -586,7 +945,9 @@ public final class ApplicationSchedules {
         var candidates =
                 db.queryForList(
                         "SELECT client_id,schedule_id FROM agent_application_schedule_run WHERE"
-                                + " status='RUNNING' AND lease_until<=? ORDER BY lease_until,run_id"
+                                + " status='RUNNING' AND lease_until<=?"
+                                + (executionFloor > 0 ? " AND created_at>" + executionFloor : "")
+                                + " ORDER BY lease_until,run_id"
                                 + " LIMIT ?",
                         now(),
                         limit);
@@ -615,6 +976,8 @@ public final class ApplicationSchedules {
                 db.queryForMap(
                         "SELECT * FROM agent_application_schedule_run WHERE run_id=? FOR UPDATE",
                         run);
+        if (executionFloor > 0 && ((Number) r.get("created_at")).longValue() <= executionFloor)
+            return 0;
         if (!"RUNNING".equals(r.get("status")) || ((Number) r.get("lease_until")).longValue() > now)
             return 0;
         var seen =

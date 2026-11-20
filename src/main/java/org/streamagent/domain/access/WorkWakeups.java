@@ -198,7 +198,9 @@ public final class WorkWakeups {
                             + " t.wakeup_id,t.work_id,w.client_id,w.business_tenant,w.business_subject"
                             + " FROM agent_work_wakeup t JOIN agent_work_item w ON"
                             + " w.work_id=t.work_id WHERE t.status='SCHEDULED' AND"
-                            + " t.next_check_at<=? ORDER BY t.next_check_at,t.wakeup_id LIMIT 32",
+                            + " t.next_check_at<=?"
+                            + (store.executionFloor()>0?" AND t.created_at>"+store.executionFloor():"")
+                            + " ORDER BY t.next_check_at,t.wakeup_id LIMIT 32",
                         store.now());
         int fired = 0, blocked = 0, failed = 0;
         for (var candidate : candidates)

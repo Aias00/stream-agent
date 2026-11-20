@@ -135,6 +135,8 @@ export class ChatController {
       logoutPending:Boolean(this._logoutPending),
       conversations,
       switching,
+      routingSubmitting:Boolean(this._routingSubmit),
+      routingDraft:this._routedRetry?.account===this._accountEpoch?this._routedRetry.text:this._routingTransfer?.account===this._accountEpoch?this._routingTransfer.text:null,
       status:this._status,
       historyEnabled:Boolean(client?.historyEnabled),
       historyReadOnly:Boolean(client?.state?.history_read_only),
@@ -179,7 +181,7 @@ export class ChatController {
     const recovery=['connection','takeover'].includes(error?.recovery)?error.recovery:undefined;
     if(recovery)message='连接暂时中断，正在自动重试；消息已保留';
     if(recovery && this._errors.some(item=>item.message===message && item.recovery===recovery))return;
-    this._errors = Object.freeze([...this._errors,Object.freeze({id:++this._errorId,message,...(error?.capabilityGap?{capabilityGap:Object.freeze({...error.capabilityGap})}:{}),...(recovery?{recovery}:{})})].slice(-8));
+    this._errors = Object.freeze([...this._errors,Object.freeze({id:++this._errorId,message,...(error?.routingRecovery?{routingRecovery:Object.freeze({...error.routingRecovery})}:{}),...(error?.capabilityGap?{capabilityGap:Object.freeze({...error.capabilityGap})}:{}),...(recovery?{recovery}:{})})].slice(-8));
     this._publish();
   }
 
@@ -433,6 +435,12 @@ export class ChatController {
     const value=await response.json();check();return value;
   }
 
+  accountGapRecovery(id) {
+    if(!/^[a-f0-9-]{36}$/.test(id))throw new Error('需求标识无效');
+    return this._accountGoalRequest('/api/account/tasks/gaps/'+id+'/recovery');
+  }
+  accountGaps() {return this._accountGoalRequest('/api/account/tasks/gaps');}
+
   async accountTaskDetails(sessionId,runId,{signal}={}) {
     if(!/^[a-f0-9-]{36}$/i.test(sessionId)||!/^[a-f0-9-]{36}$/i.test(runId))throw new Error('任务标识无效');
     const owner=this._account?.accountKey,epoch=this._accountEpoch;
@@ -452,7 +460,7 @@ export class ChatController {
     if(action==='stop')return this.enqueue('interrupt',{run_id:runId});
     if(action==='retry')return this.retryRun(runId);
     // Supplemental input is independent; it must not cancel another active channel's Run.
-    this._client.validateCommand('text.submit',{text});return this.enqueue('text.submit',{text});
+    this._client.validateCommand('text.submit',{text});this._routedRetry={text,account:epoch,sessionId};this._publish();await this.enqueue('text.submit',{text});this._routedRetry=null;
   }
 
   async accountGoals({signal,cursor=''}={}) {return this._accountGoalRequest('/api/account/work-items?limit=20&cursor='+encodeURIComponent(cursor),{signal});}
@@ -537,27 +545,59 @@ export class ChatController {
     }
   }
 
-  async submitRoutedText(text) {
-    // Anonymous/legacy clients and durable pending commands keep their existing semantics.
-    if(!this._account || !this._client.historyEnabled || !this._client.channelMode || this._client.state?.pending?.length)return this.submitText(text);
-    if(this._routingSubmit)throw new Error('正在判断上一条消息的任务归属');
-    this._routingSubmit=true;const epoch=this._sessionEpoch,account=this._accountEpoch;
+  async submitRoutedText(text, target = null) {
+    // One in-flight submission owns routing, conversation creation, and durable enqueue.
+    if(this._routingSubmit)throw new Error('上一条消息正在提交，输入已保留');
+    if(target?.action!=='STOP_TASK' && this._client.state?.pending?.some(c=>c.type==='text.submit' && c.text===text))return;
+    this._routingSubmit=true;this._publish();
+    const epoch=this._sessionEpoch,account=this._accountEpoch,startSession=this._client.state?.credentials?.session_id;
+    let selectedAgent=null;
     const request=new AbortController();this._detailRequests.add(request);
     try {
       this._client.validateCommand('text.submit',{text});
-      const decision=await this.routeTask(text,{signal:request.signal,sessionId:this._client.state?.credentials?.session_id});
-      this._assertSession(epoch);if(account!==this._accountEpoch)throw conversationAbort();
-      if(decision.action==='CLARIFY')throw Object.assign(new Error(decision.question || '请明确要继续的任务或新的任务目标'),{capabilityGap:{text,source:decision.source?.startsWith('MODEL')?'MODEL':decision.source,sessionId:this._client.state?.credentials?.session_id}});
-      if(decision.action==='STOP_TASK'){
-        if(!globalThis.confirm('停止所选任务？已发生的业务操作不会撤销。'))throw new Error('尚未停止任务，输入已保留');
-        await this.switchConversation(decision.sessionId);await this.enqueue('interrupt',{run_id:decision.runId});return;
+      const retry=target?.action!=='STOP_TASK' && this._routedRetry?.account===account && this._routedRetry.text===text?this._routedRetry:null;
+      if(retry){
+        if(this._client.state?.credentials?.session_id!==retry.sessionId)throw new Error('请返回原对话重试，输入已保留');
+        await this.submitText(text);this._routedRetry=null;this._routingTransfer=null;return;
       }
-      if(decision.action==='NEW_TASK')await this.newConversation(decision.agentId,{automatic:true});
-      else if(decision.sessionId && decision.sessionId!==this._client.state?.credentials?.session_id)await this.switchConversation(decision.sessionId);
+      if(target) {
+        if(target.action==='CONTINUE_TASK' || target.action==='STOP_TASK') {
+          if(!target.sessionId || !target.runId)throw new Error('请选择具体任务');
+          if(target.action==='STOP_TASK' && !globalThis.confirm('停止所选任务？已发生的业务操作不会撤销。'))throw new Error('尚未停止任务，输入已保留');
+          await this.accountTaskAction(target.sessionId,target.runId,target.action==='STOP_TASK'?'stop':'supplement',text);
+          return;
+        }
+        if(target.action==='CURRENT') {
+          if(!this._client.state?.credentials?.session_id)throw new Error('当前对话不可用');
+        } else if(target.action==='NEW_TASK' && this._client.agents?.some(a=>a.id===target.agentId)) {
+          selectedAgent=target.agentId;this._routingTransfer={text,account};
+          await this.newConversation(target.agentId,{automatic:false});
+        } else throw new Error('请选择已授权且启用的 Agent');
+      } else if(this._account && this._client.historyEnabled && this._client.channelMode && !this._client.state?.pending?.length) {
+        const decision=await this.routeTask(text,{signal:request.signal,sessionId:this._client.state?.credentials?.session_id});
+        this._assertSession(epoch);if(account!==this._accountEpoch)throw conversationAbort();
+        if(decision.action==='CLARIFY') {
+          const recovery={text,source:decision.source,reasonCode:decision.reasonCode || (decision.source==='NONE'?'NO_AUTHORIZED_TARGET':'AMBIGUOUS'),sessionId:this._client.state?.credentials?.session_id};
+          const configRequest=!['MODEL_UNAVAILABLE','MODEL_TIMEOUT','MODEL_RATE_LIMIT','MODEL_INVALID','GOAL_STATE'].includes(decision.source);
+          throw Object.assign(new Error(decision.question || '请明确要继续的任务或新的任务目标'),{routingRecovery:recovery,...(configRequest?{capabilityGap:recovery}:{})});
+        }
+        if(decision.action==='STOP_TASK') {
+          if(!globalThis.confirm('停止所选任务？已发生的业务操作不会撤销。'))throw new Error('尚未停止任务，输入已保留');
+          await this.accountTaskAction(decision.sessionId,decision.runId,'stop');return;
+        }
+        if(decision.action==='NEW_TASK'){selectedAgent=decision.agentId;this._routingTransfer={text,account};await this.newConversation(decision.agentId,{automatic:true});}
+        else if(decision.sessionId && decision.sessionId!==this._client.state?.credentials?.session_id)await this.switchConversation(decision.sessionId);
+      }
       if(account!==this._accountEpoch)throw conversationAbort();
-      await this.submitText(text);
-    }catch(error){this._report(error);throw error;}
-    finally{this._routingSubmit=false;request.abort();this._detailRequests.delete(request);}
+      this._routedRetry={text,account,sessionId:this._client.state?.credentials?.session_id};this._publish();
+      await this.submitText(text);this._routedRetry=null;this._routingTransfer=null;
+    }catch(error){
+      const credentials=this._client.state?.credentials;
+      if(selectedAgent && account===this._accountEpoch && credentials?.session_id!==startSession && credentials?.agent_id===selectedAgent)
+        this._routedRetry={text,account,sessionId:credentials.session_id};
+      this._report(error);throw error;
+    }
+    finally{this._routingSubmit=false;request.abort();this._detailRequests.delete(request);this._publish();}
   }
 
   submitText(text) {

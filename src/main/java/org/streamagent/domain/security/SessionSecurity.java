@@ -670,6 +670,26 @@ public class SessionSecurity {
         }
     }
 
+    /** Read-only live validation; the supplied verified ceiling can never grant new authority. */
+    public boolean canExecuteAgent(Identity identity, String agent) {
+        try {
+            requireCurrentIdentity(identity);
+            return allowsAgent(identity, agent)
+                    && effective(identity, agent).permissions().contains("runs:execute");
+        } catch (DurableStore.ProtocolException denied) {
+            return false;
+        }
+    }
+
+    public boolean canUseAgentTool(Identity identity, String agent, String tool, boolean writes) {
+        try {
+            return canExecuteAgent(identity, agent)
+                    && allowsTool(effective(identity, agent), tool, writes);
+        } catch (DurableStore.ProtocolException denied) {
+            return false;
+        }
+    }
+
     public void requireAgent(Identity identity, String agent) {
         if (!allowsAgent(identity, agent)) throw denied();
     }

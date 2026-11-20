@@ -22,6 +22,17 @@ public class MetricsController {
     private final DurableStore store;
     private final DatabaseTasks tasks;
     private final TaskMetrics metrics;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.streamagent.domain.security.UnifiedBrowserSecurity browser;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.streamagent.domain.admin.AdminSecurity browserAdmin;
+
+    private boolean unifiedEnabled() {
+        return browser != null && browser.enabled();
+    }
+
     private final String adminKey;
 
     public MetricsController(
@@ -63,22 +74,32 @@ public class MetricsController {
 
     @GetMapping("/api/admin/tasks/summary")
     public Mono<Map<String, Object>> summary(
+            org.springframework.http.server.reactive.ServerHttpRequest request,
             @RequestHeader(value = "X-Admin-Key", defaultValue = "") String supplied,
             @RequestParam(defaultValue = "0") long since,
             @RequestParam(defaultValue = "9223372036854775807") long until) {
-        if (adminKey.isEmpty())
+        if (!unifiedEnabled() && adminKey.isEmpty())
             return Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND));
-        if (!MessageDigest.isEqual(
-                adminKey.getBytes(StandardCharsets.UTF_8),
-                supplied.getBytes(StandardCharsets.UTF_8)))
+        if (!unifiedEnabled()
+                && !MessageDigest.isEqual(
+                        adminKey.getBytes(StandardCharsets.UTF_8),
+                        supplied.getBytes(StandardCharsets.UTF_8)))
             return Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED));
         return tasks.call(
                 () -> {
                     try {
+                        if (unifiedEnabled()) browserAdmin.authenticate(request, false);
                         return metrics.summary(null, since, until);
                     } catch (IllegalArgumentException ex) {
                         throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
                     }
                 });
+    }
+
+    @ExceptionHandler(org.streamagent.domain.admin.AdminSecurity.Rejected.class)
+    public org.springframework.http.ResponseEntity<Map<String, String>> rejected(
+            org.streamagent.domain.admin.AdminSecurity.Rejected e) {
+        return org.springframework.http.ResponseEntity.status(e.status)
+                .body(Map.of("error", e.code));
     }
 }

@@ -22,5 +22,16 @@ public interface VersionedResourceProvider {
                 "resource provider does not support version comparison");
     }
 
+    record DiffPage(String text, String sha256, int totalCharacters, int nextOffset, String boundedFullText) {}
+
+    default DiffPage diffPage(Path location,String base,String head,String path,int offset,int count,Runnable guard) {
+        String full=diff(location,base,head,path,guard);
+        if(offset<0 || offset>full.length() || offset>0 && offset<full.length() && Character.isLowSurrogate(full.charAt(offset)))
+            throw new IllegalArgumentException("invalid diff cursor");
+        int end=Math.min(full.length(),offset+count);
+        if(end>offset && end<full.length() && Character.isHighSurrogate(full.charAt(end-1)))end--;
+        return new DiffPage(full.substring(offset,end),org.streamagent.domain.access.ApiAccess.hash(full),full.length(),end,full);
+    }
+
     Search search(Path location, String version, String query, Runnable guard);
 }

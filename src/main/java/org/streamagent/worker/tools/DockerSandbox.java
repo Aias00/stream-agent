@@ -17,6 +17,15 @@ import java.util.function.Supplier;
  * load balancer.
  */
 public final class DockerSandbox {
+    private Consumer<SandboxExecutions.Execution> engineCleanupEvidence = ignored -> {};
+
+    /** Operator-installed metadata collector; it must be bounded and must not throw. */
+    public DockerSandbox withEngineCleanupEvidence(
+            Consumer<SandboxExecutions.Execution> collector) {
+        engineCleanupEvidence = Objects.requireNonNull(collector);
+        return this;
+    }
+
     // Trusted non-dumpable PID 1 supervises both input and the child; never exec user code in PID
     // 1.
     private static final String SUPERVISOR =
@@ -421,6 +430,15 @@ public final class DockerSandbox {
             throw new IllegalStateException("sandbox reconciliation requires a journal");
         String token = UUID.randomUUID().toString();
         if (!journal.claimCleanup(execution, cleanupBackendId.get(), token)) return false;
+        if (execution.id().equals(execution.callId())) {
+            try {
+                engineCleanupEvidence.accept(execution);
+            } catch (RuntimeException unavailable) {
+                org.slf4j.LoggerFactory.getLogger(DockerSandbox.class)
+                        .warn("pi_cleanup_evidence status=collection_failed");
+            }
+        }
+        if (journal.cleanupPreparedEngine(execution.id(), token)) return true;
         execution = journal.find(execution.id());
         if (execution == null) return false;
         var state = new CleanupState(Thread.interrupted());
@@ -440,6 +458,71 @@ public final class DockerSandbox {
             return confirmed(outcome);
         } finally {
             if (state.interrupted | Thread.interrupted()) Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Trusted operator recovery, never called by the periodic scanner. The operator must prove the
+     * old creator and outstanding create requests are quiescent, not merely that a CLI exited. This
+     * method independently checks database fencing, daemon identity and physical absence. Nonempty
+     * or failed lookups remain uncertain; this path never deletes containers.
+     */
+    public boolean reconcileUnobservedEngine(SandboxExecutions.EngineCreatorFence fence) {
+        if (journal == null) throw new IllegalStateException("engine recovery requires a journal");
+        var execution = fence.execution();
+        if (!execution.containerId().isBlank()) return false;
+        String token = UUID.randomUUID().toString();
+        if (!journal.claimCleanup(execution, cleanupBackendId.get(), token)) return false;
+        var state = new CleanupState(Thread.interrupted());
+        String outcome = "creator_unfenced";
+        boolean confirmed = false;
+        try {
+            if (!journal.engineAbsenceEligible(fence, token)) return false;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            outcome = physicalBackendFailure(execution.backendId(), deadline, state);
+            if (outcome != null) return false;
+            Process probe = null;
+            outcome = "label_lookup_failed";
+            try {
+                probe =
+                        starter.start(
+                                new ProcessBuilder(
+                                                settings.dockerBinary(),
+                                                "container",
+                                                "ls",
+                                                "--all",
+                                                "--filter",
+                                                "label=stream-agent.execution=" + execution.id(),
+                                                "--no-trunc",
+                                                "--format",
+                                                "{{.ID}}")
+                                        .redirectError(ProcessBuilder.Redirect.DISCARD));
+                if (!await(probe, deadline, state) || probe.exitValue() != 0) return false;
+                try (var output = probe.getInputStream()) {
+                    if (output.readNBytes(1).length != 0) {
+                        outcome = "label_lookup_nonempty";
+                        return false;
+                    }
+                }
+            } finally {
+                stop(probe);
+            }
+            outcome = physicalBackendFailure(execution.backendId(), deadline, state);
+            if (outcome != null) return false;
+            outcome = "creator_unfenced";
+            confirmed = journal.confirmEngineAbsent(fence, token);
+            if (confirmed) event("absent");
+            return confirmed;
+        } catch (IOException | RuntimeException unavailable) {
+            outcome = "error";
+            return false;
+        } finally {
+            try {
+                if (!confirmed)
+                    journal.pending(execution.id(), token, outcome == null ? "error" : outcome);
+            } finally {
+                if (state.interrupted | Thread.interrupted()) Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -607,8 +690,14 @@ public final class DockerSandbox {
 
     private String physicalBackendFailure(String expected, long deadline, CleanupState state)
             throws IOException {
-        String actual = physicalBackendId(deadline, null, state);
-        return actual == null ? "error" : expected.equals(actual) ? null : "backend_mismatch";
+        try {
+            String actual = physicalBackendId(deadline, null, state);
+            return actual == null
+                    ? "backend_unavailable"
+                    : expected.equals(actual) ? null : "backend_mismatch";
+        } catch (IOException failure) {
+            return "backend_unavailable";
+        }
     }
 
     /** Bounded point-of-use check, never invoked by the periodic 100ms execution guard. */

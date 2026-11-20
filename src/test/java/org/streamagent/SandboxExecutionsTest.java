@@ -94,6 +94,140 @@ class SandboxExecutionsTest {
 
     @ParameterizedTest
     @MethodSource("databases")
+    void engineCleanupFencesLateCreateAdmissionWithoutDockerIO(String database) throws Exception {
+        try (var n = new Fixture(database);
+                var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var run = n.run();
+            var execution =
+                    n.first.beginEngine(
+                            run, "daemon-one", System.nanoTime() + TimeUnit.SECONDS.toNanos(60));
+            var gate = new CountDownLatch(1);
+            var create =
+                    threads.submit(
+                            () -> {
+                                gate.await();
+                                try {
+                                    n.first.requestEngineCreate(run, execution.id());
+                                    return true;
+                                } catch (CancellationException fenced) {
+                                    return false;
+                                }
+                            });
+            var cleanup =
+                    threads.submit(
+                            () -> {
+                                gate.await();
+                                return n.other.cleanupPreparedEngine(execution.id(), "");
+                            });
+            gate.countDown();
+            boolean admitted = create.get(5, TimeUnit.SECONDS);
+            assertNotEquals(admitted, cleanup.get(5, TimeUnit.SECONDS));
+            if (admitted) {
+                assertFalse(n.other.cleanupPreparedEngine(execution.id(), ""));
+                assertEquals("STARTING", n.first.find(execution.id()).status());
+            } else {
+                assertEquals("CLEANED", n.first.find(execution.id()).status());
+                assertThrows(
+                        CancellationException.class,
+                        () -> n.first.requestEngineCreate(run, execution.id()));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("databases")
+    void claimedPreparedCleanupRejectsOldWriterAndExpiredCleanupToken(String database) {
+        try (var n = new Fixture(database)) {
+            var run = n.run();
+            var execution =
+                    n.first.beginEngine(
+                            run, "daemon-one", System.nanoTime() + TimeUnit.SECONDS.toNanos(60));
+            n.first.requestEngineCleanup(execution.id());
+            String token = UUID.randomUUID().toString();
+            assertTrue(n.other.claimCleanup(execution, "daemon-one", token));
+            assertThrows(
+                    CancellationException.class,
+                    () -> n.first.requestEngineCreate(run, execution.id()));
+            assertFalse(n.first.cleanupPreparedEngine(execution.id(), ""));
+            n.f.db.update(
+                    "UPDATE agent_sandbox_execution SET cleanup_lease_until=0 WHERE execution_id=?",
+                    execution.id());
+            assertFalse(n.other.cleanupPreparedEngine(execution.id(), token));
+            String successor = UUID.randomUUID().toString();
+            assertTrue(n.other.claimCleanup(execution, "daemon-one", successor));
+            assertTrue(n.other.cleanupPreparedEngine(execution.id(), successor));
+            assertEquals("CLEANED", n.first.find(execution.id()).status());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("databases")
+    void engineOwnershipIsDurableWithoutInventingToolCallsOrPermits(String database) {
+        try (var n = new Fixture(database)) {
+            var run = n.run();
+            var execution =
+                    n.first.beginEngine(
+                            run, "daemon-one", System.nanoTime() + TimeUnit.SECONDS.toNanos(60));
+            assertEquals(execution, n.other.find(execution.id()));
+            assertEquals(
+                    0,
+                    n.f.db.queryForObject("SELECT COUNT(*) FROM agent_tool_call", Integer.class));
+            assertEquals(
+                    0,
+                    n.f.db.queryForObject("SELECT COUNT(*) FROM agent_tool_permit", Integer.class));
+            assertThrows(
+                    IllegalStateException.class,
+                    () ->
+                            n.other.beginEngine(
+                                    run,
+                                    "daemon-one",
+                                    System.nanoTime() + TimeUnit.SECONDS.toNanos(60)));
+            assertEquals(0, n.other.reconcileCandidates("daemon-one", 8).size());
+            n.expire(run);
+            assertEquals(1, n.other.reconcileCandidates("daemon-one", 8).size());
+            String token = UUID.randomUUID().toString();
+            assertFalse(n.other.claimCleanup(execution, "daemon-two", token));
+            assertTrue(n.other.claimCleanup(execution, "daemon-one", token));
+            assertFalse(
+                    n.first.claimCleanup(execution, "daemon-one", UUID.randomUUID().toString()));
+            n.other.observed(execution.id(), token, "a".repeat(64));
+            n.other.cleanupConfirmed(execution.id(), token);
+            assertEquals("CLEANED", n.first.find(execution.id()).status());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("databases")
+    void engineRegistrationRejectsExpiredOwnerAndInvalidBudget(String database) {
+        try (var n = new Fixture(database)) {
+            var run = n.run();
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () ->
+                            n.first.beginEngine(
+                                    run,
+                                    "daemon-one",
+                                    System.nanoTime() + TimeUnit.DAYS.toNanos(2)));
+            assertThrows(
+                    CancellationException.class,
+                    () -> n.first.beginEngine(run, "daemon-one", System.nanoTime() - 1));
+            n.expire(run);
+            assertThrows(
+                    CancellationException.class,
+                    () ->
+                            n.first.beginEngine(
+                                    run,
+                                    "daemon-one",
+                                    System.nanoTime() + TimeUnit.SECONDS.toNanos(60)));
+            assertEquals(
+                    0,
+                    n.f.db.queryForObject(
+                            "SELECT COUNT(*) FROM agent_sandbox_execution", Integer.class));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("databases")
     void journalCommitsPhysicalOwnershipAndBlocksReleaseBeforeExecutionStarts(String database) {
         try (var n = new Fixture(database)) {
             var run = n.run();
