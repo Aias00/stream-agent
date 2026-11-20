@@ -1,15 +1,16 @@
 # Stream Agent backend SDKs
 
-本目录提供独立于中台部署包的服务端接入库。首版目标协议为应用 API v1，
-供 Java 和 TypeScript 业务后端使用。浏览器不应持有应用 API Key。
+本目录提供独立于中台部署包的服务端接入库。提供应用 API v1/v2 客户端原语，
+供 Java、TypeScript 和 Python 业务后端使用。浏览器不应持有应用 API Key。
 
 | 目录 | 制品 | 运行环境 |
 | --- | --- | --- |
 | [java/](java/README.md) | `org.streamagent:stream-agent-java-sdk:0.1.0` | Java 21+，不依赖 Spring、JPA 或指定 JSON 库 |
 | [typescript/](typescript/README.md) | `@stream-agent/client@0.1.0` | Node.js 22+，ESM，发行包包含 JavaScript 与类型声明 |
-| [conformance/](conformance/README.md) | 两种语言共用的 v1 合成协议用例 | 不访问真实模型或业务数据 |
+| [python/](python/README.md) | `stream-agent-admission`（兼容既有包名） | Python 3.9+，标准库 HTTP/SSE 与容量/背压工具 |
+| [conformance/](conformance/README.md) | 三种语言共用的 v2 平台用例；保留 Java/TS v1 用例 | 不访问真实模型或业务数据 |
 
-两套库各自构建、测试和打包，不加入中台运行时依赖。首版采用本地固定制品接入，
+三套库各自构建、测试和打包，不加入中台运行时依赖。首版采用本地固定制品接入，
 不自动发布到公共 Maven/npm 仓库。业务工程保存制品及其校验信息，默认构建不得
 依赖开发机的相邻 checkout、绝对路径、符号链接或 `mavenLocal()`。
 
@@ -52,7 +53,7 @@ Java 首版提供可组合的传输与恢复原语，重试和 410 协调由宿�
 owner、冻结版本、数据库事务、游标提交和领域校验继续生效。
 
 公开协议的来源是 [v1 接入指南](../docs/application-api.md)和
-[OpenAPI](../docs/api/openapi.json)。SDK 首版范围不表示已经覆盖 v2/v3、
+[OpenAPI](../docs/api/openapi.json)。平台 HTTP 原语覆盖范围见 [Phase4 SDK 协议](platform.md)。这不表示覆盖
 WebSocket、Webhook、自动业务 ACK 或任意数据库的完整持久存储实现。
 
 ## 应用持久会话（独立可选协议）
@@ -71,3 +72,5 @@ Java `CapacityFeedback` 与 TypeScript HTTP 错误提供脱敏的原因、是否
 
 
 应用自动路由提供独立的 Java／TypeScript 传输入口，复用原有凭证、业务身份和有界 HTTP 行为。规则命中后返回标准 v3 Task ID；澄清结果不创建 Task。见 [规则路由协议](../docs/task-routing.md)。
+
+Phase4 新增五组公开客户端与三语言共享传输验收，完整路由、请求形状、幂等/恢复/SSE 语义及已验证范围见 [Platform HTTP clients](platform.md)。Context content 使用当前控制器的完整正文导出；WorkItem list 支持游标分页。

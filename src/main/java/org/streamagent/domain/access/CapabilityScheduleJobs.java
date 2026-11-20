@@ -36,6 +36,23 @@ public final class CapabilityScheduleJobs implements ApplicationScheduleJobs.Han
             ObjectProvider<ApplicationSchedules> schedules,
             ObjectProvider<ExecutionAdmissions> admissions,
             List<CapabilityScheduleRegistration> registrations) {
+        this(db, access, tasks, json, governance, schedules, admissions, registrations, List.of());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CapabilityScheduleJobs(
+            JdbcTemplate db,
+            ApiAccess access,
+            ApiTasks tasks,
+            ObjectMapper json,
+            TenantGovernance governance,
+            ObjectProvider<ApplicationSchedules> schedules,
+            ObjectProvider<ExecutionAdmissions> admissions,
+            List<CapabilityScheduleRegistration> registrations,
+            List<CapabilityScheduleRegistration.Provider> providers) {
+        var combined = new ArrayList<>(registrations);
+        for (var provider : providers) combined.addAll(provider.registrations());
+        registrations = combined;
         if (registrations.size() > 256)
             throw new IllegalArgumentException("too many capability schedule registrations");
         this.db = db;
@@ -49,7 +66,11 @@ public final class CapabilityScheduleJobs implements ApplicationScheduleJobs.Han
         var ids = new HashSet<String>();
         for (var r : registrations) {
             var c = r.contract();
-            descriptor(c);
+            try {
+                descriptor(c);
+            } catch (ApiProblem invalid) {
+                throw new IllegalArgumentException("invalid capability schedule registration");
+            }
             if (!ids.add(identity(c)))
                 throw new IllegalArgumentException("duplicate capability schedule registration");
         }

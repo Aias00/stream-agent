@@ -5,7 +5,7 @@
 ## Build and package
 
 ```sh
-mvn -f sdk/java/pom.xml verify
+env JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home mvn -f sdk/java/pom.xml verify
 JAVA_HOME=/path/to/jdk21 python3 sdk/java/package-sdk.py \
   --maven /path/to/mvn --output /tmp/stream-agent-java-sdk-0.1.0
 ```
@@ -74,3 +74,43 @@ response bound, API Key and business identity headers. Ordinary `request` keeps
 its existing v1 allowlist. Responses are raw bounded JSON bytes; inspect the
 routing outcome before continuing with the returned v3 Task ID. A clarification
 receipt contains no task. See [routing contract](../../docs/task-routing.md).
+
+
+## Phase4 platform clients
+
+Public facades in `org.streamagent.sdk.v1` also cover the fixed v2 platform routes.
+The package name remains compatible; it does not force a v1 request protocol.
+Every facade accepts the existing AgentHttp, host JsonCodec, immutable Identity,
+and a request Duration. Runtime dependencies remain zero.
+
+```java
+try (var http = new AgentHttp(URI.create("https://agent.example"), false,
+    System.getenv("AGENT_KEY"), Duration.ofSeconds(5), 1048576)) {
+  var identity = new V1Protocol.Identity("workspace", "user");
+  var resources = new ContextResources(http, json, identity, Duration.ofSeconds(15));
+  var uploaded = resources.upload(Map.of("name", "notes.md", "media_type", "text/markdown", "text", "# Notes"), storedUploadKey).join();
+  var tasks = new V2Tasks(http, json, identity, Duration.ofSeconds(15));
+  var accepted = tasks.submit(frozenV2Request, storedTaskKey).join();
+  var snapshot = tasks.get((String) accepted.get("id")).join(); // recovery_decisions retained
+  var envelope = tasks.result((String) accepted.get("id")).join();
+  var result = V1Protocol.result(envelope, (String) accepted.get("id"), frozenBinding);
+  var work = new WorkItems(http, json, identity, Duration.ofSeconds(15));
+  var page = work.list(null, 50).join();
+  var deliveries = new TaskDeliveryTools(http, json, identity, Duration.ofSeconds(15), 2);
+  var conversations = new ApplicationConversations(http, json, identity, Duration.ofSeconds(15));
+  var conversation = conversations.create(Map.of("capability_id", "chat", "capability_version", "1"), storedConversationKey).join();
+  conversations.turn((String) conversation.get("id"), Map.of("text", "Hello"), storedTurnKey).join();
+}
+```
+
+`json`, stored keys, frozen request and binding belong to the host application.
+Use `tasks.events(id, committedCursor, false, "worker_1", new SseBody(handler))`
+with a bounded duration; check the returned HTTP status before treating it as a
+successful stream. A synchronous handler must persist its event and cursor before
+returning. JSON calls complete exceptionally with `PlatformHttpException` for
+HTTP errors (unwrap CompletionException); its `feedback()` exposes sanitized
+reason/retry guidance. No call automatically retries or creates a new key.
+The [shared contract](../platform.md) documents every method, body/key requirement,
+recovery/reconciliation view, content-export limit and verified scope.
+The standard Maven test suite consumes both v1.json and v2-platform.json through
+real offline loopback HTTP, including SSE and headers/body/query assertions.

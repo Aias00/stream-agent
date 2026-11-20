@@ -1,12 +1,17 @@
 package org.streamagent.domain.access;
 
+import java.util.Collection;
 import java.util.Set;
 
 /**
- * Trusted deployment bean only; there is deliberately no HTTP registration endpoint. No production
- * registrations are supplied by the platform. Credentials stay in deployment code.
+ * Trusted deployment registration; there is deliberately no HTTP registration endpoint. No
+ * production registrations are supplied by the platform. Credentials stay in the deployment.
  */
 public interface CapabilityScheduleRegistration {
+    interface Provider {
+        Collection<CapabilityScheduleRegistration> registrations();
+    }
+
     record Contract(
             String jobKey,
             String clientId,

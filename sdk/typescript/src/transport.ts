@@ -1,3 +1,4 @@
+import { platformRoute } from './platform-routes.js';
 import { capacityFeedback, validateCapacity, type ExecutionCapacity } from './capacity.js';
 import type { ClientObservation } from './telemetry.js';
 import {validateConversation, validateConversationTurn, type ConversationReceipt, type ConversationTurnReceipt} from './conversations.js';
@@ -62,7 +63,7 @@ export class StreamAgentClient {
     this.#requestTimeout = bounded(options.requestTimeoutMs, 15000, 300000);
     this.#totalTimeout = bounded(options.totalRequestTimeoutMs, 60000, 600000);
     this.#maxResponseBytes = bounded(options.maxResponseBytes, 131072, 8 * 1024 * 1024);
-    this.#maxRequestBytes = bounded(options.maxRequestBytes, 65536, 131072);
+    this.#maxRequestBytes = bounded(options.maxRequestBytes, 1048576, 1048576);
     this.#attempts = bounded(options.maxAttempts, 3, 5);
     this.#streamDuration = bounded(options.maxStreamDurationMs, 180000, 600000);
   }
@@ -96,14 +97,16 @@ export class StreamAgentClient {
   async requestJson(path: string, identity: BusinessIdentity, options: RequestOptions = {}): Promise<unknown> {
     return this.#json(path, identity, options, false);
   }
-  async #json(path: string, identity: BusinessIdentity, options: RequestOptions, cancel: boolean, conversation = false, conversationMethod?: 'GET' | 'POST' | 'PUT' | 'DELETE', routing=false): Promise<unknown> {
+  async #json(path: string, identity: BusinessIdentity, options: RequestOptions, cancel: boolean, conversation = false, conversationMethod?: 'GET' | 'POST' | 'PUT' | 'DELETE', routing=false, platform=false): Promise<unknown> {
     const parts = path.split('/');
     const capacity=path==='/api/v1/capacity';
     if(capacity && (cancel || options.body!==undefined || options.idempotencyKey!==undefined))throw new StreamAgentError('INVALID_REQUEST');
     const valid = cancel ? parts.length === 6 && parts[5] === 'cancel'
       : path === '/api/v1/tasks' || (parts.length === 5 || (parts.length === 6 && ['result','usage','observations','execution'].includes(parts[5]!)));
     if(parts[5]==='execution' && (options.body!==undefined || options.idempotencyKey!==undefined))throw new StreamAgentError('INVALID_REQUEST');
-    if (conversation) {
+    if (platform) {
+      platformRoute(conversationMethod!, path, options);
+    } else if (conversation) {
       const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
       const child = `/api/v1/conversations/${uuid}`;
       const method = conversationMethod ?? (options.body === undefined && !cancel ? 'GET' : 'POST');
@@ -125,13 +128,13 @@ export class StreamAgentClient {
     const headers = this.#headers(identity, 'application/json');
     let payload: string | undefined;
     if (options.body !== undefined) {
-      if (!(routing && path==='/api/v3/routes/preview' && options.idempotencyKey===undefined) && (!options.idempotencyKey || !/^[A-Za-z0-9_.:-]{1,128}$/.test(options.idempotencyKey))) throw new StreamAgentError('INVALID_REQUEST');
+      if (!platform && !(routing && path==='/api/v3/routes/preview' && options.idempotencyKey===undefined) && (!options.idempotencyKey || !/^[A-Za-z0-9_.:-]{1,128}$/.test(options.idempotencyKey))) throw new StreamAgentError('INVALID_REQUEST');
       try { payload = JSON.stringify(options.body); } catch { throw new StreamAgentError('INVALID_REQUEST'); }
       if (payload === undefined || Buffer.byteLength(payload) > this.#maxRequestBytes) throw new StreamAgentError('INVALID_REQUEST');
       headers['Content-Type'] = 'application/json';
       if(options.idempotencyKey!==undefined)headers['Idempotency-Key'] = options.idempotencyKey;
     } else if (options.idempotencyKey !== undefined) {
-      if (!conversation || conversationMethod !== 'POST' || !/^\/api\/v1\/conversations\/[a-f0-9-]{36}\/inputs\/[a-f0-9-]{36}\/submit$/.test(path) || !/^[A-Za-z0-9_.:-]{1,128}$/.test(options.idempotencyKey)) throw new StreamAgentError('INVALID_REQUEST');
+      if (!platform && (!conversation || conversationMethod !== 'POST' || !/^\/api\/v1\/conversations\/[a-f0-9-]{36}\/inputs\/[a-f0-9-]{36}\/submit$/.test(path) || !/^[A-Za-z0-9_.:-]{1,128}$/.test(options.idempotencyKey))) throw new StreamAgentError('INVALID_REQUEST');
       if(options.idempotencyKey!==undefined)headers['Idempotency-Key'] = options.idempotencyKey;
     }
     requireActive(options.signal);
@@ -141,7 +144,8 @@ export class StreamAgentClient {
       try { await pause(ms, cancellation); }
       catch { requireActive(options.signal); throw new StreamAgentError('TIMEOUT', true); }
     };
-    for (let attempt = 0; attempt < this.#attempts; attempt++) {
+    const attempts = platform && conversationMethod === 'POST' && !options.idempotencyKey ? 1 : this.#attempts;
+    for (let attempt = 0; attempt < attempts; attempt++) {
       requireActive(options.signal);
       if (total.aborted) throw new StreamAgentError('TIMEOUT', true);
       const signal = AbortSignal.any([cancellation, AbortSignal.timeout(this.#requestTimeout)]);
@@ -151,7 +155,7 @@ export class StreamAgentClient {
           headers, body: payload, signal, redirect: 'error' });
         if (!response.ok) {
           const feedback=await capacityFeedback(response);
-          if (feedback.retryable && attempt + 1 < this.#attempts && feedback.retryAfterMs<=5000) {
+          if (feedback.retryable && attempt + 1 < attempts && feedback.retryAfterMs<=5000) {
             await wait(feedback.retryAfterMs);continue;
           }
           throw new StreamAgentError('HTTP_ERROR',feedback.retryable,response.status,feedback.retryAfterMs,feedback.reason);
@@ -180,12 +184,25 @@ export class StreamAgentClient {
         requireActive(options.signal);
         if (total.aborted) throw new StreamAgentError('TIMEOUT', true);
         if (error instanceof StreamAgentError) throw error;
-        if (attempt + 1 === this.#attempts) throw new StreamAgentError('TRANSPORT_INTERRUPTED', true);
+        if (attempt + 1 === attempts) throw new StreamAgentError('TRANSPORT_INTERRUPTED', true);
         // Unknown POST outcomes always replay the exact captured bytes and original key.
         await wait(500 * (attempt + 1));
       }
     }
     throw new StreamAgentError('TRANSPORT_INTERRUPTED', true);
+  }
+  /** Explicit published platform routes, using the same bounded authenticated transport. */
+  async platformRequest(method: 'GET' | 'POST' | 'DELETE', path: string, identity: BusinessIdentity, options: RequestOptions = {}): Promise<JsonObject> {
+    if (path.startsWith('/api/v1/conversations') && (!identity?.tenant || !identity.subject)) throw new StreamAgentError('INVALID_IDENTITY');
+    const value = await this.#json(path, identity, options, false, false, method, false, true);
+    if (!object(value)) throw new StreamAgentError('INVALID_RESPONSE');
+    return value as JsonObject;
+  }
+  async openV2Events(id: string, identity: BusinessIdentity, cursor: string | null, signal: AbortSignal, preview = false, consumer?: string): Promise<Response> {
+    if (typeof preview !== 'boolean' || (consumer !== undefined && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(consumer))) throw new StreamAgentError('INVALID_REQUEST');
+    const query = new URLSearchParams({preview: String(preview)});
+    if (consumer !== undefined) query.set('consumer', consumer);
+    return this.#events(id, identity, cursor, signal, '/api/v2/tasks/' + id + '/events?' + query);
   }
   async createTask(request: CreateTaskRequest, binding: TaskBinding, identity: BusinessIdentity,
     idempotencyKey: string, signal?: AbortSignal): Promise<TaskReceipt> {

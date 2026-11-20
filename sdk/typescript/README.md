@@ -1,6 +1,6 @@
 # @stream-agent/client 0.1.0
 
-Server-only TypeScript/JavaScript client for Stream Agent v1, Node.js 22+. The package ships compiled ESM JavaScript and declarations, has no runtime dependencies, and must never be bundled into a browser with an API key.
+Server-only TypeScript/JavaScript client for Stream Agent v1/v2, Node.js 22+. The package ships compiled ESM JavaScript and declarations, has no runtime dependencies, and must never be bundled into a browser with an API key.
 
 ```ts
 import { StreamAgentClient, DurableOperations, type OperationStore } from '@stream-agent/client';
@@ -16,7 +16,7 @@ await operations.observe(store, { signal });
 
 `observe()` handles bounded UTF-8 SSE decoding, backpressure while the adapter commits, finite frame/stream/count limits, idle/total timeouts, and 410 recovery using the same task/result. An abort or close stops observation only. `cancelTask()` is the separate explicit remote cancellation operation. Errors carry stable codes without response text, credential, URL, or underlying cause. HTTP uses exact v1 paths, rejects redirects, and permits HTTP only when explicitly enabled for loopback tests.
 
-Defaults: JSON response 128 KiB, request 64 KiB, per-request timeout 15 s, total request deadline 60 s, at most 3 attempts; SSE frame 128 KiB, stream 8 MiB / 8192 frames, idle 45 s / total 180 s, 16-frame batches. Interrupted observations can resume from the business store's committed cursor. Limits are configurable with finite hard ceilings.
+Defaults: JSON response 128 KiB, request 1 MiB, per-request timeout 15 s, total request deadline 60 s, at most 3 attempts; SSE frame 128 KiB, stream 8 MiB / 8192 frames, idle 45 s / total 180 s, 16-frame batches. Interrupted observations can resume from the business store's committed cursor. Limits are configurable with finite hard ceilings.
 
 Build/test: `npm ci --ignore-scripts && npm test`. Tests run the shared `../conformance/v1.json` corpus and additional transport/store regressions. Build and tests do not require an Agent service.
 
@@ -66,3 +66,40 @@ if (receipt.task_id) {
 Keep the same key after an uncertain response. Use a new key after changing input.
 Routing has its own transport allowlist; `requestJson` retains its original v1 boundary.
 See [routing contract](../../docs/task-routing.md); rules do not grant capabilities or tool permissions.
+
+
+## Phase4 platform clients
+
+All five facades are exported from the package root. They share the client's
+credentials, identity headers, response budgets and bounded error handling.
+
+```ts
+import {StreamAgentClient, ContextResources, V2Tasks, WorkItems,
+  TaskDeliveryTools, ApplicationConversations, validateResult} from '@stream-agent/client';
+const identity = {tenant: 'workspace', subject: 'user'};
+const http = new StreamAgentClient({origin: 'https://agent.example',
+  apiKey: process.env.AGENT_KEY!, maxResponseBytes: 1048576});
+const resources = new ContextResources(http, identity);
+const uploaded = await resources.upload({name: 'notes.md', media_type: 'text/markdown', text: '# Notes'}, storedUploadKey);
+const tasks = new V2Tasks(http, identity);
+const accepted = await tasks.submit(frozenV2Request, storedTaskKey);
+const snapshot = await tasks.get(accepted.id as string); // recovery_decisions preserved
+const envelope = await tasks.result(accepted.id as string);
+const result = validateResult(envelope, frozenBinding); // then validate/commit business data
+const work = new WorkItems(http, identity);
+const page = await work.list(null, 50); // feed page.next_cursor into the next call
+const deliveries = new TaskDeliveryTools(http, identity, 2); // choose 1 for v1 tasks
+const conversations = new ApplicationConversations(http, identity);
+const conversation = await conversations.create({capability_id: 'chat', capability_version: '1'}, storedConversationKey);
+await conversations.turn(conversation.id as string, {text: 'Hello'}, storedTurnKey);
+```
+
+The stored keys, frozen requests and binding above come from the host's durable
+operation store. `tasks.events(id, committedCursor, signal, false, 'worker_1')`
+returns a Response; consume its bytes with `SseDecoder` and commit each frame/cursor
+before reading more. `conversations.events(id, committedCursor, signal)` has no
+preview/consumer query. The facades also expose the remaining methods in the
+[route and persistence contract](../platform.md), including deliveries/ack and
+input submission. `npm test` consumes the shared v2 fixture as well as the
+unchanged v1 suite. Neither facade selection nor an HTTP failure changes the
+chosen API protocol.

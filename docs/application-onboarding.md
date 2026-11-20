@@ -12,3 +12,5 @@
 预检通过不等于端到端业务验收：Provider 在线健康、外部连接、业务用户／资源授权、工具回执与 UNKNOWN 对账仍须按现有协议检查。接入向导默认只授予 tasks:create、tasks:read、tasks:cancel、capabilities:read；上下文、人工回复、工具交付和委派等权限需按需求另行配置。
 
 管理 API：`GET /api/admin/console/integrations/onboarding/defaults`，`POST .../preview`，`POST .../onboarding`。沿用管理员身份、CSRF 和安全传输校验。创建幂等指纹绑定应用配置、执行定义哈希和授权依赖，不将示例输入持久保存为业务任务。
+
+部署侧可通过[声明式上下文保留与周期能力目录](declarative-onboarding.md)为应用注册保留策略和 `capability.call` 作业，凭据只引用进程环境变量。文件登记与应用创建／能力授权／计划启用分别遵循现有流程。

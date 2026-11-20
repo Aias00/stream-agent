@@ -31,3 +31,58 @@ For SSE cases with `input.delivery=true`, exercise the SDK **with** a small host
 The 410 case retains the original task and contract, reads task state and the formal result, and never submits again. It must not manufacture an acknowledged cursor for history that was not consumed. Local pause / timeout / disconnect is likewise distinct from cancelling the durable server task.
 
 These fixtures cover transport and recovery contracts, not actual model calls, service authentication deployment, or business DTO validity. Both SDK runners should report which case IDs they consume; unsupported categories must be explicit rather than silently counted as passing.
+
+## v2 platform fixture (three-language transport contract)
+
+`v2-platform.json` is separate from and does not replace `v1.json`. Its
+`format_version=1` describes this fixture format; `protocol_versions=["1","2"]`
+identifies the route protocols. It groups task/WorkItem calls together with context
+resources, task delivery tools and application conversations. All data, identities,
+keys and bodies are synthetic. No record grants real execution authority.
+
+Each case has a unique `id`, public facade `group`, public camelCase `operation`,
+and ordered `args`. Python maps camelCase method names to snake_case. Delivery
+cases specify `protocol=1|2` explicitly. `request` contains the expected method,
+exact path including query, JSON body (null means **no body**), and headers.
+Headers omitted from the request contract, including Idempotency-Key,
+Last-Event-ID and Content-Type, must be absent. A key-only conversation input
+submission is deliberately different from a JSON command.
+
+`response` supplies status, headers and either a JSON `body`, malformed `raw_body`,
+or incremental SSE `chunks_hex`. `expect.body` is the complete returned object,
+including nested recovery evidence, pagination next_cursor, operation status,
+UNKNOWN effect and optional synthetic reconciliation fields. No adapter may drop
+these fields through a narrowed DTO. The recovery decision fields follow the
+actual `RunRecoveryDecisions.read` snapshot; the fixture does not create a new
+recovery read endpoint. Optional reconciliation fields test lossless handling,
+not a guarantee that every server version emits them.
+
+`expect.error` requires a transport/HTTP failure; status/reason/retryable and
+retry_after_seconds are asserted when present. TypeScript milliseconds are
+converted to seconds for the common assertion. Its HISTORY_UNAVAILABLE maps to
+HTTP_ERROR/410. Java event calls retain non-200 HTTP status without emitting SSE
+frames; JSON errors use PlatformHttpException. Error messages must not contain
+the synthetic credential or upstream diagnostic. `expect.local_error` cases
+have no request/response and must not touch transport. Java's typed Map body
+rejects a non-Map argument at the language/reflection boundary; that is equivalent
+to INVALID_REQUEST before HTTP.
+
+`expect.frames` requires the real event transport plus the SDK's bounded SSE
+parser: compare event, id and raw data strings, retain multiline/Unicode text,
+and never emit the unfinished final frame. Initial streams omit Last-Event-ID;
+resumed streams retain the exact committed owner cursor. Cross-owner, zero and
+overflow cursors must fail before connecting. No SSE closure or history error
+may POST cancel, submit another task, or ACK a delivery.
+
+The current fixture also covers key lengths 0/128/129 and valid leading
+punctuation, conversation text 4,000/4,001 UTF-16 units, a full multi-byte context
+upload, WorkItem page limits 1/50/100 and rejected 0/101, plus 400/401/403/404/409/
+410/413/429 responses. Business-schema value validation remains server/host-owned;
+request-shape tests are not claims of live service behavior.
+
+All standard SDK suites actually read this shared file. TypeScript uses injected
+fetch and asserts redirect rejection; Java/Python use loopback HTTP servers and
+capture server-side assertion failures. Runners consume every case and fail on
+unknown groups/operations. Existing v1 conformance and Python capacity/pressure
+suites remain intact. See [the SDK route guide](../platform.md) for public entry
+points, limits, durable host responsibilities and known protocol scope.

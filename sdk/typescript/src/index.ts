@@ -8,3 +8,5 @@ export { validateConversation, validateConversationTurn, type ConversationReceip
 
 export { validateCapacity, capacityFeedback, type ExecutionCapacity, type CapacityBucket, type CapacityFeedback } from './capacity.js';
 export { validateRouteEvaluation,validateRouteReceipt,type RouteTarget,type RouteRequest,type RouteDecision,type RouteEvaluation,type RouteReceipt } from './routing.js';
+
+export { ContextResources, V2Tasks, WorkItems, TaskDeliveryTools, ApplicationConversations } from './platform.js';
