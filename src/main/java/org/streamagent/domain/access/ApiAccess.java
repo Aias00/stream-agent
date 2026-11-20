@@ -417,6 +417,7 @@ public class ApiAccess {
         }
     }
 
+    private final ApplicationClientQueries clientQueries;
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final AgentConfiguration agents;
@@ -435,6 +436,7 @@ public class ApiAccess {
             org.springframework.transaction.support.TransactionTemplate tx) {
         this.db = db;
         this.json = json;
+        this.clientQueries = new ApplicationClientQueries(db, this::strings);
         this.agents = agents;
         this.governance = governance;
         this.audit = audit;
@@ -648,51 +650,12 @@ public class ApiAccess {
         return readClient(id, true);
     }
 
-    private Client readClient(String id, boolean lock) {
-        var rows =
-                db.query(
-                        "SELECT * FROM agent_api_client WHERE client_id=?"
-                                + (lock ? " FOR UPDATE" : ""),
-                        this::clientRow,
-                        id);
-        if (rows.isEmpty()) throw new ApiProblem(404, "CLIENT_NOT_FOUND");
-        return rows.getFirst();
-    }
+    private Client readClient(String id, boolean lock) { return clientQueries.read(id, lock); }
 
-    private Client clientRow(java.sql.ResultSet r, int index) throws java.sql.SQLException {
-        return new Client(
-                r.getString("client_id"),
-                r.getString("name"),
-                r.getString("environment"),
-                r.getBoolean("enabled"),
-                r.getLong("revision"),
-                strings(r.getString("grants_json")),
-                strings(r.getString("scopes_json")),
-                r.getInt("max_pending"),
-                r.getInt("max_running"),
-                r.getInt("requests_per_minute"),
-                r.getLong("daily_tokens"),
-                r.getInt("max_task_seconds"));
-    }
-
-    public List<Client> clients() {
-        return clients(100, null).items();
-    }
+    public List<Client> clients() { return clients(100, null).items(); }
 
     public CatalogPage<Client> clients(int limit, String cursor) {
-        CatalogPage.requireLimit(limit);
-        var position = CatalogPage.position(cursor, "clients", 1);
-        var args = new ArrayList<Object>();
-        if (position != null) args.add(position[0]);
-        args.add(limit + 1);
-        var rows =
-                db.query(
-                        "SELECT * FROM agent_api_client"
-                                + (position == null ? "" : " WHERE client_id>?")
-                                + " ORDER BY client_id LIMIT ?",
-                        this::clientRow,
-                        args.toArray());
-        return CatalogPage.of(rows, limit, value -> CatalogPage.cursor("clients", value.id()));
+        return clientQueries.page(limit, cursor);
     }
 
     public Client save(Client value, String actor) {

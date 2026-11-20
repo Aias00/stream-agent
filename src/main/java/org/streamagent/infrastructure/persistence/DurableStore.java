@@ -206,6 +206,7 @@ public class DurableStore {
 
     public DurableStore(JdbcTemplate db, TransactionTemplate tx, ObjectMapper json) {
         this.db = db;
+        this.outboxRecords = new OutboxRepository(db, this::now);
         this.tx = tx;
         this.json = json;
     }
@@ -3173,40 +3174,23 @@ public class DurableStore {
                 });
     }
 
+    private final OutboxRepository outboxRecords;
+
     public record Pending(String id, byte[] payload) {}
 
     public boolean outboxEnabled() {
         return outboxEnabled;
     }
 
-    /** Discard only explicitly abandoned delivery records; retain events for normal replay. */
     public int discardUnpublishedOutbox() {
-        if (outboxEnabled || !discardUnpublishedWhenDisabled) return 0;
-        return db.update("DELETE FROM agent_outbox WHERE published=0 LIMIT 1000");
+        return outboxRecords.discard(outboxEnabled, discardUnpublishedWhenDisabled);
     }
 
-    public List<Pending> pendingOutbox(int limit) {
-        return db.query(
-                "SELECT o.event_id,e.event_payload FROM agent_outbox o JOIN agent_event e ON"
-                        + " e.event_id=o.event_id WHERE o.published=0 AND o.available_at<=? AND NOT"
-                        + " EXISTS (SELECT 1 FROM agent_outbox prior WHERE"
-                        + " prior.session_id=o.session_id AND prior.server_seq<o.server_seq AND"
-                        + " prior.published=0) ORDER BY o.session_id,o.server_seq LIMIT ?",
-                (r, i) -> new Pending(r.getString(1), r.getBytes(2)),
-                now(),
-                limit);
-    }
+    public List<Pending> pendingOutbox(int limit) { return outboxRecords.pending(limit); }
 
-    public void published(String event) {
-        db.update("UPDATE agent_outbox SET published=1 WHERE event_id=?", event);
-    }
+    public void published(String event) { outboxRecords.published(event); }
 
-    public void retryOutbox(String event) {
-        db.update(
-                "UPDATE agent_outbox SET attempts=attempts+1,available_at=? WHERE event_id=?",
-                now() + 5000,
-                event);
-    }
+    public void retryOutbox(String event) { outboxRecords.retry(event); }
 
     public String json(Object value) {
         try {

@@ -197,7 +197,9 @@ class PiProcessEngineTest {
                 if (kind.equals("errored_stop")
                         && java.util.Set.of(
                                         "5e93969c9c10c0cef3c4efd865dc65dfea4a3dd559b30af89e1074819281a4b4",
-                                        "e983dd3517d94e5dbc0efd4072cd84714e9bcfb213e139a74df73eeacc8ba39d")
+                                        "e983dd3517d94e5dbc0efd4072cd84714e9bcfb213e139a74df73eeacc8ba39d",
+                                        // Same authored pre-diagnostic source under canonical Maven compiler flags.
+                                        "c824fac3eb0e9015656ab233664d26aff0379a7714804cb2e9fc80d6a31fd1e1")
                                 .contains(roleHash)) branch = "settled_without_successful_stop";
             }
             assertTrue(message.contains("branch=" + branch + " "), message);

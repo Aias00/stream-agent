@@ -1,6 +1,7 @@
 package org.streamagent.worker.execution;
 
 import static org.streamagent.infrastructure.observability.WorkerObservations.Stage.*;
+import static org.streamagent.worker.execution.RunTaskObservations.*;
 import static org.streamagent.infrastructure.observability.WorkerObservations.measure;
 
 import jakarta.annotation.PreDestroy;
@@ -654,88 +655,13 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
     }
 
     private TaskTelemetry.Observation observe(Work work, String operation) {
-        if (taskTelemetry == null || work.link == null) return null;
-        try {
-            return taskTelemetry.start(operation, work.link);
-        } catch (RuntimeException ignored) {
-            return null;
-        }
+        return RunTaskObservations.start(taskTelemetry, work.link, operation);
     }
 
-    private static void observationError(TaskTelemetry.Observation observation, Throwable failure) {
-        if (observation != null)
-            try {
-                if (failure instanceof CancellationException) observation.cancelled();
-                else observation.error(failure);
-            } catch (RuntimeException ignored) {
-            }
-    }
-
-    private static void observationTag(
-            TaskTelemetry.Observation observation, String name, String value) {
-        if (observation != null)
-            try {
-                observation.tag(name, value);
-            } catch (RuntimeException ignored) {
-            }
-    }
-
-    private static void observationClose(TaskTelemetry.Observation observation) {
-        if (observation != null)
-            try {
-                observation.close();
-            } catch (RuntimeException ignored) {
-            }
-    }
-
-    /**
-     * Trace persistence attempts, while leaving success/fencing and transactions to DurableStore.
-     */
     private TaskTelemetry.CompletionState persist(Work work, String operation, Runnable action) {
-        var observation = observe(work, operation);
-        try {
-            action.run();
-            TaskTelemetry.CompletionState state = null;
-            if (taskTelemetry != null)
-                try {
-                    state = taskTelemetry.completionState(work.run.id(), work.run.epoch());
-                } catch (RuntimeException ignored) {
-                }
-            if (state == null) observationTag(observation, "task.persistence.applied", "unknown");
-            else {
-                observationTag(observation, "task.run_status", state.runStatus());
-                observationTag(
-                        observation,
-                        "execution.epoch_matches",
-                        Boolean.toString(state.epochMatches()));
-                boolean applied =
-                        state.epochMatches()
-                                && Objects.equals(
-                                        state.runStatus(),
-                                        operation.equals("agent.task.complete")
-                                                ? "COMPLETED"
-                                                : "FAILED");
-                observationTag(observation, "task.persistence.applied", Boolean.toString(applied));
-                if (state.resultValidation() != null && !state.resultValidation().isEmpty())
-                    observationTag(observation, "result.validation", state.resultValidation());
-                if (!applied) {
-                    work.persistenceRejected = true;
-                    if (observation != null)
-                        try {
-                            observation.cancelled();
-                        } catch (RuntimeException ignored) {
-                        }
-                } else if ("INVALID".equals(state.resultValidation()))
-                    observationError(
-                            observation, new IllegalStateException("result validation failed"));
-            }
-            return state;
-        } catch (RuntimeException | Error failure) {
-            observationError(observation, failure);
-            throw failure;
-        } finally {
-            observationClose(observation);
-        }
+        var result = RunTaskObservations.persist(taskTelemetry, work.run, work.link, operation, action);
+        if (result.rejected()) work.persistenceRejected = true;
+        return result.state();
     }
 
     private TaskTelemetry.OutputPosition outputPosition(Work work) {
