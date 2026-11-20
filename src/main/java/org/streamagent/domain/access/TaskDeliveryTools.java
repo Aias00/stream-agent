@@ -71,6 +71,9 @@ public final class TaskDeliveryTools {
     @org.springframework.beans.factory.annotation.Autowired
     private org.streamagent.domain.security.AgentAcl agentAcl;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DeliveryReconciliations reconciliations;
+
     private final JdbcTemplate db;
     private final ApiAccess access;
     private final ApiTasks tasks;
@@ -345,8 +348,8 @@ public final class TaskDeliveryTools {
                     access.requireKey(caller, "tasks:create");
                     var owner = owner(caller, task, protocol);
                     var row = call(task, operation);
-                    authority(
-                            owner, access.decode((String) row.get("request_json"), Request.class));
+                    var request = access.decode((String) row.get("request_json"), Request.class);
+                    authority(owner, request);
                     if (!"PREPARED".equals(row.get("status")))
                         throw new ApiProblem(409, "DELIVERY_OUTCOME_REQUIRES_RECONCILIATION");
                     db.update(
@@ -354,6 +357,11 @@ public final class TaskDeliveryTools {
                                     + " WHERE operation_id=?",
                             store.now(),
                             operation);
+                    if (reconciliations != null)
+                        reconciliations.enqueue(
+                                operation,
+                                caller.clientId(),
+                                request.tool() + "@" + request.version());
                     return Map.of(
                             "operation_id", operation, "status", "STARTED", "execute_once", true);
                 });
@@ -384,6 +392,7 @@ public final class TaskDeliveryTools {
                     if ("COMPLETED".equals(row.get("status"))) {
                         if (!encoded.equals(row.get("receipt_json")))
                             throw new ApiProblem(409, "IDEMPOTENCY_CONFLICT");
+                        if (reconciliations != null) reconciliations.markReconciled(operation);
                         return view(row);
                     }
                     if (!"STARTED".equals(row.get("status")))
@@ -395,6 +404,7 @@ public final class TaskDeliveryTools {
                             encoded,
                             store.now(),
                             operation);
+                    if (reconciliations != null) reconciliations.markReconciled(operation);
                     return view(call(task, operation));
                 });
     }

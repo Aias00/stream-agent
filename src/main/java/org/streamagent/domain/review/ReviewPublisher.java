@@ -26,6 +26,9 @@ public class ReviewPublisher {
     private final ReviewEvidence evidence;
     private final ApiTasks tasks;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DeliveryReconciliations reconciliations;
+
     public ReviewPublisher(
             ReviewStore store,
             ReviewGitHub github,
@@ -249,12 +252,19 @@ public class ReviewPublisher {
             return recorded;
         } catch (RuntimeException uncertain) {
             store.tx.execute(
-                    s ->
-                            store.db.update(
-                                    "UPDATE agent_review_delivery SET state='UNKNOWN',updated_at=?"
-                                            + " WHERE delivery_id=? AND state='SUBMITTING'",
-                                    store.now(),
-                                    intent.get("delivery_id")));
+                    s -> {
+                        store.db.update(
+                                "UPDATE agent_review_delivery SET state='UNKNOWN',updated_at=?"
+                                        + " WHERE delivery_id=? AND state='SUBMITTING'",
+                                store.now(),
+                                intent.get("delivery_id"));
+                        if (reconciliations != null && intent.get("operation_id") != null)
+                            reconciliations.enqueue(
+                                    (String) intent.get("operation_id"),
+                                    p.clientId(),
+                                    ReviewDeliveryReconciler.TOOL_KEY);
+                        return null;
+                    });
             throw uncertain;
         }
     }

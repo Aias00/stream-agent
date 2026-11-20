@@ -40,7 +40,11 @@ class GenericAdmissionTest {
         final ReviewEvidence evidence = mock(ReviewEvidence.class);
 
         Fixture() throws Exception {
-            super("h2");
+            this("h2");
+        }
+
+        Fixture(String backend) throws Exception {
+            super(backend);
             tx = new TransactionTemplate(new DataSourceTransactionManager(base.db.getDataSource()));
             guard = new LocalExecutionGuard(base.db, ApiPlatformTest.JSON, "", FLOOR);
             reviewAdmission = new ReviewExecutionAdmission(base.db, ApiPlatformTest.JSON, true);

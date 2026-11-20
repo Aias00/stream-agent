@@ -692,11 +692,15 @@ public class ReviewStore {
     }
 
     void audit(ApiAccess.Principal p, String action, String entity, Object detail) {
+        auditSystem(scope(p), p.keyId(), action, entity, detail);
+    }
+
+    void auditSystem(String scopeKey, String actor, String action, String entity, Object detail) {
         db.update(
                 "INSERT INTO agent_review_audit VALUES(?,?,?,?,?,?,?)",
                 UUID.randomUUID().toString(),
-                scope(p),
-                p.keyId(),
+                scopeKey,
+                actor,
                 action,
                 entity,
                 encode(detail),

@@ -52,6 +52,7 @@ public final class ResourceSnapshots {
     private final TenantGovernance governance;
     private final Environment env;
     private final Map<String, VersionedResourceProvider> providers;
+    private final Map<String, SnapshotVirtualDiffProvider> virtualDiffs;
 
     public ResourceSnapshots(
             ContextResources contexts,
@@ -60,6 +61,18 @@ public final class ResourceSnapshots {
             TenantGovernance governance,
             Environment env,
             List<VersionedResourceProvider> providers) {
+        this(contexts, access, db, governance, env, providers, List.of());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ResourceSnapshots(
+            ContextResources contexts,
+            ApiAccess access,
+            JdbcTemplate db,
+            TenantGovernance governance,
+            Environment env,
+            List<VersionedResourceProvider> providers,
+            List<SnapshotVirtualDiffProvider> virtualDiffs) {
         this.contexts = contexts;
         this.access = access;
         this.db = db;
@@ -70,6 +83,14 @@ public final class ResourceSnapshots {
             if (map.put(p.kind(), p) != null)
                 throw new IllegalArgumentException("duplicate resource provider");
         this.providers = Map.copyOf(map);
+        var virtual = new HashMap<String, SnapshotVirtualDiffProvider>();
+        for (var v : virtualDiffs) {
+            if (v.virtualPath() == null
+                    || v.virtualPath().isBlank()
+                    || virtual.put(v.virtualPath(), v) != null)
+                throw new IllegalArgumentException("duplicate or invalid virtual diff provider");
+        }
+        this.virtualDiffs = Map.copyOf(virtual);
     }
 
     private Source source(String id, String client, String tenant, String subject) {
@@ -421,18 +442,23 @@ public final class ResourceSnapshots {
         var head = bound(run, headId);
         if (!base.source().fingerprint().equals(head.source().fingerprint()))
             throw new ApiProblem(403, "RESOURCE_SOURCE_MISMATCH");
-        org.streamagent.domain.resources.VersionedResourceProvider.DiffPage page;
-        if("review-discussion".equals(path)) {
-            var rows=db.queryForList("SELECT e.snapshot_json,v.comparison_json FROM agent_review_evidence v JOIN agent_review_event e ON e.event_id=v.event_id WHERE JSON_UNQUOTE(JSON_EXTRACT(v.comparison_json,'$.resource_id'))=? AND JSON_UNQUOTE(JSON_EXTRACT(v.comparison_json,'$.base_resource_id'))=? LIMIT 2",headId,baseId);
-            if(rows.size()!=1)throw new ApiProblem(404,"REVIEW_DISCUSSION_NOT_BOUND");
-            var frozen=access.decode((String)rows.getFirst().get("snapshot_json"),com.fasterxml.jackson.databind.JsonNode.class);
-            var expected=access.decode((String)rows.getFirst().get("comparison_json"),com.fasterxml.jackson.databind.JsonNode.class);
-            String all=org.streamagent.domain.review.ReviewDiscussion.text(frozen);
-            if(!ApiAccess.hash(all).equals(expected.path("discussion_sha256").asText()))throw new ApiProblem(409,"REVIEW_DISCUSSION_CHANGED");
-            if(offset>all.length() || offset>0 && offset<all.length() && Character.isLowSurrogate(all.charAt(offset)))throw new IllegalArgumentException("invalid diff cursor");
-            int next=Math.min(all.length(),offset+7000);if(next>offset && next<all.length() && Character.isHighSurrogate(all.charAt(next-1)))next--;
-            page=new org.streamagent.domain.resources.VersionedResourceProvider.DiffPage(all.substring(offset,next),ApiAccess.hash(all),all.length(),next,null);
-        } else page=head.source().provider().diffPage(head.source().location(),base.version(),head.version(),path,offset,7000,guard);
+        VersionedResourceProvider.DiffPage page;
+        var virtual = virtualDiffs.get(path);
+        if (virtual != null) {
+            page = virtual.readPage(baseId, headId, offset, 7000, guard);
+        } else {
+            page =
+                    head.source()
+                            .provider()
+                            .diffPage(
+                                    head.source().location(),
+                                    base.version(),
+                                    head.version(),
+                                    path,
+                                    offset,
+                                    7000,
+                                    guard);
+        }
         String text=page.text();int end=page.nextOffset();
         guard.run();bound(run,baseId);bound(run,headId);
         var result = new LinkedHashMap<String, Object>();

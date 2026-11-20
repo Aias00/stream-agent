@@ -54,6 +54,14 @@ for path in sorted(JAVA.rglob('*.java')):
             errors.append(f'{path.name}: managed worker components must declare the worker role')
     if layer == 'worker' and re.search(r'@(?:[\w.]+\.)?EnabledRole\("(?:gateway|runtime)"\)', source):
         errors.append(f'{path.name}: worker component declares a different role')
+    if re.search(r'\borg\.streamagent\.domain\.review\.', source):
+        allowed_review_consumer = (
+            package.startswith('org.streamagent.domain.review')
+            or layer == 'gateway'
+            or path.name == 'BrowserAuthorityMigration.java'
+        )
+        if not allowed_review_consumer:
+            errors.append(f'{path.relative_to(ROOT)}: core package must not depend on domain.review')
 if errors:
     print('\n'.join(errors), file=sys.stderr)
     sys.exit(1)

@@ -23,22 +23,6 @@ public class ReviewRecovery {
                     "MODEL_REQUEST_REJECTED",
                     "MODEL_CONTENT_FILTERED",
                     "CONTEXT_RESOURCE_DELETED");
-    private static final Set<String> CODES =
-            Set.of(
-                    "EXECUTION_FAILED",
-                    "MODEL_UPSTREAM_ERROR",
-                    "MODEL_RATE_LIMITED",
-                    "MODEL_UPSTREAM_UNAVAILABLE",
-                    "MODEL_OUTPUT_LIMIT",
-                    "MODEL_AUTH_REJECTED",
-                    "MODEL_REQUEST_REJECTED",
-                    "MODEL_CONTENT_FILTERED",
-                    "RESULT_SCHEMA_INVALID",
-                    "TASK_DEADLINE_EXCEEDED",
-                    "CONTEXT_RESOURCE_DELETED",
-                    "MODEL_FIRST_RESPONSE_TIMEOUT",
-                    "MODEL_IDLE_TIMEOUT",
-                    "MODEL_GENERATION_TIMEOUT");
     private final ReviewStore store;
     private final WorkItems work;
     private final ApiTasks tasks;
@@ -106,8 +90,15 @@ public class ReviewRecovery {
                                 Integer.class,
                                 id)
                         - 1;
+        var failure = org.streamagent.domain.execution.RecoveryDecisions.forCode(code);
+        int ceiling =
+                org.streamagent.domain.execution.RecoveryDecisions.recommendedSuccessorCeiling(
+                        failure, DELAYS.length);
         boolean blocked =
-                retries >= DELAYS.length || PERMANENT.contains(code) || !CODES.contains(code);
+                retries >= ceiling
+                        || PERMANENT.contains(code)
+                        || !org.streamagent.domain.execution.RecoveryDecisions
+                                .platformAllowsSuccessor(failure);
         long due =
                 blocked
                         ? 0
@@ -130,7 +121,7 @@ public class ReviewRecovery {
         }
         var decision =
                 tasks.recoveryDecision(
-                        p, (String) task.get("id"), !blocked, retries, DELAYS.length, due, effects);
+                        p, (String) task.get("id"), !blocked, retries, ceiling, due, effects);
         blocked = !decision.retryEligible();
         due = decision.nextRetryAt();
         String status = blocked ? "BLOCKED" : "RECOVERING";

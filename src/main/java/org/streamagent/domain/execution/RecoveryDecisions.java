@@ -233,6 +233,38 @@ public final class RecoveryDecisions {
         return new Decision(failure, Action.ATTENTION, false, 0, true, true);
     }
 
+    /**
+     * Platform-wide default for whether creating a fresh successor task is eligible when external
+     * effects are proven absent. Business adapters may narrow this policy, never widen it to
+     * permission, permanent, unknown-effect or attention categories.
+     */
+    public static boolean platformAllowsSuccessor(Failure failure) {
+        if (failure == null) return false;
+        return switch (failure.category()) {
+            case TRANSIENT_INFRASTRUCTURE, CAPACITY_DEFERRED -> true;
+            case CANCELLED_DEADLINE ->
+                    Set.of(
+                                    "TASK_DEADLINE_EXCEEDED",
+                                    "MODEL_CAPACITY_WAIT_EXPIRED",
+                                    "MODEL_GENERATION_TIMEOUT",
+                                    "EXECUTION_ENGINE_DEADLINE")
+                            .contains(failure.code());
+            case INVALID_INPUT_RESULT -> "RESULT_SCHEMA_INVALID".equals(failure.code());
+            default -> false;
+        };
+    }
+
+    /**
+     * Tighter platform ceiling for failures prone to deterministic repeat on the same frozen input.
+     */
+    public static int recommendedSuccessorCeiling(Failure failure, int businessCeiling) {
+        if (businessCeiling < 0)
+            throw new IllegalArgumentException("invalid successor retry ceiling");
+        if (failure != null && "EXECUTION_ENGINE_OOM".equals(failure.code()))
+            return Math.min(businessCeiling, 1);
+        return businessCeiling;
+    }
+
     /** Existing business retry policy can only narrow safety; never overrides uncertain effects. */
     public static Decision successor(
             Failure failure,
