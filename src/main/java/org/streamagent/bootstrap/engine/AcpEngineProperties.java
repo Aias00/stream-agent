@@ -108,6 +108,10 @@ public class AcpEngineProperties {
     }
 
     public void validate() {
+        validate(false);
+    }
+
+    public void validate(boolean pooled) {
         if (workingRoot == null || workingRoot.isBlank() || !Path.of(workingRoot).isAbsolute())
             throw new IllegalArgumentException("ACP workingRoot must be an absolute path");
         if (startupTimeoutMs < 50 || startupTimeoutMs > 60_000)
@@ -116,6 +120,7 @@ public class AcpEngineProperties {
             throw new IllegalArgumentException("ACP poolRevision must be within 1..9999");
         boolean hasSocket = socketPath != null && !socketPath.isBlank();
         boolean hasBridge = bridgeScript != null && !bridgeScript.isBlank();
+        if (pooled) return;
         if (!hasSocket && !hasBridge)
             throw new IllegalArgumentException(
                     "ACP engine requires either socketPath or bridgeScript");

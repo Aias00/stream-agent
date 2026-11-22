@@ -229,6 +229,11 @@ public final class EngineToolServer implements AutoCloseable {
                 .then();
     }
 
+    /** Host-owned ledger view, independent of a bridge's claimed audit or completion. */
+    AcpSettlementVerifier.ToolLedgerView settlementView(Set<String> allowed) {
+        return AcpSettlementVerifier.ToolLedgerView.from(tools, allowed);
+    }
+
     public Map<String, Object> manifest() {
         return Map.of("url", "http://127.0.0.1:" + server.port() + "/mcp", "token", token);
     }

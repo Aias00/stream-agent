@@ -19,6 +19,9 @@ import org.streamagent.infrastructure.persistence.DurableStore;
 import org.streamagent.infrastructure.persistence.ModelUsageRetries;
 import org.streamagent.worker.engine.AcpContainerEngine;
 import org.streamagent.worker.engine.AcpEngineProfile;
+import org.streamagent.worker.engine.EngineHostPool;
+import org.streamagent.worker.engine.EngineHostPoolSettings;
+import org.streamagent.worker.engine.PooledAcpEngine;
 import org.streamagent.worker.engine.ProxyModelAccounting;
 import org.streamagent.worker.engine.RunModelProxy;
 import org.streamagent.worker.model.ModelCapacity;
@@ -45,13 +48,17 @@ public class AcpEngineConfiguration {
 
     public AcpEngineConfiguration(AcpEngineProperties settings, Environment environment) {
         this.settings = settings;
-        settings.validate();
+        settings.validate(
+                environment.getProperty("agent.execution.host-pool.enabled", Boolean.class, false));
         var baseProfile = AcpEngineProfile.builtin(settings.getProfile());
         var resolved =
                 settings.getVersion() != null && !settings.getVersion().isBlank()
                         ? baseProfile.withVersion(settings.getVersion().trim())
                         : baseProfile;
         this.profile = resolved.withPoolRevision(settings.getPoolRevision());
+
+        if (environment.getProperty("agent.execution.host-pool.enabled", Boolean.class, false))
+            EngineHostPoolSettings.configured(environment).requireSupported(profile);
 
         if (!environment.getProperty("agent.execution.engines.enabled", Boolean.class, false)
                 || !Arrays.stream(
@@ -88,7 +95,29 @@ public class AcpEngineConfiguration {
             ModelSettings models,
             ObjectMapper json,
             Environment environment,
-            EngineToolPolicy toolPolicy) {
+            EngineToolPolicy toolPolicy,
+            org.springframework.beans.factory.ObjectProvider<EngineHostPool> pool) {
+        boolean pooled =
+                environment.getProperty("agent.execution.host-pool.enabled", Boolean.class, false);
+        boolean localGateway =
+                environment.getProperty("agent.local-execution.enabled", Boolean.class, false)
+                        && environment.getProperty(
+                                "agent.local-execution.recovery.model-gateway",
+                                Boolean.class,
+                                false);
+        if (pooled)
+            return new PooledAcpEngine(
+                    profile,
+                    java.util.Objects.requireNonNull(
+                            pool.getIfAvailable(), "engine host pool unavailable"),
+                    Path.of(settings.getWorkingRoot()),
+                    json,
+                    acpModelProxy,
+                    models,
+                    localGateway,
+                    toolPolicy,
+                    settings.isToolsEnabled(),
+                    Duration.ofMillis(settings.getStartupTimeoutMs()));
         AcpContainerEngine.BridgeTransport transport =
                 settings.getSocketPath() != null && !settings.getSocketPath().isBlank()
                         ? AcpContainerEngine.BridgeTransport.unixSocket(
@@ -101,12 +130,6 @@ public class AcpEngineConfiguration {
                                         ? Path.of(settings.getRuntimeModule())
                                         : null,
                                 List.of());
-        boolean localGateway =
-                environment.getProperty("agent.local-execution.enabled", Boolean.class, false)
-                        && environment.getProperty(
-                                "agent.local-execution.recovery.model-gateway",
-                                Boolean.class,
-                                false);
         return AcpContainerEngine.withModelSettings(
                 profile,
                 transport,

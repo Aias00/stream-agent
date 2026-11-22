@@ -287,6 +287,34 @@ public final class RunModelProxy implements AutoCloseable {
             return RunModelProxy.this.baseUrl(lease.target.protocol);
         }
 
+        /** Non-secret immutable route/credential identity used only for trust partitioning. */
+        public Map<String, String> partitionIdentity() {
+            var t = lease.target;
+            final String toolsHash;
+            try {
+                toolsHash =
+                        org.streamagent.domain.context.TextTerms.hash(
+                                json.writeValueAsString(new TreeMap<>(lease.tools)));
+            } catch (java.io.IOException invalid) {
+                throw new IllegalArgumentException("invalid immutable tool definitions", invalid);
+            }
+            return Map.of(
+                    "route",
+                    t.route,
+                    "bucket",
+                    t.bucket,
+                    "model",
+                    t.model,
+                    "protocol",
+                    t.protocol.name(),
+                    "endpointHash",
+                    org.streamagent.domain.context.TextTerms.hash(t.endpoint.toString()),
+                    "credentialHash",
+                    org.streamagent.domain.context.TextTerms.hash(t.apiKey),
+                    "toolDefinitionsHash",
+                    toolsHash);
+        }
+
         public boolean inFlight() {
             return lease.inFlight.get();
         }

@@ -85,6 +85,27 @@ public final class AcpContainerEngine implements ExecutionEngine {
             return List.of();
         }
 
+        /** Container transport substitutes only its deployment-owned per-lease workspace. */
+        default String workingDirectory() {
+            return null;
+        }
+
+        default Map<String, String> modelEnvironment(Map<String, String> original) {
+            return original;
+        }
+
+        default Map<String, Object> toolManifest(Map<String, Object> original) {
+            return original;
+        }
+
+        /**
+         * Physical transports may add durable run/lease fencing; evidence still uses all four
+         * layers.
+         */
+        default boolean authorizeSettlement(AcpSettlementVerifier.Evidence evidence) {
+            return true;
+        }
+
         @Override
         void close();
     }
@@ -583,16 +604,19 @@ public final class AcpContainerEngine implements ExecutionEngine {
             String requestId = context.runId() + "-" + context.epoch() + "-" + UUID.randomUUID();
             long remainingMs =
                     Math.max(1000L, TimeUnit.NANOSECONDS.toMillis(context.remainingNanos()));
-            var env = profile.buildContainerEnv(grant, model);
+            var env = connection.modelEnvironment(profile.buildContainerEnv(grant, model));
             var cmd =
                     protocol.startCommand(
                             requestId,
                             profile.acpxAgent(),
-                            runDir.toAbsolutePath().toString(),
+                            connection.workingDirectory() == null
+                                    ? runDir.toAbsolutePath().toString()
+                                    : connection.workingDirectory(),
                             prompt,
                             systemPrompt,
                             model,
-                            toolServer == null ? null : toolServer.manifest(),
+                            connection.toolManifest(
+                                    toolServer == null ? null : toolServer.manifest()),
                             env,
                             connection.agentCommandOverride(),
                             remainingMs);
@@ -611,14 +635,19 @@ public final class AcpContainerEngine implements ExecutionEngine {
                             receipt == null ? null : receipt.assurance(),
                             proxySnapshot,
                             ledger.callCount()));
-            var verdict =
-                    AcpSettlementVerifier.verify(
-                            new AcpSettlementVerifier.Evidence(
-                                    receipt,
-                                    protocol.observationSummary(),
-                                    proxySnapshot,
-                                    inFlight,
-                                    ledger));
+            var evidence =
+                    new AcpSettlementVerifier.Evidence(
+                            receipt,
+                            protocol.observationSummary(),
+                            proxySnapshot,
+                            inFlight,
+                            ledger);
+            var verdict = AcpSettlementVerifier.verify(evidence);
+            if (!connection.authorizeSettlement(evidence)) {
+                rejectedReason.compareAndSet(null, "durable_pool_settlement_fenced");
+                emitFailed(EngineEvent.Code.STOP_FAILED);
+                return;
+            }
             lastVerdict.set(verdict);
             if (verdict instanceof AcpSettlementVerifier.Verdict.Accepted accepted) {
                 if (!emitNext(new EngineEvent.AssistantCompleted(accepted.assistantText()))) return;

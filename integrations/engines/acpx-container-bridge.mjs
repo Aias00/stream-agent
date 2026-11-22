@@ -346,7 +346,8 @@ export function attachBridgeConnection(readable, writable, options = {}) {
         agentProcessEnvAllow: [],
         agentProcessEnv,
         maxMessageBytes,
-        processGroupCleanup: true,
+        // Plan B supplies a trusted outer group guard; preserve its group for every descendant.
+        processGroupCleanup: options.processGroupCleanup !== false,
         timeoutMs:
           typeof command.timeoutMs === "number" && Number.isFinite(command.timeoutMs) && command.timeoutMs > 0
             ? Math.floor(command.timeoutMs)

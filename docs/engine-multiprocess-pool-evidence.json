@@ -1,0 +1,69 @@
+{
+  "evidence_root": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000",
+  "archive_root": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/raw-evidence",
+  "archive_receipt": {
+    "path": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/archive-receipt.json",
+    "sha256": "e17dd008055c443f972b9316279f9ce38ee0a8dfcb46bc4cca33921618bbcc4d"
+  },
+  "original_inventory": {
+    "path": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/original-evidence-inventory.json",
+    "sha256": "d5e1c86ede1b75dc0341dabd7f635a609983c8959b855dd67ee378368547b878",
+    "files": 2948,
+    "bytes": 210743409
+  },
+  "original_source": {
+    "inventory": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/original-source-inventory.json",
+    "sha256": "c69a86da165d9c0e9ff5e93997d48cc5e777e3b6183ce5fc95fb1749fa49f0ea",
+    "patch": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/original-complete.patch",
+    "patch_sha256": "4d9ec80396bf7903078ee811a868ed20f71d6997e2dc8b741b0ac694cf81aa2b"
+  },
+  "noise_audit": {
+    "path": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/noise-audit.json",
+    "sha256": "2eea6eeef9d00bbb54a40ae1e1519b99eefc51ad61283fd6ddaebb8b1d26ff49",
+    "format_only": 88,
+    "logic_required": 7
+  },
+  "tests": {
+    "format": {
+      "receipt": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/checks/format-1795313405449045000/result.json",
+      "sha256": "c26aa9ebef936ce9b7cf755a4dadae7f7708ca844d35ed41c81dc2c027d34f8b"
+    },
+    "architecture": {
+      "receipt": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/checks/architecture-1795313443793765000/result.json",
+      "sha256": "f2c321b84810230725043f61440e951aa28a603a55f9685ceaeaf517afc2693b"
+    },
+    "bridge": {
+      "receipt": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/checks/bridge-1795313443799934000/result.json",
+      "sha256": "3bd98a3bbad15de5d4a921756cb9cdfb5295a156f44230b61b75f0c5ade4949c"
+    },
+    "pool": {
+      "receipt": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/checks/pool-1795313443800412000/result.json",
+      "sha256": "6d1917476d97d07b83adff39f8a9f9cc489697cfad863a1a9d81796c87493c5f"
+    },
+    "backend": {
+      "receipt": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/checks/backend-1795313485254775000/result.json",
+      "sha256": "02c8ace6ad69d6e66a99f794c9540e5ecb184055eae94a4cc982049a1585a325"
+    },
+    "sdk-ts": {
+      "receipt": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/checks/sdk-ts-1795313443805631000/result.json",
+      "sha256": "62dbea7983a90c210e151c3e0eed9e40a89b6d4a2bc75b8527bc45789fd3e5ea"
+    },
+    "sdk-java": {
+      "receipt": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/checks/sdk-java-1795313444967491000/result.json",
+      "sha256": "c8af01798fd14b84c082ad541e1d6683a8009a6abf1a1423dfcd55a039aaa33b"
+    },
+    "sdk-python": {
+      "receipt": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/checks/sdk-python-1795313443809575000/result.json",
+      "sha256": "bc2b140ff76727329725309adf4f1ff35acc053de22589ef13b6b1cdcbd95471"
+    },
+    "review": {
+      "receipt": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/checks/review-1795313431865194000/result.json",
+      "sha256": "44ae8ac0357f9da56295e775e76027de100ce49854000644dbbfde52c3ceeb65"
+    }
+  },
+  "source_fingerprint": "1f92eb5dfdb9d97fa7db1440e842a98f6884f22c47094a964ce300e4481212a6",
+  "review_commit": "6d6a9b7c90b616e383144bc76cad63d4b31004fc",
+  "historical_candidate": "48402191dc7c021c9b850eeea64e8de03caa77075e90d3ee044727176a834bf9",
+  "historical_evidence_paths": "see external path-mapping.md; old absolute paths unchanged; archived scripts not rerun",
+  "mysql": "origin pending; frozen count discrepancy documented in migration-inventory.json"
+}
