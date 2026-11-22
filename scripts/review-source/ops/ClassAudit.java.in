@@ -1,0 +1,36 @@
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.zip.*;
+import org.objectweb.asm.*;
+import org.objectweb.asm.tree.*;
+import org.objectweb.asm.util.*;
+/** Compare classfile structures, instructions and bootstrap arguments without decompilation.
+ * Omit only source/line/local-variable debug tables; retain reflective MethodParameters.
+ * Class member tables, InnerClasses and NestMembers are sorted; instruction order is intact.
+ */
+public class ClassAudit {
+  static void dump(byte[] data, Path out) throws Exception {
+    ClassNode n=new ClassNode(), full=new ClassNode();
+    new ClassReader(data).accept(n,ClassReader.SKIP_DEBUG);
+    new ClassReader(data).accept(full,0);
+    Map<String,MethodNode> methods=new HashMap<>();
+    for(MethodNode m:full.methods)methods.put(m.name+m.desc,m);
+    for(MethodNode m:n.methods)m.parameters=methods.get(m.name+m.desc).parameters;
+    n.fields.sort(Comparator.comparing((FieldNode f)->f.name).thenComparing(f->f.desc));
+    n.methods.sort(Comparator.comparing((MethodNode m)->m.name).thenComparing(m->m.desc));
+    n.innerClasses.sort(Comparator.comparing((InnerClassNode i)->i.name).thenComparing(i->Objects.toString(i.outerName,"")).thenComparing(i->Objects.toString(i.innerName,"")).thenComparingInt(i->i.access));
+    if(n.nestMembers!=null)Collections.sort(n.nestMembers);
+    Files.createDirectories(out.getParent());
+    try(PrintWriter p=new PrintWriter(Files.newBufferedWriter(out))) {n.accept(new TraceClassVisitor(null,new Textifier(),p));}
+  }
+  public static void main(String[] args) throws Exception {
+    Path source=Path.of(args[0]),out=Path.of(args[1]);int count=0;
+    if(Files.isDirectory(source)) {
+      try(var paths=Files.walk(source)) {for(Path p:paths.filter(x->x.toString().endsWith(".class")).sorted().toList()) {dump(Files.readAllBytes(p),out.resolve(source.relativize(p).toString()+".asm"));count++;}}
+    } else {
+      try(ZipFile z=new ZipFile(source.toFile())) {for(ZipEntry e:Collections.list(z.entries()))if(e.getName().startsWith("BOOT-INF/classes/")&&e.getName().endsWith(".class")){dump(z.getInputStream(e).readAllBytes(),out.resolve(e.getName().substring("BOOT-INF/classes/".length())+".asm"));count++;}}
+    }
+    System.out.println("Audited "+count+" classes");
+  }
+}

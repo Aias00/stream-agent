@@ -1,0 +1,26 @@
+import java.util.*;
+import org.junit.platform.engine.discovery.DiscoverySelectors;
+import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder;
+import org.junit.platform.launcher.core.LauncherFactory;
+import org.junit.platform.launcher.listeners.SummaryGeneratingListener;
+
+public class NativeCleanupRunner {
+    public static void main(String[] args) {
+        var request = LauncherDiscoveryRequestBuilder.request().selectors(
+                DiscoverySelectors.selectClass("org.streamagent.domain.review.ReviewSourceCleanupTest")).build();
+        var listener = new SummaryGeneratingListener();
+        var launcher = LauncherFactory.create();
+        launcher.registerTestExecutionListeners(listener);
+        launcher.execute(request);
+        var s = listener.getSummary();
+        s.printFailuresTo(new java.io.PrintWriter(System.err, true));
+        System.out.println("{\"os\":\"" + System.getProperty("os.name")
+                + "\",\"tests\":" + s.getTestsFoundCount() + ",\"succeeded\":"
+                + s.getTestsSucceededCount() + ",\"failed\":" + s.getTestsFailedCount()
+                + ",\"skipped\":" + s.getTestsSkippedCount() + ",\"aborted\":"
+                + s.getTestsAbortedCount() + "}");
+        if (s.getTestsFoundCount() != 30 || s.getTestsSucceededCount() != 30
+                || s.getTestsSkippedCount() != 0 || s.getTestsAbortedCount() != 0
+                || s.getContainersFailedCount() != 0) System.exit(1);
+    }
+}
