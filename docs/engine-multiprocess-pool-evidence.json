@@ -65,5 +65,30 @@
   "review_commit": "6d6a9b7c90b616e383144bc76cad63d4b31004fc",
   "historical_candidate": "48402191dc7c021c9b850eeea64e8de03caa77075e90d3ee044727176a834bf9",
   "historical_evidence_paths": "see external path-mapping.md; old absolute paths unchanged; archived scripts not rerun",
-  "mysql": "origin pending; frozen count discrepancy documented in migration-inventory.json"
+  "mysql": {
+    "result": {
+      "path": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/mysql-result-v3.json",
+      "sha256": "708520841efda477db12c1b15e4d70637eb50a5050fdcf05fe9257a30d13269f"
+    },
+    "flyway_history": {
+      "path": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/mysql-host-1795314410141046000/flyway-history.json",
+      "sha256": "f0f52bdcc97c8b24decf52daaf463a645f329bfd9c2edcd108b6e584c888933b"
+    },
+    "migration_inventory": {
+      "path": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/migration-inventory.json",
+      "sha256": "ed95ea60969e0a34d86342835cadc64e8559ac661b664d1514214b0a4b3c72c6"
+    },
+    "corrected_verifier": {
+      "path": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/verify-v2.py",
+      "sha256": "675b3f259d4afc89dbe891d5cd8e0ad98e689554d4003de0013701d0139ec53a"
+    },
+    "correction_lineage": {
+      "path": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/correction-lineage.json",
+      "sha256": "7ea602af2e2b511a2b2dd31e507cb61c3397e2c1de6bb14fbdd2f68b5f3a8d85"
+    },
+    "original_count_rejection": {
+      "path": "/Volumes/data/.build-logs/stream-agent-merge-readiness-1795312745120977000/old-count-rejection.json",
+      "sha256": "659b754abc9281b5e2ccc7fb4283e4d824ed811f3c67e0e67ddc5d2b35553f9f"
+    }
+  }
 }

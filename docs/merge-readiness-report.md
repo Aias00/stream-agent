@@ -1,6 +1,6 @@
 # Merge readiness — Phase1–4 plus Plan B
 
-Status: **prepared for origin-only MySQL qualification; total acceptance pending**. Source commit `9327c4766f039fc91f8cf1b6b60fff9313751b4c` on `feat/engine-multiprocess-pool`; separate review commit `6d6a9b7c90b616e383144bc76cad63d4b31004fc` on `feat/review-supersession`. This document is a local preparation report. MySQL8.4 execution, independent origin audit, final report commit and final host checks remain outstanding. No push, main merge/update, live-service operation or production database read/write was performed.
+Status: **clean local commits and requested integration checks passed; ready for human merge review**. Plan B source commit `9327c4766f039fc91f8cf1b6b60fff9313751b4c`, P0 documentation commit `18daf75fae1298f17e54b5afacbc2739deb824d0`; separate review commit `6d6a9b7c90b616e383144bc76cad63d4b31004fc`. The final documentation commit is the tip containing this report; its exact SHA is recorded externally to avoid a circular self-reference. No push, main merge/update, live-service operation or production database read/write was performed.
 
 The Plan B ancestry is intact: main `ae1bc9a` → Phase1 `25c2f90` → Phase2 `036bd33` → Phase3B `b6ab5db` → Phase4 `2b7cded` → Plan B `9327c47`. Full SHAs and ancestor proofs are in the external branch audit. The main and Phase4 refs retain their original SHAs, and the original workspace remains on `feat/phase4-declarative-onboarding-and-sdk`.
 
@@ -28,9 +28,21 @@ Corrections during preparation: a test-only qualification method now exports act
 
 ## MySQL and final acceptance
 
-**Host pending:** inspect the exact external `mysql-handoff.md`, `mysql-plan.json` and `mysql_fixture.py`. Origin alone may run one existing-image MySQL8.4 container, random loopback binding, random independent schemas,1CPU/1GiB, proven2GiB real/configured reserve, operations.lock exclusion, exact-ID cleanup, and complete original protected spec/start/restart invariance. The script targets no production database. Raw commands/history/JUnit and owned cleanup must be independently audited. This worker executed no Docker writes or real MySQL calls.
+MySQL **8.4.13** was actually tested in an existing-image disposable container with one CPU/1GiB, proven2GiB configured/actual reserve, random loopback port and independent disposable schemas. All **126 shipped migrations spanning V1..V128** applied successfully (113 SQL +13 JDBC, historical gaps V71/V73). Independently checked every version, script/type, SQL checksum and current source SHA against the exported real Flyway history; no missing/extra/duplicate migration or fabricated row.
 
-**Frozen-helper discrepancy:** all shipped migrations span V1..V128 but total126 (113SQL+13Java); V71/V73 are absent. Actual local Flyway output confirms126 applied to v128. The unchanged frozen mysql verifier requires128 successful rows. `migration-inventory.json` contains exact source SHAs and raw log evidence. The fixture compares every real SQL/Java migration and records the actual count; it will not fabricate V71/V73, a version, or extra history rows. Even a successful disposable fixture does not satisfy the incompatible128-row assertion. Origin must expose this failure and resolve the frozen requirement through its authorized owner before claiming final acceptance. Prepared-stage success is not overall success.
+| MySQL suite | Tests | Failures | Errors | Skipped |
+|---|---:|---:|---:|---:|
+| EngineHostPoolMySqlQualification |16|0|0|0|
+| DeliveryReconciliationTest |12|0|0|0|
+| SnapshotVirtualDiffProviderTest |4|0|0|0|
+
+The conditional MySQL specialties actually executed; all32 cases passed. Test schemas were absent afterward, the exact owned container was removed and confirmed absent, and all four protected deployment IDs/spec hashes/start times/restart counts stayed identical. No production SQL or deployment modification occurred. Receipts: external `mysql-result-v3.json` and its SHA-pinned raw Flyway/JUnit/commands.
+
+Two fixture guard implementation errors were corrected with separate preserved versions: Docker normalizes `OomKillDisable=false` to null at start (both mean disabled=false), and the image advertises an unbound33060 port with null binding. Ownership, caps, limits and exact loopback-only publication remained checked. The first owned fixture was independently reconciled against its full original spec with only that exact false/null difference and removed; the second cleaned itself; the third passed and cleaned itself. All failure records remain.
+
+The original origin-authored acceptance incorrectly translated “V1..V128” into128 history rows. The old frozen verifier/contract and its rejection remain unmodified. `correction-lineage.json` explains the explicitly corrected full-goal workflow `20261121-182802-218d2298`, preserving original goals, authority, prior attempts and cumulative time. Its predicate requires the **exact shipped migration set**, not a fabricated128th row. The old workflow `20261121-180301-88beeef6` is historical unmet; no retroactive completion or identical-criteria lineage is claimed.
+
+All raw evidence remains external. The lightweight pointer JSON binds MySQL result/history, the source migration inventory and corrected checker by SHA-256.
 
 ## P0 and retained worktree
 
@@ -69,4 +81,84 @@ Read-only snapshots include every local branch in stream-agent and acpx: exact c
 | acpx | feat/ato-client-reliability | `4666eaa9cff154945da3d410e4930b218e7cd64c` | 52 files changed, 7244 insertions(+), 41 deletions(-) |
 | acpx | main | `48c1615057ae43893f80868f81cd3ee0445eb0ae` | no diff |
 
-All audited branches have zero introduced blobs ≥1MiB. The external audit contains full stats and every SHA, including acpx main. After actual database qualification and resolution of the frozen count issue, origin must update this report with actual final results, commit lightweight documentation locally, regenerate the branch audit and perform unchanged final host checks. Final integration into main and any push remain manual and are not executed by this task.
+All audited branches have zero introduced blobs ≥1MiB. The external audit contains full stats and every final branch SHA, including acpx main, and is refreshed after this report commit. Plan B introduces no formatter sprawl: source changes relative to Phase4 are exactly35 necessary files, with documentation added separately.
+
+Before manual merge/push: review the Plan B source and independent ReviewSupersession commits; decide whether to merge the separate review branch; verify local main still equals the recorded `ae1bc9a`; review the external final acceptance/branch audit and preserve the original evidence archive. Concurrency remains default off and Pi1.5.2 only. Other vendor CLI image packaging/real qualification is future work. Keep the pi-concurrency-p0 worktree until a human authorizes removal. No merge or push was performed.
+
+## Exact successful commands
+
+All Maven commands below ran with the explicitly supplied JAVA_HOME shown here. Commands are grouped by their actual directory; raw output, JUnit counts and source binding are in the external test-summary/check receipts.
+
+
+format:
+
+```sh
+cd /Volumes/data/.stream-agent-runtime/worktrees/engine-multiprocess-pool
+JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home mvn -o spotless:apply spotless:check '-DspotlessFiles=.*(AcpEngineConfiguration|AcpEngineProperties|AcpContainerEngine|EngineToolServer|RunModelProxy|EngineHostPoolConfiguration|EngineHostPoolStore|EngineHostPool|EngineHostPoolControl|EngineHostPoolDockerRuntime|EngineHostPoolSettings|PooledAcpEngine|EngineHostPoolConfigurationTest|EngineHostPoolMySqlQualification|EngineHostPoolStoreTest|EngineHostPoolTest|PooledAcpEngineTest)\.java' -Dfrontend.skip=true
+```
+
+architecture:
+
+```sh
+cd /Volumes/data/.stream-agent-runtime/worktrees/engine-multiprocess-pool
+python3 scripts/check-backend-packages.py
+```
+
+bridge:
+
+```sh
+cd /Volumes/data/.stream-agent-runtime/worktrees/engine-multiprocess-pool
+node --test integrations/engines/acpx-container-bridge.test.mjs
+```
+
+pool:
+
+```sh
+cd /Volumes/data/.stream-agent-runtime/worktrees/engine-multiprocess-pool
+node --test integrations/engine-pool/supervisor.test.mjs integrations/engine-pool/acp-worker.test.mjs
+```
+
+backend:
+
+```sh
+cd /Volumes/data/.stream-agent-runtime/worktrees/engine-multiprocess-pool
+JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home mvn -o test -Dfrontend.skip=true -Dtest=EngineHostPoolConfigurationTest,EngineHostPoolStoreTest,EngineHostPoolTest,PooledAcpEngineTest,AcpSettlementVerifierTest,AcpBridgeProtocolTest,AcpContainerEngineTest,MultiProtocolModelProxyTest,EngineToolPolicyTest,DeliveryReconciliationTest,DeclarativeContextRetentionPolicyTest,DeclarativeCapabilityScheduleTest,DeclarativeOnboardingIntegrationTest,PiProcessEngineTest -DfailIfNoTests=false
+```
+
+sdk-ts:
+
+```sh
+cd /Volumes/data/.stream-agent-runtime/worktrees/engine-multiprocess-pool/sdk/typescript
+npm test
+```
+
+sdk-java:
+
+```sh
+cd /Volumes/data/.stream-agent-runtime/worktrees/engine-multiprocess-pool
+JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home mvn -o -f sdk/java/pom.xml test
+```
+
+sdk-python:
+
+```sh
+cd /Volumes/data/.stream-agent-runtime/worktrees/engine-multiprocess-pool/sdk/python
+python3 -m unittest discover -s tests -v
+```
+
+review:
+
+```sh
+cd /Volumes/data/stream-agent
+JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home mvn -o test -Dfrontend.skip=true -Dtest=ReviewSupersessionTest
+cd /Volumes/data/stream-agent
+python3 scripts/check-backend-packages.py
+cd /Volumes/data/stream-agent
+JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home mvn -o spotless:check -Dfrontend.skip=true '-DspotlessFiles=.*(ReviewBusiness|ReviewLifecycle|ReviewSupersession|ReviewSupersessionTest)\.java'
+```
+
+Owned MySQL fixture (both JDBC environment URLs pointed only to its random loopback endpoint):
+
+```sh
+JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home mvn -o test -Dfrontend.skip=true -Dtest=EngineHostPoolMySqlQualification,DeliveryReconciliationTest,SnapshotVirtualDiffProviderTest
+```
