@@ -197,6 +197,10 @@ public class ReviewLifecycle {
     }
 
     public List<Map<String, Object>> maintain(ApiAccess.Principal p, String repo, Runnable lease) {
+        lease.run();
+        var outcomes =
+                new ArrayList<Map<String, Object>>(
+                        new ReviewSupersession(store).maintain(p, repo, lease));
         var candidates =
                 store.authorized(
                         p,
@@ -220,7 +224,6 @@ public class ReviewLifecycle {
                                     ReviewStore.repository(repo),
                                     store.now() - 3600000);
                         });
-        var outcomes = new ArrayList<Map<String, Object>>();
         for (var candidate : candidates) {
             lease.run();
             String id = (String) candidate.get("event_id");

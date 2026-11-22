@@ -108,11 +108,13 @@ public class ReviewBusiness {
     }
 
     public Map<String, Object> advance(ApiAccess.Principal p, String id, Runnable lease) {
-        if (!new ReviewPreparationFailures(store).due(p,id)) return store.view(p,id);
+        lease.run();
+        if (new ReviewSupersession(store).retire(p, id)) return store.view(p, id);
+        if (!new ReviewPreparationFailures(store).due(p, id)) return store.view(p, id);
         lease.run();
         if (!recovery.prepareDue(p, id)) return store.view(p, id);
         var claim = store.claim(p, id, 90000);
-        boolean[] evidenceStage={false};
+        boolean[] evidenceStage = {false};
         try {
             store.authorized(
                     p,
@@ -122,13 +124,15 @@ public class ReviewBusiness {
                         if (event.get("task_id") == null) admission.considered(p, event);
                         return null;
                     });
-            return store.authorized(p, "reviews:write", () -> advanceLocked(p, claim, lease, evidenceStage));
+            return store.authorized(
+                    p, "reviews:write", () -> advanceLocked(p, claim, lease, evidenceStage));
         } catch (RuntimeException error) {
-            if(evidenceStage[0] && ReviewPreparationFailures.recognized(error))
-                return new ReviewPreparationFailures(store).record(p,claim,error);
-            if(error instanceof ApiProblem problem) {
-                admission.rejected(p,id,problem);
-                if(problem.status!=401 && problem.status!=403) problems.observeError(p,id,problem.code);
+            if (evidenceStage[0] && ReviewPreparationFailures.recognized(error))
+                return new ReviewPreparationFailures(store).record(p, claim, error);
+            if (error instanceof ApiProblem problem) {
+                admission.rejected(p, id, problem);
+                if (problem.status != 401 && problem.status != 403)
+                    problems.observeError(p, id, problem.code);
             }
             throw error;
         } finally {
@@ -152,22 +156,39 @@ public class ReviewBusiness {
     Map<String, Object> settleTerminal(ApiAccess.Principal p, String id, long activationFloor) {
         var claim = store.claimTerminal(p, id, 90000, activationFloor);
         try {
-            return store.authorized(p, "reviews:write", () -> {
-                var event = store.leased(p, claim);
-                if (!store.terminalReady(p,event,activationFloor)) return store.view(p,id);
-                store.noUncertain((String)event.get("repository"),((Number)event.get("item_number")).longValue());
-                var snapshot=store.parse((String)event.get("snapshot_json"));
-                if(!"open".equals(snapshot.path("state").asText("open")) || snapshot.path("merged").asBoolean()) {
-                    store.db.update("UPDATE agent_review_event SET state='SUPERSEDED',diagnostic='SOURCE_CLOSED',updated_at=? WHERE event_id=?",store.now(),id);
-                    return store.view(p,id);
-                }
-                return collectFinished(p, claim, () -> {}, event,snapshot,(String) event.get("task_id"));
-            });
+            return store.authorized(
+                    p,
+                    "reviews:write",
+                    () -> {
+                        var event = store.leased(p, claim);
+                        if (!store.terminalReady(p, event, activationFloor))
+                            return store.view(p, id);
+                        store.noUncertain(
+                                (String) event.get("repository"),
+                                ((Number) event.get("item_number")).longValue());
+                        var snapshot = store.parse((String) event.get("snapshot_json"));
+                        if (!"open".equals(snapshot.path("state").asText("open"))
+                                || snapshot.path("merged").asBoolean()) {
+                            store.db.update(
+                                    "UPDATE agent_review_event SET"
+                                        + " state='SUPERSEDED',diagnostic='SOURCE_CLOSED',updated_at=?"
+                                        + " WHERE event_id=?",
+                                    store.now(),
+                                    id);
+                            return store.view(p, id);
+                        }
+                        return collectFinished(
+                                p, claim, () -> {}, event, snapshot, (String) event.get("task_id"));
+                    });
         } finally {
-            store.tx.execute(s -> store.db.update(
-                    "UPDATE agent_review_event SET lease_hash=NULL,lease_until=0"
-                    + " WHERE event_id=? AND scope_key=? AND lease_hash=?",
-                    id, ReviewStore.scope(p), ApiAccess.hash(claim.token())));
+            store.tx.execute(
+                    s ->
+                            store.db.update(
+                                    "UPDATE agent_review_event SET lease_hash=NULL,lease_until=0"
+                                            + " WHERE event_id=? AND scope_key=? AND lease_hash=?",
+                                    id,
+                                    ReviewStore.scope(p),
+                                    ApiAccess.hash(claim.token())));
         }
     }
 
@@ -242,8 +263,13 @@ public class ReviewBusiness {
     }
 
     private Map<String, Object> advanceLocked(
-            ApiAccess.Principal p, ReviewStore.Claim claim, Runnable lease, boolean[] evidenceStage) {
+            ApiAccess.Principal p,
+            ReviewStore.Claim claim,
+            Runnable lease,
+            boolean[] evidenceStage) {
         lease.run();
+        if (new ReviewSupersession(store).retireClaimed(p, claim))
+            return store.view(p, claim.eventId());
         var e = store.leased(p, claim);
         String id = claim.eventId(), repo = (String) e.get("repository");
         long number = ((Number) e.get("item_number")).longValue();
@@ -296,10 +322,14 @@ public class ReviewBusiness {
                             + " tests were executed. Return the capability's structured result.";
             if (snapshot.has("analysis_request"))
                 text += " Follow-up focus: " + snapshot.path("analysis_request").asText();
-            evidenceStage[0]=true;
+            evidenceStage[0] = true;
             var refs = evidence.prepare(p, id, snapshot);
-            evidenceStage[0]=false;
-            store.db.update("UPDATE agent_review_preparation_failure SET status='RESOLVED',due_at=0,updated_at=? WHERE event_id=?",store.now(),id);
+            evidenceStage[0] = false;
+            store.db.update(
+                    "UPDATE agent_review_preparation_failure SET"
+                            + " status='RESOLVED',due_at=0,updated_at=? WHERE event_id=?",
+                    store.now(),
+                    id);
             String input =
                     e.get("input_id") != null
                             ? (String) e.get("input_id")
@@ -354,8 +384,12 @@ public class ReviewBusiness {
 
     /** Collects only an already-bound task. Callers must hold the event lease and transaction. */
     private Map<String, Object> collectFinished(
-            ApiAccess.Principal p, ReviewStore.Claim claim, Runnable lease,
-            Map<String, Object> e, JsonNode snapshot, String task) {
+            ApiAccess.Principal p,
+            ReviewStore.Claim claim,
+            Runnable lease,
+            Map<String, Object> e,
+            JsonNode snapshot,
+            String task) {
         String id = claim.eventId();
         var taskView = tasks.view(p, task, 2);
         lease.run();
