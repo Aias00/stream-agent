@@ -37,6 +37,18 @@ public class ReviewRecovery {
         return ((Number) work.view(p, workId).get("revision")).longValue();
     }
 
+    private static boolean contextFailure(Map<String, Object> task) {
+        if ("CONTEXT_BUDGET_EXCEEDED".equals(task.get("error"))) return true;
+        // Older workers persisted EXECUTION_FAILED but retained the exact structural root.
+        // Inspect that evidence without rewriting the original failure or granting retry.
+        if (task.get("recovery_decisions") instanceof Iterable<?> decisions)
+            for (Object value : decisions)
+                if (value instanceof Map<?, ?> decision
+                        && "org.streamagent.domain.context.ContextBudget$Exceeded"
+                                .equals(decision.get("cause_class"))) return true;
+        return false;
+    }
+
     ApiTasks.Request frozen(String id, ApiTasks.Request proposed) {
         var rows =
                 store.rows(
@@ -234,6 +246,7 @@ public class ReviewRecovery {
                 || "EXPIRED".equals(task.get("status"))
                         && "TASK_DEADLINE_EXCEEDED".equals(task.get("error"))))
             throw new ApiProblem(409, "REVIEW_NOT_TECHNICALLY_RETRYABLE");
+        if (contextFailure(task)) throw new ApiProblem(409, "REVIEW_CONTEXT_REQUIRES_NEW_EVIDENCE");
         var next = work.retry(p, workId, (String) e.get("input_id"), key, revision(p, workId));
         work.recovery(p, workId, "resolve:" + key, revision(p, workId), "RESOLVED", "NONE", 0, 0);
         store.db.update(

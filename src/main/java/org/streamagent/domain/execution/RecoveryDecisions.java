@@ -177,6 +177,7 @@ public final class RecoveryDecisions {
                             "api_client_revoked" ->
                             Category.PERMISSION_REVOKED;
                     case "MODEL_REQUEST_REJECTED",
+                            "CONTEXT_BUDGET_EXCEEDED",
                             "RESULT_SCHEMA_INVALID",
                             "CONTEXT_RESOURCE_DELETED",
                             "EXECUTION_ENGINE_PROTOCOL" ->

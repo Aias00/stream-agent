@@ -123,6 +123,13 @@ public final class ResourceSnapshots {
         return text.substring(0, end);
     }
 
+    private static int serializedBytes(String json) {
+        // Jackson's byte generator may escape supplementary pairs as two six-byte Unicode escapes,
+        // whereas its String generator preserves the pair (four UTF-8 bytes). Bound both forms.
+        int pairs = (int) json.codePoints().filter(cp -> cp > Character.MAX_VALUE).count();
+        return json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + pairs * 8;
+    }
+
     public Map<String, Object> create(ApiAccess.Principal caller, String key, Request request) {
         if (key == null || !key.matches("[a-zA-Z0-9_.:-]{1,128}"))
             throw new ApiProblem(400, "INVALID_IDEMPOTENCY_KEY");
@@ -321,9 +328,20 @@ public final class ResourceSnapshots {
                         throw new java.util.concurrent.CancellationException(
                                 "resource comparison cancelled");
                 };
-        var manifest=source.provider().diffPage(source.location(),(String)base.get("source_version"),(String)head.get("source_version"),"",0,0,guard);
-        String text=manifest.boundedFullText();
-        guard.run();authorizeBinding(caller,baseRef.resource_id());authorizeBinding(caller,headRef.resource_id());
+        var manifest =
+                source.provider()
+                        .diffPage(
+                                source.location(),
+                                (String) base.get("source_version"),
+                                (String) head.get("source_version"),
+                                "",
+                                0,
+                                0,
+                                guard);
+        String text = manifest.boundedFullText();
+        guard.run();
+        authorizeBinding(caller, baseRef.resource_id());
+        authorizeBinding(caller, headRef.resource_id());
         return Map.of(
                 "base_resource_id",
                 baseRef.resource_id(),
@@ -338,7 +356,7 @@ public final class ResourceSnapshots {
                 "total_characters",
                 manifest.totalCharacters(),
                 "text",
-                text==null?"":text);
+                text == null ? "" : text);
     }
 
     private Bound bound(DurableStore.Run run, String id) {
@@ -459,8 +477,11 @@ public final class ResourceSnapshots {
                                     7000,
                                     guard);
         }
-        String text=page.text();int end=page.nextOffset();
-        guard.run();bound(run,baseId);bound(run,headId);
+        String text = page.text();
+        int end = page.nextOffset();
+        guard.run();
+        bound(run, baseId);
+        bound(run, headId);
         var result = new LinkedHashMap<String, Object>();
         result.put("total_characters", page.totalCharacters());
         result.putAll(
@@ -482,16 +503,15 @@ public final class ResourceSnapshots {
                         "has_more",
                         end < page.totalCharacters(),
                         "text",
-                        text.substring(0, end-offset),
+                        text.substring(0, end - offset),
                         "sha256",
                         page.sha256()));
-        while (access.encode(result).getBytes(java.nio.charset.StandardCharsets.UTF_8).length
-                        > 15000
-                && end > offset) {
+        while (serializedBytes(access.encode(result)) > 15000 && end > offset) {
             end = Math.max(offset, end - 500);
-            if (end > offset && end < page.totalCharacters() && Character.isLowSurrogate(text.charAt(end-offset)))
-                end--;
-            result.put("text", text.substring(0, end-offset));
+            if (end > offset
+                    && end < page.totalCharacters()
+                    && Character.isLowSurrogate(text.charAt(end - offset))) end--;
+            result.put("text", text.substring(0, end - offset));
             result.put("next_offset", end);
             result.put("has_more", end < page.totalCharacters());
         }

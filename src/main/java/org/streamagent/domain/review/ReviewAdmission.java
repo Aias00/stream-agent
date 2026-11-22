@@ -18,9 +18,12 @@ import java.util.*;
         havingValue = "true")
 public class ReviewAdmission {
     private final ReviewStore store;
+
     @org.springframework.beans.factory.annotation.Value("${agent.local-execution.enabled:false}")
     private boolean importedHeld;
-    @Value("${agent.local-execution.admit-after:0}") private long activationFloor;
+
+    @Value("${agent.local-execution.admit-after:0}")
+    private long activationFloor;
 
     @Value("${agent.api.review-max-inflight:4}")
     private int high = 4;
@@ -82,24 +85,24 @@ public class ReviewAdmission {
         var accepted =
                 store.rows(
                         "SELECT DISTINCT t.task_id FROM agent_api_task t JOIN agent_run r ON"
-                            + " r.run_id=t.run_id WHERE r.status IN ('CREATED','RUNNING') AND"
-                            + (importedHeld?" r.created_at>"+activationFloor+" AND ":"")
-                            + " (EXISTS (SELECT 1 FROM agent_review_event e WHERE e.scope_key=? AND"
-                            + " e.task_id=t.task_id) OR EXISTS (SELECT 1 FROM"
-                            + " agent_review_execution x JOIN agent_review_event e ON"
-                            + " e.event_id=x.event_id WHERE e.scope_key=? AND"
-                            + " x.task_id=t.task_id))",
+                                + " r.run_id=t.run_id WHERE r.status IN ('CREATED','RUNNING') AND"
+                                + (importedHeld ? " r.created_at>" + activationFloor + " AND " : "")
+                                + " (EXISTS (SELECT 1 FROM agent_review_event e WHERE e.scope_key=?"
+                                + " AND e.task_id=t.task_id) OR EXISTS (SELECT 1 FROM"
+                                + " agent_review_execution x JOIN agent_review_event e ON"
+                                + " e.event_id=x.event_id WHERE e.scope_key=? AND"
+                                + " x.task_id=t.task_id))",
                         scope,
                         scope);
         int unknown =
                 store.db.queryForObject(
                         "SELECT COUNT(*) FROM agent_review_event e WHERE e.scope_key=? AND"
-                            + (importedHeld?" e.import_id IS NULL AND ":"")
-                            + " (e.state='UNKNOWN' AND e.task_id IS NULL OR e.import_id IS NOT NULL"
-                            + " AND e.state IN"
-                            + " ('DISPATCHING','RUNNING','RECOVERING','UNKNOWN','RECOVERY_BLOCKED')"
-                            + " AND NOT EXISTS (SELECT 1 FROM agent_review_history_settlement h"
-                            + " WHERE h.event_id=e.event_id))",
+                                + (importedHeld ? " e.import_id IS NULL AND " : "")
+                                + " (e.state='UNKNOWN' AND e.task_id IS NULL OR e.import_id IS NOT"
+                                + " NULL AND e.state IN"
+                                + " ('DISPATCHING','RUNNING','RECOVERING','UNKNOWN','RECOVERY_BLOCKED')"
+                                + " AND NOT EXISTS (SELECT 1 FROM agent_review_history_settlement h"
+                                + " WHERE h.event_id=e.event_id))",
                         Integer.class,
                         scope);
         // One unresolved historical cohort may hide many child admissions. Reserve the whole
@@ -117,8 +120,9 @@ public class ReviewAdmission {
         int backlog =
                 store.db.queryForObject(
                         "SELECT COUNT(*) FROM agent_review_event WHERE scope_key=? "
-                            + (importedHeld?"AND import_id IS NULL ":"") + "AND state IN"
-                            + " ('PENDING','DISPATCHING','RUNNING','RECOVERING','UNKNOWN','RECOVERY_BLOCKED')",
+                                + (importedHeld ? "AND import_id IS NULL " : "")
+                                + "AND state IN"
+                                + " ('PENDING','DISPATCHING','RUNNING','RECOVERING','UNKNOWN','RECOVERY_BLOCKED')",
                         Integer.class,
                         scope);
         boolean paused =
@@ -258,10 +262,22 @@ public class ReviewAdmission {
                     result.addAll(
                             store.rows(
                                     "SELECT event_id FROM agent_review_event WHERE scope_key=? AND"
-                                        + " repository=? AND import_id IS NULL AND NOT EXISTS (SELECT 1 FROM agent_review_preparation_failure f WHERE f.event_id=agent_review_event.event_id AND (f.status='HELD' OR f.due_at>"+store.now()+")) AND state IN"
-                                        + " ('PENDING','DISPATCHING','RECOVERING') ORDER BY CASE"
-                                        + " WHEN created_at>? OR (created_at=? AND event_id>?) THEN"
-                                        + " 0 ELSE 1 END,created_at,event_id LIMIT 8",
+                                        + " repository=? AND import_id IS NULL AND NOT EXISTS"
+                                        + " (SELECT 1 FROM agent_review_preparation_failure f WHERE"
+                                        + " f.event_id=agent_review_event.event_id AND"
+                                        + " (f.status='HELD' OR f.due_at>"
+                                            + store.now()
+                                            + ")) AND state IN"
+                                            + " ('PENDING','DISPATCHING','RECOVERING') AND (task_id"
+                                            + " IS NOT NULL OR NOT EXISTS (SELECT 1 FROM"
+                                            + " agent_review_event newer WHERE"
+                                            + " newer.scope_key=agent_review_event.scope_key AND"
+                                            + " newer.repository=agent_review_event.repository AND"
+                                            + " newer.item_number=agent_review_event.item_number"
+                                            + " AND newer.created_at>agent_review_event.created_at))"
+                                            + " ORDER BY CASE WHEN created_at>? OR (created_at=?"
+                                            + " AND event_id>?) THEN 0 ELSE 1"
+                                            + " END,created_at,event_id LIMIT 8",
                                     ReviewStore.scope(p),
                                     repo,
                                     state.get("cursor_at"),

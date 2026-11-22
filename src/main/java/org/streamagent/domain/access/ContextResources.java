@@ -504,6 +504,30 @@ public final class ContextResources {
         }
     }
 
+    /** Complete immutable content for an admission fit check, under the ordinary scope locks. */
+    public List<Attachment> admissionAttachments(ApiAccess.Principal caller, List<Ref> input) {
+        var result = new ArrayList<Attachment>();
+        for (var ref : freeze(caller, input)) {
+            var row = resource(caller, ref.resource_id(), true);
+            String body = (String) row.get("body");
+            int characters = TextTerms.characters(body);
+            int bytes = body.getBytes(StandardCharsets.UTF_8).length;
+            if (!ref.sha256().equals(ApiAccess.hash(body))
+                    || characters != number(row, "character_count")
+                    || bytes != number(row, "byte_count"))
+                throw new IllegalStateException("context resource snapshot mismatch");
+            result.add(
+                    new Attachment(
+                            ref,
+                            (String) row.get("resource_name"),
+                            (String) row.get("media_type"),
+                            body,
+                            characters,
+                            bytes));
+        }
+        return List.copyOf(result);
+    }
+
     public void bindWorkflow(ApiAccess.Principal caller, String workflow, List<Ref> input) {
         var values = refs(input);
         if (values.isEmpty()) return;
@@ -691,9 +715,8 @@ public final class ContextResources {
                         && Character.isLowSurrogate(text.charAt(offset)))
             throw new IllegalArgumentException("invalid context cursor");
         int end = Math.min(text.length(), offset + maxChars);
-        if (end > offset
-                && end < text.length()
-                && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+        if (end > offset && end < text.length() && Character.isHighSurrogate(text.charAt(end - 1)))
+            end--;
         guard.run();
         var result = new LinkedHashMap<String, Object>();
         result.put("resource_id", attachment.ref().resource_id());
@@ -709,9 +732,8 @@ public final class ContextResources {
         while (access.encode(result).getBytes(StandardCharsets.UTF_8).length > 15000
                 && end > offset) {
             end = Math.max(offset, end - 500);
-            if (end > offset
-                    && end < text.length()
-                    && Character.isLowSurrogate(text.charAt(end))) end--;
+            if (end > offset && end < text.length() && Character.isLowSurrogate(text.charAt(end)))
+                end--;
             result.put("text", text.substring(offset, end));
             result.put("next_offset", end);
             result.put("has_more", end < text.length());
