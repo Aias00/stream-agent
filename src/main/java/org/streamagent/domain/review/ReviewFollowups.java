@@ -82,6 +82,7 @@ public class ReviewFollowups {
                             || e.get("task_id") == null
                             || e.get("result_json") == null
                             || !"open".equals(snapshot.path("state").asText())
+                            || snapshot.path("draft").asBoolean()
                             || snapshot.path("merged").asBoolean()
                             || !store.policy(store.config(p, repo)).equals(e.get("policy_hash")))
                         return false;
@@ -99,6 +100,11 @@ public class ReviewFollowups {
                                     .equals(result.path("reviewed_head").asText())
                             || !Set.of("PASS", "NEEDS_CHANGES", "INCONCLUSIVE")
                                     .contains(result.path("review_verdict").asText())) return false;
+                    if (ReviewInconclusiveContinuation.inconclusiveResult(result)
+                            ? incompleteCause(e, previous)
+                                    != ReviewInconclusiveContinuation.Cause.CI_EVIDENCE_PENDING
+                            : !ReviewInconclusiveContinuation.pinnedDiffDelivered(store, e))
+                        return false;
                     var evidence = (ObjectNode) snapshot.deepCopy();
                     evidence.remove(List.of("updated_at", "coverage", "review_configuration"));
                     String id = (String) e.get("event_id"),
@@ -148,6 +154,11 @@ public class ReviewFollowups {
                 || !store.rows("SELECT event_id FROM agent_review_followup WHERE event_id=?", id)
                         .isEmpty()) return;
         JsonNode snapshot = store.parse((String) e.get("snapshot_json"));
+        if (ReviewInconclusiveContinuation.inconclusive(store, e)) {
+            var cause = incompleteCause(e, snapshot);
+            store.audit(p, "CONTINUATION_REQUIRED", id, Map.of("cause", cause.name()));
+            if (cause != ReviewInconclusiveContinuation.Cause.CI_EVIDENCE_PENDING) return;
+        } else if (!ReviewInconclusiveContinuation.pinnedDiffDelivered(store, e)) return;
         var view = work.view(p, (String) e.get("work_id"));
         long due = store.now() + delay;
         boolean needed = snapshot.path("ci").path("pending").asBoolean();
@@ -181,6 +192,15 @@ public class ReviewFollowups {
                 wakeup,
                 due,
                 store.now());
+    }
+
+    private ReviewInconclusiveContinuation.Cause incompleteCause(
+            Map<String, Object> event, JsonNode snapshot) {
+        var task = ReviewInconclusiveContinuation.completedTask(store, event);
+        return task == null
+                ? ReviewInconclusiveContinuation.Cause.CODE_COVERAGE_INCOMPLETE
+                : ReviewInconclusiveContinuation.cause(
+                        store, event, snapshot, (String) task.get("run_id"));
     }
 
     private long revision(ApiAccess.Principal p, String workId) {
@@ -222,6 +242,20 @@ public class ReviewFollowups {
                                         workId);
                         if (timers.isEmpty()) throw new ApiProblem(409, "REVIEW_WAKEUP_MISSING");
                         var timer = timers.getFirst();
+                        var event = store.owned(p, id);
+                        boolean unfinished =
+                                ReviewInconclusiveContinuation.inconclusive(store, event);
+                        boolean needsAnalysis =
+                                unfinished
+                                        ? incompleteCause(
+                                                        event,
+                                                        store.parse(
+                                                                (String)
+                                                                        event.get("snapshot_json")))
+                                                != ReviewInconclusiveContinuation.Cause
+                                                        .CI_EVIDENCE_PENDING
+                                        : !ReviewInconclusiveContinuation.pinnedDiffDelivered(
+                                                store, event);
                         boolean obsolete =
                                 !"DONE".equals(row.get("event_state"))
                                         || !id.equals(
@@ -233,15 +267,17 @@ public class ReviewFollowups {
                                                         .get("event_id"));
                         String status = (String) timer.get("status"), state = status;
                         if ("SCHEDULED".equals(status)) {
-                            if (obsolete) {
+                            if (obsolete || needsAnalysis) {
                                 wakeups.cancel(
                                         p,
                                         workId,
                                         "review-ci-cancel:" + id,
                                         revision(p, workId),
                                         (String) timer.get("wakeup_key"),
-                                        "Newer review owns followup");
-                                state = "SUPERSEDED";
+                                        obsolete
+                                                ? "Newer review owns followup"
+                                                : "Code analysis requires separate continuation");
+                                state = obsolete ? "SUPERSEDED" : "ANALYSIS_REQUIRED";
                             }
                         } else if ("FIRED".equals(status)) {
                             String input = (String) timer.get("input_id");
@@ -261,7 +297,15 @@ public class ReviewFollowups {
                                 else if (!"open".equals(fresh.path("state").asText())
                                         || fresh.path("merged").asBoolean())
                                     state = "SOURCE_CLOSED";
-                                else {
+                                else if (fresh.path("draft").asBoolean()) state = "SOURCE_DRAFT";
+                                else if (unfinished || needsAnalysis) {
+                                    state = "ANALYSIS_REQUIRED";
+                                    if (!event.get("head_sha")
+                                            .equals(fresh.path("head_sha").asText())) {
+                                        store.admit(p, fresh, null, null);
+                                        state = "NEW_HEAD_ADMITTED";
+                                    }
+                                } else {
                                     var child =
                                             store.admit(
                                                     p,

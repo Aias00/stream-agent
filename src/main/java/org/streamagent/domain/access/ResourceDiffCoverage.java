@@ -7,8 +7,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.*;
 
 /** Evidence delivery coverage, not a claim that the model understood every line. */
-final class ResourceDiffCoverage {
-    static List<Map<String, Object>> read(JdbcTemplate db, String run) {
+public final class ResourceDiffCoverage {
+    private ResourceDiffCoverage() {}
+
+    public static List<Map<String, Object>> read(JdbcTemplate db, String run) {
         var json = new ObjectMapper();
         var groups = new LinkedHashMap<String, List<JsonNode>>();
         for (String value :
@@ -31,7 +33,9 @@ final class ResourceDiffCoverage {
                                 + ":"
                                 + n.path("resource_id").asText()
                                 + ":"
-                                + n.path("sha256").asText()+":"+n.path("path").asText();
+                                + n.path("sha256").asText()
+                                + ":"
+                                + n.path("path").asText();
                 groups.computeIfAbsent(key, k -> new ArrayList<>()).add(n);
             } catch (Exception ignored) {
             }
@@ -40,7 +44,7 @@ final class ResourceDiffCoverage {
             pages.sort(Comparator.comparingInt(n -> n.path("offset").asInt()));
             var first = pages.getFirst();
             int total = first.path("total_characters").asInt(), end = 0;
-            if (total < 0 || total > 64*1024*1024) continue;
+            if (total < 0 || total > 64 * 1024 * 1024) continue;
             for (var page : pages) {
                 int start = page.path("offset").asInt(-1),
                         next = page.path("next_offset").asInt(-1);
@@ -53,7 +57,8 @@ final class ResourceDiffCoverage {
             }
             result.add(
                     Map.of(
-                            "path", first.path("path").asText(),
+                            "path",
+                            first.path("path").asText(),
                             "base_resource_id",
                             first.path("base_resource_id").asText(),
                             "resource_id",

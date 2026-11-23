@@ -145,6 +145,27 @@ public class ReviewBusiness {
                 .resume(p, id, key, reason, expectedHead, verifyConfiguredKey);
     }
 
+    Map<String, Object> resumeInconclusive(
+            ApiAccess.Principal p,
+            String id,
+            String key,
+            String reason,
+            String expectedHead,
+            Boolean sourceReady,
+            String expectedBase,
+            Runnable verifyConfiguredKey) {
+        return new ReviewInconclusiveContinuation(store, collector, this, resources)
+                .resume(
+                        p,
+                        id,
+                        key,
+                        reason,
+                        expectedHead,
+                        sourceReady,
+                        expectedBase,
+                        verifyConfiguredKey);
+    }
+
     Map<String, Object> advanceClaimed(
             ApiAccess.Principal p, ReviewStore.Claim claim, Runnable lease) {
         String id = claim.eventId();
@@ -328,6 +349,20 @@ public class ReviewBusiness {
                 var deferred = new LinkedHashMap<>(store.view(p, id));
                 deferred.put("admission", "WAITING_CAPACITY");
                 return deferred;
+            }
+            if (snapshot.has(ReviewInconclusiveContinuation.LINEAGE)) {
+                store.requireUnpaused(
+                        p,
+                        snapshot.path(ReviewInconclusiveContinuation.LINEAGE)
+                                .path("parent_event_id")
+                                .asText());
+                evidenceStage[0] = true;
+                ReviewInconclusiveContinuation.appliedEffects(
+                        store, p, repo, number, (String) e.get("head_sha"));
+                String base = collector.requireOpenHead(repo, number, (String) e.get("head_sha"));
+                if (!base.equals(e.get("base_sha")))
+                    throw new ApiProblem(409, "REVIEW_EXPECTED_BASE_MISMATCH");
+                evidenceStage[0] = false;
             }
             String workId =
                     e.get("work_id") != null

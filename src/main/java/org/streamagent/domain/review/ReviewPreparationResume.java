@@ -112,7 +112,7 @@ final class ReviewPreparationResume {
                                 if (!accepted.pending().equals(event) || !store.latest(p, event))
                                     return null;
                                 requireUnstarted(event);
-                                requireNoUncertainEffects(p, repo, number);
+                                store.requireNoUncertainEffects(p, repo, number);
                                 return store.claim(p, target, 90000);
                             });
             if (claim != null) business.advanceClaimed(p, claim, () -> {});
@@ -148,7 +148,7 @@ final class ReviewPreparationResume {
         requireUnstarted(event);
         store.requireUnpaused(p, id);
         long number = ((Number) event.get("item_number")).longValue();
-        requireNoUncertainEffects(p, repo, number);
+        store.requireNoUncertainEffects(p, repo, number);
         if (!store.latest(p, event)) throw new ApiProblem(409, "REVIEW_SUPERSEDED");
         if (!repo.equals(snapshot.path("repository").asText())
                 || number < 1
@@ -172,25 +172,6 @@ final class ReviewPreparationResume {
                         ReviewStore.scope(p),
                         id)
                 .getFirst();
-    }
-
-    private void requireNoUncertainEffects(ApiAccess.Principal p, String repo, long number) {
-        store.noUncertain(repo, number);
-        if (!store.rows(
-                        "SELECT e.event_id FROM agent_review_event e WHERE e.scope_key=? AND"
-                            + " e.repository=? AND e.item_number=? AND e.kind='PR' AND"
-                            + " (e.state='UNKNOWN' OR EXISTS (SELECT 1 FROM agent_review_execution"
-                            + " x JOIN agent_api_task t ON t.task_id=x.task_id WHERE"
-                            + " x.event_id=e.event_id AND (EXISTS (SELECT 1 FROM agent_tool_call c"
-                            + " WHERE c.run_id=t.run_id AND (c.status='UNKNOWN' OR c.is_write=1 AND"
-                            + " c.status IN ('STARTED','SUBMITTING'))) OR EXISTS (SELECT 1 FROM"
-                            + " agent_run_recovery_decision d WHERE d.run_id=t.run_id AND"
-                            + " (d.action='RECONCILE' OR d.category='UNKNOWN_EXTERNAL_EFFECT')))))"
-                            + " LIMIT 1",
-                        ReviewStore.scope(p),
-                        repo,
-                        number)
-                .isEmpty()) throw new ApiProblem(409, "REVIEW_DELIVERY_RECONCILIATION_REQUIRED");
     }
 
     private void requireUnstarted(Map<String, Object> event) {

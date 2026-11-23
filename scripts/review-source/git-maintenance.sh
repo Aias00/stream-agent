@@ -7,7 +7,7 @@ export GIT_SSL_CAINFO=/private/pr-recovery/tools/etc/ssl/certs/ca-certificates.c
 budget=$1
 cache=$2
 shift 2
-exec /private/pr-recovery/git-supervisor "$budget" "$cache" -- \
+exec /private/pr-recovery/git-supervisor "$budget" "$cache" --cache-owner -- \
  /private/pr-recovery/tools/lib/ld-linux-aarch64.so.1 \
  --library-path /private/pr-recovery/tools/lib/aarch64-linux-gnu \
  /private/pr-recovery/tools/usr/bin/git "$@"

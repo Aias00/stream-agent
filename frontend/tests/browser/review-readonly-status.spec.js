@@ -16,7 +16,8 @@ test.beforeAll(async()=>{
  {event_id:'held',item_number:3,state:'PREPARATION_HELD',read_only_status:projection({},{status:'HELD',active:true,attempts:4,next_retry_at:0,code:'REVIEW_SOURCE_PATH_UNSAFE',summary:secret})},
  {event_id:'ready',item_number:4,state:'DONE',read_only_status:projection({},{status:'READY',active:false,attempts:4,next_retry_at:0,code:secret,summary:secret})},
  {event_id:'multi',item_number:5,state:'UNKNOWN',read_only_status:projection({}, {},['PENDING','HELD','EXHAUSTED','RECONCILED'].map((s,i)=>({...recon(s),delivery_id:'d'+i})))},
- {event_id:'none',item_number:6,state:'PENDING',read_only_status:projection()}].map(e=>({...e,kind:'PR',task_id:'',created_at:1700000000000,execution:{}}));
+ {event_id:'none',item_number:6,state:'PENDING',read_only_status:projection()},
+ {event_id:'inconclusive',item_number:7,state:'DONE',read_only_status:{...projection(),continuation:{status:'COOLDOWN',cause:'CODE_RESOURCE_BLOCKED',action:'WAIT_FOR_COOLDOWN',same_head_attempts:1,same_head_limit:2,next_eligible_at:1700000010000}}}].map(e=>({...e,kind:'PR',task_id:'',created_at:1700000000000,execution:{}}));
  const api=async(path,options)=>{
  window.calls.push([path,options?.method||'GET']);let result;
  if(path==='/reviews')result={repositories:['scope','other'].map((scope_key,i)=>({scope_key,repository:i?'other/repo':'fixture/review',client_id:'client',business_tenant:'tenant',business_subject:'subject',owner:'JAVA',epoch:1}))};
@@ -26,8 +27,9 @@ test.beforeAll(async()=>{
  if(q.get('preparation'))items=items.filter(e=>e.read_only_status.preparation.status===q.get('preparation'));
  if(q.get('supersession'))items=items.filter(e=>e.read_only_status.supersession.code===q.get('supersession'));
  if(q.get('reconciliation'))items=items.filter(e=>e.read_only_status.reconciliation.states.includes(q.get('reconciliation')));
+ if(q.get('continuation')==='OPEN')items=items.filter(e=>e.read_only_status.continuation?.status);
  if(q.get('state'))items=items.filter(e=>e.state===q.get('state'));
- result={items:q.has('before')?[{...events[5],event_id:'older',item_number:77}]:items,next_before:q.has('before')?0:100};}
+ result={items:q.has('before')?[{...(q.get('continuation')==='OPEN'?events[6]:events[5]),event_id:'older',item_number:77}]:items,next_before:q.has('before')?0:100};}
  else if(path.startsWith('/reviews/events/')){const id=path.split('/')[3].split('?')[0],event=events.find(e=>e.event_id===id)||events[0];result={...event,snapshot_json:'{}',result_json:'{}',runtime_policy:[],audit:[],work:[],historical_rows:[],deliveries:event.event_id==='multi'?['PENDING','HELD','EXHAUSTED','RECONCILED',null].map((s,i)=>({delivery_id:'d'+i,state:'UNKNOWN',action:'COMMENT',reconciliation:s?recon(s):{}})):[]};}
  else throw Error('unexpected fixture read '+path);
  if(window.hold&&path.includes(window.hold)){const key=window.hold;window.hold='';await new Promise(resolve=>window.pending[key]=resolve);delete window.pending[key];}
@@ -79,4 +81,22 @@ test('late pagination cannot append across filter or repository changes',async({
 test('late closed detail cannot reappear after status filters change',async({page})=>{
  await start(page);await page.evaluate(()=>window.hold='/reviews/events/super?');await page.getByRole('row').filter({hasText:'PR #1'}).getByRole('button',{name:'详情',exact:true}).click();await expect.poll(()=>page.evaluate(()=>Object.keys(window.pending))).toContain('/reviews/events/super?');
  await page.locator('.arco-drawer-close-icon').click();await expect(page.getByRole('dialog')).not.toBeVisible();await select(page,'准备状态','HELD');await page.evaluate(()=>window.pending['/reviews/events/super?']());await expect(page.getByRole('dialog')).not.toBeVisible();await expect(page.getByRole('row').filter({hasText:'PR #3'})).toBeVisible();expect((await getCalls(page)).every(([,method])=>method==='GET')).toBe(true);
+});
+
+test('continuation todo filters before pagination and shows an actionable code blocker in detail',async({page})=>{
+ await start(page);
+ await select(page,'续审待办','OPEN');
+ const row=page.getByRole('row').filter({has:page.getByText('PR #7',{exact:true})});
+ await expect(row).toContainText('审阅未完成 · 等待冷却结束');
+ await expect(row).toContainText('代码资源读取失败');
+ await expect(row).toContainText('同一提交已续审 1/2 次');
+ await expect(page.getByRole('row').filter({hasText:'PR #4'})).toHaveCount(0);
+ await page.getByRole('button',{name:'更多历史'}).click();
+ await expect(page.getByRole('row').filter({hasText:'PR #77'})).toBeVisible();
+ await row.getByRole('button',{name:'详情',exact:true}).click();
+ await expect(page.getByRole('dialog')).toContainText('冷却结束后重新核对证据');
+ const paged=(await getCalls(page)).map(([p])=>new URL(p,'https://fixture.test')).find(u=>u.searchParams.has('before'));
+ expect(paged.searchParams.get('continuation')).toBe('OPEN');
+ expect(paged.searchParams.get('scope')).toBe('scope');
+ expect((await getCalls(page)).every(([,method])=>method==='GET')).toBe(true);
 });

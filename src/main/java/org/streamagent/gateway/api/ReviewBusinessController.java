@@ -1,5 +1,7 @@
 package org.streamagent.gateway.api;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.server.reactive.*;
 import org.springframework.web.bind.annotation.*;
@@ -78,6 +80,12 @@ public final class ReviewBusinessController {
 
     public record PreparationResume(String reason, String expected_head) {}
 
+    public record InconclusiveContinuation(
+            JsonNode reason,
+            JsonNode expected_head,
+            JsonNode source_ready,
+            JsonNode expected_base) {}
+
     public record Answer(String response) {}
 
     public record Tick(String repository, String claim_token, boolean publish) {}
@@ -107,7 +115,8 @@ public final class ReviewBusinessController {
             @RequestParam(required = false) String state,
             @RequestParam(required = false) String supersession,
             @RequestParam(required = false) String preparation,
-            @RequestParam(required = false) String reconciliation) {
+            @RequestParam(required = false) String reconciliation,
+            @RequestParam(required = false) String continuation) {
         return database.call(
                 () ->
                         store.list(
@@ -116,7 +125,11 @@ public final class ReviewBusinessController {
                                 before,
                                 limit,
                                 new ReviewReadOnlyStatus.Filters(
-                                        state, supersession, preparation, reconciliation)));
+                                        state,
+                                        supersession,
+                                        preparation,
+                                        reconciliation,
+                                        continuation)));
     }
 
     @GetMapping("/pressure")
@@ -260,6 +273,32 @@ public final class ReviewBusinessController {
                     if (execution == null) throw new ApiProblem(503, "LOCAL_EXECUTION_DISABLED");
                     return execution.resumePreparation(
                             p, event, key(r), body.reason(), body.expected_head());
+                });
+    }
+
+    @PostMapping("/{event}/native-continue")
+    public Mono<Map<String, Object>> nativeContinue(
+            ServerHttpRequest r,
+            @PathVariable String event,
+            @RequestBody InconclusiveContinuation body) {
+        return database.call(
+                () -> {
+                    var p = caller(r, "work:read");
+                    if (execution == null) throw new ApiProblem(503, "LOCAL_EXECUTION_DISABLED");
+                    var proof = body.source_ready();
+                    var base = body.expected_base();
+                    if (proof == null
+                            || !proof.isBoolean()
+                            || base != null && !base.isNull() && !base.isTextual())
+                        throw new ApiProblem(400, "REVIEW_INVALID_SOURCE_PROOF");
+                    return execution.continueInconclusive(
+                            p,
+                            event,
+                            key(r),
+                            body.reason() == null ? null : body.reason().textValue(),
+                            body.expected_head() == null ? null : body.expected_head().textValue(),
+                            proof.booleanValue(),
+                            base == null ? null : base.textValue());
                 });
     }
 

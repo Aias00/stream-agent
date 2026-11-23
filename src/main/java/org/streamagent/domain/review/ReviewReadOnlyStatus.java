@@ -55,6 +55,13 @@ public final class ReviewReadOnlyStatus {
                     "REVIEW_ORIGINAL_RESOURCE_SOURCE_UNAVAILABLE",
                     "REVIEW_RESOURCE_TOOLS_NOT_AUTHORIZED",
                     "REVIEW_SOURCE_PATH_UNSAFE",
+                    "REVIEW_SOURCE_IDENTITY_UNSAFE",
+                    "REVIEW_SOURCE_CLOSED",
+                    "REVIEW_SOURCE_DRAFT",
+                    "REVIEW_EXPECTED_HEAD_MISMATCH",
+                    "REVIEW_EXPECTED_BASE_MISMATCH",
+                    "REVIEW_INVALID_SOURCE_STATUS",
+                    "REVIEW_HEAD_ALREADY_PUBLISHED",
                     "REVIEW_SOURCE_NOT_BARE",
                     "REVIEW_SOURCE_CACHE_UNAVAILABLE",
                     "REVIEW_SOURCE_CLEANUP_UNCONFIRMED",
@@ -103,12 +110,22 @@ public final class ReviewReadOnlyStatus {
                     "RATE_LIMITED");
 
     public record Filters(
-            String state, String supersession, String preparation, String reconciliation) {
+            String state,
+            String supersession,
+            String preparation,
+            String reconciliation,
+            String continuation) {
+        public Filters(
+                String state, String supersession, String preparation, String reconciliation) {
+            this(state, supersession, preparation, reconciliation, null);
+        }
+
         public Filters {
             validate(state, STATES);
             validate(supersession, SUPERSESSION);
             validate(preparation, PREPARATION);
             validate(reconciliation, RECONCILIATION);
+            validate(continuation, Set.of("OPEN"));
         }
 
         public static Filters none() {
@@ -182,6 +199,7 @@ public final class ReviewReadOnlyStatus {
             sql += " AND EXISTS (SELECT 1" + RECON_FROM + " AND q.state=?)";
             args.add(f.reconciliation());
         }
+        if (f.continuation() != null) sql += ReviewInconclusiveContinuation.openFilter();
         return sql;
     }
 
@@ -231,13 +249,22 @@ public final class ReviewReadOnlyStatus {
                     "REVIEW_RESOURCE_TOOLS_NOT_AUTHORIZED",
                     "REVIEW_SOURCE_PATH_UNSAFE",
                     "REVIEW_SOURCE_NOT_BARE",
+                    "REVIEW_SOURCE_IDENTITY_UNSAFE",
                     "REVIEW_SOURCE_CONFIG_UNSAFE",
                     "RESOURCE_SOURCE_MISMATCH",
                     "RESOURCE_INVALID_ARGUMENT",
                     "REVIEW_GITHUB_FORBIDDEN" ->
                     "资源来源或读取权限未通过安全校验。";
-            case "REVIEW_GITHUB_RESPONSE_TOO_LARGE", "REVIEW_GITHUB_INVALID_JSON" ->
+            case "REVIEW_GITHUB_RESPONSE_TOO_LARGE",
+                    "REVIEW_GITHUB_INVALID_JSON",
+                    "REVIEW_INVALID_SOURCE_STATUS" ->
                     "外部证据返回内容未通过格式或大小校验。";
+            case "REVIEW_SOURCE_CLOSED",
+                    "REVIEW_SOURCE_DRAFT",
+                    "REVIEW_EXPECTED_HEAD_MISMATCH",
+                    "REVIEW_EXPECTED_BASE_MISMATCH" ->
+                    "拉取请求状态或提交发生变化，需要重新核对当前版本。";
+            case "REVIEW_HEAD_ALREADY_PUBLISHED" -> "当前提交已有发布回执，需要核对现有审阅记录。";
             case "REVIEW_ORIGINAL_RESOURCE_SOURCE_UNAVAILABLE",
                     "REVIEW_SOURCE_CACHE_UNAVAILABLE",
                     "REVIEW_SOURCE_CLEANUP_UNCONFIRMED",
@@ -272,7 +299,7 @@ public final class ReviewReadOnlyStatus {
         };
     }
 
-    /** Two bounded batch reads per page (max 100 events), never an event-by-event ledger query. */
+    /** Bounded batch reads per page (max 100 events), never an event-by-event ledger query. */
     static void enrich(
             ReviewStore store, List<Map<String, Object>> events, String scope, String repo) {
         if (events.isEmpty()) return;
@@ -312,6 +339,7 @@ public final class ReviewReadOnlyStatus {
                                 + " ORDER BY d.delivery_id",
                         args.toArray());
         var byPreparation = new HashMap<Object, Map<String, Object>>();
+        var continuations = ReviewInconclusiveContinuation.projections(store, events, scope, repo);
         var legacy = new HashMap<Object, List<Map<String, Object>>>();
         for (var row : preparation) {
             String status = safe(row.get("status"), PREPARATION, "UNKNOWN");
@@ -399,6 +427,8 @@ public final class ReviewReadOnlyStatus {
                             supersession,
                             "preparation",
                             byPreparation.getOrDefault(event.get("event_id"), Map.of()),
+                            "continuation",
+                            continuations.getOrDefault(event.get("event_id"), Map.of()),
                             "reconciliation",
                             Map.of(
                                     "states",

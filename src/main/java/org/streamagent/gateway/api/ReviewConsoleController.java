@@ -62,7 +62,8 @@ public final class ReviewConsoleController {
             @RequestParam(required = false) String state,
             @RequestParam(required = false) String supersession,
             @RequestParam(required = false) String preparation,
-            @RequestParam(required = false) String reconciliation) {
+            @RequestParam(required = false) String reconciliation,
+            @RequestParam(required = false) String continuation) {
         return database.call(
                 () -> {
                     var s = browser.authenticate(r, false);
@@ -73,7 +74,11 @@ public final class ReviewConsoleController {
                             before,
                             limit,
                             new org.streamagent.domain.review.ReviewReadOnlyStatus.Filters(
-                                    state, supersession, preparation, reconciliation));
+                                    state,
+                                    supersession,
+                                    preparation,
+                                    reconciliation,
+                                    continuation));
                 });
     }
 

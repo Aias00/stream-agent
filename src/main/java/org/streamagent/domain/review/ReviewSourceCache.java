@@ -264,7 +264,7 @@ final class ReviewSourceCache {
                                     Long.toString(milliseconds),
                                     path.toString(),
                                     "--no-replace-objects",
-                                    "--git-dir=" + path,
+                                    "--git-dir=.",
                                     "-c",
                                     "core.hooksPath=/dev/null",
                                     "-c",
@@ -376,12 +376,15 @@ final class ReviewSourceCache {
                     }
                     throw new IOException();
                 }
-                if (process.exitValue() != 0
-                        || Files.size(receipt) > 128
+                if (Files.size(receipt) > 128
                         || Files.exists(cache.resolve(BLOCKED), LinkOption.NOFOLLOW_LINKS)
                         || Files.exists(cache.resolve(RUNNING), LinkOption.NOFOLLOW_LINKS))
                     throw new IOException();
                 String text = Files.readString(receipt, StandardCharsets.US_ASCII);
+                if (process.exitValue() == 126
+                        && text.equals("REVIEW_SOURCE_IDENTITY_REJECTED_V1\n"))
+                    throw new ApiProblem(409, "REVIEW_SOURCE_IDENTITY_UNSAFE");
+                if (process.exitValue() != 0) throw new IOException();
                 if (!text.matches("REVIEW_SOURCE_QUIESCENT_V1 (?:0|[1-9][0-9]{0,2})\\n"))
                     throw new IOException();
                 int exit =

@@ -311,6 +311,46 @@ public final class ReviewNativeExecution {
 
     public Map<String, Object> resumePreparation(
             ApiAccess.Principal caller, String id, String key, String reason, String expectedHead) {
+        return withConfiguredWorkKey(
+                caller,
+                id,
+                p ->
+                        business.resumePreparation(
+                                p,
+                                id,
+                                key,
+                                reason,
+                                expectedHead,
+                                () -> recheckConfiguredWorkKey(p)));
+    }
+
+    public Map<String, Object> continueInconclusive(
+            ApiAccess.Principal caller,
+            String id,
+            String key,
+            String reason,
+            String expectedHead,
+            Boolean sourceReady,
+            String expectedBase) {
+        return withConfiguredWorkKey(
+                caller,
+                id,
+                p ->
+                        business.resumeInconclusive(
+                                p,
+                                id,
+                                key,
+                                reason,
+                                expectedHead,
+                                sourceReady,
+                                expectedBase,
+                                () -> recheckConfiguredWorkKey(p)));
+    }
+
+    private Map<String, Object> withConfiguredWorkKey(
+            ApiAccess.Principal caller,
+            String id,
+            Function<ApiAccess.Principal, Map<String, Object>> action) {
         requireConfiguredWorkKey(caller);
         String scope = ReviewStore.scope(caller);
         String repo = eventRepository(scope, id);
@@ -322,17 +362,12 @@ public final class ReviewNativeExecution {
                 false,
                 caller,
                 false,
-                p ->
-                        business.resumePreparation(
-                                p,
-                                id,
-                                key,
-                                reason,
-                                expectedHead,
-                                () -> {
-                                    guard.requireAdmission();
-                                    requireConfiguredWorkKey(p);
-                                }));
+                action);
+    }
+
+    private void recheckConfiguredWorkKey(ApiAccess.Principal p) {
+        guard.requireAdmission();
+        requireConfiguredWorkKey(p);
     }
 
     private void requireConfiguredWorkKey(ApiAccess.Principal principal) {

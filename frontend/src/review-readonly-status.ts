@@ -2,14 +2,16 @@ export const REVIEW_STATES=['PENDING','DISPATCHING','RUNNING','RECOVERING','UNKN
 export const SUPERSESSION_CHOICES=[['NEWER_EVIDENCE','更新证据取代'],['SOURCE_CLOSED','来源已关闭'],['SOURCE_MERGED','来源已合并'],['OTHER','其他取代原因']] as const;
 export const PREPARATION_CHOICES=[['RETRY','准备等待重试'],['HELD','准备需要关注'],['READY','准备已恢复 / 历史']] as const;
 export const RECONCILIATION_CHOICES=[['PENDING','回执待核实'],['HELD','回执核实需关注'],['EXHAUSTED','回执核实已耗尽'],['RECONCILED','回执已核实']] as const;
-export type ReviewFilters={state:string;supersession:string;preparation:string;reconciliation:string};
-export const EMPTY_REVIEW_FILTERS:ReviewFilters={state:'ALL',supersession:'ALL',preparation:'ALL',reconciliation:'ALL'};
+export const CONTINUATION_CHOICES=[['OPEN','待续审']] as const;
+export type ReviewFilters={state:string;supersession:string;preparation:string;reconciliation:string;continuation:string};
+export const EMPTY_REVIEW_FILTERS:ReviewFilters={state:'ALL',supersession:'ALL',preparation:'ALL',reconciliation:'ALL',continuation:'ALL'};
 export type PreparationStatus={status?:string;active?:boolean;code?:string;attempts?:number;next_retry_at?:number};
 export type ReconciliationStatus={status?:string;attempts?:number;next_check_at?:number};
-export type ReadOnlyStatus={supersession?:{code?:string};preparation?:PreparationStatus;reconciliation?:{states?:string[];operations?:(ReconciliationStatus&{delivery_id:string})[]}};
+export type ContinuationStatus={status?:string;cause?:string;action?:string;same_head_attempts?:number;same_head_limit?:number;next_eligible_at?:number};
+export type ReadOnlyStatus={supersession?:{code?:string};preparation?:PreparationStatus;reconciliation?:{states?:string[];operations?:(ReconciliationStatus&{delivery_id:string})[]};continuation?:ContinuationStatus};
 export function reviewListPath(scope:string,repository:string,filters:ReviewFilters,before?:number):string {
  const query=new URLSearchParams({scope,repository});
- for(const key of ['state','supersession','preparation','reconciliation'] as const)if(filters[key]!=='ALL')query.set(key,filters[key]);
+ for(const key of ['state','supersession','preparation','reconciliation','continuation'] as const)if(filters[key]!=='ALL')query.set(key,filters[key]);
  if(before!==undefined)query.set('before',String(before));
  return '/reviews/events?'+query.toString();
 }
@@ -24,6 +26,36 @@ export function preparationLabel(p:PreparationStatus):string {
 export function reconciliationLabel(status?:string):string {
  if(!status)return '暂无回执核实记录';
  return RECONCILIATION_CHOICES.find(([value])=>value===status)?.[1]||'回执核实状态待确认';
+}
+const CONTINUATION_STATES = [
+ ['ACTION_REQUIRED', '待核对'],
+ ['PAUSED', '已暂停'],
+ ['COOLDOWN', '等待冷却结束'],
+ ['EXHAUSTED', '续审次数已用尽'],
+] as const;
+const CONTINUATION_CAUSES = [
+ ['CODE_RESOURCE_BLOCKED', '代码资源读取失败'],
+ ['CODE_COVERAGE_INCOMPLETE', '代码差异覆盖不完整'],
+ ['CI_EVIDENCE_PENDING', 'CI 证据待确认'],
+ ['ANALYSIS_INCOMPLETE', '代码分析尚未得出结论'],
+] as const;
+const CONTINUATION_ACTIONS = [
+ ['VERIFY_RUNTIME_SOURCE_READINESS', '核对执行角色能读取固定版本及完整差异'],
+ ['VERIFY_COMPLETE_DIFF', '核对缺失的差异及固定版本'],
+ ['VERIFY_UPDATED_CI', '核对当前提交的 CI 结果'],
+ ['PROVIDE_NEW_EVIDENCE_OR_REVIEW_MANUALLY', '补充新证据或安排人工审阅'],
+ ['RESOLVE_PAUSE', '核对暂停原因'],
+ ['WAIT_FOR_COOLDOWN', '冷却结束后重新核对证据'],
+ ['REVIEW_MANUALLY', '安排人工审阅'],
+] as const;
+export function continuationLabels(continuation:ContinuationStatus) {
+ const label = (choices: readonly (readonly [string,string])[], value?:string) =>
+  choices.find(([key])=>key===value)?.[1];
+ return {
+  state: label(CONTINUATION_STATES, continuation.status) ?? '状态待核实',
+  cause: label(CONTINUATION_CAUSES, continuation.cause) ?? '原因待核实',
+  action: label(CONTINUATION_ACTIONS, continuation.action) ?? '核对当前审阅证据',
+ };
 }
 const PREPARATION_REASONS=[
  ['证据或上下文超过安全预算。',['REVIEW_EVIDENCE_BUDGET_EXCEEDED','REVIEW_CONTEXT_BUDGET_EXCEEDED','RESOURCE_OUTPUT_TOO_LARGE','RESOURCE_COMPARISON_TOO_LARGE','CONTEXT_STORAGE_LIMITED']],

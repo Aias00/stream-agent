@@ -1,15 +1,16 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {EMPTY_REVIEW_FILTERS,REVIEW_STATES,SUPERSESSION_CHOICES,PREPARATION_CHOICES,RECONCILIATION_CHOICES,reviewListPath,createReviewReadGate,preparationLabel,preparationFailureLabel,reconciliationLabel,supersessionLabel} from '../../src/review-readonly-status.ts';
+import {EMPTY_REVIEW_FILTERS,REVIEW_STATES,SUPERSESSION_CHOICES,PREPARATION_CHOICES,RECONCILIATION_CHOICES,CONTINUATION_CHOICES,continuationLabels,reviewListPath,createReviewReadGate,preparationLabel,preparationFailureLabel,reconciliationLabel,supersessionLabel} from '../../src/review-readonly-status.ts';
 import {reviewStatusLabel} from '../../src/review-execution.ts';
 test('fixed choices cover all projected states independently of loaded page',()=>{
  assert.ok(REVIEW_STATES.includes('SUPERSEDED'));assert.ok(REVIEW_STATES.includes('PREPARATION_HELD'));
  assert.deepEqual(SUPERSESSION_CHOICES.map(([v])=>v),['NEWER_EVIDENCE','SOURCE_CLOSED','SOURCE_MERGED','OTHER']);
  assert.deepEqual(PREPARATION_CHOICES.map(([v])=>v),['RETRY','HELD','READY']);
+ assert.deepEqual(CONTINUATION_CHOICES.map(([v])=>v),['OPEN']);
  assert.deepEqual(RECONCILIATION_CHOICES.map(([v])=>v),['PENDING','HELD','EXHAUSTED','RECONCILED']);
 });
 test('server query retains every selected filter on pagination and encodes scope',()=>{
- const filters={state:'SUPERSEDED',supersession:'NEWER_EVIDENCE',preparation:'READY',reconciliation:'HELD'};
+ const filters={state:'SUPERSEDED',supersession:'NEWER_EVIDENCE',preparation:'READY',reconciliation:'HELD',continuation:'OPEN'};
  const url=new URL(reviewListPath('scope + /','owner/repo',filters,123),'https://fixture.test');
  assert.equal(url.searchParams.get('scope'),'scope + /');assert.equal(url.searchParams.get('before'),'123');
  for(const [key,value] of Object.entries(filters))assert.equal(url.searchParams.get(key),value);
@@ -32,4 +33,17 @@ test('allowlisted failure classes explain causes while unknown codes remain fixe
  for(const code of ['secret/path/body','toString',undefined])assert.equal(preparationFailureLabel(code),'暂无可公开的失败原因说明。');
  assert.equal(reconciliationLabel('secret/path/body'),'回执核实状态待确认');
  assert.equal(reviewStatusLabel('SUPERSEDED'),'已被取代');assert.equal(reviewStatusLabel('PREPARATION_HELD'),'准备需要关注');
+});
+
+test('continuation shows source, CI and exhaustion separately and never echoes unknown values',()=>{
+ const source=continuationLabels({status:'ACTION_REQUIRED',cause:'CODE_RESOURCE_BLOCKED',action:'VERIFY_RUNTIME_SOURCE_READINESS'});
+ assert.match(source.cause,/资源读取失败/);
+ assert.match(source.action,/执行角色/);
+ const ci=continuationLabels({status:'COOLDOWN',cause:'CI_EVIDENCE_PENDING',action:'WAIT_FOR_COOLDOWN'});
+ assert.match(ci.state,/冷却/);
+ assert.match(ci.cause,/CI/);
+ const exhausted=continuationLabels({status:'EXHAUSTED',action:'REVIEW_MANUALLY'});
+ assert.match(exhausted.state,/用尽/);
+ assert.match(exhausted.action,/人工/);
+ for(const label of Object.values(continuationLabels({status:'toString',cause:'secret',action:'__proto__'})))assert.doesNotMatch(label,/secret|toString|__proto__/);
 });

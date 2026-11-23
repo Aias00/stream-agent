@@ -535,7 +535,8 @@ public class ReviewStore {
                                 rows(
                                         "SELECT * FROM agent_review_event WHERE scope_key=? AND"
                                             + " repository=? AND item_number=? AND kind='PR' AND"
-                                            + " head_sha=? ORDER BY created_at DESC LIMIT 1",
+                                            + " head_sha=? ORDER BY created_at DESC,event_id DESC"
+                                            + " LIMIT 1",
                                         scope(p),
                                         repo,
                                         number,
@@ -600,40 +601,91 @@ public class ReviewStore {
                             throw new ApiProblem(409, "IDEMPOTENCY_CONFLICT");
                         return view(p, (String) prior.getFirst().get("event_id"));
                     }
-                    String id = UUID.randomUUID().toString();
-                    long createdAt =
-                            Math.max(
-                                    now(),
-                                    db.queryForObject(
-                                            "SELECT COALESCE(MAX(created_at),0)+1 FROM"
-                                                    + " agent_review_event WHERE scope_key=? AND"
-                                                    + " repository=? AND item_number=?",
-                                            Long.class,
-                                            scope(p),
-                                            repo,
-                                            number));
-                    db.update(
-                            "INSERT INTO"
-                                + " agent_review_event(event_id,scope_key,repository,item_number,kind,head_sha,base_sha,policy_hash,dedup_hash,event_key,source,snapshot_json,state,diagnostic,lease_until,lease_epoch,created_at,updated_at,protocol_version)"
-                                + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'PENDING',?,0,0,?,?,2)",
-                            id,
-                            scope(p),
-                            repo,
-                            number,
-                            kind,
-                            head,
-                            base,
-                            policy,
-                            dedup,
-                            "java:" + id,
-                            manual ? "OPERATOR" : "GITHUB",
-                            encode(frozen),
-                            manual ? "MANUAL_RERUN_QUEUED" : "QUEUED",
-                            createdAt,
-                            now());
+                    frozen.remove(ReviewInconclusiveContinuation.LINEAGE);
+                    String id =
+                            insertEvent(
+                                    p,
+                                    frozen,
+                                    policy,
+                                    dedup,
+                                    manual ? "OPERATOR" : "GITHUB",
+                                    manual ? "MANUAL_RERUN_QUEUED" : "QUEUED");
                     audit(p, manual ? "MANUAL_RERUN" : "ADMIT", id, Map.of("identity", dedup));
                     return view(p, id);
                 });
+    }
+
+    /** The native control already holds the client and current repository consumer locks. */
+    String insertContinuation(
+            ApiAccess.Principal p,
+            JsonNode snapshot,
+            Map<String, Object> parent,
+            JsonNode lineage) {
+        var frozen = (com.fasterxml.jackson.databind.node.ObjectNode) snapshot.deepCopy();
+        frozen.set(
+                "review_configuration",
+                parse((String) parent.get("snapshot_json")).path("review_configuration"));
+        frozen.set(ReviewInconclusiveContinuation.LINEAGE, lineage);
+        String dedup =
+                ApiAccess.hash(
+                        parent.get("repository")
+                                + "\nreview-continuation:"
+                                + parent.get("event_id")
+                                + ":"
+                                + frozen.path("head_sha").asText());
+        return insertEvent(
+                p,
+                frozen,
+                (String) parent.get("policy_hash"),
+                dedup,
+                "GITHUB",
+                "INCONCLUSIVE_CONTINUATION_QUEUED");
+    }
+
+    private String insertEvent(
+            ApiAccess.Principal p,
+            JsonNode frozen,
+            String policy,
+            String dedup,
+            String source,
+            String diagnostic) {
+        String repo = frozen.path("repository").asText();
+        long number = frozen.path("number").asLong();
+        String kind = frozen.path("kind").asText();
+        boolean pr = "PR".equals(kind);
+        String id = UUID.randomUUID().toString();
+        long now = now();
+        long createdAt =
+                Math.max(
+                        now,
+                        db.queryForObject(
+                                "SELECT COALESCE(MAX(created_at),0)+1 FROM"
+                                        + " agent_review_event WHERE scope_key=? AND"
+                                        + " repository=? AND item_number=?",
+                                Long.class,
+                                scope(p),
+                                repo,
+                                number));
+        db.update(
+                "INSERT INTO"
+                    + " agent_review_event(event_id,scope_key,repository,item_number,kind,head_sha,base_sha,policy_hash,dedup_hash,event_key,source,snapshot_json,state,diagnostic,lease_until,lease_epoch,created_at,updated_at,protocol_version)"
+                    + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'PENDING',?,0,0,?,?,2)",
+                id,
+                scope(p),
+                repo,
+                number,
+                kind,
+                pr ? sha(frozen.path("head_sha").asText()) : "",
+                pr ? sha(frozen.path("base_sha").asText()) : "",
+                policy,
+                dedup,
+                "java:" + id,
+                source,
+                encode(frozen),
+                diagnostic,
+                createdAt,
+                now);
+        return id;
     }
 
     private static ApiProblem preparationHeadAlreadyAdmitted() {
@@ -695,6 +747,25 @@ public class ReviewStore {
                         "SELECT delivery_id FROM agent_review_delivery WHERE repository=? AND"
                             + " item_number=? AND (state IN ('SUBMITTING','UNKNOWN') OR delivery_id"
                             + " IN (SELECT delivery_id FROM agent_review_delivery_hold))",
+                        repo,
+                        number)
+                .isEmpty()) throw new ApiProblem(409, "REVIEW_DELIVERY_RECONCILIATION_REQUIRED");
+    }
+
+    void requireNoUncertainEffects(ApiAccess.Principal p, String repo, long number) {
+        noUncertain(repo, number);
+        if (!rows(
+                        "SELECT e.event_id FROM agent_review_event e WHERE e.scope_key=? AND"
+                            + " e.repository=? AND e.item_number=? AND e.kind='PR' AND"
+                            + " (e.state='UNKNOWN' OR EXISTS (SELECT 1 FROM agent_review_execution"
+                            + " x JOIN agent_api_task t ON t.task_id=x.task_id WHERE"
+                            + " x.event_id=e.event_id AND (EXISTS (SELECT 1 FROM agent_tool_call c"
+                            + " WHERE c.run_id=t.run_id AND (c.status='UNKNOWN' OR c.is_write=1 AND"
+                            + " c.status IN ('STARTED','SUBMITTING'))) OR EXISTS (SELECT 1 FROM"
+                            + " agent_run_recovery_decision d WHERE d.run_id=t.run_id AND"
+                            + " (d.action='RECONCILE' OR d.category='UNKNOWN_EXTERNAL_EFFECT')))))"
+                            + " LIMIT 1",
+                        ReviewStore.scope(p),
                         repo,
                         number)
                 .isEmpty()) throw new ApiProblem(409, "REVIEW_DELIVERY_RECONCILIATION_REQUIRED");

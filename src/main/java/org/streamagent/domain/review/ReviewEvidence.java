@@ -223,8 +223,19 @@ public class ReviewEvidence {
         if (expected.isEmpty()) return snapshot;
         snapshots.authorizeBinding(p, expected.path("base_resource_id").asText());
         snapshots.authorizeBinding(p, expected.path("resource_id").asText());
-        boolean complete = false;
         JsonNode coverage = store.json.valueToTree(execution.get("resource_diff_coverage"));
+        boolean complete =
+                delivered(expected, coverage)
+                        && expected.path("matches_github_patches").asBoolean();
+        var checked = (ObjectNode) snapshot.deepCopy();
+        checked.put("diff_delivery_complete", complete);
+        // Even full tool coverage cannot turn a missing GitHub patch into verified code evidence.
+        checked.put("complete_diff", complete && snapshot.path("complete_diff").asBoolean());
+        return checked;
+    }
+
+    static boolean delivered(JsonNode expected, JsonNode coverage) {
+        boolean complete = false;
         for (var c : coverage) {
             if (c.path("path").asText("").isEmpty()
                     && c.path("complete").asBoolean()
@@ -246,11 +257,6 @@ public class ReviewEvidence {
                                 == c.path("total_characters").asLong(-2)) discussionComplete = true;
             complete &= discussionComplete;
         }
-        var checked = (ObjectNode) snapshot.deepCopy();
-        complete &= expected.path("matches_github_patches").asBoolean();
-        checked.put("diff_delivery_complete", complete);
-        // Even full tool coverage cannot turn a missing GitHub patch into verified code evidence.
-        checked.put("complete_diff", complete && snapshot.path("complete_diff").asBoolean());
-        return checked;
+        return complete;
     }
 }
