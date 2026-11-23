@@ -116,6 +116,11 @@ public class ContextService {
     }
 
     public List<Models.Message> prepare(DurableStore.Run run, String query, String traceParent) {
+        return prepare(run, query, traceParent, "");
+    }
+
+    public List<Models.Message> prepare(
+            DurableStore.Run run, String query, String traceParent, String runtimeInstructions) {
         requireApplicationRetriever(run);
         if (agentAcl != null) agentAcl.beginReadSet(run, "context");
         var policy = org.streamagent.domain.admin.AgentConfiguration.current();
@@ -156,6 +161,10 @@ public class ContextService {
                         + TextTerms.characters(protocolInstructions)
                         + TextTerms.characters(attachmentContext);
         ContextBudget.require(mandatory, contextBudget);
+        int runtimeInstructionCharacters = TextTerms.characters(runtimeInstructions);
+        // The runtime hint must not displace required evidence or reject an admitted request.
+        if (runtimeInstructionCharacters > contextBudget - mandatory) runtimeInstructions = "";
+        else mandatory += runtimeInstructionCharacters;
         var processors = org.streamagent.domain.execution.ExecutionProcessors.current();
         var contributed = new ArrayList<Models.Message>();
         var contributionAudit = new ArrayList<Map<String, Object>>();
@@ -330,6 +339,8 @@ public class ContextService {
             messages.add(0, new Models.Message("system", runtimeContext));
         if (!attachmentContext.isEmpty())
             messages.add(new Models.Message("system", attachmentContext));
+        if (!runtimeInstructions.isEmpty())
+            messages.add(new Models.Message("system", runtimeInstructions));
         messages.addAll(selected);
         messages.add(new Models.Message("user", query));
         int characters = ContextBudget.requireContents(messages, contextBudget);

@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import org.streamagent.bootstrap.deployment.EnabledRole;
+import org.streamagent.domain.access.ApiProblem;
 import org.streamagent.domain.resources.ResourceSnapshots;
+import org.streamagent.domain.tools.ToolFailure;
 
 /** General read-only collection tools. No repository or PR business semantics. */
 @Component
@@ -23,7 +25,44 @@ public final class ResourceTools {
             ToolRegistry.Invoker invoker,
             com.fasterxml.jackson.databind.JsonNode output) {
         if (writes) throw new IllegalArgumentException("resource tools are read only");
-        registry.registerServiceReadOnly(name, "1", description, input, output, invoker);
+        registry.registerServiceReadOnly(
+                name,
+                "1",
+                description,
+                input,
+                output,
+                (context, arguments) -> {
+                    try {
+                        return invoker.invoke(context, arguments);
+                    } catch (ApiProblem failure) {
+                        String code =
+                                switch (failure.code) {
+                                    case "RESOURCE_SNAPSHOT_NOT_BOUND" -> "resource_snapshot_not_bound";
+                                    case "RESOURCE_SNAPSHOT_NOT_FOUND" -> "resource_snapshot_required";
+                                    case "RESOURCE_SOURCE_NOT_FOUND",
+                                            "RESOURCE_SOURCE_REVOKED",
+                                            "CONTEXT_HISTORY_EXPIRED" -> "resource_access_unavailable";
+                                    case "RESOURCE_SOURCE_UNAVAILABLE" -> "resource_source_unavailable";
+                                    case "RESOURCE_SOURCE_MISMATCH" -> "resource_source_mismatch";
+                                    default -> throw failure;
+                                };
+                        throw new ToolFailure(code, false);
+                    }
+                });
+    }
+
+    static String nextAction(String code) {
+        return switch (code) {
+            case "resource_snapshot_not_bound",
+                    "resource_snapshot_required",
+                    "resource_source_mismatch" ->
+                    "Use only versioned snapshot IDs attached to this task. If none are suitable,"
+                            + " use the inline evidence and report any missing context.";
+            case "resource_access_unavailable", "resource_source_unavailable" ->
+                    "Use the available evidence and report the inaccessible source if it limits"
+                            + " your conclusion.";
+            default -> null;
+        };
     }
 
     public ResourceTools(ToolRegistry registry, ResourceSnapshots resources, ObjectMapper json)

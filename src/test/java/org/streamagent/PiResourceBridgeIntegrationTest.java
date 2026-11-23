@@ -4,9 +4,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.streamagent.domain.access.ContextResources;
+import org.streamagent.domain.context.ContextService;
 import org.streamagent.domain.execution.*;
 import org.streamagent.domain.model.*;
 import org.streamagent.worker.engine.*;
@@ -24,8 +27,14 @@ import java.util.concurrent.atomic.*;
 class PiResourceBridgeIntegrationTest {
     @TempDir Path root;
 
-    @Test
-    void actualPiRequestsOnlyFrozenResourceToolAndWorkerReturnsEvidence() throws Exception {
+    enum AttachmentKind { PINNED, INLINE, MIXED, UNGRANTED_AFTER_FAILURE }
+
+    @ParameterizedTest
+    @EnumSource(AttachmentKind.class)
+    void actualPiUsesOnlyApplicableToolsAndBoundSnapshots(AttachmentKind kind) throws Exception {
+        boolean rejectTool = kind == AttachmentKind.UNGRANTED_AFTER_FAILURE;
+        Path workingRoot = System.getenv("PI_TEST_WORKING_ROOT") == null
+                ? root.resolve("runs") : Path.of(System.getenv("PI_TEST_WORKING_ROOT"));
         var json = new ObjectMapper();
         var count = new AtomicInteger();
         var arguments = new AtomicReference<>("{\"resource_id\":\"fixture\"}");
@@ -44,6 +53,8 @@ class PiResourceBridgeIntegrationTest {
                                                             seen.add(body);
                                                             int round = count.incrementAndGet();
                                                             try {
+                                                                boolean callTool = (round == 1 || rejectTool && round == 2)
+                                                                        && !json.readTree(body).path("tools").isEmpty();
                                                                 var first =
                                                                         json.createObjectNode()
                                                                                 .put(
@@ -62,7 +73,7 @@ class PiResourceBridgeIntegrationTest {
                                                                 var delta =
                                                                         choice.putObject("delta");
                                                                 delta.put("role", "assistant");
-                                                                if (round == 1)
+                                                                if (callTool)
                                                                     delta.putArray("tool_calls")
                                                                             .addObject()
                                                                             .put("index", 0)
@@ -73,7 +84,7 @@ class PiResourceBridgeIntegrationTest {
                                                                             .putObject("function")
                                                                             .put(
                                                                                     "name",
-                                                                                    "mcp__streamagent__resource_read")
+                                                                                    round == 2 ? "ungranted_fixture_tool" : "mcp__streamagent__resource_read")
                                                                             .put(
                                                                                     "arguments",
                                                                                     arguments
@@ -99,7 +110,7 @@ class PiResourceBridgeIntegrationTest {
                                                                         .put("index", 0)
                                                                         .put(
                                                                                 "finish_reason",
-                                                                                round == 1
+                                                                                        callTool
                                                                                         ? "tool_calls"
                                                                                         : "stop")
                                                                         .putObject("delta");
@@ -153,13 +164,18 @@ class PiResourceBridgeIntegrationTest {
             var initialClient = f.client("alpha");
             var caller = f.access.authenticate(f.key("alpha").apiKey(), "tasks:create");
             var snapshots = helper.service(f, helper.env(cache));
-            var resource =
-                    helper.ref(
+            var contexts = ContextResourcesTest.resources(f);
+            var inline = ContextResourcesTest.ref(contexts.upload(caller, "pi-inline",
+                    new ContextResources.Upload("Review evidence", "text/plain", "Inline fixture evidence")));
+            var pinned = kind == AttachmentKind.INLINE ? null : helper.ref(
                             snapshots.create(
                                     caller,
                                     "pi-source",
                                     new org.streamagent.domain.resources.ResourceSnapshots.Request(
                                             "code", cache.before(), List.of("sample.txt"))));
+            var resource = kind == AttachmentKind.PINNED ? pinned : inline;
+            var attachments = kind == AttachmentKind.MIXED || rejectTool
+                    ? List.of(pinned, inline) : List.of(resource);
             arguments.set(
                     json.writeValueAsString(
                             Map.of(
@@ -214,9 +230,7 @@ class PiResourceBridgeIntegrationTest {
                                         List.of(
                                                 System.getenv("PI_TEST_NODE"),
                                                 System.getenv("PI_TEST_CLI")),
-                                        System.getenv("PI_TEST_WORKING_ROOT") == null
-                                                ? root
-                                                : Path.of(System.getenv("PI_TEST_WORKING_ROOT")),
+                                        workingRoot,
                                         Map.of(),
                                         json,
                                         1024 * 1024)
@@ -311,7 +325,7 @@ class PiResourceBridgeIntegrationTest {
                                                         json.createObjectNode(),
                                                         Set.of(),
                                                         null,
-                                                        List.of(resource)),
+                                                        attachments),
                                                 2)
                                         .get("id");
                 var run = ContextResourcesTest.run(f, task);
@@ -324,18 +338,10 @@ class PiResourceBridgeIntegrationTest {
                         registry, "security", security);
                 org.springframework.test.util.ReflectionTestUtils.setField(
                         toolEngine, "security", security);
-                var contextService =
-                        org.mockito.Mockito.mock(
-                                org.streamagent.domain.context.ContextService.class);
-                org.mockito.Mockito.when(
-                                contextService.prepare(
-                                        org.mockito.ArgumentMatchers.any(),
-                                        org.mockito.ArgumentMatchers.anyString(),
-                                        org.mockito.ArgumentMatchers.anyString()))
-                        .thenReturn(
-                                List.of(
-                                        new Models.Message(
-                                                "user", "Read source with the authorized tool.")));
+                var contextService = new ContextService(
+                        null, null, f.base.store, f.base.db, telemetry, false, false, 16000, json);
+                org.springframework.test.util.ReflectionTestUtils.setField(
+                        contextService, "contextResources", contexts);
                 var modelBudget =
                         new org.streamagent.worker.model.ModelBudget(
                                 f.base.db, f.base.store, new ModelSettings());
@@ -379,6 +385,8 @@ class PiResourceBridgeIntegrationTest {
                             new ExternalEngineExecutor(64, containers == null ? 1000 : 3000));
                     org.springframework.test.util.ReflectionTestUtils.setField(
                             worker, "engineTools", bridge);
+                    org.springframework.test.util.ReflectionTestUtils.setField(
+                            worker, "resourceSnapshots", snapshots);
                     worker.start();
                     worker.poll();
                     org.awaitility.Awaitility.await()
@@ -388,9 +396,11 @@ class PiResourceBridgeIntegrationTest {
                                             Set.of("COMPLETED", "FAILED")
                                                     .contains(f.base.store.run(run.id()).status()));
                     assertEquals(
-                            "COMPLETED", f.base.store.run(run.id()).status(),
+                            rejectTool ? "FAILED" : "COMPLETED", f.base.store.run(run.id()).status(),
                             "PI_QUAL_ERROR=" + f.tasks.view(caller, task, 2).get("error"));
-                    assertEquals(
+                    if (rejectTool) {
+                        assertEquals("EXECUTION_ENGINE_PROTOCOL", f.tasks.view(caller, task, 2).get("error"));
+                    } else assertEquals(
                             "read ok",
                             ((com.fasterxml.jackson.databind.JsonNode)
                                             f.tasks.result(caller, task, 2).get("data"))
@@ -402,26 +412,61 @@ class PiResourceBridgeIntegrationTest {
                             + " " + f.tasks.view(caller, task, 2).get("error"));
                     worker.close();
                 }
-                assertEquals(2, count.get());
-                assertTrue(seen.getLast().contains("first version"));
-                assertFalse(seen.getLast().contains("second version"));
-                assertEquals(
-                        "COMPLETED",
-                        f.base.db.queryForObject(
-                                "SELECT status FROM agent_tool_call WHERE run_id=?",
-                                String.class,
-                                run.id()));
-                assertEquals(
-                        1,
-                        f.base.db.queryForObject(
-                                "SELECT COUNT(*) FROM agent_tool_call WHERE run_id=?",
-                                Integer.class,
-                                run.id()));
+                var calls = f.base.db.queryForList(
+                        "SELECT status,error_code,result_json,is_write FROM agent_tool_call WHERE run_id=?", run.id());
                 var definitions = json.readTree(seen.getFirst()).path("tools");
+                if (kind == AttachmentKind.INLINE) {
+                    assertTrue(definitions.isEmpty(), "Pi advertised resource_read for a plain context");
+                    assertTrue(seen.getFirst().contains("This task has no attached versioned snapshots"));
+                    assertTrue(seen.getFirst().contains("Inline fixture evidence"));
+                    assertTrue(calls.isEmpty());
+                    assertEquals(1, count.get());
+                    return;
+                }
+                // Pi may send the next synthetic model request before the reader stops it.
+                if (rejectTool) assertTrue(count.get() >= 2);
+                else assertEquals(2, count.get());
+                assertEquals(1, calls.size());
                 assertEquals(1, definitions.size());
                 assertEquals(
                         "mcp__streamagent__resource_read",
                         definitions.get(0).path("function").path("name").asText());
+                if (kind == AttachmentKind.MIXED || rejectTool) {
+                    var failed = calls.getFirst();
+                    assertEquals("FAILED", failed.get("status"));
+                    assertEquals("resource_snapshot_required", failed.get("error_code"));
+                    assertEquals(0, ((Number) failed.get("is_write")).intValue());
+                    var error = json.readTree((String) failed.get("result_json"));
+                    assertFalse(error.path("outcome_uncertain").asBoolean(true));
+                    assertTrue(error.path("next_action").asText().contains("inline evidence"));
+                    assertTrue(seen.stream().anyMatch(body -> body.contains("resource_snapshot_required")));
+                    assertFalse(error.toString().contains(inline.resource_id()));
+                    if (rejectTool) {
+                        Path diagnostics = workingRoot.resolveSibling(workingRoot.getFileName() + "-diagnostics");
+                        try (var files = Files.list(diagnostics)) {
+                            String body = null;
+                            for (Path path : files.filter(p -> p.toString().endsWith("-terminal.json")).toList()) {
+                                String candidate = Files.readString(path);
+                                if (run.id().equals(json.readTree(candidate).path("runId").asText())) {
+                                    assertNull(body, "one terminal record per run");
+                                    body = candidate;
+                                }
+                            }
+                            assertNotNull(body);
+                            var diagnostic = json.readTree(body);
+                            assertEquals("assistant_tool_not_allowed", diagnostic.path("branch").asText());
+                            assertEquals("tool_policy_rejection", diagnostic.path("failureCategory").asText());
+                            assertEquals("other_not_granted", diagnostic.path("toolRejection").asText());
+                            assertEquals("PROTOCOL", diagnostic.path("outcome").asText());
+                            assertFalse(body.contains("ungranted_fixture_tool"));
+                            assertFalse(body.contains(inline.resource_id()));
+                        }
+                    }
+                    return;
+                }
+                assertEquals("COMPLETED", calls.getFirst().get("status"));
+                assertTrue(seen.getLast().contains("first version"));
+                assertFalse(seen.getLast().contains("second version"));
                 f.access.save(
                         new org.streamagent.domain.access.ApiAccess.Client(
                                 "beta",

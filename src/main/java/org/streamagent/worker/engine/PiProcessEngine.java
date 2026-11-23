@@ -541,7 +541,8 @@ public final class PiProcessEngine implements ExecutionEngine {
                                     spec.allowedTools(),
                                     diagnostics::branch,
                                     diagnostics::record,
-                                    toolPolicy)
+                                    toolPolicy,
+                                    diagnostics::toolRejection)
                             : null;
             if (physical != null)
                 physical.beforeClose(
@@ -579,7 +580,8 @@ public final class PiProcessEngine implements ExecutionEngine {
                                                                     new PiRpcProtocol(
                                                                             spec.allowedTools(),
                                                                             diagnostics::branch,
-                                                                            toolPolicy);
+                                                                            toolPolicy,
+                                                                            diagnostics::toolRejection);
                                                             boolean prompted = false;
                                                             try (var output =
                                                                     process.getInputStream()) {

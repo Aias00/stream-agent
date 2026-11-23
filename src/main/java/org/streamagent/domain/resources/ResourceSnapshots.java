@@ -359,6 +359,19 @@ public final class ResourceSnapshots {
                 text == null ? "" : text);
     }
 
+    /** Availability hint for tool advertisement. Every invocation still goes through bound(). */
+    public boolean hasBoundSnapshot(DurableStore.Run run) {
+        return !db.queryForList(
+                        "SELECT 1 FROM agent_api_task t JOIN agent_api_task_context b ON"
+                                + " b.task_id=t.task_id JOIN agent_resource_snapshot s ON"
+                                + " s.resource_id=b.resource_id AND s.client_id=t.client_id"
+                                + " WHERE t.run_id=? AND t.session_id=? LIMIT 1",
+                        Integer.class,
+                        run.id(),
+                        run.sessionId())
+                .isEmpty();
+    }
+
     private Bound bound(DurableStore.Run run, String id) {
         if (contexts.forRun(run).stream().noneMatch(a -> a.ref().resource_id().equals(id)))
             throw new ApiProblem(404, "RESOURCE_SNAPSHOT_NOT_BOUND");

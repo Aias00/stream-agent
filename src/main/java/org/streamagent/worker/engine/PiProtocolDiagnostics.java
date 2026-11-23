@@ -25,6 +25,7 @@ final class PiProtocolDiagnostics {
     private final AtomicLong stderrBytes = new AtomicLong();
     private String phase = "created";
     private String branch = "none";
+    private PiRpcProtocol.ToolRejection toolRejection;
     private String lastStop = "missing";
     private long records;
     private int frameBytes;
@@ -55,6 +56,10 @@ final class PiProtocolDiagnostics {
 
     synchronized void branch(String value) {
         branch = value;
+    }
+
+    synchronized void toolRejection(PiRpcProtocol.ToolRejection reason) {
+        toolRejection = reason;
     }
 
     synchronized void frame(int bytes) {
@@ -231,6 +236,9 @@ final class PiProtocolDiagnostics {
                             case "frame_read" -> "transport_read";
                             case "stdout_eof" -> "transport_eof";
                             case "state_response", "rpc_event_validation" -> "protocol_validation";
+                            case "tool_not_allowed", "toolcall_not_allowed",
+                                    "assistant_tool_not_allowed", "pi_acp_tool_not_allowed" ->
+                                    "tool_policy_rejection";
                             case "state_write", "prompt_write" -> "transport_write";
                             case "startup_prepare", "transport_start" -> "startup";
                             default ->
@@ -328,6 +336,8 @@ final class PiProtocolDiagnostics {
             record.put("cleanupStatus", "unknown_see_identity_checked_cleanup_record");
             record.put("phase", phase);
             record.put("branch", branch);
+            if (toolRejection != null)
+                record.put("toolRejection", toolRejection.name().toLowerCase(java.util.Locale.ROOT));
             record.put("executorBranch", safeBranch(executorBranch));
             record.put("outcome", failureCode == null ? safeOutcome(outcome) : failureCode);
             record.put("outcomeScope", "engine_before_cleanup_not_task_result");

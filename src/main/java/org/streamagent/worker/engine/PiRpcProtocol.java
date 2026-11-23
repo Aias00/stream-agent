@@ -3,41 +3,50 @@ package org.streamagent.worker.engine;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import org.streamagent.domain.execution.EngineEvent;
+import org.streamagent.domain.execution.EngineToolCalls;
+import org.streamagent.domain.execution.EngineToolPolicy;
 
 import java.util.List;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * Strict RPC subset with explicitly granted resource reads pinned to the Pi source revision
  * documented in the design.
  */
 public final class PiRpcProtocol {
-    private final java.util.Set<String> allowedTools;
-    private final java.util.function.Consumer<String> rejected;
+    enum ToolRejection {
+        NO_TOOLS_GRANTED,
+        MISSING_NAME,
+        MALFORMED_NAME,
+        RESOURCE_NOT_GRANTED,
+        OTHER_NOT_GRANTED
+    }
+
+    private static final Pattern CANONICAL_TOOL_NAME = Pattern.compile("[a-z][a-z0-9_]{0,63}");
+    private final Set<String> allowedTools;
+    private final Consumer<String> rejected;
+    private final Consumer<ToolRejection> toolRejected;
 
     public PiRpcProtocol() {
-        this(java.util.Set.of());
+        this(Set.of());
     }
 
-    public PiRpcProtocol(java.util.Set<String> allowedTools) {
-        this(allowedTools, ignored -> {});
-    }
-
-    PiRpcProtocol(
-            java.util.Set<String> allowedTools, java.util.function.Consumer<String> rejected) {
-        this(
-                allowedTools,
-                rejected,
-                org.streamagent.domain.execution.EngineToolPolicy.resourceOnly());
+    public PiRpcProtocol(Set<String> allowedTools) {
+        this(allowedTools, ignored -> {}, EngineToolPolicy.resourceOnly(), ignored -> {});
     }
 
     PiRpcProtocol(
-            java.util.Set<String> allowedTools,
-            java.util.function.Consumer<String> rejected,
-            org.streamagent.domain.execution.EngineToolPolicy policy) {
+            Set<String> allowedTools,
+            Consumer<String> rejected,
+            EngineToolPolicy policy,
+            Consumer<ToolRejection> toolRejected) {
         if (!java.util.Objects.requireNonNull(policy, "policy").allowsAllNames(allowedTools))
             throw new IllegalArgumentException("unsupported resource tools");
-        this.allowedTools = java.util.Set.copyOf(allowedTools);
+        this.allowedTools = Set.copyOf(allowedTools);
         this.rejected = rejected;
+        this.toolRejected = toolRejected;
     }
 
     private boolean started;
@@ -88,9 +97,8 @@ public final class PiRpcProtocol {
             return List.of();
         }
         if (type.startsWith("tool_execution_")) {
-            if (!allowedTools.contains(
-                    org.streamagent.domain.execution.EngineToolCalls.canonicalName(
-                            record.path("toolName").asText()))) return fail("tool_not_allowed");
+            var rejection = toolRejection(record.path("toolName"));
+            if (rejection != null) return rejectTool("tool_not_allowed", rejection);
             return List.of();
         }
         if (type.equals("extension_error") || type.equals("extension_ui_request"))
@@ -108,7 +116,7 @@ public final class PiRpcProtocol {
             }
             // Thinking is never exposed. Tool calls are rejected before execution as well.
             if (update.path("type").asText().startsWith("toolcall_") && allowedTools.isEmpty())
-                return fail("toolcall_not_allowed");
+                return rejectTool("toolcall_not_allowed", ToolRejection.NO_TOOLS_GRANTED);
         }
         if (type.equals("message_end")
                 && record.path("message").path("role").asText().equals("assistant")) {
@@ -134,11 +142,10 @@ public final class PiRpcProtocol {
             if (!message.path("content").isArray()) return fail("assistant_content_shape");
             var text = new StringBuilder();
             for (var block : message.path("content")) {
-                if (block.path("type").asText().equals("toolCall")
-                        && !allowedTools.contains(
-                                org.streamagent.domain.execution.EngineToolCalls.canonicalName(
-                                        block.path("name").asText())))
-                    return fail("assistant_tool_not_allowed");
+                if (block.path("type").asText().equals("toolCall")) {
+                    var rejection = toolRejection(block.path("name"));
+                    if (rejection != null) return rejectTool("assistant_tool_not_allowed", rejection);
+                }
                 if (block.path("type").asText().equals("text")) {
                     if (!block.path("text").isTextual()) return fail("assistant_text_shape");
                     text.append(block.path("text").asText());
@@ -166,6 +173,24 @@ public final class PiRpcProtocol {
             return List.of(new EngineEvent.Settled(aborted));
         }
         return List.of();
+    }
+
+    private ToolRejection toolRejection(JsonNode name) {
+        if (name.isMissingNode() || name.isNull()) return ToolRejection.MISSING_NAME;
+        if (!name.isTextual()) return ToolRejection.MALFORMED_NAME;
+        String wireName = name.textValue();
+        if (wireName.isEmpty()) return ToolRejection.MISSING_NAME;
+        String canonical = EngineToolCalls.canonicalName(wireName);
+        if (allowedTools.contains(canonical)) return null;
+        if (!CANONICAL_TOOL_NAME.matcher(canonical).matches()) return ToolRejection.MALFORMED_NAME;
+        return EngineToolCalls.RESOURCE_READS.contains(canonical)
+                ? ToolRejection.RESOURCE_NOT_GRANTED
+                : ToolRejection.OTHER_NOT_GRANTED;
+    }
+
+    private List<EngineEvent> rejectTool(String branch, ToolRejection rejection) {
+        toolRejected.accept(rejection);
+        return fail(branch);
     }
 
     private List<EngineEvent> fail(String branch) {

@@ -155,6 +155,34 @@ class ResourceSnapshotsTest {
     }
 
     @Test
+    void plainContextDoesNotMakeAnUnattachedVersionedSnapshotAvailable() throws Exception {
+        var cache = cache();
+        try (var f = new ApiPlatformTest.Fixture("h2")) {
+            f.client("alpha");
+            var caller = f.access.authenticate(f.key("alpha").apiKey(), "tasks:create");
+            var contexts = ContextResourcesTest.resources(f);
+            var inline = ContextResourcesTest.ref(contexts.upload(caller, "inline",
+                    new ContextResources.Upload("evidence", "text/plain", "inline only")));
+            var snapshots = service(f, env(cache));
+            var other = ref(snapshots.create(caller, "other",
+                    new ResourceSnapshots.Request("code", cache.before(), List.of())));
+            String task = (String) f.tasks.submit(caller, "inline-task",
+                    ContextResourcesTest.request(f, inline)).get("id");
+            var run = ContextResourcesTest.run(f, task);
+            assertFalse(snapshots.hasBoundSnapshot(run));
+            String id = inline.resource_id();
+            assertEquals("RESOURCE_SNAPSHOT_NOT_FOUND", assertThrows(ApiProblem.class,
+                    () -> snapshots.list(run, id, 0, () -> {})).code);
+            assertEquals("RESOURCE_SNAPSHOT_NOT_FOUND", assertThrows(ApiProblem.class,
+                    () -> snapshots.search(run, id, "needle", () -> {})).code);
+            assertEquals("RESOURCE_SNAPSHOT_NOT_FOUND", assertThrows(ApiProblem.class,
+                    () -> snapshots.read(run, id, "sample.txt", 1, () -> {})).code);
+            assertEquals("RESOURCE_SNAPSHOT_NOT_BOUND", assertThrows(ApiProblem.class,
+                    () -> snapshots.list(run, other.resource_id(), 0, () -> {})).code);
+        }
+    }
+
+    @Test
     void twoTasksShareObjectsButReadOnlyTheirFrozenVersionAndAuthorizedBinding() throws Exception {
         var cache = cache();
         try (var f = new ApiPlatformTest.Fixture("h2");
@@ -195,6 +223,8 @@ class ResourceSnapshotsTest {
                                             .get("id");
             var ra = ContextResourcesTest.run(f, ta);
             var rb = ContextResourcesTest.run(f, tb);
+            assertTrue(snapshots.hasBoundSnapshot(ra));
+            assertTrue(snapshots.hasBoundSnapshot(rb));
             var first =
                     threads.submit(
                             () -> snapshots.read(ra, a.resource_id(), "sample.txt", 1, () -> {}));

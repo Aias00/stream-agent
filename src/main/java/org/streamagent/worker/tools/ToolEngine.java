@@ -452,6 +452,10 @@ public class ToolEngine {
                             "Correct arguments against the advertised tool input schema and retry;"
                                     + " this is not a tool authorization failure.");
                     failureBody.put("input_schema", definition.parameters());
+                } else if (org.streamagent.domain.execution.EngineToolCalls.RESOURCE_READS
+                        .contains(name)) {
+                    String nextAction = ResourceTools.nextAction(error);
+                    if (nextAction != null) failureBody.put("next_action", nextAction);
                 }
                 result = store.json(failureBody);
                 span.tag("tool.failure_phase", phase);

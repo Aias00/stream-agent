@@ -9,8 +9,10 @@ import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.*;
 import org.springframework.stereotype.Component;
+import org.streamagent.domain.execution.EngineToolCalls;
 import org.streamagent.domain.execution.ExecutionCancellation;
 import org.streamagent.domain.model.Models;
+import org.streamagent.domain.resources.ResourceSnapshots;
 import org.streamagent.infrastructure.observability.ExecutionTelemetry;
 import org.streamagent.infrastructure.observability.TaskTelemetry;
 import org.streamagent.infrastructure.persistence.DurableStore;
@@ -34,6 +36,10 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
     private org.streamagent.domain.security.AgentAcl agentAcl;
 
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(RunWorker.class);
+    private static final String PI_INLINE_EVIDENCE_INSTRUCTIONS =
+            "This task has no attached versioned snapshots. Use the evidence already supplied and"
+                    + " report any missing context that limits the result. Call only tools offered"
+                    + " for this run.";
     private final ModelBudget modelBudget;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -66,6 +72,9 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.streamagent.worker.engine.WorkerEngineTools engineTools;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ResourceSnapshots resourceSnapshots;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ExternalEngineExecutor externalEngineExecutor;
@@ -911,17 +920,32 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
                                     : processors.open(executionContext, processorPlan)) {
                 executionContext.checkActive();
                 String preparedText = text;
-                var messages = prepareContext(work, preparedText, execution.parent());
+                var names =
+                        external(published) && published.agentTaskPolicy() != null
+                                ? Set.copyOf(published.agentTaskPolicy().toolNames())
+                                : Set.<String>of();
+                boolean omitResourceTools =
+                        resourceSnapshots != null
+                                && !Collections.disjoint(names, EngineToolCalls.RESOURCE_READS)
+                                && published.engine().key().equals("pi@1.5.2")
+                                && !resourceSnapshots.hasBoundSnapshot(run);
+                var messages =
+                        prepareContext(
+                                work,
+                                preparedText,
+                                execution.parent(),
+                                omitResourceTools ? PI_INLINE_EVIDENCE_INSTRUCTIONS : "");
                 generationRemaining(generationDeadline);
                 requireRuntime(processorPlan, published);
                 executionContext.checkActive();
                 String finalCandidate;
                 if (external(published)) {
-                    var names =
-                            published.agentTaskPolicy() == null
-                                    ? java.util.Set.<String>of()
-                                    : java.util.Set.copyOf(published.agentTaskPolicy().toolNames());
                     var engine = executionEngines.require(published.engine(), processorPlan, names);
+                    if (omitResourceTools) {
+                        var applicable = new HashSet<>(names);
+                        applicable.removeAll(EngineToolCalls.RESOURCE_READS);
+                        names = Set.copyOf(applicable);
+                    }
                     if (!names.isEmpty() && engineTools == null)
                         throw new org.streamagent.domain.execution.ExecutionCapabilities
                                 .Unavailable();
@@ -1311,17 +1335,19 @@ public class RunWorker implements org.springframework.context.SmartLifecycle {
             throw new org.streamagent.domain.execution.ExecutionCapabilities.Unavailable();
     }
 
-    private List<Models.Message> prepareContext(Work work, String text, String parent) {
+    private List<Models.Message> prepareContext(
+            Work work, String text, String parent, String runtimeInstructions) {
         var observation = observe(work, "agent.stage.context");
         try {
             return measure(
                     observations,
                     CONTEXT,
-                    () ->
-                            context.prepare(
-                                    work.run,
-                                    text,
-                                    observation == null ? parent : observation.parent()));
+                    () -> {
+                        String span = observation == null ? parent : observation.parent();
+                        return runtimeInstructions.isEmpty()
+                                ? context.prepare(work.run, text, span)
+                                : context.prepare(work.run, text, span, runtimeInstructions);
+                    });
         } catch (RuntimeException | Error failure) {
             observationError(observation, failure);
             throw failure;

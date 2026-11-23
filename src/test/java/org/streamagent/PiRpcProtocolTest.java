@@ -5,10 +5,13 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.streamagent.domain.execution.EngineEvent;
 import org.streamagent.worker.engine.PiRpcProtocol;
 
 import java.util.List;
+import java.util.Set;
 
 class PiRpcProtocolTest {
     @Test
@@ -85,6 +88,37 @@ class PiRpcProtocolTest {
         assertThrows(
                 EngineEvent.Failure.class,
                 () -> accept("{\"type\":\"agent_settled\",\"aborted\":false}"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"resource_read", "mcp__streamagent__resource_read"})
+    void exactTaskGrantAcceptsCanonicalAndStreamAgentMcpNames(String name) {
+        var protocol = new PiRpcProtocol(Set.of("resource_read"));
+        assertEquals(2, protocol.accept(assistantToolCall(name)).size());
+        assertTrue(protocol.accept(json.createObjectNode().put("type", "tool_execution_start")
+                .put("toolName", name)).isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "", "bash", "read", "edit", "mcp__streamagent__bash", "resource_search",
+        "mcp__streamagent__resource_search", "mcp__other__resource_read",
+        "mcp__streamagent__mcp__streamagent__resource_read", "Resource_read", "resource_read "
+    })
+    void stillRejectsUngrantableOrInexactNamesAtBothRpcBoundaries(String name) {
+        var protocol = new PiRpcProtocol(Set.of("resource_read"));
+        assertEquals(EngineEvent.Code.PROTOCOL, assertThrows(EngineEvent.Failure.class,
+                () -> protocol.accept(assistantToolCall(name))).code());
+        assertEquals(EngineEvent.Code.PROTOCOL, assertThrows(EngineEvent.Failure.class,
+                () -> protocol.accept(json.createObjectNode().put("type", "tool_execution_start")
+                        .put("toolName", name))).code());
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode assistantToolCall(String name) {
+        var record = json.createObjectNode().put("type", "message_end");
+        record.putObject("message").put("role", "assistant").put("stopReason", "toolUse")
+                .putArray("content").addObject().put("type", "toolCall").put("name", name);
+        return record;
     }
 
     @Test

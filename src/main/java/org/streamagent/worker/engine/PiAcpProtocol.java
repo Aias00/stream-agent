@@ -18,7 +18,17 @@ public final class PiAcpProtocol {
         this(tools,rejected,status,org.streamagent.domain.execution.EngineToolPolicy.resourceOnly());
     }
     public PiAcpProtocol(Set<String> tools,Consumer<String> rejected,Consumer<JsonNode> status,org.streamagent.domain.execution.EngineToolPolicy policy) {
-        this.nativeProtocol=new PiRpcProtocol(tools,rejected,policy);this.rejected=rejected;this.status=status;
+        this(tools,rejected,status,policy,ignored -> {});
+    }
+    PiAcpProtocol(
+            Set<String> tools,
+            Consumer<String> rejected,
+            Consumer<JsonNode> status,
+            org.streamagent.domain.execution.EngineToolPolicy policy,
+            Consumer<PiRpcProtocol.ToolRejection> toolRejected) {
+        this.nativeProtocol = new PiRpcProtocol(tools, rejected, policy, toolRejected);
+        this.rejected = rejected;
+        this.status = status;
     }
     public String sessionId(){return session;}
     public Map<String,Object> initialize() {
