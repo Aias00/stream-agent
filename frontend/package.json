@@ -8,6 +8,8 @@
     "build": "node scripts/split-arco-styles.mjs && npm run typecheck && vite build && node scripts/collect-web-licenses.mjs",
     "test:node": "node --test tests/unit/channel-transport.test.mjs tests/unit/cancelled-audio.test.mjs tests/unit/email-reply.test.mjs tests/unit/unified-workspace.test.mjs",
     "test:admin": "node --test --test-concurrency=1 tests/unit/*.test.mjs",
+    "test:review:unit": "node --test --test-reporter=tap tests/unit/review-status.test.mjs tests/unit/review-readonly-status.test.mjs",
+    "test:review:browser": "playwright test --config playwright.review.config.mjs",
     "test:browser": "playwright test tests/browser/arco-*.spec.js tests/browser/unified-auth.spec.js tests/browser/unified-workspace.spec.js tests/browser/local-unified-browser.spec.js tests/browser/chat-controller.spec.js tests/browser/chat-controller-conversations.spec.js tests/browser/account-history.spec.js tests/browser/client-lifecycle.spec.js",
     "build:fixture": "vite build --config vite.fixture.config.ts",
     "test:arco": "playwright test tests/browser/arco-*.spec.js",

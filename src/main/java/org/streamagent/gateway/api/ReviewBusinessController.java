@@ -95,8 +95,23 @@ public final class ReviewBusinessController {
 
     @GetMapping
     public Mono<List<Map<String, Object>>> list(
-            ServerHttpRequest r, @RequestParam String repository) {
-        return database.call(() -> store.list(caller(r, "reviews:read"), repository));
+            ServerHttpRequest r,
+            @RequestParam String repository,
+            @RequestParam(defaultValue = "9223372036854775807") long before,
+            @RequestParam(defaultValue = "100") int limit,
+            @RequestParam(required = false) String state,
+            @RequestParam(required = false) String supersession,
+            @RequestParam(required = false) String preparation,
+            @RequestParam(required = false) String reconciliation) {
+        return database.call(
+                () ->
+                        store.list(
+                                caller(r, "reviews:read"),
+                                repository,
+                                before,
+                                limit,
+                                new ReviewReadOnlyStatus.Filters(
+                                        state, supersession, preparation, reconciliation)));
     }
 
     @GetMapping("/pressure")

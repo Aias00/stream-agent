@@ -22,5 +22,5 @@ export function reviewStatusLabel(state:string,execution:ReviewExecution={}):str
   if(execution.run_status==='FAILED')return '执行失败，业务待同步';
   if(execution.run_status==='CANCELLED')return '执行取消，业务待同步';
  }
- return ({PENDING:'待调度',RUNNING:'审阅处理中',PROCESSING:'处理中',WAITING:'等待补充',WAITING_INPUT:'等待补充',DONE:'审阅完成',COMPLETED:'已完成',FAILED:'审阅失败',BLOCKED:'已阻塞',UNKNOWN:'结果待核实',RECOVERING:'恢复中',SUBMITTING:'正在提交',SUBMITTED:'已提交',DELIVERED:'已交付',CANCELLED:'已取消'} as Record<string,string>)[state]||state||'状态未知';
+ return ({PENDING:'待调度',RUNNING:'审阅处理中',PROCESSING:'处理中',WAITING:'等待补充',WAITING_INPUT:'等待补充',DONE:'审阅完成',COMPLETED:'已完成',FAILED:'审阅失败',BLOCKED:'已阻塞',UNKNOWN:'结果待核实',RECOVERING:'恢复中',SUBMITTING:'正在提交',SUBMITTED:'已提交',DELIVERED:'已交付',CANCELLED:'已取消',SUPERSEDED:'已被取代',PREPARATION_HELD:'准备需要关注'} as Record<string,string>)[state]||state||'状态未知';
 }

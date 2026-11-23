@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.*;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.streamagent.domain.admin.AdminAudit;
 import org.streamagent.domain.admin.AdminSecurity;
@@ -24,14 +25,42 @@ class AdminConsoleSecurityTest {
             String key,
             boolean secure,
             String origin) {
-        return new AdminSecurity(
-                f.db,
-                new TransactionTemplate(new DataSourceTransactionManager(f.db.getDataSource())),
-                new AdminAudit(f.db, new ObjectMapper()),
-                enabled,
-                key,
-                secure,
-                origin);
+        var security =
+                new AdminSecurity(
+                        f.db,
+                        new TransactionTemplate(
+                                new DataSourceTransactionManager(f.db.getDataSource())),
+                        new AdminAudit(f.db, new ObjectMapper()),
+                        enabled,
+                        key,
+                        secure,
+                        origin);
+        ReflectionTestUtils.setField(security, "legacyLoginEnabled", true);
+        ReflectionTestUtils.setField(
+                security, "legacyAuthoritySource", "legacy login unit fixture");
+        return security;
+    }
+
+    @Test
+    void legacyLoginRequiresBothExplicitEnableAndAuthoritySource() {
+        try (var f = new DurableStoreTest.Fixture("h2")) {
+            var security =
+                    new AdminSecurity(
+                            f.db,
+                            new TransactionTemplate(
+                                    new DataSourceTransactionManager(f.db.getDataSource())),
+                            new AdminAudit(f.db, new ObjectMapper()),
+                            true,
+                            KEY,
+                            false,
+                            BASE);
+            rejected(HttpStatus.GONE, () -> security.login(login(BASE), KEY));
+            ReflectionTestUtils.setField(security, "legacyLoginEnabled", true);
+            rejected(HttpStatus.GONE, () -> security.login(login(BASE), KEY));
+            ReflectionTestUtils.setField(
+                    security, "legacyAuthoritySource", "legacy login unit fixture");
+            assertNotNull(security.login(login(BASE), KEY));
+        }
     }
 
     static MockServerHttpRequest login(String origin) {

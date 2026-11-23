@@ -57,19 +57,23 @@ public class ReviewStore {
 
     public record Claim(String eventId, String token, long epoch, long leaseUntil) {}
 
-    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.beans.factory.ObjectProvider<ReviewNativeExecution> nativeExecution;
+
     final JdbcTemplate db;
     final TransactionTemplate tx;
     final ApiAccess access;
     final ObjectMapper json;
     private final TenantGovernance governance;
     private ReviewExecutionAdmission executionAdmission;
+
     @org.springframework.beans.factory.annotation.Autowired
     private org.streamagent.domain.execution.ExecutionAdmissions executionAdmissions;
 
     @org.springframework.beans.factory.annotation.Autowired
-    void executionAdmission(ReviewExecutionAdmission admission) { this.executionAdmission = admission; }
+    void executionAdmission(ReviewExecutionAdmission admission) {
+        this.executionAdmission = admission;
+    }
 
     public ReviewStore(
             JdbcTemplate db,
@@ -125,16 +129,33 @@ public class ReviewStore {
                 () ->
                         tx.execute(
                                 status -> {
-                                    if(nativeExecution==null || nativeExecution.getIfAvailable()==null || !nativeExecution.getObject().authorize(caller,permission))
+                                    if (nativeExecution == null
+                                            || nativeExecution.getIfAvailable() == null
+                                            || !nativeExecution
+                                                    .getObject()
+                                                    .authorize(caller, permission))
                                         access.requireKey(caller, permission);
                                     access.requireBusinessCreation(caller);
                                     return action.get();
                                 }));
     }
 
-    boolean nativePublication(ApiAccess.Principal p){return nativeExecution!=null && nativeExecution.getIfAvailable()!=null && nativeExecution.getObject().nativePublication(p);}
-    void requirePublicationEvent(ApiAccess.Principal p,Map<String,Object> event){if(nativeExecution!=null && nativeExecution.getIfAvailable()!=null)nativeExecution.getObject().requirePublicationEvent(p,event);}
-    long publicationAfter(){return nativeExecution==null || nativeExecution.getIfAvailable()==null?Long.MAX_VALUE:nativeExecution.getObject().publicationAfter();}
+    boolean nativePublication(ApiAccess.Principal p) {
+        return nativeExecution != null
+                && nativeExecution.getIfAvailable() != null
+                && nativeExecution.getObject().nativePublication(p);
+    }
+
+    void requirePublicationEvent(ApiAccess.Principal p, Map<String, Object> event) {
+        if (nativeExecution != null && nativeExecution.getIfAvailable() != null)
+            nativeExecution.getObject().requirePublicationEvent(p, event);
+    }
+
+    long publicationAfter() {
+        return nativeExecution == null || nativeExecution.getIfAvailable() == null
+                ? Long.MAX_VALUE
+                : nativeExecution.getObject().publicationAfter();
+    }
 
     List<Map<String, Object>> rows(String sql, Object... args) {
         return db.queryForList(sql, args).stream()
@@ -240,12 +261,20 @@ public class ReviewStore {
     /** Must be in the same outer event/WorkItem/Task dispatch transaction, before commit. */
     void bindExecution(ApiAccess.Principal p, Claim claim, String task) {
         leased(p, claim);
-        var runs = rows("SELECT run_id FROM agent_api_task WHERE task_id=? AND client_id=?",
-                task, p.clientId());
+        var runs =
+                rows(
+                        "SELECT run_id FROM agent_api_task WHERE task_id=? AND client_id=?",
+                        task,
+                        p.clientId());
         if (runs.size() != 1 || executionAdmissions == null)
             throw new ApiProblem(503, "REVIEW_EXECUTION_ADMISSION_UNAVAILABLE");
-        executionAdmissions.bind(new org.streamagent.domain.execution.ExecutionAdmissions.Binding(
-                (String) runs.getFirst().get("run_id"), "review", claim.eventId(), scope(p), claim.epoch()));
+        executionAdmissions.bind(
+                new org.streamagent.domain.execution.ExecutionAdmissions.Binding(
+                        (String) runs.getFirst().get("run_id"),
+                        "review",
+                        claim.eventId(),
+                        scope(p),
+                        claim.epoch()));
     }
 
     /** Preparation primitive, no timer invokes it. Evidence is an approval/stop receipt hash. */
@@ -279,9 +308,10 @@ public class ReviewStore {
                                             now())
                                     .isEmpty()
                             || !rows(
-                                            "SELECT d.delivery_id FROM agent_review_delivery d WHERE"
-                                                    + " d.repository=? AND d.state IN"
-                                                    + " ('SUBMITTING','UNKNOWN') AND NOT " + ReviewQuarantine.HELD,
+                                            "SELECT d.delivery_id FROM agent_review_delivery d"
+                                                    + " WHERE d.repository=? AND d.state IN"
+                                                    + " ('SUBMITTING','UNKNOWN') AND NOT "
+                                                    + ReviewQuarantine.HELD,
                                             canonical)
                                     .isEmpty())
                         throw new ApiProblem(409, "REVIEW_DRAIN_OR_RECONCILIATION_REQUIRED");
@@ -358,7 +388,7 @@ public class ReviewStore {
                 () -> {
                     var r = new LinkedHashMap<>(owned(p, id));
                     r.remove("lease_hash");
-                    r.put("preparation_failure",rows("SELECT status,attempts,due_at,error_code,reason,updated_at FROM agent_review_preparation_failure WHERE event_id=? AND scope_key=?",id,scope(p)));
+                    r.put("preparation_failure", List.of());
                     r.put(
                             "deliveries",
                             rows(
@@ -366,24 +396,46 @@ public class ReviewStore {
                                         + " agent_review_delivery WHERE event_id=? AND scope_key=?",
                                     id,
                                     scope(p)));
+                    ReviewReadOnlyStatus.enrich(
+                            this, List.of(r), scope(p), (String) r.get("repository"));
                     return r;
                 });
     }
 
     public List<Map<String, Object>> list(ApiAccess.Principal p, String repo) {
+        return list(p, repo, Long.MAX_VALUE, 100, ReviewReadOnlyStatus.Filters.none());
+    }
+
+    public List<Map<String, Object>> list(
+            ApiAccess.Principal p,
+            String repo,
+            long before,
+            int limit,
+            ReviewReadOnlyStatus.Filters filters) {
+        if (limit < 1 || limit > 100 || before < 1)
+            throw new ApiProblem(400, "INVALID_REVIEW_PAGE");
         return authorized(
                 p,
                 "reviews:read",
                 () -> {
                     config(p, repo);
-                    return rows(
-                            "SELECT"
-                                + " event_id,item_number,kind,head_sha,state,diagnostic,legacy_id,task_id,import_id"
-                                + " FROM agent_review_event WHERE scope_key=? AND repository=?"
-                                + " AND (import_id IS NULL OR import_id NOT IN (SELECT import_id FROM agent_review_import WHERE status='PURGED'))"
-                                + " ORDER BY created_at DESC,event_id LIMIT 100",
-                            scope(p),
-                            repository(repo));
+                    var args = new ArrayList<Object>(List.of(scope(p), repository(repo), before));
+                    String statusWhere = ReviewReadOnlyStatus.where(filters, args);
+                    args.add(limit);
+                    var events =
+                            rows(
+                                    "SELECT"
+                                        + " e.event_id,e.item_number,e.kind,e.head_sha,e.state,e.diagnostic,e.legacy_id,e.task_id,e.import_id,e.created_at"
+                                        + " AS page_position FROM agent_review_event e WHERE"
+                                        + " e.scope_key=? AND e.repository=? AND e.created_at<? AND"
+                                        + " (e.import_id IS NULL OR e.import_id NOT IN (SELECT"
+                                        + " import_id FROM agent_review_import WHERE"
+                                        + " status='PURGED'))"
+                                            + statusWhere
+                                            + " ORDER BY e.created_at DESC,e.event_id LIMIT ?",
+                                    args.toArray());
+                    ReviewReadOnlyStatus.enrich(this, events, scope(p), repository(repo));
+                    return events;
                 });
     }
 
@@ -445,8 +497,9 @@ public class ReviewStore {
                         var imported =
                                 rows(
                                         "SELECT event_id FROM agent_review_event WHERE scope_key=?"
-                                            + " AND repository=? AND item_number=? AND (head_sha=? OR kind='ISSUE')"
-                                            + " AND import_id IS NOT NULL ORDER BY legacy_id DESC",
+                                            + " AND repository=? AND item_number=? AND (head_sha=?"
+                                            + " OR kind='ISSUE') AND import_id IS NOT NULL ORDER BY"
+                                            + " legacy_id DESC",
                                         scope(p),
                                         repo,
                                         number,
@@ -457,21 +510,50 @@ public class ReviewStore {
                     // Publication/source configuration changes are not new GitHub HEADs.
                     // Preserve existing native advice-only events and DONE work under their policy.
                     if (!manual && !head.isEmpty()) {
-                        var sameHead=rows("SELECT * FROM agent_review_event WHERE scope_key=? AND repository=? AND item_number=? AND kind='PR' AND head_sha=? ORDER BY created_at DESC LIMIT 1",scope(p),repo,number,head);
-                        if(!sameHead.isEmpty()) {
-                            var previous=sameHead.getFirst();
-                            boolean held="PREPARATION_HELD".equals(previous.get("state")) && previous.get("task_id")==null && previous.get("import_id")==null;
-                            var before=parse((String)previous.get("snapshot_json"));
-                            boolean fresh=false;
-                            for(String field:List.of("body","discussion","reviews","review_comments","files","ci"))
-                                fresh |= !Objects.equals(before.get(field),snapshot.get(field));
-                            if(!held || !fresh)return view(p,(String)previous.get("event_id"));
-                            noUncertain(repo,number);
-                            // A genuinely new immutable evidence snapshot may supersede an unexecuted hold.
-                            // Publication policy stays frozen to the original event; configuration edits alone cannot replay it.
-                            ((com.fasterxml.jackson.databind.node.ObjectNode)frozen).set("review_configuration",before.path("review_configuration"));
-                            policy=(String)previous.get("policy_hash");
-                            dedup=ApiAccess.hash(repo+"\npreparation-successor:"+previous.get("event_id")+":"+ApiAccess.hash(encode(frozen)));
+                        var sameHead =
+                                rows(
+                                        "SELECT * FROM agent_review_event WHERE scope_key=? AND"
+                                            + " repository=? AND item_number=? AND kind='PR' AND"
+                                            + " head_sha=? ORDER BY created_at DESC LIMIT 1",
+                                        scope(p),
+                                        repo,
+                                        number,
+                                        head);
+                        if (!sameHead.isEmpty()) {
+                            var previous = sameHead.getFirst();
+                            boolean held =
+                                    "PREPARATION_HELD".equals(previous.get("state"))
+                                            && previous.get("task_id") == null
+                                            && previous.get("import_id") == null;
+                            var before = parse((String) previous.get("snapshot_json"));
+                            boolean fresh = false;
+                            for (String field :
+                                    List.of(
+                                            "body",
+                                            "discussion",
+                                            "reviews",
+                                            "review_comments",
+                                            "files",
+                                            "ci"))
+                                fresh |= !Objects.equals(before.get(field), snapshot.get(field));
+                            if (!held || !fresh) return view(p, (String) previous.get("event_id"));
+                            noUncertain(repo, number);
+                            // A genuinely new immutable evidence snapshot may supersede an
+                            // unexecuted hold.
+                            // Publication policy stays frozen to the original event; configuration
+                            // edits alone cannot replay it.
+                            ((com.fasterxml.jackson.databind.node.ObjectNode) frozen)
+                                    .set(
+                                            "review_configuration",
+                                            before.path("review_configuration"));
+                            policy = (String) previous.get("policy_hash");
+                            dedup =
+                                    ApiAccess.hash(
+                                            repo
+                                                    + "\npreparation-successor:"
+                                                    + previous.get("event_id")
+                                                    + ":"
+                                                    + ApiAccess.hash(encode(frozen)));
                         }
                     }
                     var prior =
@@ -583,27 +665,44 @@ public class ReviewStore {
         // All actors, heads and actions block, including imported intents 630/631.
         if (!rows(
                         "SELECT delivery_id FROM agent_review_delivery WHERE repository=? AND"
-                                + " item_number=? AND (state IN ('SUBMITTING','UNKNOWN') OR delivery_id IN (SELECT delivery_id FROM agent_review_delivery_hold))",
+                            + " item_number=? AND (state IN ('SUBMITTING','UNKNOWN') OR delivery_id"
+                            + " IN (SELECT delivery_id FROM agent_review_delivery_hold))",
                         repo,
                         number)
                 .isEmpty()) throw new ApiProblem(409, "REVIEW_DELIVERY_RECONCILIATION_REQUIRED");
     }
 
-    boolean terminalReady(ApiAccess.Principal p, Map<String,Object> event,long floor) {
-        if(!"RUNNING".equals(event.get("state")) || event.get("import_id")!=null
-                || event.get("task_id")==null || event.get("work_id")==null
-                || event.get("input_id")==null || event.get("attempt_id")==null
-                || ((Number)event.get("created_at")).longValue()<=floor)return false;
-        return rows("SELECT t.task_id FROM agent_api_task t JOIN agent_run r ON r.run_id=t.run_id AND r.session_id=t.session_id"
-                + " JOIN agent_api_session_scope b ON b.session_id=t.session_id AND b.client_id=t.client_id"
-                + " JOIN agent_review_execution x ON x.task_id=t.task_id"
-                + " WHERE x.event_id=? AND x.attempt_id=? AND x.input_id=?"
-                + " AND x.attempt_no=(SELECT MAX(y.attempt_no) FROM agent_review_execution y WHERE y.event_id=x.event_id)"
-                + " AND t.task_id=? AND t.client_id=? AND b.business_tenant=? AND b.business_subject=? AND r.created_at>?"
-                + " AND r.status IN ('COMPLETED','FAILED','CANCELLED')"
-                + " AND (r.status<>'COMPLETED' OR t.result_status IN ('VALIDATED','INVALID'))",
-                event.get("event_id"),event.get("attempt_id"),event.get("input_id"),event.get("task_id"),
-                p.clientId(),p.businessTenant(),p.businessSubject(),floor).size()==1;
+    boolean terminalReady(ApiAccess.Principal p, Map<String, Object> event, long floor) {
+        if (!"RUNNING".equals(event.get("state"))
+                || event.get("import_id") != null
+                || event.get("task_id") == null
+                || event.get("work_id") == null
+                || event.get("input_id") == null
+                || event.get("attempt_id") == null
+                || ((Number) event.get("created_at")).longValue() <= floor) return false;
+        return rows(
+                                "SELECT t.task_id FROM agent_api_task t JOIN agent_run r ON"
+                                    + " r.run_id=t.run_id AND r.session_id=t.session_id JOIN"
+                                    + " agent_api_session_scope b ON b.session_id=t.session_id AND"
+                                    + " b.client_id=t.client_id JOIN agent_review_execution x ON"
+                                    + " x.task_id=t.task_id WHERE x.event_id=? AND x.attempt_id=?"
+                                    + " AND x.input_id=? AND x.attempt_no=(SELECT MAX(y.attempt_no)"
+                                    + " FROM agent_review_execution y WHERE y.event_id=x.event_id)"
+                                    + " AND t.task_id=? AND t.client_id=? AND b.business_tenant=?"
+                                    + " AND b.business_subject=? AND r.created_at>? AND r.status IN"
+                                    + " ('COMPLETED','FAILED','CANCELLED') AND"
+                                    + " (r.status<>'COMPLETED' OR t.result_status IN"
+                                    + " ('VALIDATED','INVALID'))",
+                                event.get("event_id"),
+                                event.get("attempt_id"),
+                                event.get("input_id"),
+                                event.get("task_id"),
+                                p.clientId(),
+                                p.businessTenant(),
+                                p.businessSubject(),
+                                floor)
+                        .size()
+                == 1;
     }
 
     public Claim claim(ApiAccess.Principal p, String id, long milliseconds) {
@@ -614,7 +713,8 @@ public class ReviewStore {
         return claim(p, id, milliseconds, true, floor);
     }
 
-    private Claim claim(ApiAccess.Principal p, String id, long milliseconds, boolean terminalOnly, long floor) {
+    private Claim claim(
+            ApiAccess.Principal p, String id, long milliseconds, boolean terminalOnly, long floor) {
         if (milliseconds < 1000 || milliseconds > 90000)
             throw new ApiProblem(400, "INVALID_REVIEW_LEASE");
         return authorized(
@@ -624,21 +724,26 @@ public class ReviewStore {
                     var event = owned(p, id);
                     long epoch = requireJava(p, (String) event.get("repository"));
                     event = owned(p, id);
-                    if (!rows("SELECT event_id FROM agent_review_runtime_policy WHERE event_id=? AND scope_key=? AND paused=TRUE", id, scope(p)).isEmpty())
-                        throw new ApiProblem(409, "REVIEW_OPERATOR_PAUSED");
+                    if (!rows(
+                                    "SELECT event_id FROM agent_review_runtime_policy WHERE"
+                                            + " event_id=? AND scope_key=? AND paused=TRUE",
+                                    id,
+                                    scope(p))
+                            .isEmpty()) throw new ApiProblem(409, "REVIEW_OPERATOR_PAUSED");
                     if (event.get("import_id") != null)
                         throw new ApiProblem(409, "IMPORTED_REVIEW_IS_READ_ONLY");
                     noUncertain(
                             (String) event.get("repository"),
                             ((Number) event.get("item_number")).longValue());
-                    if ((terminalOnly && (!"RUNNING".equals(event.get("state"))
-                                    || event.get("task_id") == null))
+                    if ((terminalOnly
+                                    && (!"RUNNING".equals(event.get("state"))
+                                            || event.get("task_id") == null))
                             || !Set.of("PENDING", "DISPATCHING", "RUNNING", "UNKNOWN")
                                     .contains(event.get("state"))
                             || ((Number) event.get("lease_until")).longValue() > now())
                         throw new ApiProblem(409, "REVIEW_NOT_CLAIMABLE");
-                    if (terminalOnly && !terminalReady(p,event,floor))
-                        throw new ApiProblem(409,"REVIEW_TERMINAL_NOT_READY");
+                    if (terminalOnly && !terminalReady(p, event, floor))
+                        throw new ApiProblem(409, "REVIEW_TERMINAL_NOT_READY");
                     String token = UUID.randomUUID().toString();
                     long until = now() + milliseconds;
                     db.update(
