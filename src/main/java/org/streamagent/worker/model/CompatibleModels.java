@@ -5,12 +5,14 @@ import com.fasterxml.jackson.databind.*;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.*;
 import org.springframework.http.client.MultipartBodyBuilder;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.streamagent.domain.model.ModelSettings;
 import org.streamagent.domain.model.Models;
 
 import reactor.core.publisher.*;
+import reactor.netty.http.client.HttpClient;
 
 import java.nio.*;
 import java.time.Duration;
@@ -54,6 +56,9 @@ public final class CompatibleModels implements Models {
             throw new IllegalArgumentException("AGENT_MODELS_CHAT_MODEL is required");
         var builder =
                 WebClient.builder()
+                        .clientConnector(
+                                new ReactorClientHttpConnector(
+                                        HttpClient.create().proxyWithSystemProperties()))
                         .baseUrl(settings.getBaseUrl().replaceAll("/+$", ""))
                         .codecs(c -> c.defaultCodecs().maxInMemorySize(1024 * 1024));
         if (!settings.getApiKey().isBlank())

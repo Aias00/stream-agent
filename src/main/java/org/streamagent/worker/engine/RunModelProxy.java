@@ -203,6 +203,7 @@ public final class RunModelProxy implements AutoCloseable {
         this.toolPolicy = Objects.requireNonNull(toolPolicy, "toolPolicy");
         client =
                 HttpClient.create()
+                        .proxyWithSystemProperties()
                         .followRedirect(false)
                         .option(io.netty.channel.ChannelOption.CONNECT_TIMEOUT_MILLIS, 3000);
         server =

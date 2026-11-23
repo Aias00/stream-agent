@@ -5,12 +5,14 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.streamagent.domain.model.ModelSettings;
 import org.streamagent.infrastructure.http.SseFrameBudget;
 
 import reactor.core.publisher.Flux;
+import reactor.netty.http.client.HttpClient;
 
 import java.time.Duration;
 
@@ -34,6 +36,9 @@ final class ChatHttpTransport {
         int frameLimit = settings.getMaxSseEventBytes(), streamLimit = settings.getMaxStreamBytes();
         http =
                 WebClient.builder()
+                        .clientConnector(
+                                new ReactorClientHttpConnector(
+                                        HttpClient.create().proxyWithSystemProperties()))
                         .baseUrl(baseUrl)
                         .codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(frameLimit))
                         .filter(
