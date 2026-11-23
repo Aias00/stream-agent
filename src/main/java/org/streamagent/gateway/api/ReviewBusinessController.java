@@ -23,6 +23,9 @@ import java.util.*;
         havingValue = "true")
 @RequestMapping("/api/v1/reviews")
 public final class ReviewBusinessController {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ReviewNativeExecution execution;
+
     private final ReviewStore store;
     private final ReviewBusiness business;
     private final ReviewPublisher publisher;
@@ -217,6 +220,18 @@ public final class ReviewBusinessController {
             ServerHttpRequest r, @PathVariable String event, @RequestBody Reason body) {
         return database.call(
                 () -> recovery.retry(caller(r, "reviews:control"), event, key(r), body.reason()));
+    }
+
+    /** Narrow configured-work-key adapter. The ordinary reviews:control API stays unchanged. */
+    @PostMapping("/{event}/native-retry")
+    public Mono<Map<String, Object>> nativeRetry(
+            ServerHttpRequest r, @PathVariable String event, @RequestBody Reason body) {
+        return database.call(
+                () -> {
+                    var p = caller(r, "work:read");
+                    if (execution == null) throw new ApiProblem(503, "LOCAL_EXECUTION_DISABLED");
+                    return execution.retry(p, event, key(r), body.reason());
+                });
     }
 
     @PostMapping("/{event}/source-refresh")

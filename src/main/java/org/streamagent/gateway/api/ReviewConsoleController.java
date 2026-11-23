@@ -135,6 +135,35 @@ public final class ReviewConsoleController {
                 });
     }
 
+    public record Retry(String reason) {}
+
+    @PostMapping("/events/{id}/retry")
+    public Mono<Map<String, Object>> retry(
+            ServerHttpRequest r,
+            @RequestParam String scope,
+            @PathVariable String id,
+            @RequestBody Retry body) {
+        return database.call(
+                () -> {
+                    var user = browser.authenticate(r, true);
+                    access.event(user, scope, id);
+                    var keys = r.getHeaders().get("Idempotency-Key");
+                    if (keys == null || keys.size() != 1)
+                        throw new org.streamagent.domain.access.ApiProblem(
+                                400, "INVALID_IDEMPOTENCY_KEY");
+                    if (execution == null)
+                        throw new org.streamagent.domain.access.ApiProblem(
+                                503, "LOCAL_EXECUTION_DISABLED");
+                    return execution.retry(
+                            scope,
+                            id,
+                            keys.getFirst(),
+                            body.reason(),
+                            org.streamagent.domain.security.PlatformAuthorities.actor(
+                                    user.tenant(), user.user()));
+                });
+    }
+
     public record FuturePolicy(
             String scope,
             String repository,

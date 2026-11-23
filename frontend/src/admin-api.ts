@@ -214,6 +214,20 @@ export function adminError(error: unknown): string {
   }
   if (error instanceof AdminApiError) {
     const scheduleErrors: Record<string,string> = {
+      REVIEW_EXISTING_CREDENTIAL_UNAVAILABLE: "现有业务执行凭据暂时不可用，请联系运维恢复配置后重试。",
+      REVIEW_NATIVE_IDENTITY_DENIED: "执行身份与仓库配置不一致，重试未获准。",
+      REVIEW_NATIVE_SCOPE_DENIED: "现有业务身份不具备此次执行权限。",
+      REVIEW_NOT_TECHNICALLY_RETRYABLE: "当前事件不满足技术重试条件，请刷新核对状态。",
+      REVIEW_EXPLICIT_RETRY_REQUIRED: "执行已阻塞，请填写原因并使用重试执行。",
+      REVIEW_PREPARATION_RESUME_REQUIRED: "准备阶段已挂起，需要先恢复准备流程。",
+      REVIEW_SUPERSEDED: "此事件已被更新证据替代，请打开最新事件。",
+      REVIEW_DELIVERY_RECONCILIATION_REQUIRED: "存在未确认的投递结果，请先核实投递后再重试。",
+      WORK_RETRY_OUTCOME_UNKNOWN: "上次执行的外部操作结果待核实，暂不能重试。",
+      WORK_AWAITING_INPUT: "此任务仍有待处理的人工问题，请先回答。",
+      IDEMPOTENCY_CONFLICT: "重试请求与先前提交的内容冲突，请核对原请求。",
+      login_session_required: "业务登录已失效，请重新登录。",
+      invalid_login_csrf: "业务请求校验失败，请刷新登录状态后重试。",
+      invalid_login_origin: "业务请求来源校验失败，请使用配置的访问地址。",
       UNSUPPORTED_SCHEDULE_JOB: "此任务类型尚未由部署登记，请刷新可用任务。",
       UNSUPPORTED_SCHEDULE_SCHEMA: "此任务配置版本不受支持，请刷新页面后重试。",
       SCHEDULE_INPUT_INVALID: "任务输入不符合所选能力的输入定义，请检查 JSON 字段与取值。",

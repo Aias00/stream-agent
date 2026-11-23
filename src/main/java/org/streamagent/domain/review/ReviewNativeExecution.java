@@ -25,6 +25,7 @@ public final class ReviewNativeExecution {
             ApiAccess.Principal caller,
             String repository,
             boolean automatic,
+            boolean manualRetry,
             ApiAccess.Principal scheduler) {}
 
     private final ThreadLocal<Invocation> invocation = new ThreadLocal<>();
@@ -39,6 +40,9 @@ public final class ReviewNativeExecution {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ReviewNativePublication publication;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ReviewRecovery recovery;
 
     private volatile String lastOutcome = "NOT_RUN";
 
@@ -94,7 +98,8 @@ public final class ReviewNativeExecution {
         var active = invocation.get();
         if (active == null) return false;
         if (!active.caller().equals(p)
-                || !Set.of("reviews:read", "reviews:write", "reviews:publish").contains(permission))
+                || !(Set.of("reviews:read", "reviews:write", "reviews:publish").contains(permission)
+                        || permission.equals("reviews:control") && active.manualRetry()))
             throw new ApiProblem(403, "REVIEW_NATIVE_SCOPE_DENIED");
         if (permission.equals("reviews:publish")) {
             if (!active.automatic() || publication == null)
@@ -110,7 +115,7 @@ public final class ReviewNativeExecution {
             publication.require(p, active.repository());
         }
         store.access.requireKey(p, "work:read");
-        if (permission.equals("reviews:write"))
+        if (Set.of("reviews:write", "reviews:control").contains(permission))
             for (String s :
                     List.of(
                             "work:write",
@@ -139,14 +144,30 @@ public final class ReviewNativeExecution {
             String actor,
             boolean automatic,
             Function<ApiAccess.Principal, T> action) {
+        return within(scope, repo, actor, automatic, false, null, action);
+    }
+
+    private <T> T within(
+            String scope,
+            String repo,
+            String actor,
+            boolean automatic,
+            boolean manualRetry,
+            ApiAccess.Principal authenticatedCaller,
+            Function<ApiAccess.Principal, T> action) {
         if (invocation.get() != null)
             throw new IllegalStateException("nested native review invocation");
         var configuration = repository(scope, repo);
         var p = authenticate(configuration, workKey, "work:read");
+        // HTTP callers must first authenticate normally, then match the configured credential
+        // exactly. Possessing another key of this application never enables this adapter.
+        if (authenticatedCaller != null && !p.equals(authenticatedCaller))
+            throw new ApiProblem(403, "REVIEW_NATIVE_IDENTITY_DENIED");
         guard.requireAdmission();
         var scheduler =
                 automatic ? authenticate(configuration, scheduleKey, "schedules:execute") : null;
-        invocation.set(new Invocation(p, ReviewStore.repository(repo), automatic, scheduler));
+        invocation.set(
+                new Invocation(p, ReviewStore.repository(repo), automatic, manualRetry, scheduler));
         try {
             store.authorized(
                     p,
@@ -228,7 +249,7 @@ public final class ReviewNativeExecution {
         return within(scope, repo, actor, p -> business.intake(p, repo, number, kind));
     }
 
-    public Map<String, Object> advance(String scope, String id, String actor) {
+    private String eventRepository(String scope, String id) {
         var rows =
                 store.rows(
                         "SELECT repository,import_id FROM agent_review_event WHERE scope_key=? AND"
@@ -238,11 +259,75 @@ public final class ReviewNativeExecution {
         if (rows.isEmpty()) throw new ApiProblem(404, "REVIEW_EVENT_NOT_FOUND");
         if (rows.getFirst().get("import_id") != null)
             throw new ApiProblem(409, "IMPORTED_REVIEW_IS_READ_ONLY");
+        return (String) rows.getFirst().get("repository");
+    }
+
+    public Map<String, Object> advance(String scope, String id, String actor) {
         return within(
                 scope,
-                (String) rows.getFirst().get("repository"),
+                eventRepository(scope, id),
                 actor,
-                p -> business.advance(p, id));
+                p -> {
+                    var e = store.authorized(p, "reviews:read", () -> store.owned(p, id));
+                    if (Set.of("RECOVERY_BLOCKED", "FAILED").contains(e.get("state")))
+                        throw new ApiProblem(409, "REVIEW_EXPLICIT_RETRY_REQUIRED");
+                    if ("PREPARATION_HELD".equals(e.get("state")))
+                        throw new ApiProblem(409, "REVIEW_PREPARATION_RESUME_REQUIRED");
+                    return business.advance(p, id);
+                });
+    }
+
+    /** Explicit human retry only; neither timers nor ordinary native calls receive control. */
+    public Map<String, Object> retry(
+            String scope, String id, String key, String reason, String actor) {
+        return retry(scope, id, key, reason, actor, null);
+    }
+
+    /** The machine route passes a principal authenticated by ApiTransport with work:read. */
+    public Map<String, Object> retry(
+            ApiAccess.Principal caller, String id, String key, String reason) {
+        return retry(
+                ReviewStore.scope(caller),
+                id,
+                key,
+                reason,
+                "native-work-key:" + caller.keyId(),
+                caller);
+    }
+
+    private Map<String, Object> retry(
+            String scope,
+            String id,
+            String key,
+            String reason,
+            String actor,
+            ApiAccess.Principal caller) {
+        if (recovery == null) throw new ApiProblem(503, "REVIEW_RECOVERY_UNAVAILABLE");
+        return within(
+                scope,
+                eventRepository(scope, id),
+                actor,
+                false,
+                true,
+                caller,
+                p ->
+                        store.authorized(
+                                p,
+                                "reviews:control",
+                                () -> {
+                                    var receipt = recovery.retry(p, id, key, reason);
+                                    var event = store.owned(p, id);
+                                    // Replays can finish an undispatched successor, but cannot
+                                    // advance a later
+                                    // attempt or collect/recover a terminal task. Original
+                                    // idempotency is retained.
+                                    if (Objects.equals(
+                                                    receipt.get("input_id"), event.get("input_id"))
+                                            && event.get("task_id") == null
+                                            && "DISPATCHING".equals(event.get("state")))
+                                        business.advance(p, id);
+                                    return Map.of("retry", receipt, "event", store.view(p, id));
+                                }));
     }
 
     Map<String, Object> settleTerminal(String scope, String repo, String id, long activationFloor) {
