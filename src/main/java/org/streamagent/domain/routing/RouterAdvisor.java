@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.*;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -14,6 +15,7 @@ import org.streamagent.domain.security.*;
 import org.streamagent.infrastructure.persistence.DatabaseWork;
 
 import reactor.core.publisher.Mono;
+import reactor.netty.http.client.HttpClient;
 
 import java.util.*;
 
@@ -71,7 +73,11 @@ public class RouterAdvisor {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.streamagent.infrastructure.observability.ExecutionTelemetry telemetry;
 
-    private WebClient.Builder http = WebClient.builder();
+    private WebClient.Builder http =
+            WebClient.builder()
+                    .clientConnector(
+                            new ReactorClientHttpConnector(
+                                    HttpClient.create().proxyWithSystemProperties()));
     private final AccountTasks tasks;
     private final SessionSecurity security;
     private final AgentConfiguration agents;

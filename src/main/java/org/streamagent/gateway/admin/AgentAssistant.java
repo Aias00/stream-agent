@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.*;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.server.ResponseStatusException;
@@ -11,6 +12,7 @@ import org.streamagent.domain.admin.AgentConfiguration;
 import org.streamagent.domain.model.ModelSettings;
 
 import reactor.core.publisher.Mono;
+import reactor.netty.http.client.HttpClient;
 
 import java.time.Duration;
 import java.util.*;
@@ -143,6 +145,10 @@ public class AgentAssistant {
                                                 limits));
                         var builder =
                                 WebClient.builder()
+                                        .clientConnector(
+                                                new ReactorClientHttpConnector(
+                                                        HttpClient.create()
+                                                                .proxyWithSystemProperties()))
                                         .baseUrl(models.getBaseUrl().replaceAll("/+$", ""))
                                         .codecs(c -> c.defaultCodecs().maxInMemorySize(65536));
                         if (!models.getApiKey().isBlank())
