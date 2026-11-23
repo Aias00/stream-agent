@@ -155,6 +155,19 @@ public final class ReviewNativeExecution {
             boolean manualRetry,
             ApiAccess.Principal authenticatedCaller,
             Function<ApiAccess.Principal, T> action) {
+        return within(
+                scope, repo, actor, automatic, manualRetry, authenticatedCaller, true, action);
+    }
+
+    private <T> T within(
+            String scope,
+            String repo,
+            String actor,
+            boolean automatic,
+            boolean manualRetry,
+            ApiAccess.Principal authenticatedCaller,
+            boolean auditInvocation,
+            Function<ApiAccess.Principal, T> action) {
         if (invocation.get() != null)
             throw new IllegalStateException("nested native review invocation");
         var configuration = repository(scope, repo);
@@ -174,17 +187,18 @@ public final class ReviewNativeExecution {
                     "reviews:write",
                     () -> {
                         store.requireJava(p, repo);
-                        store.audit(
-                                p,
-                                "NATIVE_EXECUTION",
-                                repo,
-                                Map.of(
-                                        "actor",
-                                        actor,
-                                        "authority",
-                                        "existing_work_key_and_capability",
-                                        "publication",
-                                        publication != null && publication.enabled()));
+                        if (auditInvocation)
+                            store.audit(
+                                    p,
+                                    "NATIVE_EXECUTION",
+                                    repo,
+                                    Map.of(
+                                            "actor",
+                                            actor,
+                                            "authority",
+                                            "existing_work_key_and_capability",
+                                            "publication",
+                                            publication != null && publication.enabled()));
                         return null;
                     });
             return action.apply(p);
@@ -293,6 +307,43 @@ public final class ReviewNativeExecution {
                 reason,
                 "native-work-key:" + caller.keyId(),
                 caller);
+    }
+
+    public Map<String, Object> resumePreparation(
+            ApiAccess.Principal caller, String id, String key, String reason, String expectedHead) {
+        requireConfiguredWorkKey(caller);
+        String scope = ReviewStore.scope(caller);
+        String repo = eventRepository(scope, id);
+        return within(
+                scope,
+                repo,
+                "native-work-key:" + caller.keyId(),
+                false,
+                false,
+                caller,
+                false,
+                p ->
+                        business.resumePreparation(
+                                p,
+                                id,
+                                key,
+                                reason,
+                                expectedHead,
+                                () -> {
+                                    guard.requireAdmission();
+                                    requireConfiguredWorkKey(p);
+                                }));
+    }
+
+    private void requireConfiguredWorkKey(ApiAccess.Principal principal) {
+        var configured =
+                store.access.authenticateControlPlane(
+                        secret(workKey),
+                        "work:read",
+                        principal.businessTenant(),
+                        principal.businessSubject());
+        if (!principal.equals(configured))
+            throw new ApiProblem(403, "REVIEW_NATIVE_IDENTITY_DENIED");
     }
 
     private Map<String, Object> retry(

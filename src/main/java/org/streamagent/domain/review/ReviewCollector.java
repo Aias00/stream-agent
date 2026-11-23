@@ -124,6 +124,26 @@ public class ReviewCollector {
         return s;
     }
 
+    String requireOpenHead(String repository, long number, String expectedHead) {
+        String repo = ReviewStore.repository(repository);
+        var live = github.get("/repos/" + repo + "/pulls/" + number);
+        var base = live.path("base");
+        String state = live.path("state").asText();
+        if (!live.path("number").isIntegralNumber()
+                || live.path("number").asLong() != number
+                || !repo.equalsIgnoreCase(base.path("repo").path("full_name").asText())
+                || !Set.of("open", "closed").contains(state)
+                || !live.path("draft").isBoolean()
+                || !live.path("merged").isBoolean())
+            throw new ApiProblem(502, "REVIEW_INVALID_SOURCE_STATUS");
+        if (!"open".equals(state) || live.path("merged").booleanValue())
+            throw new ApiProblem(409, "REVIEW_SOURCE_CLOSED");
+        if (live.path("draft").booleanValue()) throw new ApiProblem(409, "REVIEW_SOURCE_DRAFT");
+        if (!expectedHead.equals(live.path("head").path("sha").asText()))
+            throw new ApiProblem(409, "REVIEW_EXPECTED_HEAD_MISMATCH");
+        return ReviewStore.sha(base.path("sha").asText());
+    }
+
     private ArrayNode pages(String path) {
         return pages(path, 10, -1);
     }

@@ -27,7 +27,7 @@ public class ReviewControls {
         this.collector = collector;
     }
 
-    private void validate(String key, String text) {
+    static void validate(String key, String text) {
         if (key == null
                 || !key.matches("[A-Za-z0-9_.:-]{1,80}")
                 || text == null
@@ -36,6 +36,11 @@ public class ReviewControls {
     }
 
     private Map<String, Object> replay(ApiAccess.Principal p, String command, String fingerprint) {
+        return replay(store, p, command, fingerprint);
+    }
+
+    static Map<String, Object> replay(
+            ReviewStore store, ApiAccess.Principal p, String command, String fingerprint) {
         var rows =
                 store.rows(
                         "SELECT request_hash,receipt_json FROM agent_review_command WHERE"
@@ -46,6 +51,25 @@ public class ReviewControls {
         if (!fingerprint.equals(rows.getFirst().get("request_hash")))
             throw new ApiProblem(409, "IDEMPOTENCY_CONFLICT");
         return store.access.decode((String) rows.getFirst().get("receipt_json"), Map.class);
+    }
+
+    static void record(
+            ReviewStore store,
+            ApiAccess.Principal p,
+            String id,
+            String action,
+            String reason,
+            String command,
+            String fingerprint,
+            Map<String, Object> receipt) {
+        store.db.update(
+                "INSERT INTO agent_review_command VALUES(?,?,?,?,?)",
+                ReviewStore.scope(p),
+                command,
+                fingerprint,
+                id,
+                store.encode(receipt));
+        store.audit(p, "CONTROL_" + action, id, Map.of("reason", reason, "receipt", receipt));
     }
 
     private Map<String, Object> editable(ApiAccess.Principal p, String id) {
@@ -80,15 +104,7 @@ public class ReviewControls {
                     var old = replay(p, command, fingerprint);
                     if (old != null) return old;
                     var receipt = mutation.get();
-                    store.db.update(
-                            "INSERT INTO agent_review_command VALUES(?,?,?,?,?)",
-                            ReviewStore.scope(p),
-                            command,
-                            fingerprint,
-                            id,
-                            store.encode(receipt));
-                    store.audit(
-                            p, "CONTROL_" + action, id, Map.of("reason", text, "receipt", receipt));
+                    record(store, p, id, action, text, command, fingerprint, receipt);
                     return store.access.decode(store.encode(receipt), Map.class);
                 });
     }
@@ -242,8 +258,8 @@ public class ReviewControls {
                 reason,
                 () -> {
                     var e = editable(p, id);
-                    if(action.equals("RESUME") && "PREPARATION_HELD".equals(e.get("state")))
-                        return new ReviewPreparationFailures(store).resume(p,e);
+                    if (action.equals("RESUME") && "PREPARATION_HELD".equals(e.get("state")))
+                        return new ReviewPreparationFailures(store).resume(p, e);
                     if (e.get("work_id") == null)
                         throw new ApiProblem(409, "REVIEW_WORK_NOT_ACCEPTED");
                     String workId = (String) e.get("work_id");

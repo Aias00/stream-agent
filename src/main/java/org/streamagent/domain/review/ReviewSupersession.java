@@ -28,6 +28,10 @@ public final class ReviewSupersession {
     }
 
     public boolean retire(ApiAccess.Principal p, String id) {
+        return retire(p, id, null);
+    }
+
+    boolean retire(ApiAccess.Principal p, String id, String expectedSuccessor) {
         return store.authorized(
                 p,
                 "reviews:write",
@@ -43,7 +47,8 @@ public final class ReviewSupersession {
                                             id)
                                     .getFirst();
                     if ("SUPERSEDED".equals(event.get("state"))
-                            && "NEWER_EVIDENCE".equals(event.get("diagnostic"))) return true;
+                            && "NEWER_EVIDENCE".equals(event.get("diagnostic")))
+                        return expectedSuccessor == null;
                     var eligible =
                             store.rows(
                                     "SELECT e.event_id FROM agent_review_event e WHERE"
@@ -54,7 +59,7 @@ public final class ReviewSupersession {
                                     id,
                                     store.now());
                     if (eligible.isEmpty()) return false;
-                    return retireLatest(p, event);
+                    return retireLatest(p, event, expectedSuccessor);
                 });
     }
 
@@ -69,10 +74,11 @@ public final class ReviewSupersession {
                                 + UNSTARTED,
                         ReviewStore.scope(p),
                         claim.eventId());
-        return !eligible.isEmpty() && retireLatest(p, event);
+        return !eligible.isEmpty() && retireLatest(p, event, null);
     }
 
-    private boolean retireLatest(ApiAccess.Principal p, Map<String, Object> event) {
+    private boolean retireLatest(
+            ApiAccess.Principal p, Map<String, Object> event, String expectedSuccessor) {
         var newer =
                 store.rows(
                         SUCCESSOR,
@@ -81,6 +87,8 @@ public final class ReviewSupersession {
                         event.get("item_number"),
                         event.get("created_at"));
         if (newer.isEmpty()
+                || expectedSuccessor != null
+                        && !expectedSuccessor.equals(newer.getFirst().get("event_id"))
                 || Objects.equals(event.get("head_sha"), newer.getFirst().get("head_sha")))
             return false;
         String id = (String) event.get("event_id");

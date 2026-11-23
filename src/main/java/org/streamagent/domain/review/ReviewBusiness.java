@@ -131,7 +131,23 @@ public class ReviewBusiness {
         var stale = new ReviewPreparationFailures(store).stale(p, id);
         if (stale != null) return stale;
         if (!recovery.prepareDue(p, id)) return store.view(p, id);
-        var claim = store.claim(p, id, 90000);
+        return advanceClaimed(p, store.claim(p, id, 90000), lease);
+    }
+
+    Map<String, Object> resumePreparation(
+            ApiAccess.Principal p,
+            String id,
+            String key,
+            String reason,
+            String expectedHead,
+            Runnable verifyConfiguredKey) {
+        return new ReviewPreparationResume(store, collector, this)
+                .resume(p, id, key, reason, expectedHead, verifyConfiguredKey);
+    }
+
+    Map<String, Object> advanceClaimed(
+            ApiAccess.Principal p, ReviewStore.Claim claim, Runnable lease) {
+        String id = claim.eventId();
         boolean[] evidenceStage = {false};
         try {
             store.authorized(

@@ -288,17 +288,7 @@ final class ReviewPreparationFailures {
                 || e.get("import_id") != null
                 || !store.rows("SELECT event_id FROM agent_review_execution WHERE event_id=?", id)
                         .isEmpty()) throw new ApiProblem(409, "REVIEW_PREPARATION_RESUME_UNSAFE");
-        var rows =
-                store.rows(
-                        "SELECT * FROM agent_review_preparation_failure WHERE event_id=? AND"
-                                + " scope_key=? FOR UPDATE",
-                        id,
-                        ReviewStore.scope(p));
-        if (rows.isEmpty()
-                || !"HELD".equals(rows.getFirst().get("status"))
-                || !ApiAccess.hash((String) e.get("snapshot_json"))
-                        .equals(rows.getFirst().get("snapshot_hash")))
-            throw new ApiProblem(409, "REVIEW_PREPARATION_CHANGED");
+        requireHeld(p, e);
         store.db.update(
                 "UPDATE agent_review_preparation_failure SET status='READY',due_at=0,updated_at=?"
                         + " WHERE event_id=?",
@@ -311,5 +301,20 @@ final class ReviewPreparationFailures {
                 store.now(),
                 id);
         return Map.of("event_id", id, "status", "PENDING", "new_tasks", 0);
+    }
+
+    Map<String, Object> requireHeld(ApiAccess.Principal p, Map<String, Object> e) {
+        var rows =
+                store.rows(
+                        "SELECT * FROM agent_review_preparation_failure WHERE event_id=? AND"
+                                + " scope_key=? FOR UPDATE",
+                        e.get("event_id"),
+                        ReviewStore.scope(p));
+        if (rows.isEmpty()
+                || !"HELD".equals(rows.getFirst().get("status"))
+                || !ApiAccess.hash((String) e.get("snapshot_json"))
+                        .equals(rows.getFirst().get("snapshot_hash")))
+            throw new ApiProblem(409, "REVIEW_PREPARATION_CHANGED");
+        return rows.getFirst();
     }
 }

@@ -444,6 +444,20 @@ public class ReviewStore {
      */
     public Map<String, Object> admit(
             ApiAccess.Principal p, JsonNode snapshot, String rerunKey, String reason) {
+        return admit(p, snapshot, rerunKey, reason, null);
+    }
+
+    Map<String, Object> admitPreparationSuccessor(
+            ApiAccess.Principal p, JsonNode snapshot, Map<String, Object> held) {
+        return admit(p, normalize(p, snapshot), null, null, held);
+    }
+
+    private Map<String, Object> admit(
+            ApiAccess.Principal p,
+            JsonNode snapshot,
+            String rerunKey,
+            String reason,
+            Map<String, Object> held) {
         String repo = repository(snapshot.path("repository").asText());
         long number = snapshot.path("number").asLong();
         String kind = snapshot.path("kind").asText();
@@ -470,16 +484,21 @@ public class ReviewStore {
                     var c = config(p, repo);
                     // Freeze capability and publication policy with the event, not mutable
                     // configuration.
-                    var frozen = snapshot.deepCopy();
-                    ((com.fasterxml.jackson.databind.node.ObjectNode) frozen)
-                            .set("review_configuration", json.valueToTree(c));
+                    var frozen =
+                            (com.fasterxml.jackson.databind.node.ObjectNode) snapshot.deepCopy();
+                    frozen.set(
+                            "review_configuration",
+                            held == null
+                                    ? json.valueToTree(c)
+                                    : parse((String) held.get("snapshot_json"))
+                                            .path("review_configuration"));
                     if (manual)
                         ((com.fasterxml.jackson.databind.node.ObjectNode) frozen)
                                 .put(
                                         "review_request_hash",
                                         ApiAccess.hash(encode(List.of(snapshot, reason))))
                                 .put("analysis_request", reason);
-                    String policy = policy(c);
+                    String policy = held == null ? policy(c) : (String) held.get("policy_hash");
                     String identity =
                             manual
                                     ? "manual:" + rerunKey
@@ -504,8 +523,10 @@ public class ReviewStore {
                                         repo,
                                         number,
                                         head);
-                        if (!imported.isEmpty())
+                        if (!imported.isEmpty()) {
+                            if (held != null) throw preparationHeadAlreadyAdmitted();
                             return view(p, (String) imported.getFirst().get("event_id"));
+                        }
                     }
                     // Publication/source configuration changes are not new GitHub HEADs.
                     // Preserve existing native advice-only events and DONE work under their policy.
@@ -520,8 +541,9 @@ public class ReviewStore {
                                         number,
                                         head);
                         if (!sameHead.isEmpty()) {
+                            if (held != null) throw preparationHeadAlreadyAdmitted();
                             var previous = sameHead.getFirst();
-                            boolean held =
+                            boolean previousHeld =
                                     "PREPARATION_HELD".equals(previous.get("state"))
                                             && previous.get("task_id") == null
                                             && previous.get("import_id") == null;
@@ -536,7 +558,8 @@ public class ReviewStore {
                                             "files",
                                             "ci"))
                                 fresh |= !Objects.equals(before.get(field), snapshot.get(field));
-                            if (!held || !fresh) return view(p, (String) previous.get("event_id"));
+                            if (!previousHeld || !fresh)
+                                return view(p, (String) previous.get("event_id"));
                             noUncertain(repo, number);
                             // A genuinely new immutable evidence snapshot may supersede an
                             // unexecuted hold.
@@ -563,6 +586,7 @@ public class ReviewStore {
                                     scope(p),
                                     dedup);
                     if (!prior.isEmpty()) {
+                        if (held != null) throw preparationHeadAlreadyAdmitted();
                         if (manual
                                 && !ApiAccess.hash(encode(List.of(snapshot, reason)))
                                         .equals(
@@ -610,6 +634,10 @@ public class ReviewStore {
                     audit(p, manual ? "MANUAL_RERUN" : "ADMIT", id, Map.of("identity", dedup));
                     return view(p, id);
                 });
+    }
+
+    private static ApiProblem preparationHeadAlreadyAdmitted() {
+        return new ApiProblem(409, "REVIEW_PREPARATION_HEAD_ALREADY_ADMITTED");
     }
 
     private String issueFingerprint(JsonNode snapshot) {
@@ -672,6 +700,15 @@ public class ReviewStore {
                 .isEmpty()) throw new ApiProblem(409, "REVIEW_DELIVERY_RECONCILIATION_REQUIRED");
     }
 
+    void requireUnpaused(ApiAccess.Principal p, String id) {
+        if (!rows(
+                        "SELECT event_id FROM agent_review_runtime_policy WHERE"
+                                + " event_id=? AND scope_key=? AND paused=TRUE",
+                        id,
+                        scope(p))
+                .isEmpty()) throw new ApiProblem(409, "REVIEW_OPERATOR_PAUSED");
+    }
+
     boolean terminalReady(ApiAccess.Principal p, Map<String, Object> event, long floor) {
         if (!"RUNNING".equals(event.get("state"))
                 || event.get("import_id") != null
@@ -724,12 +761,7 @@ public class ReviewStore {
                     var event = owned(p, id);
                     long epoch = requireJava(p, (String) event.get("repository"));
                     event = owned(p, id);
-                    if (!rows(
-                                    "SELECT event_id FROM agent_review_runtime_policy WHERE"
-                                            + " event_id=? AND scope_key=? AND paused=TRUE",
-                                    id,
-                                    scope(p))
-                            .isEmpty()) throw new ApiProblem(409, "REVIEW_OPERATOR_PAUSED");
+                    requireUnpaused(p, id);
                     if (event.get("import_id") != null)
                         throw new ApiProblem(409, "IMPORTED_REVIEW_IS_READ_ONLY");
                     noUncertain(

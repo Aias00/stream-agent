@@ -76,6 +76,8 @@ public final class ReviewBusinessController {
 
     public record Reason(String reason) {}
 
+    public record PreparationResume(String reason, String expected_head) {}
+
     public record Answer(String response) {}
 
     public record Tick(String repository, String claim_token, boolean publish) {}
@@ -246,6 +248,18 @@ public final class ReviewBusinessController {
                     var p = caller(r, "work:read");
                     if (execution == null) throw new ApiProblem(503, "LOCAL_EXECUTION_DISABLED");
                     return execution.retry(p, event, key(r), body.reason());
+                });
+    }
+
+    @PostMapping("/{event}/native-resume")
+    public Mono<Map<String, Object>> nativeResume(
+            ServerHttpRequest r, @PathVariable String event, @RequestBody PreparationResume body) {
+        return database.call(
+                () -> {
+                    var p = caller(r, "work:read");
+                    if (execution == null) throw new ApiProblem(503, "LOCAL_EXECUTION_DISABLED");
+                    return execution.resumePreparation(
+                            p, event, key(r), body.reason(), body.expected_head());
                 });
     }
 
