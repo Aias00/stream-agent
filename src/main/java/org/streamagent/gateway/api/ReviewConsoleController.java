@@ -58,12 +58,22 @@ public final class ReviewConsoleController {
             @RequestParam String scope,
             @RequestParam String repository,
             @RequestParam(defaultValue = "9223372036854775807") long before,
-            @RequestParam(defaultValue = "100") int limit) {
+            @RequestParam(defaultValue = "100") int limit,
+            @RequestParam(required = false) String state,
+            @RequestParam(required = false) String supersession,
+            @RequestParam(required = false) String preparation,
+            @RequestParam(required = false) String reconciliation) {
         return database.call(
                 () -> {
                     var s = browser.authenticate(r, false);
                     access.require(s, scope, repository);
-                    return console.list(scope, repository, before, limit);
+                    return console.list(
+                            scope,
+                            repository,
+                            before,
+                            limit,
+                            new org.streamagent.domain.review.ReviewReadOnlyStatus.Filters(
+                                    state, supersession, preparation, reconciliation));
                 });
     }
 
