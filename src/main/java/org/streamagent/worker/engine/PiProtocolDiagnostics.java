@@ -34,6 +34,9 @@ final class PiProtocolDiagnostics {
     private boolean reported;
     private boolean captured;
     private String failureCode;
+    private String failureCategory = "unknown";
+    private String failureException = "unavailable";
+    private long failureLine = -1, failureColumn = -1, failureOffset = -1;
     private Integer bridgeHttpStatus;
     private Map<String, Object> modelProxy;
     private final String localExecution = java.util.UUID.randomUUID().toString();
@@ -191,6 +194,66 @@ final class PiProtocolDiagnostics {
         history.addLast(records + ":" + type + ",bytes=" + frameBytes + detail);
     }
 
+    // Never retain throwable messages, arbitrary class names, input text, or parser snippets.
+    synchronized void failure(Throwable failure) {
+        failureException =
+                failure instanceof com.fasterxml.jackson.core.JsonProcessingException
+                        ? "JsonProcessingException"
+                        : failure instanceof java.nio.charset.CharacterCodingException
+                                ? "CharacterCodingException"
+                                : failure instanceof java.io.IOException
+                                        ? "IOException"
+                                        : failure instanceof EngineEvent.Failure
+                                                ? "EngineFailure"
+                                                : failure
+                                                                instanceof
+                                                                java.util.concurrent
+                                                                        .CancellationException
+                                                        ? "CancellationException"
+                                                        : "other";
+        failureCategory =
+                failure instanceof java.util.concurrent.CancellationException
+                        ? "cancelled"
+                        : switch (branch) {
+                            case "frame_limit" -> "frame_oversize";
+                            case "frame_truncated" -> "frame_truncated";
+                            case "frame_utf8" ->
+                                    failure instanceof java.nio.charset.CharacterCodingException
+                                            ? "invalid_utf8"
+                                            : "unknown";
+                            case "frame_json" ->
+                                    failure
+                                                    instanceof
+                                                    com.fasterxml.jackson.core
+                                                            .JsonProcessingException
+                                            ? "invalid_json_or_trailing_tokens"
+                                            : "unknown";
+                            case "frame_read" -> "transport_read";
+                            case "stdout_eof" -> "transport_eof";
+                            case "state_response", "rpc_event_validation" -> "protocol_validation";
+                            case "state_write", "prompt_write" -> "transport_write";
+                            case "startup_prepare", "transport_start" -> "startup";
+                            default ->
+                                    failure instanceof EngineEvent.Failure ef
+                                                    && ef.code() == EngineEvent.Code.PROTOCOL
+                                            ? "error".equals(lastStop)
+                                                    ? "sdk_reported_model_error"
+                                                    : "protocol_validation"
+                                            : "unknown";
+                        };
+        failureLine = -1;
+        failureColumn = -1;
+        failureOffset = -1;
+        if (failure instanceof com.fasterxml.jackson.core.JsonProcessingException jsonFailure) {
+            var location = jsonFailure.getLocation();
+            if (location != null) {
+                failureLine = location.getLineNr();
+                failureColumn = location.getColumnNr();
+                failureOffset = location.getCharOffset();
+            }
+        }
+    }
+
     synchronized void report(EngineEvent.Code code, Process process) {
         if (reported) return;
         reported = true;
@@ -231,8 +294,17 @@ final class PiProtocolDiagnostics {
         Map<String, Object> record;
         String key;
         synchronized (this) {
+            // Cleanup is a different observation, never the task terminal outcome.
+            // The lifecycle writes its own identity-checked cleanup record. Let a racing
+            // reader/stop path still persist the actual failure instead of freezing unknown.
+            if ("external_cleanup".equals(outcome)) return;
             if (captured) return;
             captured = true;
+            if (failureCategory.equals("unknown")) {
+                if (outcome.equals("CANCELLED")) failureCategory = "cancelled";
+                else if (outcome.equals("DEADLINE")) failureCategory = "deadline";
+                else if (outcome.equals("STARTUP")) failureCategory = "startup";
+            }
             key = executionId.matches("[a-f0-9-]{36}") ? executionId : localExecution;
             record = new LinkedHashMap<>();
             record.put("schema", 1);
@@ -245,6 +317,15 @@ final class PiProtocolDiagnostics {
                     "executionIdentity",
                     key.equals(executionId) ? "physical_journal" : "local_capture");
             record.put("timestamp", java.time.Instant.now().toString());
+            record.put("failureCategory", failureCategory);
+            record.put(
+                    "failureCategoryCertainty",
+                    failureCategory.equals("unknown") ? "unknown" : "observed_boundary");
+            record.put("exceptionClass", failureException);
+            record.put("jsonLine", failureLine);
+            record.put("jsonColumn", failureColumn);
+            record.put("jsonCharOffset", failureOffset);
+            record.put("cleanupStatus", "unknown_see_identity_checked_cleanup_record");
             record.put("phase", phase);
             record.put("branch", branch);
             record.put("executorBranch", safeBranch(executorBranch));
@@ -283,6 +364,11 @@ final class PiProtocolDiagnostics {
         String status =
                 PiDiagnosticPersistence.bounded(
                         () -> PiDiagnosticPersistence.write(root, key + "-terminal", record));
+        if (!status.equals("persisted") && !status.equals("already_recorded")) {
+            synchronized (this) {
+                captured = false;
+            }
+        }
         LoggerFactory.getLogger(PiProcessEngine.class)
                 .warn(
                         "pi_diagnostic_capture run={} epoch={} execution={} status={}",

@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Deployment-owned executable only. Not auto-registered; no tenant traffic before proxy isolation.
  */
 public final class PiProcessEngine implements ExecutionEngine {
-    private static final org.slf4j.Logger ACP_LOG=org.slf4j.LoggerFactory.getLogger(PiProcessEngine.class);
+    private static final org.slf4j.Logger ACP_LOG =
+            org.slf4j.LoggerFactory.getLogger(PiProcessEngine.class);
     private final List<String> command;
     private final Path workingRoot;
     private final Map<String, String> environment;
@@ -46,8 +47,10 @@ public final class PiProcessEngine implements ExecutionEngine {
                 true,
                 toolPolicy);
     }
-    public String protocolName(){return acpProtocol?"acp-v1":"pi-rpc";}
 
+    public String protocolName() {
+        return acpProtocol ? "acp-v1" : "pi-rpc";
+    }
 
     public PiProcessEngine withResourceTools() {
         return withToolPolicy(EngineToolPolicy.resourceOnly());
@@ -118,7 +121,8 @@ public final class PiProcessEngine implements ExecutionEngine {
 
     /** Deployment-only bridge, never a task/engine configuration option. */
     public PiProcessEngine withModelProxy(
-            RunModelProxy proxy, org.streamagent.domain.model.ModelSettings settings,
+            RunModelProxy proxy,
+            org.streamagent.domain.model.ModelSettings settings,
             boolean localGateway) {
         var fallback =
                 new org.streamagent.domain.model.ExecutionSelection.ModelBinding(
@@ -462,6 +466,7 @@ public final class PiProcessEngine implements ExecutionEngine {
                     physical,
                     diagnostics);
         } catch (IOException | RuntimeException failure) {
+            diagnostics.failure(failure);
             diagnostics.proxy(grant);
             diagnostics.persist(
                     PiDiagnosticPersistence.root(workingRoot),
@@ -580,8 +585,15 @@ public final class PiProcessEngine implements ExecutionEngine {
                                                                     process.getInputStream()) {
                                                                 diagnostics.phase("send_state");
                                                                 diagnostics.branch("state_write");
-                                                                if(acp!=null)send(acp.initialize());
-                                                                else send(Map.of("id","state","type","get_state"));
+                                                                if (acp != null)
+                                                                    send(acp.initialize());
+                                                                else
+                                                                    send(
+                                                                            Map.of(
+                                                                                    "id",
+                                                                                    "state",
+                                                                                    "type",
+                                                                                    "get_state"));
                                                                 diagnostics.phase("wait_state");
                                                                 while (!sink.isCancelled()) {
                                                                     diagnostics.branch(
@@ -604,9 +616,11 @@ public final class PiProcessEngine implements ExecutionEngine {
                                                                                         : physical
                                                                                                 .exitFailure());
                                                                     }
-                                                                    if(acp==null)diagnostics.record(record);
+                                                                    if (acp == null)
+                                                                        diagnostics.record(record);
                                                                     context.checkActive();
-                                                                    if (acp==null && record.path("type")
+                                                                    if (acp == null
+                                                                            && record.path("type")
                                                                                     .asText()
                                                                                     .equals(
                                                                                             "response")
@@ -669,13 +683,66 @@ public final class PiProcessEngine implements ExecutionEngine {
                                                                     diagnostics.branch(
                                                                             "rpc_event_validation");
                                                                     for (var event :
-                                                                            (acp==null?protocol.accept(record):acp.accept(record, this::sendAcp))) {
-                                                                        if(acp!=null && event instanceof EngineEvent.Ready) {
-                                                                            try{ACP_LOG.info("pi_acp_session run={} epoch={} execution={} acp_session={}",context.runId(),context.epoch(),physical==null?"unavailable":physical.executionId(),acp.sessionId());}catch(RuntimeException ignored){}
-                                                                            diagnostics.phase("send_prompt");
-                                                                            var text=new StringBuilder();
-                                                                            for(var message:spec.inputs())if(!message.role().equals("system"))text.append(message.role()).append(":\n").append(message.content()).append("\n\n");
-                                                                            send(acp.prompt(text.toString()));diagnostics.phase("stream");
+                                                                            (acp == null
+                                                                                    ? protocol
+                                                                                            .accept(
+                                                                                                    record)
+                                                                                    : acp.accept(
+                                                                                            record,
+                                                                                            this
+                                                                                                    ::sendAcp))) {
+                                                                        if (acp != null
+                                                                                && event
+                                                                                        instanceof
+                                                                                        EngineEvent
+                                                                                                .Ready) {
+                                                                            try {
+                                                                                ACP_LOG.info(
+                                                                                        "pi_acp_session"
+                                                                                            + " run={}"
+                                                                                            + " epoch={}"
+                                                                                            + " execution={}"
+                                                                                            + " acp_session={}",
+                                                                                        context
+                                                                                                .runId(),
+                                                                                        context
+                                                                                                .epoch(),
+                                                                                        physical
+                                                                                                        == null
+                                                                                                ? "unavailable"
+                                                                                                : physical
+                                                                                                        .executionId(),
+                                                                                        acp
+                                                                                                .sessionId());
+                                                                            } catch (
+                                                                                    RuntimeException
+                                                                                            ignored) {
+                                                                            }
+                                                                            diagnostics.phase(
+                                                                                    "send_prompt");
+                                                                            var text =
+                                                                                    new StringBuilder();
+                                                                            for (var message :
+                                                                                    spec.inputs())
+                                                                                if (!message.role()
+                                                                                        .equals(
+                                                                                                "system"))
+                                                                                    text.append(
+                                                                                                    message
+                                                                                                            .role())
+                                                                                            .append(
+                                                                                                    ":\n")
+                                                                                            .append(
+                                                                                                    message
+                                                                                                            .content())
+                                                                                            .append(
+                                                                                                    "\n\n");
+                                                                            send(
+                                                                                    acp.prompt(
+                                                                                            text
+                                                                                                    .toString()));
+                                                                            diagnostics.phase(
+                                                                                    "stream");
                                                                         }
                                                                         if (grant != null
                                                                                 && grant.metered()
@@ -700,6 +767,7 @@ public final class PiProcessEngine implements ExecutionEngine {
                                                                 }
                                                             } catch (Throwable failure) {
                                                                 if (sink.isCancelled()) return;
+                                                                diagnostics.failure(failure);
                                                                 if (physical != null
                                                                         && (failure
                                                                                         instanceof
@@ -787,8 +855,12 @@ public final class PiProcessEngine implements ExecutionEngine {
             input.flush();
         }
 
-        private void sendAcp(Map<String,Object> value) {
-            try{send(value);}catch(IOException failure){throw new EngineEvent.Failure(EngineEvent.Code.EXITED);}
+        private void sendAcp(Map<String, Object> value) {
+            try {
+                send(value);
+            } catch (IOException failure) {
+                throw new EngineEvent.Failure(EngineEvent.Code.EXITED);
+            }
         }
 
         public Mono<Boolean> stop(CancelReason reason, CancelStage stage) {
@@ -798,8 +870,13 @@ public final class PiProcessEngine implements ExecutionEngine {
                             () -> {
                                 captureDiagnostics(reason.name(), "stop");
                                 if (physical != null) {
-                                    if(acp!=null && stage==CancelStage.ABORT && process.isAlive()) {
-                                        try{send(acp.cancel());}catch(IOException ignored){}
+                                    if (acp != null
+                                            && stage == CancelStage.ABORT
+                                            && process.isAlive()) {
+                                        try {
+                                            send(acp.cancel());
+                                        } catch (IOException ignored) {
+                                        }
                                     }
                                     boolean stopped = physical.stop();
                                     if (stopped) cleanup();
@@ -816,7 +893,10 @@ public final class PiProcessEngine implements ExecutionEngine {
                                 switch (stage) {
                                     case ABORT -> {
                                         if (process.isAlive())
-                                            send(acp==null?Map.of("id", "abort", "type", "abort"):acp.cancel());
+                                            send(
+                                                    acp == null
+                                                            ? Map.of("id", "abort", "type", "abort")
+                                                            : acp.cancel());
                                     }
                                     case CLOSE_INPUT -> input.close();
                                     case TERMINATE -> {

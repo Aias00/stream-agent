@@ -77,6 +77,19 @@ def verify_tests(path):
     require(sorted(result['spotless_absolute_paths']) == changed_java(), 'wrong selective Java paths')
 
 
+def assembled_source_hashes(origin, spec):
+    """Reproduce declared selection for both historical and current manifests."""
+    expected = {str(p.relative_to(origin / 'src/main/java')): sha(p)
+                for p in (origin / 'src/main/java').rglob('*.java')}
+    for name in spec['excluded_sources']:
+        expected.pop(name)
+    for key in ('common_source_overrides', 'source_overrides'):
+        if key in spec:
+            expected.update({str(p.relative_to(origin / spec[key])): sha(p)
+                             for p in (origin / spec[key]).rglob('*.java')})
+    return expected
+
+
 def verify_build(role, pin, baseline=False):
     receipt_path = bound_file(pin)
     build = receipt_path.parent
@@ -92,11 +105,7 @@ def verify_build(role, pin, baseline=False):
             raw = subprocess.check_output(['git', '-C', str(ROOT), 'show', BASE + ':' + name])
             require(hashlib.sha256(raw).hexdigest() == h, 'baseline not canonical Git source')
     spec = read(ROOT / 'build/deployed-roles.json')['roles'][role]
-    expected = {str(p.relative_to(origin / 'src/main/java')): sha(p) for p in (origin / 'src/main/java').rglob('*.java')}
-    for name in spec['excluded_sources']:
-        expected.pop(name)
-    for directory in (spec['common_source_overrides'], spec['source_overrides']):
-        expected.update({str(p.relative_to(origin / directory)): sha(p) for p in (origin / directory).rglob('*.java')})
+    expected = assembled_source_hashes(origin, spec)
     require({str(p.relative_to(source)): sha(p) for p in source.rglob('*') if p.is_file()} == expected, 'deployed-role source assembly mismatch')
     for command in receipt['commands']:
         require(command['exit_code'] == 0 and sha(command['log']) == command['log_sha256'], 'build command/log mismatch')

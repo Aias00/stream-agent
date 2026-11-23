@@ -34,7 +34,7 @@ def build(output,npm='npm'):
   lock=recipe['root_lock_sha256'];assert sha(work/'package-lock.json')==lock
   if lock not in cache:
    packages=output/('node-cache-'+lock[:12]);packages.mkdir();shutil.copyfile(work/'package.json',packages/'package.json');shutil.copyfile(work/'package-lock.json',packages/'package-lock.json')
-   run([npm,'ci','--offline','--ignore-scripts','--include=dev','--logs-dir',output/'npm-logs'],packages,'npm-ci-'+lock[:12]);cache[lock]=packages/'node_modules'
+   run([npm,'ci','--offline','--ignore-scripts','--include=dev','--logs-dir',env.get('npm_config_logs_dir',output/'npm-logs')],packages,'npm-ci-'+lock[:12]);cache[lock]=packages/'node_modules'
   (work/'node_modules').symlink_to(cache[lock],target_is_directory=True)
   run([npm,'run','build:web'],work,name+'-build')
   for entry,pin in recipe['qualified_outputs'].items():

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build full deployed-role source assemblies offline. Never reads a deployed JAR.
 
-No product .class file enters the build from caches or sibling worktrees. Historical
+No product .class file enters the build from caches or sibling worktrees. Audited active
 role differences are explicit source inputs; no-parameters/Java25 special compilations
 reproduce reflection and verifier metadata from the original compilation boundaries.
 """
@@ -10,6 +10,11 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def save(p,value):p.write_text(json.dumps(value,indent=2)+'\n')
+def validate_canonical_sources(sources):
+ """Reject retired engine/policy overlays and missing current transitive sources."""
+ for rel in ['worker/engine/PiProcessEngine.java','worker/engine/PiAcpProtocol.java','infrastructure/persistence/PiObservationQueries.java','infrastructure/transport/LoginOriginPolicy.java']:
+  rel='org/streamagent/'+rel
+  assert (sources/rel).is_file() and sha(sources/rel)==sha(ROOT/'src/main/java'/rel), 'Required canonical assembly input changed: '+rel
 def build(role,out,cache,jdk21,jdk25,mvn,npm):
  spec=json.loads((ROOT/'build/deployed-roles.json').read_text())['roles'][role]
  assert not out.exists(),f'Use a fresh output directory: {out}'
@@ -21,8 +26,9 @@ def build(role,out,cache,jdk21,jdk25,mvn,npm):
     rel=p.relative_to(folder);d=dest/rel;d.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,d);inputs[str(p.relative_to(ROOT))]=sha(p)
  copy_tree(ROOT/'src/main/java',sources)
  for rel in spec['excluded_sources']:(sources/rel).unlink()
- copy_tree(ROOT/spec['common_source_overrides'],sources)
- copy_tree(ROOT/spec['source_overrides'],sources)
+ if 'common_source_overrides' in spec:copy_tree(ROOT/spec['common_source_overrides'],sources)
+ if 'source_overrides' in spec:copy_tree(ROOT/spec['source_overrides'],sources)
+ validate_canonical_sources(sources)
  for folder in ['src/main/proto','src/main/resources']:
   for p in (ROOT/folder).rglob('*'):
    if p.is_file():inputs[str(p.relative_to(ROOT))]=sha(p)

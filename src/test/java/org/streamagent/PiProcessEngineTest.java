@@ -39,6 +39,10 @@ class PiProcessEngineTest {
             var record = new ObjectMapper().readTree(body);
             assertEquals("PROTOCOL", record.path("outcome").asText());
             assertEquals("frame_json", record.path("branch").asText());
+            assertEquals(
+                    "invalid_json_or_trailing_tokens", record.path("failureCategory").asText());
+            assertEquals("JsonProcessingException", record.path("exceptionClass").asText());
+            assertTrue(record.path("jsonLine").asLong() > 0);
             assertEquals("run", record.path("runId").asText());
             assertEquals("stream", record.path("phase").asText());
             assertFalse(body.contains("private-payload"));
@@ -198,7 +202,8 @@ class PiProcessEngineTest {
                         && java.util.Set.of(
                                         "5e93969c9c10c0cef3c4efd865dc65dfea4a3dd559b30af89e1074819281a4b4",
                                         "e983dd3517d94e5dbc0efd4072cd84714e9bcfb213e139a74df73eeacc8ba39d",
-                                        // Same authored pre-diagnostic source under canonical Maven compiler flags.
+                                        // Same authored pre-diagnostic source under canonical Maven
+                                        // compiler flags.
                                         "c824fac3eb0e9015656ab233664d26aff0379a7714804cb2e9fc80d6a31fd1e1")
                                 .contains(roleHash)) branch = "settled_without_successful_stop";
             }

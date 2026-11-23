@@ -8,7 +8,7 @@
 
 Runtime 当前池为 `pi-resident-acp-v1`。容器可常驻，任务仍使用独立 Pi 进程/session、工作目录与 perRun 通道。槽位保持单活；常驻容器不是共享对话，也不是在一个槽上无约束并行。清理回执与所有权不明时不得把槽直接发给下个任务。池故障的 fallback 也需遵守原冻结执行配置及隔离条件。
 
-`worker/engine/PiProcessEngine`、`PiAcpProtocol`、`PiResidentPool`、`EngineContainerLifecycle` 和 `integrations/pi/acp`、`integrations/pi/pool` 实现相关边界。当前部署两角色仍有历史源码差异，gateway与runtime不能任意互换；`src/roles/*` 和 `build/deployed-roles.json` 可重建实际角色版本。当前主开发源与显式部署兼容源的用途见 `deployed-source-build.md`。
+`worker/engine/PiProcessEngine`、`PiAcpProtocol`、`PiResidentPool`、`EngineContainerLifecycle` 和 `integrations/pi/acp`、`integrations/pi/pool` 实现相关边界。gateway 与 runtime 按各自部署角色启动，不能因引擎同源就互换启动参数。本分支两种装配均使用当前主实现，仅保留经过审计的 gateway 浏览器传输适配；历史覆写可从 `679482e` 及更早来源提交重建。当前选择、兼容性证据与历史重建的区别见 `deployed-source-build.md` 和 `deployed-role-assembly-alignment.md`；构建产物不代表线上版本已经改变。
 
 ## 限制由谁执行
 

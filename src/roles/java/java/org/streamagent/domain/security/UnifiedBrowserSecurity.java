@@ -5,7 +5,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
 import org.streamagent.domain.admin.AdminSecurity;
-import org.streamagent.gateway.security.LocalLoginOrigins;
+import org.streamagent.infrastructure.transport.LoginOriginPolicy;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -16,15 +16,16 @@ import java.util.*;
 public final class UnifiedBrowserSecurity {
     private final UserLogins logins;
     private final PlatformAuthorities authority;
-    private final LocalLoginOrigins local;
+    private final LoginOriginPolicy local;
     private final boolean enabled;
+
     @Value("${agent.login.trusted-http-origins:}")
     private String trustedHttpOrigins = "";
 
     public UnifiedBrowserSecurity(
             UserLogins logins,
             PlatformAuthorities authority,
-            LocalLoginOrigins local,
+            LoginOriginPolicy local,
             @Value("${agent.login.unified-enabled:false}") boolean enabled) {
         this.logins = logins;
         this.authority = authority;
@@ -135,9 +136,16 @@ public final class UnifiedBrowserSecurity {
                 && remote.getAddress() != null
                 && remote.getAddress().isLoopbackAddress()
                 && (Set.of("127.0.0.1", "localhost", "[::1]", "::1").contains(r.getURI().getHost())
-                    || "http".equals(r.getURI().getScheme()) && Arrays.stream(trustedHttpOrigins.split(","))
-                        .map(String::strip).filter(value -> !value.isEmpty())
-                        .anyMatch(value -> value.equals("http://" + r.getURI().getRawAuthority())));
+                        || "http".equals(r.getURI().getScheme())
+                                && Arrays.stream(trustedHttpOrigins.split(","))
+                                        .map(String::strip)
+                                        .filter(value -> !value.isEmpty())
+                                        .anyMatch(
+                                                value ->
+                                                        value.equals(
+                                                                "http://"
+                                                                        + r.getURI()
+                                                                                .getRawAuthority())));
     }
 
     private void secure(ServerHttpRequest r) {

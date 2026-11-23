@@ -4,22 +4,12 @@
   "roles": {
     "java": {
       "source_overrides": "src/roles/java/java",
-      "excluded_sources": [
-        "org/streamagent/worker/engine/PiAcpProtocol.java",
-        "org/streamagent/infrastructure/persistence/PiObservationQueries.java",
-        "org/streamagent/infrastructure/transport/LoginOriginPolicy.java"
-      ],
+      "excluded_sources": [],
       "compiler_overrides": {
         "org/streamagent/domain/security/UnifiedBrowserSecurity.java": {
           "java_feature": 25,
           "release": 21,
           "parameters": false
-        },
-        "org/streamagent/worker/engine/PiProcessEngine.java": {
-          "java_feature": 21,
-          "release": 21,
-          "parameters": true,
-          "debug": "default"
         }
       },
       "no_parameters": [
@@ -27,32 +17,19 @@
       ],
       "resource_overrides": [
         "src/roles/common/resources"
-      ],
-      "common_source_overrides": "src/roles/common/java"
+      ]
     },
     "runtime": {
-      "source_overrides": "src/roles/runtime/java",
-      "excluded_sources": [
-        "org/streamagent/infrastructure/persistence/PiObservationQueries.java",
-        "org/streamagent/infrastructure/transport/LoginOriginPolicy.java"
-      ],
-      "compiler_overrides": {
-        "org/streamagent/worker/engine/PiProcessEngine.java": {
-          "java_feature": 21,
-          "release": 21,
-          "parameters": true,
-          "debug": "default"
-        }
-      },
+      "excluded_sources": [],
+      "compiler_overrides": {},
       "no_parameters": [
         "org/streamagent/domain/review/ReviewHistorySource.java"
       ],
       "resource_overrides": [
         "src/roles/common/resources"
-      ],
-      "common_source_overrides": "src/roles/common/java"
+      ]
     }
   },
-  "note": "Role differences are from mounted artifacts; no deployment settings or secrets are changed. Inherited legacy static resources remain explicitly attributed as archived resource bytes, pending full legacy-source mapping.",
-  "canonical_package_repair": "Normal development sources use shared read projection and login transport policy. Deployment compatibility assemblies select the preserved original classes, so no deployment is implied and all original public binary signatures remain reproducible."
+  "note": "Current canonical product sources with one audited gateway browser transport adapter. Historical 46-resource reconstruction and pinned packaged libraries are retained; no deployment settings or secrets change.",
+  "canonical_package_repair": "Both roles compile canonical PiProcessEngine, PiAcpProtocol, PiObservationQueries and LoginOriginPolicy. Historical Java overrides retired by docs/deployed-role-assembly-alignment.md remain reconstructible at 679482e and earlier provenance commits."
 }
